@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Utility functions for redemption codes
  */
+import { isCodeExpired } from '@/components/code-management/code-visual-state'
 
 /**
  * Check if a Unix timestamp (in seconds) is expired
@@ -41,5 +42,5 @@ export function isRedemptionExpired(
   expired_time: number,
   status: number
 ): boolean {
-  return status === 1 && isTimestampExpired(expired_time)
+  return isCodeExpired(expired_time, status)
 }

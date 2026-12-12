@@ -18,12 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import type {
-  CellContext,
-  ColumnDef,
-  HeaderContext,
-} from '@tanstack/react-table'
-import { Download, Edit, History, Power, PowerOff, Trash2 } from 'lucide-react'
+import type { ColumnDef } from '@tanstack/react-table'
+import { Download, History, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,29 +27,25 @@ import {
   CodeExportProvider,
   useCodeExport,
 } from '@/components/code-export/code-export-provider'
+import { CodeManagementBulkActions } from '@/components/code-management/code-bulk-actions'
+import { CodeDisplay } from '@/components/code-management/code-display'
+import { CodeSelectAll, CodeSelectRow } from '@/components/code-management/code-selection'
+import { CodeStatusBadge } from '@/components/code-management/code-status-badge'
+import { CodeManagementToolbar } from '@/components/code-management/code-toolbar'
+import { getCodeRowClassName } from '@/components/code-management/code-visual-state'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
-  DataTableBulkActions,
   DataTablePage,
   DataTableRow,
-  DataTableRowActionMenu,
   TruncatedCell,
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
-import { MaskedValueDisplay } from '@/components/masked-value-display'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
 import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import {
   deleteInvitations,
@@ -63,35 +55,10 @@ import {
 } from './api'
 import { InvitationDetailsDialog } from './components/invitation-details-dialog'
 import { InvitationEditor } from './components/invitation-editor'
+import { InvitationMobileList } from './components/invitation-mobile-list'
+import { InvitationRowActions } from './components/invitation-row-actions'
 
 const route = getRouteApi('/_authenticated/invitation-codes/')
-
-// TanStack renders these functions as components. Keep their identity stable so
-// selection updates retain the checkbox DOM node and its keyboard focus.
-function InvitationSelectAll(props: HeaderContext<Invitation, unknown>) {
-  const { t } = useTranslation()
-  return (
-    <Checkbox
-      aria-label={t('Select all')}
-      checked={props.table.getIsAllPageRowsSelected()}
-      indeterminate={props.table.getIsSomePageRowsSelected()}
-      onCheckedChange={(value) =>
-        props.table.toggleAllPageRowsSelected(!!value)
-      }
-    />
-  )
-}
-
-function InvitationSelectRow(props: CellContext<Invitation, unknown>) {
-  const { t } = useTranslation()
-  return (
-    <Checkbox
-      aria-label={t('Select row')}
-      checked={props.row.getIsSelected()}
-      onCheckedChange={(value) => props.row.toggleSelected(!!value)}
-    />
-  )
-}
 
 export function InvitationCodes() {
   return (
@@ -220,8 +187,8 @@ function InvitationCodesContent() {
   const columns: ColumnDef<Invitation>[] = [
     {
       id: 'select',
-      header: InvitationSelectAll,
-      cell: InvitationSelectRow,
+      header: CodeSelectAll,
+      cell: CodeSelectRow,
       enableSorting: false,
       enableHiding: false,
       size: 40,
@@ -242,11 +209,10 @@ function InvitationCodesContent() {
       accessorKey: 'key',
       header: t('Invitation code'),
       cell: ({ row }) => (
-        <MaskedValueDisplay
-          label={t('Invitation code')}
-          fullValue={row.original.key}
-          maskedValue={`${row.original.key.slice(0, 4)}••••`}
-          copyTooltip={t('Copy')}
+        <CodeDisplay
+          code={row.original.key}
+          label={t('Full Code')}
+          copyTooltip={t('Copy code')}
           copyAriaLabel={t('Copy invitation code')}
         />
       ),
@@ -254,17 +220,14 @@ function InvitationCodesContent() {
     {
       accessorKey: 'status',
       header: t('Status'),
-      cell: ({ row }) => {
-        if (row.original.status === 3) return t('Used')
-        if (row.original.status === 2) return t('Disabled')
-        if (
-          row.original.expired_time > 0 &&
-          row.original.expired_time <= Date.now() / 1000
-        ) {
-          return t('Expired')
-        }
-        return t('Unused')
-      },
+      meta: { mobileBadge: true },
+      cell: ({ row }) => (
+        <CodeStatusBadge
+          code={row.original}
+          expiresAtBoundary
+          className='-ml-1.5'
+        />
+      ),
     },
     {
       accessorKey: 'created_time',
@@ -297,58 +260,19 @@ function InvitationCodesContent() {
       header: t('Actions'),
       meta: { pinned: 'right' },
       cell: ({ row }) => (
-        <DataTableRowActionMenu ariaLabel={t('Open menu')} modal={false}>
-          <DropdownMenuGroup>
-            <DropdownMenuItem
-              disabled={row.original.status === 3 || update.isPending}
-              onClick={() => setEditor(row.original)}
-            >
-              {t('Edit')}
-              <DropdownMenuShortcut>
-                <Edit aria-hidden='true' />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={row.original.status === 3 || update.isPending}
-              onClick={() =>
-                update.mutate({
-                  id: row.original.id,
-                  status: row.original.status === 1 ? 2 : 1,
-                })
-              }
-            >
-              {row.original.status === 1 ? t('Disable') : t('Enable')}
-              <DropdownMenuShortcut>
-                {row.original.status === 1 ? (
-                  <PowerOff aria-hidden='true' />
-                ) : (
-                  <Power aria-hidden='true' />
-                )}
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => exportIds([row.original.id])}>
-              {t('Download')}
-              <DropdownMenuShortcut>
-                <Download aria-hidden='true' />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem
-              variant='destructive'
-              onClick={() => setRemove([row.original.id])}
-            >
-              {t('Delete')}
-              <DropdownMenuShortcut>
-                <Trash2 aria-hidden='true' />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-        </DataTableRowActionMenu>
+        <InvitationRowActions
+          invitation={row.original}
+          updatePending={update.isPending}
+          onEdit={() => setEditor(row.original)}
+          onToggle={() =>
+            update.mutate({
+              id: row.original.id,
+              status: row.original.status === 1 ? 2 : 1,
+            })
+          }
+          onDownload={() => exportIds([row.original.id])}
+          onDelete={() => setRemove([row.original.id])}
+        />
       ),
     },
   ]
@@ -368,7 +292,6 @@ function InvitationCodesContent() {
     totalCount: query.data?.total ?? 0,
     ensurePageInRange: state.ensurePageInRange,
   })
-  const selected = table.getSelectedRowModel().rows.map((row) => row.original)
   return (
     <>
       <SectionPageLayout fixedContent>
@@ -376,39 +299,47 @@ function InvitationCodesContent() {
           {t('Invitation codes')}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <div className='flex flex-wrap gap-2'>
-            <Button onClick={() => setEditor('new')}>
-              {t('Generate invitation codes')}
-            </Button>
-            <Button variant='outline' onClick={() => setRemove('invalid')}>
-              {t('Clean invalid codes')}
-            </Button>
-            <Button variant='outline' onClick={openHistory}>
-              <History className='h-4 w-4' />
-              {t('Create history')}
-            </Button>
-            <Button
-              variant='outline'
-              onClick={() =>
-                exportFiltered({
-                  keyword: state.globalFilter ?? '',
-                  status,
-                })
-              }
-            >
-              <Download className='h-4 w-4' />
-              {t('Export filtered')}
-            </Button>
-            <Button
-              variant='outline'
-              disabled={!query.data?.items.length}
-              onClick={() =>
-                exportIds((query.data?.items ?? []).map((row) => row.id))
-              }
-            >
-              {t('Export current page')}
-            </Button>
-          </div>
+          <CodeManagementToolbar
+            actions={[
+              {
+                key: 'history',
+                label: t('Create history'),
+                icon: <History aria-hidden='true' />,
+                onClick: openHistory,
+              },
+              {
+                key: 'export-filtered',
+                label: t('Export filtered'),
+                icon: <Download aria-hidden='true' />,
+                onClick: () =>
+                  exportFiltered({
+                    keyword: state.globalFilter ?? '',
+                    status,
+                  }),
+              },
+              {
+                key: 'export-page',
+                label: t('Export current page'),
+                icon: <Download aria-hidden='true' />,
+                disabled: !query.data?.items.length,
+                onClick: () =>
+                  exportIds((query.data?.items ?? []).map((row) => row.id)),
+              },
+              {
+                key: 'clean-invalid',
+                label: t('Clean invalid codes'),
+                icon: <Trash2 className='text-destructive' aria-hidden='true' />,
+                onClick: () => setRemove('invalid'),
+              },
+              {
+                key: 'create',
+                label: t('Generate invitation codes'),
+                icon: <Plus aria-hidden='true' />,
+                variant: 'default',
+                onClick: () => setEditor('new'),
+              },
+            ]}
+          />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           {query.isError ? (
@@ -428,6 +359,7 @@ function InvitationCodesContent() {
                 isLoading={query.isLoading}
                 isFetching={query.isFetching}
                 emptyTitle={t('No invitation codes found')}
+                emptyDescription={t('No data available')}
                 applyHeaderSize
                 toolbarProps={{
                   searchPlaceholder: t('Search by name or code'),
@@ -454,44 +386,55 @@ function InvitationCodesContent() {
                       row.original,
                       `${t('Details')} #${row.original.id}: ${row.original.name}`
                     )}
-                    className='focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                    className={cn(
+                      'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset',
+                      getCodeRowClassName(row.original, false, true)
+                    )}
                     getColumnClassName={(columnId) =>
                       helpers.getCellClassName(columnId)
                     }
                     cellRenderColumns={table.options.columns}
                   />
                 )}
-                mobileProps={{
-                  enableRowSelection: true,
-                  getRowClassName: () =>
-                    'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
-                  getRowProps: (row) => ({
-                    ...details.getRowProps(
-                      row.original,
-                      `${t('Details')} #${row.original.id}: ${row.original.name}`
-                    ),
-                    role: 'group',
-                  }),
-                }}
+                mobile={
+                  <InvitationMobileList
+                    table={table}
+                    isLoading={query.isLoading}
+                    getRowProps={(invitation) =>
+                      details.getRowProps(
+                        invitation,
+                        `${t('Details')} #${invitation.id}: ${invitation.name}`
+                      )
+                    }
+                    updatePending={update.isPending}
+                    onEdit={setEditor}
+                    onToggle={(invitation) =>
+                      update.mutate({
+                        id: invitation.id,
+                        status: invitation.status === 1 ? 2 : 1,
+                      })
+                    }
+                    onDownload={(invitation) => exportIds([invitation.id])}
+                    onDelete={(invitation) => setRemove([invitation.id])}
+                  />
+                }
                 showMobileBulkActions
                 bulkActions={
-                  <DataTableBulkActions
+                  <CodeManagementBulkActions
                     table={table}
                     entityName={t('Invitation codes')}
-                  >
-                    <Button
-                      variant='outline'
-                      onClick={() => exportIds(selected.map((row) => row.id))}
-                    >
-                      {t('Export')}
-                    </Button>
-                    <Button
-                      variant='destructive'
-                      onClick={() => setRemove(selected.map((row) => row.id))}
-                    >
-                      {t('Delete')}
-                    </Button>
-                  </DataTableBulkActions>
+                    copyLabel={t('Copy selected invitation codes')}
+                    copySuccessLabel={t('Codes copied!')}
+                    exportLabel={t('Export selected invitation codes')}
+                    deleteLabel={t('Delete selected invitation codes')}
+                    deleteDisabled={deletion.isPending}
+                    onExport={(selected) =>
+                      exportIds(selected.map((row) => row.id))
+                    }
+                    onDelete={(selected) =>
+                      setRemove(selected.map((row) => row.id))
+                    }
+                  />
                 }
               />
             </div>

@@ -16,25 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { Download, Trash2, Edit, Power, PowerOff } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { useCodeExport } from '@/components/code-export/code-export-provider'
-import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
-import { Button } from '@/components/ui/button'
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { handleServerError } from '@/lib/handle-server-error'
+import { CodeManagementRowActions } from '@/components/code-management/code-row-actions'
+import { createServerError } from '@/lib/server-error-message'
 
 import { updateRedemptionStatus } from '../api'
 import { REDEMPTION_STATUS, SUCCESS_MESSAGES } from '../constants'
@@ -46,107 +35,65 @@ interface DataTableRowActionsProps<TData> {
   row: Row<TData>
 }
 
-export function DataTableRowActions<TData>({
-  row,
-}: DataTableRowActionsProps<TData>) {
+export function DataTableRowActions<TData>(props: DataTableRowActionsProps<TData>) {
   const { t } = useTranslation()
-  const redemption = redemptionSchema.parse(row.original)
+  const redemption = redemptionSchema.parse(props.row.original)
   const { setOpen, setCurrentRow, triggerRefresh } = useRedemptions()
   const { exportIds } = useCodeExport()
-  const isEnabled = redemption.status === REDEMPTION_STATUS.ENABLED
-  const isUsed = redemption.status === REDEMPTION_STATUS.USED
-  const isExpired = isRedemptionExpired(
-    redemption.expired_time,
-    redemption.status
-  )
+  const enabled = redemption.status === REDEMPTION_STATUS.ENABLED
+  const used = redemption.status === REDEMPTION_STATUS.USED
+  const expired = isRedemptionExpired(redemption.expired_time, redemption.status)
 
-  const handleToggleStatus = async () => {
-    const newStatus = isEnabled
-      ? REDEMPTION_STATUS.DISABLED
-      : REDEMPTION_STATUS.ENABLED
+  const statusUpdate = useMutation({
+    mutationFn: async (status: number) => {
+      const result = await updateRedemptionStatus(redemption.id, status)
+      if (!result.success) throw createServerError(result)
+    },
+    onSuccess: (_, status) => {
+      toast.success(
+        t(
+          status === REDEMPTION_STATUS.DISABLED
+            ? SUCCESS_MESSAGES.REDEMPTION_DISABLED
+            : SUCCESS_MESSAGES.REDEMPTION_ENABLED
+        )
+      )
+      triggerRefresh()
+    },
+  })
 
-    try {
-      const result = await updateRedemptionStatus(redemption.id, newStatus)
-      if (result.success) {
-        const message = isEnabled
-          ? t(SUCCESS_MESSAGES.REDEMPTION_DISABLED)
-          : t(SUCCESS_MESSAGES.REDEMPTION_ENABLED)
-        toast.success(message)
-        triggerRefresh()
-      } else {
-        handleServerError(result)
-      }
-    } catch (error) {
-      handleServerError(error)
-    }
+  const edit = () => {
+    setCurrentRow(redemption)
+    setOpen('update')
   }
-
-  const canEdit = isEnabled && !isExpired
-  const canToggle = !isUsed && !isExpired
+  const canEdit = enabled && !expired
+  const canToggle = !used && !expired
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant='ghost'
-              size='icon-sm'
-              onClick={() => {
-                setCurrentRow(redemption)
-                setOpen('update')
-              }}
-              disabled={!canEdit}
-              aria-label={t('Edit')}
-            />
-          }
-        >
-          <Edit />
-        </TooltipTrigger>
-        <TooltipContent>{t('Edit')}</TooltipContent>
-      </Tooltip>
-
-      <DataTableRowActionMenu ariaLabel={t('Open menu')} modal={false}>
-        <DropdownMenuItem onClick={() => exportIds([redemption.id])}>
-          {t('Download')}
-          <DropdownMenuShortcut>
-            <Download size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {canToggle && (
-          <DropdownMenuItem onClick={handleToggleStatus}>
-            {isEnabled ? (
-              <>
-                {t('Disable')}
-                <DropdownMenuShortcut>
-                  <PowerOff size={16} />
-                </DropdownMenuShortcut>
-              </>
-            ) : (
-              <>
-                {t('Enable')}
-                <DropdownMenuShortcut>
-                  <Power size={16} />
-                </DropdownMenuShortcut>
-              </>
-            )}
-          </DropdownMenuItem>
-        )}
-        {canToggle && <DropdownMenuSeparator />}
-        <DropdownMenuItem
-          onClick={() => {
-            setCurrentRow(redemption)
-            setOpen('delete')
-          }}
-          className='text-destructive focus:text-destructive'
-        >
-          {t('Delete')}
-          <DropdownMenuShortcut>
-            <Trash2 size={16} />
-          </DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DataTableRowActionMenu>
-    </div>
+    <CodeManagementRowActions
+      labels={{
+        edit: t('Edit'),
+        enable: t('Enable'),
+        disable: t('Disable'),
+        download: t('Download'),
+        delete: t('Delete'),
+        menu: t('Open menu'),
+      }}
+      enabled={enabled}
+      editDisabled={!canEdit || statusUpdate.isPending}
+      toggleDisabled={statusUpdate.isPending}
+      onEdit={edit}
+      onToggle={
+        canToggle
+          ? () => statusUpdate.mutate(
+              enabled ? REDEMPTION_STATUS.DISABLED : REDEMPTION_STATUS.ENABLED
+            )
+          : undefined
+      }
+      onDownload={() => exportIds([redemption.id])}
+      onDelete={() => {
+        setCurrentRow(redemption)
+        setOpen('delete')
+      }}
+    />
   )
 }

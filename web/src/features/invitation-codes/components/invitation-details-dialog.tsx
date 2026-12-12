@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { CodeDetailsDialog } from '@/components/code-export/code-details-dialog'
+import { getCodeVisualState } from '@/components/code-management/code-visual-state'
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { Invitation } from '../api'
@@ -29,18 +30,7 @@ export function InvitationDetailsDialog(props: {
 }) {
   const { t } = useTranslation()
   const invitation = props.invitation
-  let status = t('Unknown')
-  if (invitation.status === 3) {
-    status = t('Used')
-  } else if (invitation.status === 2) {
-    status = t('Disabled')
-  } else if (invitation.status === 1) {
-    status =
-      invitation.expired_time > 0 &&
-      invitation.expired_time <= Date.now() / 1000
-        ? t('Expired')
-        : t('Unused')
-  }
+  const status = t(getCodeVisualState(invitation, true).labelKey)
 
   return (
     <CodeDetailsDialog

@@ -18,21 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
 import type { Table } from '@tanstack/react-table'
-import { Trash2, Download } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { useCodeExport } from '@/components/code-export/code-export-provider'
+import { CodeManagementBulkActions } from '@/components/code-management/code-bulk-actions'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { CopyButton } from '@/components/copy-button'
-import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
-import { Button } from '@/components/ui/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 
@@ -49,15 +41,6 @@ export function DataTableBulkActions(props: DataTableBulkActionsProps) {
   const { triggerRefresh } = useRedemptions()
   const { exportIds } = useCodeExport()
   const [deleteTargets, setDeleteTargets] = useState<Redemption[] | null>(null)
-  const selectedRows = props.table.getFilteredSelectedRowModel().rows
-
-  const contentToCopy = useMemo(() => {
-    const selectedCodes = selectedRows.map((row) => {
-      const redemption = row.original
-      return `${redemption.name}\t${redemption.key}`
-    })
-    return selectedCodes.join('\n')
-  }, [selectedRows])
 
   const deletion = useMutation({
     mutationFn: async (targets: Redemption[]) => {
@@ -91,58 +74,17 @@ export function DataTableBulkActions(props: DataTableBulkActionsProps) {
 
   return (
     <>
-      <BulkActionsToolbar table={props.table} entityName={t('redemption code')}>
-        <CopyButton
-          value={contentToCopy}
-          variant='outline'
-          size='icon'
-          className='size-8'
-          tooltip={t('Copy selected codes')}
-          successTooltip={t('Codes copied!')}
-          aria-label={t('Copy selected codes')}
-        />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='outline'
-                size='icon'
-                className='size-8'
-                aria-label={t('Export selected redemption codes')}
-                onClick={() =>
-                  exportIds(selectedRows.map((row) => row.original.id))
-                }
-              />
-            }
-          >
-            <Download aria-hidden='true' />
-          </TooltipTrigger>
-          <TooltipContent>
-            {t('Export selected redemption codes')}
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='destructive'
-                size='icon'
-                className='size-8'
-                aria-label={t('Delete selected redemption codes')}
-                disabled={deletion.isPending}
-                onClick={() =>
-                  setDeleteTargets(selectedRows.map((row) => row.original))
-                }
-              />
-            }
-          >
-            <Trash2 aria-hidden='true' />
-          </TooltipTrigger>
-          <TooltipContent>
-            {t('Delete selected redemption codes')}
-          </TooltipContent>
-        </Tooltip>
-      </BulkActionsToolbar>
+      <CodeManagementBulkActions
+        table={props.table}
+        entityName={t('redemption code')}
+        copyLabel={t('Copy selected codes')}
+        copySuccessLabel={t('Codes copied!')}
+        exportLabel={t('Export selected redemption codes')}
+        deleteLabel={t('Delete selected redemption codes')}
+        deleteDisabled={deletion.isPending}
+        onExport={(rows) => exportIds(rows.map((row) => row.id))}
+        onDelete={setDeleteTargets}
+      />
       <ConfirmDialog
         destructive
         open={deleteTargets !== null}
