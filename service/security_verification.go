@@ -178,7 +178,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	switch operation.Scope {
 	case VerificationScopeAccountManage:
 		var context AccountManageContext
-		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil {
+		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		if err := context.Normalize(); err != nil {
