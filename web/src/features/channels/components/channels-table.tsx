@@ -862,8 +862,9 @@ export function ChannelsTable() {
                 getRowClassName={(row, { isMobile }) => {
                   // Tag rows keep their own expand/collapse behaviour.
                   if (isTagAggregateRow(row.original)) return undefined
-                  if (!isDisabledChannelRow(row.original))
+                  if (!isDisabledChannelRow(row.original)) {
                     return 'cursor-pointer'
+                  }
                   if (isMobile) {
                     return cn(DISABLED_ROW_MOBILE, 'cursor-pointer')
                   }
