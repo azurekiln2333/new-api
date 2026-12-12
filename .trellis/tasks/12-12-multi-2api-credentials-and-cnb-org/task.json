@@ -1,0 +1,12 @@
+{
+  "id": "12-12-multi-2api-credentials-and-cnb-org",
+  "name": "multi-2api-credentials-and-cnb-org",
+  "title": "Multi-*2api Credential Import (CNB/CodeArts/CodeBuddy/ZCode/Platform2API), CNB Org Cards & Workspace Exchange API",
+  "description": "Import and manage credentials from cnb2api-panel, codearts2api, codebuddy2api, zcode2api, and platform2api inside new-api's Accounts/Credentials page, with a one-card-per-organization view for CNB and compatible CNB workspace registration/exchange API endpoints.",
+  "status": "planning",
+  "priority": "P2",
+  "depends_on": [
+    "12-10-account-store"
+  ],
+  "createdAt": "2026-12-12"
+}

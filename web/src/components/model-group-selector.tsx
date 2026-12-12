@@ -56,6 +56,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
 import {
   Popover,
   PopoverContent,
@@ -586,6 +587,17 @@ export interface ModelGroupSelectorProps {
     isPending: boolean
     error?: string
     onRetry: () => void
+    hasNextPage?: boolean
+    isFetchingNextPage?: boolean
+    onLoadMore?: () => void
+    search?: string
+    onSearch?: (value: string) => void
+    onOpen?: () => void
+    onClose?: () => void
+    selectedChannelLabel?: string
+    selectedChannelPending?: boolean
+    selectedChannelError?: string
+    onRetrySelectedChannel?: () => void
   }
   selectedChannel?: number
   onChannelChange?: (value: number | undefined) => void
@@ -619,7 +631,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [navigation, setNavigation] = useState<'groups' | 'channels'>(
-    selectedChannel ? 'channels' : 'groups'
+    selectedChannel !== undefined ? 'channels' : 'groups'
   )
   const availableChannels = channelOptions?.channels ?? channels
   const showChannels =
@@ -640,6 +652,15 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
     () => groups.find((group) => group.value === selectedGroup),
     [groups, selectedGroup]
   )
+  let currentChannelLabel = currentGroup?.label || t('Group')
+  if (selectedChannel !== undefined) {
+    // API-driven callers supply an authoritative label independently of search.
+    // A cached candidate is never a fallback for a missing selected source.
+    const label = channelOptions
+      ? channelOptions.selectedChannelLabel
+      : currentChannel?.label
+    currentChannelLabel = label ?? `${t('Channel')} #${selectedChannel}`
+  }
   const sortedModels = useMemo(
     () => [...models].sort(compareModelOptions),
     [models]
@@ -669,8 +690,9 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       onModelChange(value)
       setOpen(false)
       setSearchQuery('')
+      if (navigation === 'channels') channelOptions?.onClose?.()
     },
-    [onModelChange]
+    [channelOptions, navigation, onModelChange]
   )
 
   const handleGroupChange = useCallback(
@@ -678,6 +700,40 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       onGroupChange(value)
     },
     [onGroupChange]
+  )
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen === open) return
+      setOpen(nextOpen)
+      if (navigation !== 'channels') return
+      if (nextOpen) channelOptions?.onOpen?.()
+      else channelOptions?.onClose?.()
+    },
+    [channelOptions, navigation, open]
+  )
+
+  const handleNavigationChange = useCallback(
+    (values: string[]) => {
+      const next = values[0]
+      if (next !== 'groups' && next !== 'channels') return
+      if (next === navigation) return
+      setNavigation(next)
+      if (next === 'channels') {
+        if (open) channelOptions?.onOpen?.()
+      } else {
+        if (open) channelOptions?.onClose?.()
+        onChannelChange?.(undefined)
+      }
+    },
+    [channelOptions, navigation, onChannelChange, open]
+  )
+
+  const handleChannelSelect = useCallback(
+    (value: number) => {
+      onChannelChange?.(value)
+    },
+    [onChannelChange]
   )
 
   useEffect(() => {
@@ -706,7 +762,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
     <Button
       aria-expanded={open}
       className={cn(
-        'h-8 max-w-[15rem] justify-start gap-2 border px-2.5 font-medium shadow-none',
+        'h-8 min-w-0 max-w-[15rem] justify-start gap-2 border px-2.5 font-medium shadow-none',
         'bg-background/80 hover:bg-accent/70 text-foreground',
         'focus:!ring-0 focus:!outline-none',
         className
@@ -714,16 +770,17 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       disabled={disabled}
       role='combobox'
       size='sm'
+      title={currentChannelLabel}
       variant='outline'
     >
       <CpuIcon className='text-muted-foreground size-4 shrink-0' />
       <span className='min-w-0 truncate text-xs'>
         {currentModel?.label || t('Model')}
       </span>
-      <span className='bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
-        {selectedChannel
-          ? currentChannel?.label || `${t('Channel')} #${selectedChannel}`
-          : currentGroup?.label || t('Group')}
+      <span className='bg-muted text-muted-foreground hidden max-w-20 min-w-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex'>
+        <span className='min-w-0 truncate' title={currentChannelLabel}>
+          {currentChannelLabel}
+        </span>
       </span>
       <ChevronsUpDown className='text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60' />
     </Button>
@@ -744,12 +801,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           size='sm'
           variant='outline'
           value={[showChannels ? 'channels' : 'groups']}
-          onValueChange={(values) => {
-            const next = values[0]
-            if (next !== 'groups' && next !== 'channels') return
-            setNavigation(next)
-            if (next === 'groups') onChannelChange(undefined)
-          }}
+          onValueChange={handleNavigationChange}
         >
           <ToggleGroupItem className='flex-1 text-xs' value='groups'>
             {t('Groups')}
@@ -763,12 +815,25 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           {t('Model Group')}
         </div>
       )}
+      {showChannels && channelOptions?.onSearch && (
+        <Input
+          aria-label={t('Search channels')}
+          className='h-8 min-w-0 text-xs'
+          disabled={disabled}
+          onChange={(event) => channelOptions.onSearch?.(event.target.value)}
+          placeholder={t('Search channels')}
+          value={channelOptions.search ?? ''}
+        />
+      )}
       <div
         className={cn(
           'grid gap-1',
           isMobile
             ? 'max-h-[30dvh] overflow-y-auto overscroll-contain'
-            : modelGroupSelectorLayoutClasses.groupScroll
+            : modelGroupSelectorLayoutClasses.groupScroll,
+          showChannels &&
+            channelOptions?.error !== undefined &&
+            'auto-rows-auto'
         )}
         ref={groupScrollContainerRef}
       >
@@ -779,7 +844,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
                 className='h-auto min-w-0 justify-between px-2.5 py-2 text-left text-xs'
                 disabled={disabled}
                 key={channel.value}
-                onClick={() => onChannelChange?.(channel.value)}
+                onClick={() => handleChannelSelect(channel.value)}
                 ref={
                   selectedChannel === channel.value
                     ? selectedGroupOptionRef
@@ -849,12 +914,31 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         {showChannels &&
           !channelOptions?.isPending &&
           channelOptions?.error === undefined &&
+          !channelOptions?.hasNextPage &&
           availableChannels.length === 0 && (
             <p className='text-muted-foreground px-2 py-3 text-xs'>
               {t('No channels available')}
             </p>
           )}
       </div>
+      {showChannels &&
+        channelOptions?.hasNextPage &&
+        channelOptions.error === undefined && (
+          <Button
+            className='w-full shrink-0 text-xs'
+            disabled={
+              disabled ||
+              channelOptions.isPending ||
+              channelOptions.isFetchingNextPage
+            }
+            onClick={channelOptions.onLoadMore}
+            size='sm'
+            type='button'
+            variant='outline'
+          >
+            {t('Load more')}
+          </Button>
+        )}
     </div>
   )
 
@@ -945,13 +1029,24 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
           !isMobile && modelGroupSelectorLayoutClasses.modelColumn
         )}
       >
-        {renderModelList()}
+        {selectedChannel !== undefined &&
+        channelOptions?.selectedChannelError ? (
+          <div role='alert'>
+            <ErrorState
+              className='min-h-0 gap-2 p-2'
+              title={channelOptions.selectedChannelError}
+              onRetry={channelOptions.onRetrySelectedChannel}
+            />
+          </div>
+        ) : (
+          renderModelList()
+        )}
       </div>
     </div>
   )
 
   return isMobile ? (
-    <Drawer open={open} onOpenChange={setOpen}>
+    <Drawer open={open} onOpenChange={handleOpenChange}>
       <DrawerTrigger asChild>{renderTrigger()}</DrawerTrigger>
       <DrawerContent className='flex max-h-[85dvh] flex-col'>
         <DrawerHeader className='shrink-0 pb-3 text-left'>
@@ -963,7 +1058,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       </DrawerContent>
     </Drawer>
   ) : (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger render={renderTrigger()} />
       <PopoverContent
         align='end'

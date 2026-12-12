@@ -183,6 +183,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/waffo-pancake/subscription-product":        accessTokenScopeRule("option:write"),
 	"GET /api/option/waffo-pancake/subscription-product-options": accessTokenScopeRule("option:read"),
 
+	// CPA holds a full upstream management credential. Only live root browser
+	// sessions may read its projection or authorize requests; legacy PATs too.
+	"GET /api/cpa/settings":                       accessTokenSessionRule,
+	"PUT /api/cpa/settings":                       accessTokenSessionRule,
+	"POST /api/cpa/test":                          accessTokenSessionRule,
+	"GET /api/cpa/credentials":                    accessTokenSessionRule,
+	"POST /api/cpa/credentials/:auth_index/usage": accessTokenSessionRule,
+
 	// router/api-router.go: /api/custom-oauth-provider, /api/ratio_sync
 	"POST /api/custom-oauth-provider/discovery": accessTokenScopeRule("option:write"),
 	"GET /api/custom-oauth-provider/":           accessTokenScopeRule("option:read"),
@@ -340,6 +348,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/relay-router.go
 	"GET /pg/channels":          accessTokenSessionRule,
+	"GET /pg/channels/options":  accessTokenSessionRule,
+	"GET /pg/channels/selected": accessTokenSessionRule,
 	"POST /pg/chat/completions": accessTokenSessionRule,
 }
 

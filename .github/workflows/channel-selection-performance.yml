@@ -1,0 +1,190 @@
+name: Channel selection performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_sha:
+        description: Exact baseline commit
+        required: true
+        default: '8380151839667150ceda6b9c26731ddb2525c72d'
+      candidate_sha:
+        description: Exact candidate commit containing the measurement
+        required: true
+  pull_request:
+    paths:
+      - 'controller/playground_test.go'
+      - 'controller/playground.go'
+      - 'model/channel_satisfy.go'
+      - 'model/channel_key_entry.go'
+      - '.github/workflows/channel-selection-performance.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-selection-performance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  measure:
+    name: Compare bounded channel selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOWORK: 'off'
+      GOMAXPROCS: '2'
+      BASELINE_SHA: ${{ inputs.baseline_sha || '8380151839667150ceda6b9c26731ddb2525c72d' }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha }}
+      TEST_MYSQL_DSN: 'root:integration@tcp(127.0.0.1:3306)/channel_selection?charset=utf8mb4&parseTime=True&loc=Local'
+      TEST_POSTGRES_DSN: 'postgres://postgres:integration@127.0.0.1:5432/channel_selection?sslmode=disable'
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration
+          MYSQL_DATABASE: channel_selection
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pintegration"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: integration
+          POSTGRES_DB: channel_selection
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d channel_selection"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.candidate_sha || github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Compare exact sources and retain raw measurements
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git cat-file -e "$BASELINE_SHA^{commit}"
+          output="$RUNNER_TEMP/channel-selection-performance"
+          baseline_dir="$RUNNER_TEMP/channel-selection-baseline"
+          mkdir -p "$output"
+          git worktree add --detach "$baseline_dir" "$BASELINE_SHA"
+          cp controller/playground_test.go "$baseline_dir/controller/playground_test.go"
+          {
+            printf 'baseline=%s\ncandidate=%s\nGOMAXPROCS=%s\n' "$BASELINE_SHA" "$CANDIDATE_SHA" "$GOMAXPROCS"
+            go version
+            printf 'measurement source\n'
+            sha256sum controller/playground_test.go "$baseline_dir/controller/playground_test.go"
+            printf 'mysql\n'
+            docker exec ${{ job.services.mysql.id }} mysql -uroot -pintegration -N -e 'SELECT VERSION()'
+            printf 'postgres\n'
+            docker exec ${{ job.services.postgres.id }} psql -U postgres -d channel_selection -Atc 'SELECT version()'
+          } | tee "$output/metadata.txt"
+          for revision in before after; do
+            source_dir="$GITHUB_WORKSPACE"
+            source_sha="$CANDIDATE_SHA"
+            if [[ "$revision" == before ]]; then
+              source_dir="$baseline_dir"
+              source_sha="$BASELINE_SHA"
+            fi
+            mkdir -p "$source_dir/web/dist"
+            touch "$source_dir/web/dist/index.html"
+            for dialect in sqlite mysql postgres; do
+              channel_dsn=''
+              if [[ "$dialect" == mysql ]]; then channel_dsn="$TEST_MYSQL_DSN"; fi
+              if [[ "$dialect" == postgres ]]; then channel_dsn="$TEST_POSTGRES_DSN"; fi
+              (
+                cd "$source_dir"
+                CHANNEL_SELECTION_PERF=1 CHANNEL_SELECTION_VARIANT="$revision" CHANNEL_SELECTION_SOURCE_SHA="$source_sha" \
+                  TEST_CHANNEL_SQL_DSN="$channel_dsn" \
+                  go test -p 1 -count=1 -v ./controller -run '^TestPlaygroundChannelNavigationPerformanceEvidence$'
+              ) 2>&1 | tee "$output/$revision-$dialect.log"
+            done
+          done
+
+      - name: Summarize measured costs and verify evidence coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/channel-selection-performance"
+          python3 - "$output" <<'PY'
+          import json
+          import os
+          import pathlib
+          import statistics
+          import sys
+
+          output = pathlib.Path(sys.argv[1])
+          records = []
+          versions = []
+          marker = 'CHANNEL_SELECTION_MEASUREMENT '
+          for path in sorted(output.glob('*.log')):
+              for line in path.read_text().splitlines():
+                  if 'database=' in line and ' version=' in line:
+                      versions.append({'log': path.name, 'engine': line.strip()})
+                  if marker in line:
+                      record = json.loads(line.split(marker, 1)[1])
+                      expected_sha = os.environ['BASELINE_SHA' if record['variant'] == 'before' else 'CANDIDATE_SHA']
+                      if record['source_sha'] != expected_sha:
+                          raise SystemExit('Measurement source mismatch')
+                      record['log'] = path.name
+                      records.append(record)
+          output.joinpath('measurements.json').write_text(json.dumps({'records': records, 'versions': versions}, indent=2))
+          fixtures = [(0, 1, False), (1, 1, False), (200, 1, False), (201, 1, False), (1000, 1, False), (201, 1, True), (201, 4, True)]
+          required = {(variant, dialect, *fixture, target, sample) for variant in ('before', 'after') for dialect in ('sqlite', 'mysql', 'postgres') for fixture in fixtures for target in ('/pg/channels?group=default', '/api/user/models?group=default') for sample in range(1, 6)}
+          actual = {(r['variant'], r['dialect'], r['channels'], r['keys_per_channel'], r['budgets_active'], r['target'], r.get('sample')) for r in records}
+          if not required <= actual:
+              raise SystemExit('Missing source/engine/fixture/workload evidence: %s' % sorted(required - actual))
+          for dialect in ('sqlite', 'mysql', 'postgres'):
+              for channels, keys, active in fixtures:
+                  samples = [r for r in records if r['variant'] == 'after' and r['dialect'] == dialect and r['channels'] == channels and r['keys_per_channel'] == keys and r['budgets_active'] == active]
+                  for prefix, expected in (('/pg/channels/options?', 5), ('/pg/channels/selected?', 5), ('options_complete_traversal', 1)):
+                      if len([r for r in samples if r['target'].startswith(prefix)]) != expected:
+                          raise SystemExit('Missing or duplicated bounded-page evidence: %s' % ((dialect, channels, keys, active, prefix),))
+          for dialect in ('sqlite', 'mysql', 'postgres'):
+              if not any('database=%s version=' % dialect in v['engine'] for v in versions):
+                  raise SystemExit('Missing actual engine version: %s' % dialect)
+          groups = {}
+          for record in records:
+              key = (record['dialect'], record['channels'], record['keys_per_channel'], record['budgets_active'], record['target'])
+              groups.setdefault(key, {}).setdefault(record['variant'], []).append(record)
+          rows = ['# Channel selection measurements', '', 'Observed timing; no speed-ratio assertion gates this run. First options page and complete traversal are separate workloads.', '', '| Engine | Channels | Keys | Active | Workload | Before ms | After ms | Time ratio | Before bytes | After bytes |', '|---|---:|---:|---|---|---:|---:|---:|---:|---:|']
+          for key, variants in sorted(groups.items()):
+              medians = {variant: (statistics.median(r['elapsed_ns'] for r in samples) / 1_000_000, statistics.median(r['bytes'] for r in samples)) for variant, samples in variants.items()}
+              before = medians.get('before')
+              after = medians.get('after')
+              ratio = before[0] / after[0] if before and after and after[0] else None
+              rows.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (*key, f'{before[0]:.3f}' if before else '', f'{after[0]:.3f}' if after else '', f'{ratio:.2f}x' if ratio else '', before[1] if before else '', after[1] if after else ''))
+          output.joinpath('summary.md').write_text('\n'.join(rows) + '\n')
+          PY
+          cat "$output/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload source-bound measurement evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: channel-selection-performance-${{ inputs.candidate_sha || github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/channel-selection-performance/
+          if-no-files-found: error

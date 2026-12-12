@@ -53,11 +53,15 @@ the public version badge is removed; console version controls retain their owner
 
 Decorative code loads after first paint. Fine-pointer input warms the glaze and
 clicking adds kiln heat; the readout describes this illustration, not server
-telemetry. Reduced motion, coarse/touch input, unavailable WebGL and context loss
-retain a static visual and1180°C readout without an animation loop or cursor.
-Canvas backing is capped at260000 desktop/160000 small-screen pixels and24fps.
-Hidden/offscreen work pauses. Context loss stops animation and exposes the CSS
-fallback. Unmount releases observers, listeners, timers, frames and GPU resources.
+telemetry. Reduced motion retains a static visual and1180°C readout without an
+animation loop or cursor. Coarse/touch input may run the low-resolution glaze
+animation so the hero renders its defining visual on mobile, while pointer
+warmth, click ignition, custom cursor and click glow remain disabled. WebGL
+unavailability and context loss retain the static visual and1180°C readout
+without a continuing animation loop. Canvas backing is capped at260000 desktop/
+160000 small-screen pixels and24fps. Hidden/offscreen work pauses. Context loss
+stops animation and exposes the CSS fallback. Unmount releases observers,
+listeners, timers, frames and GPU resources.
 
 ## 4. Validation and error matrix
 
@@ -71,7 +75,8 @@ fallback. Unmount releases observers, listeners, timers, frames and GPU resource
 | Date arrives after initial unavailable state | Local clock recovers |
 | Timestamp is in the future | No negative/fabricated elapsed time |
 | Month end or leap-day anniversary | Complete calendar months and exact remainder |
-| Reduced motion or coarse pointer | Preserve static visual and navigation |
+| Reduced motion | Preserve static visual and navigation |
+| Coarse/touch input without reduced motion | Render the low-resolution animated glaze; omit pointer effects |
 | Missing WebGL or context loss | Static background and1180°C; no continuing frame loop |
 
 ## 5. Good / base / bad cases

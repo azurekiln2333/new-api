@@ -391,6 +391,8 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&ChannelKeyEntry{},
+		&Account{},
+		&AccountProxyEscrow{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},
 		&ChannelBudgetAccount{},
