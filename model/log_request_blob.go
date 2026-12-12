@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -396,12 +397,18 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 		return buildWholeBodyManifest(ctx, manifest, raw, body, chunks[raw.SHA256])
 	}
 
+	// Hits and in-body repeats share one bounded read window. In particular a
+	// disk lease must not perform a file read for every literal and message.
+	var buffered *bufio.Reader
+	if len(chunks) > 0 || len(lengths) < len(hashes) {
+		buffered = bufio.NewReaderSize(body, int(min(raw.TotalBytes+1, 64<<10)))
+		body = buffered
+	}
 	digest := sha256.New()
 	literals := make([]byte, 0, literalBytes)
 	items := make([]ManifestItem, 0, len(raw.Segments)*2+1)
 	blobs := make([]*LogRequestBlob, 0, len(lengths))
 	emitted := make(map[string]bool, len(lengths))
-	var scratch []byte
 	position := int64(0)
 	for _, segment := range raw.Segments {
 		if err := ctx.Err(); err != nil {
@@ -421,12 +428,9 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 		hash := segment.RawSHA256
 		blob := chunks[hash]
 		if blob != nil {
-			if scratch == nil {
-				scratch = make([]byte, 64<<10)
-			}
-			// Hits and in-body duplicates still verify every source byte and
-			// segment hash, but allocate no chunk-sized raw/encoded payload.
-			if err := verifyRequestContentSpan(ctx, body, size, hash, digest, scratch); err != nil {
+			// Borrowed hit bytes are hashed before Discard/refill, never copied
+			// into a chunk-sized buffer or retained past this source window.
+			if err := verifyRequestContentSpan(ctx, buffered, size, hash, digest); err != nil {
 				return nil, nil, nil, err
 			}
 		} else {
@@ -495,23 +499,24 @@ func buildWholeBodyManifest(ctx context.Context, manifest *LogRequestManifest, r
 		blob = &LogRequestBlob{Hash: raw.SHA256, Codec: codec, RawBytes: raw.TotalBytes, StoredBytes: stored, Payload: payload}
 	} else {
 		digest := sha256.New()
-		scratch := make([]byte, 64<<10)
+		buffered := bufio.NewReaderSize(body, int(min(raw.TotalBytes+1, 64<<10)))
 		position := int64(0)
 		for _, segment := range raw.Segments {
-			if err := verifyRequestContentSpan(ctx, body, int64(segment.Start)-position, "", digest, scratch); err != nil {
+			if err := verifyRequestContentSpan(ctx, buffered, int64(segment.Start)-position, "", digest); err != nil {
 				return nil, nil, nil, err
 			}
-			if err := verifyRequestContentSpan(ctx, body, int64(segment.End-segment.Start), segment.RawSHA256, digest, scratch); err != nil {
+			if err := verifyRequestContentSpan(ctx, buffered, int64(segment.End-segment.Start), segment.RawSHA256, digest); err != nil {
 				return nil, nil, nil, err
 			}
 			position = int64(segment.End)
 		}
-		if err := verifyRequestContentSpan(ctx, body, raw.TotalBytes-position, "", digest, scratch); err != nil {
+		if err := verifyRequestContentSpan(ctx, buffered, raw.TotalBytes-position, "", digest); err != nil {
 			return nil, nil, nil, err
 		}
 		if hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
 			return nil, nil, nil, errRequestContentStorage
 		}
+		body = buffered
 	}
 	var extra [1]byte
 	if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
@@ -577,21 +582,26 @@ func probeRequestContentBlobs(db *gorm.DB, lengths map[string]int64) (map[string
 }
 
 // verifyRequestContentSpan hashes a known chunk (or a literal whole-body span)
-// directly from the owned source with one request-local bounded scratch buffer.
-func verifyRequestContentSpan(ctx context.Context, body io.Reader, size int64, expected string, digest io.Writer, scratch []byte) error {
+// directly from a borrowed bounded source window, consumed before any refill.
+func verifyRequestContentSpan(ctx context.Context, body *bufio.Reader, size int64, expected string, digest io.Writer) error {
 	segment := sha256.New()
 	for size > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		data := scratch[:min(size, int64(len(scratch)))]
-		if _, err := io.ReadFull(body, data); err != nil {
+		available := body.Buffered()
+		if available == 0 {
+			available = body.Size()
+		}
+		data, err := body.Peek(int(min(size, int64(available))))
+		if err != nil {
 			return errRequestContentStorage
 		}
 		digest.Write(data)
 		if expected != "" {
 			segment.Write(data)
 		}
+		_, _ = body.Discard(len(data))
 		size -= int64(len(data))
 	}
 	if expected != "" && hex.EncodeToString(segment.Sum(nil)) != expected {
@@ -744,6 +754,12 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 	const windowHashes = 128
 	windowEnd := 0
 	var chunks map[string][]byte
+	var decoder *zstd.Decoder
+	defer func() {
+		if decoder != nil {
+			decoder.Close()
+		}
+	}()
 	digest := sha256.New()
 	target := io.MultiWriter(w, digest)
 	var written int64
@@ -785,7 +801,7 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 					}
 					windowEnd++
 				}
-				chunks, err = loadRequestContentChunkWindow(ctx, db, lengths)
+				chunks, err = loadRequestContentChunkWindow(ctx, db, lengths, &decoder)
 				if err != nil {
 					return written, err
 				}
@@ -810,13 +826,7 @@ func reconstructRequestContent(ctx context.Context, db *gorm.DB, manifest *LogRe
 }
 
 // loadRequestContentChunkWindow fetches and validates one bounded group of raw chunks.
-func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map[string]int) (map[string][]byte, error) {
-	var decoder *zstd.Decoder
-	defer func() {
-		if decoder != nil {
-			decoder.Close()
-		}
-	}()
+func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map[string]int, decoder **zstd.Decoder) (map[string][]byte, error) {
 	// Filter actual encoded length in SQL before materializing rows;
 	// claimed raw/stored lengths alone cannot bound a damaged payload.
 	lengthFunction := "LENGTH(?) <= ?"
@@ -854,7 +864,7 @@ func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map
 			codec, rawBytes, storedBytes, payload).Group("hash").
 			Having("uniqExact(tuple(?, ?, ?, ?)) = 1", codec, rawBytes, storedBytes, payload)
 	} else {
-		query = query.Distinct("hash", "codec", "raw_bytes", "stored_bytes", "payload")
+		query = query.Select("hash", "codec", "raw_bytes", "stored_bytes", "payload")
 	}
 	query = query.Limit(len(lengths) + 1).Find(&blobs)
 	if query.Error != nil {
@@ -867,6 +877,7 @@ func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map
 		return nil, errRequestContentStorage
 	}
 	chunks := make(map[string][]byte, len(lengths))
+	var packed []byte
 	for i := range blobs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -877,23 +888,27 @@ func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map
 			return nil, errRequestContentStorage
 		}
 		encoded, compressed := strings.CutPrefix(string(blob.Payload), requestBlobZstdPrefix)
-		data, err := base64.StdEncoding.Strict().DecodeString(encoded)
-		blob.Payload = ""
-		if err != nil {
-			return nil, errRequestContentStorage
-		}
+		var data []byte
+		var err error
 		if blob.Codec == requestBlobCodecZstd && compressed {
-			if decoder == nil {
-				decoder, err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+			packed, err = base64.StdEncoding.Strict().AppendDecode(packed[:0], []byte(encoded))
+			if err != nil {
+				return nil, errRequestContentStorage
+			}
+			if *decoder == nil {
+				*decoder, err = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
 					zstd.WithDecoderMaxMemory(uint64(common.RequestContentMaxMaxBytes)*4), zstd.WithDecodeAllCapLimit(true))
 				if err != nil {
 					return nil, errRequestContentStorage
 				}
 			}
-			data, err = decoder.DecodeAll(data, make([]byte, 0, length))
-		} else if blob.Codec != requestBlobCodecRaw || compressed {
+			data, err = (*decoder).DecodeAll(packed, make([]byte, 0, length))
+		} else if blob.Codec == requestBlobCodecRaw && !compressed {
+			data, err = base64.StdEncoding.Strict().DecodeString(encoded)
+		} else {
 			return nil, errRequestContentStorage
 		}
+		blob.Payload = ""
 		if err != nil || len(data) != length {
 			return nil, errRequestContentStorage
 		}
@@ -1857,7 +1872,8 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 	manifest.SessionID, manifest.Turn, manifest.TurnSeq = binding.SessionID, binding.Turn, binding.TurnSeq
 	store := requestContentStore(LOG_DB, ctx)
 	var detail LogRequestDetail
-	if err := findRequestContentDetail(store, raw.Ref).Take(&detail).Error; err != nil {
+	if err := findRequestContentDetail(store, raw.Ref).
+		Select("request_id", "user_id", "token_id", "status").Take(&detail).Error; err != nil {
 		return err
 	}
 	if detail.RequestID != raw.RequestID || detail.UserID != raw.UserID || detail.TokenID != raw.TokenID {
