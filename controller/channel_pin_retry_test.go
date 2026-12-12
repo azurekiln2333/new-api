@@ -283,6 +283,8 @@ func TestResponsesEncryptedResumeDuplicateInputUsesEffectiveValue(t *testing.T) 
 }
 
 func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
+	for _, scopeChange := range []bool{false, true} {
+		t.Run(fmt.Sprintf("scope_change=%t", scopeChange), func(t *testing.T) {
 	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
 	order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
 	require.NoError(t, err)
@@ -294,8 +296,12 @@ func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
 	}
 	_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
 	require.NoError(t, err)
-	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion:1,key:"r46-plain-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
-export function ingress() { return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:"/instructions",value:"redacted"}]}]}; }`, jsplugin.Options{})
+	path := "/instructions"
+	if scopeChange {
+		path = "/prompt_cache_key"
+	}
+	plugin, err := jsplugin.DefaultRegistry.Register(fmt.Sprintf(`export const meta = {apiVersion:1,key:"r46-plain-ingress",name:"R46",version:"1.0.0",author:{name:"Test"}};
+export function ingress() { return {action:"continue",effects:[{type:"json.patch",ops:[{op:"add",path:%q,value:"redacted"}]}]}; }`, path), jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r46-plain-ingress","name":"R46","plugin":"r46-plain-ingress","enabled":true,"global":true}]`}))
@@ -305,8 +311,11 @@ export function ingress() { return {action:"continue",effects:[{type:"json.patch
 	require.Len(t, fixture.calls, 1)
 	call := <-fixture.calls
 	assert.Equal(t, 0, call.channel, "an unsent distribution selection remains the saved first route")
+	assert.Equal(t, "Bearer r46-A1", call.authorization)
 	assert.JSONEq(t, `"begin"`, string(call.input))
 	fixture.assertAccounting(t, 1)
+		})
+	}
 }
 
 func TestResponsesEncryptedResumeDuplicateItemTypePreservesToolResult(t *testing.T) {
@@ -644,6 +653,30 @@ func TestResponsesEncryptedResumeWebSocketBudgetRecoveryStopsBeforeC(t *testing.
 	fixture.assertAccounting(t, 1)
 }
 
+func TestResponsesEncryptedResumeJSONWorkErrorSettlesWithoutReplay(t *testing.T) {
+	fixture := newResponsesEncryptedResumeFixture(t, false, 1, false)
+	warm := fixture.request(t, false)
+	require.Equal(t, http.StatusOK, warm.Code, warm.Body.String())
+	assert.Equal(t, "Bearer r46-A1", (<-fixture.calls).authorization)
+	fixture.assertAccounting(t, 1)
+
+	fixture.failure = "json-work-encrypted"
+	result := fixture.request(t, true)
+	assert.Equal(t, http.StatusOK, result.Code, "retain the upstream HTTP-200 error handling")
+	require.Len(t, fixture.calls, 1, "A's reported work prevents an encrypted-context replay on B")
+	call := <-fixture.calls
+	assert.Equal(t, 0, call.channel)
+	assert.Equal(t, "Bearer r46-A1", call.authorization)
+	var logs []model.Log
+	require.NoError(t, fixture.logDB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	assert.Equal(t, 1, logs[0].Quota)
+	assert.Positive(t, logs[1].Quota, "reported work settles a positive charge")
+	assert.Equal(t, 11, logs[1].PromptTokens)
+	assert.Equal(t, 3, logs[1].CompletionTokens)
+	fixture.assertAccounting(t, logs[0].Quota+logs[1].Quota)
+}
+
 type responsesEncryptedResumeCall struct {
 	channel       int
 	authorization string
@@ -754,6 +787,10 @@ func newResponsesEncryptedResumeFixture(t *testing.T, cached bool, retries int, 
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if failure != "" {
+				if failure == "json-work-encrypted" {
+					_, _ = io.WriteString(w, `{"id":"partial-A","object":"response","status":"failed","error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"Encrypted function output content could not be decrypted or decoded."},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial answer"}]}],"usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14}}`)
+					return
+				}
 				w.WriteHeader(http.StatusBadRequest)
 				switch failure {
 				case "ordinary":
