@@ -22,6 +22,8 @@ import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { useAuthStore } from '@/stores/auth-store'
+
 import { ApiKeysProvider, useApiKeys } from '../api-keys-provider'
 
 function wrapper(props: PropsWithChildren) {
@@ -35,6 +37,34 @@ function pendingReply() {
   })
   return { promise, resolve }
 }
+
+it('discards an old reveal and closes the old import context when the authenticated account changes', async () => {
+  useAuthStore.getState().auth.setUser({ id: 7, username: 'first', role: 1 })
+  const old = pendingReply()
+  const post = vi.spyOn(api, 'post')
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ data: { success: true, data: { key: 'new-account' } } })
+  const { result, unmount } = renderHook(useApiKeys, { wrapper })
+  let first!: Promise<string | null>
+  act(() => {
+    result.current.setOpen('cc-switch')
+    result.current.setResolvedKey('sk-cached-first')
+    first = result.current.resolveRealKey(7)
+  })
+  act(() => useAuthStore.getState().auth.setUser({ id: 8, username: 'second', role: 1 }))
+  expect(result.current.open).toBeNull()
+  expect(result.current.resolvedKey).toBe('')
+  expect(result.current.resolvedKeys).toEqual({})
+  await act(async () => {
+    old.resolve({ data: { success: true, data: { key: 'previous-account' } } })
+    expect(await first).toBeNull()
+    expect(await result.current.resolveRealKey(7)).toBe('sk-new-account')
+  })
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(result.current.resolvedKeys[7]).toBe('sk-new-account')
+  unmount()
+  useAuthStore.getState().auth.reset()
+})
 
 it('drops a cached credential immediately when rotation invalidates it', async () => {
   const post = vi
