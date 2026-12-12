@@ -2,7 +2,6 @@ package model
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -917,15 +916,21 @@ func loadRequestContentChunkWindow(ctx context.Context, db *gorm.DB, lengths map
 	return chunks, nil
 }
 
-func loadRequestContentBody(ctx context.Context, db *gorm.DB, manifest *LogRequestManifest) ([]byte, error) {
+// loadRequestContentBody materializes the exact original bytes as one string.
+// The destination is a function-local strings.Builder: String hands over its
+// buffer without a second []byte-to-string copy, and the caller owns the
+// result because the builder is neither reset nor reused. TotalBytes is
+// validated before Grow, which reserves capacity and is not a bounds check.
+func loadRequestContentBody(ctx context.Context, db *gorm.DB, manifest *LogRequestManifest) (LogRequestPayload, error) {
 	if manifest.TotalBytes <= 0 || manifest.TotalBytes > common.RequestContentMaxMaxBytes {
-		return nil, errRequestContentStorage
+		return "", errRequestContentStorage
 	}
-	buffer := bytes.NewBuffer(make([]byte, 0, manifest.TotalBytes))
-	if _, err := reconstructRequestContent(ctx, db, manifest, buffer); err != nil {
-		return nil, err
+	var body strings.Builder
+	body.Grow(int(manifest.TotalBytes))
+	if _, err := reconstructRequestContent(ctx, db, manifest, &body); err != nil {
+		return "", err
 	}
-	return buffer.Bytes(), nil
+	return LogRequestPayload(body.String()), nil
 }
 
 // deleteRequestContentManifest removes the manifest and its chunk references.

@@ -795,7 +795,7 @@ func GetLogRequestDetail(ctx context.Context, ref string) (*LogRequestDetail, er
 		if err != nil {
 			return nil, err
 		}
-		detail.Payload = LogRequestPayload(body)
+		detail.Payload = body
 		detail.BodySHA256 = manifest.BodySHA256
 		detail.CapturedBytes = int(manifest.TotalBytes)
 		return detail, nil
