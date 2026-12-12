@@ -17,17 +17,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { RequestContentViewer } from '../dialogs/request-content-viewer'
 import { RequestContentSection } from '../dialogs/request-content-section'
+import { RequestContentDialog } from '../dialogs/request-content-dialog'
 
 beforeEach(() => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.stubGlobal('localStorage', {
     getItem: () => null,
     setItem: () => undefined,
@@ -37,6 +40,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  useAuthStore.getState().auth.reset()
   for (const queryClient of queryClients) queryClient.clear()
   queryClients.length = 0
   vi.restoreAllMocks()
@@ -131,8 +135,7 @@ describe('RequestContentViewer', () => {
       />
     )
     expect(screen.getByText('prompt')).toBeVisible()
-    expect(screen.getByText('temperature')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
     expect(screen.getByText(/"temperature": 0.2/)).toBeVisible()
   })
 
@@ -211,7 +214,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
     expect(screen.getByText('1 matches in the raw request')).toBeVisible()
     // The raw view marks the hit instead of only printing plain text.
     expect(screen.getByText('needle').tagName).toBe('MARK')
@@ -226,7 +229,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
     expect(screen.getByText('1 matches in the raw request')).toBeVisible()
     expect(screen.queryByText(long)).not.toBeInTheDocument()
   })
@@ -239,7 +242,7 @@ describe('RequestContentViewer', () => {
         onQueryChange={() => undefined}
       />
     )
-    await userEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Raw', exact: true }))
     expect(screen.getByText('No match in the raw request')).toBeVisible()
   })
 
@@ -255,6 +258,47 @@ describe('RequestContentViewer', () => {
     expect(screen.getByText('1 messages')).toBeVisible()
     // The huge body is not in the DOM as one node when virtualized.
     expect(screen.queryByText(huge)).not.toBeInTheDocument()
+  })
+})
+
+describe('RequestContentDialog', () => {
+  it('shows an unavailable state when the request has no surviving log link', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: {
+      success: true, data: { items: [], total: 0 },
+    } })
+    renderSection(<RequestContentDialog requestId='req-cleared' open onOpenChange={() => undefined} />)
+    const dialog = await screen.findByRole('dialog', { name: 'Original Request', exact: true })
+    expect(await within(dialog).findByText('Original request content is no longer available')).toBeVisible()
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the ordered turn sequence and keeps valid session JSON structured with raw copy', async () => {
+    const raw = '{"messages":[{"role":"user","content":"session evidence"}]}'
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/log/session/session-fixture') return { data: { success: true, data: {
+        turns: [{
+          turn_seq: 7, ref: 'turn-ref', request_id: 'req-turn-7', created_at: 1806451200,
+          status: 'recorded', total_bytes: raw.length, body_sha256: 'body-hash',
+          messages: [{ index: 0, role: 'user', raw_sha256: 'raw-hash', canon_sha256: 'canon-hash', bytes: 16, reused: false }],
+        }], next_cursor: '', has_more: false,
+      } } }
+      if (url === '/api/log/request/turn-ref/raw') return {
+        data: new TextEncoder().encode(raw).buffer, headers: { 'x-content-sha256': 'body-hash' },
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    renderSection(<RequestContentDialog sessionId='session-fixture' open onOpenChange={() => undefined} />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /Turn 7/ }))
+    expect(get).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: /^Original Request/ }))
+    expect(await screen.findByText('session evidence', { exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Messages', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'JSON tree', exact: true }))
+    expect(screen.getByRole('button', { name: 'Collapse messages' })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Raw', exact: true }))
+    expect(screen.getByLabelText('Raw request')).toHaveTextContent(raw)
+    expect(get).toHaveBeenCalledTimes(2)
   })
 })
 
