@@ -737,6 +737,141 @@ func TestSecurityAuditExportRecordsSourceCancelAndDeliveryFailures(t *testing.T)
 
 type securityAuditCancelExportKey struct{}
 
+func TestSecurityAuditProtectedActionsCommitErrorsStayPrivate(t *testing.T) {
+	for _, action := range []struct {
+		name, method, path, body string
+		operation                service.VerificationOperation
+	}{
+		{"clear", http.MethodPost, "/api/security-audit/clear", "", service.VerificationOperation{Scope: service.VerificationScopeAuditClear}},
+		{"retention", http.MethodPut, "/api/security-audit/settings/retention", `{"retention_days":60}`, service.VerificationOperation{Scope: service.VerificationScopeAuditRetention, Context: []byte(`{"retention_days":60}`)}},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			browserJWT, _ := setupSecurityAuditController(t)
+			seedSecurityAuditRows(t)
+			router := newSecurityAuditRouter()
+			const retentionKey = operation_setting.AuditRetentionDaysOptionKey
+			require.NoError(t, model.DB.Create(&model.Option{Key: retentionKey, Value: "30"}).Error)
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap[retentionKey] = "30"
+			operation_setting.GetLogSetting().AuditRetentionDays = 30
+			common.OptionMapRWMutex.Unlock()
+			proof := securityAuditReportProof(t, router, browserJWT, action.operation)
+			originalDB, originalLogDB := model.DB, model.LOG_DB
+			var before []model.AuditLog
+			require.NoError(t, originalLogDB.Order("id").Find(&before).Error)
+			watermarkBefore, err := model.AuditClearWatermark(t.Context())
+			require.NoError(t, err)
+
+			target := originalDB
+			if action.name == "clear" {
+				target = originalLogDB
+			}
+			pool, err := target.DB()
+			require.NoError(t, err)
+			privateFailure := errors.New("private protected-action commit error: private-db-host SELECT secret_column secret-storage-value")
+			commitPool := &securityAuditCommitFailurePool{DB: pool, failure: privateFailure}
+			wrapped := target.Session(&gorm.Session{NewDB: true, Initialized: true})
+			wrapped.ConnPool, wrapped.Statement.ConnPool = commitPool, commitPool
+			wrapped = wrapped.Session(&gorm.Session{NewDB: true})
+			if action.name == "clear" {
+				model.LOG_DB = wrapped
+			} else {
+				model.DB = wrapped
+			}
+			t.Cleanup(func() { model.DB, model.LOG_DB = originalDB, originalLogDB })
+			const callback = "security-audit:protected-action-commit-failure"
+			var insertHits atomic.Int32
+			require.NoError(t, target.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+				matched := false
+				switch row := tx.Statement.Dest.(type) {
+				case *model.AuditLog:
+					matched = action.name == "clear" && row.Action == model.SecurityAuditActionClear
+				case *model.AuditEventOutbox:
+					matched = action.name == "retention" && row.Action == "option.update" && row.Route == action.path
+				}
+				if !matched {
+					return
+				}
+				require.NoError(t, tx.Error)
+				require.EqualValues(t, 1, tx.RowsAffected, "the protected mutation's audit INSERT must succeed before Commit is rejected")
+				_, wrappedTransaction := tx.Statement.ConnPool.(*securityAuditCommitFailureTx)
+				require.True(t, wrappedTransaction, "the mutation must use the injected real SQL transaction")
+				insertHits.Add(1)
+				commitPool.armed.Store(true)
+			}))
+			t.Cleanup(func() { require.NoError(t, target.Callback().Create().Remove(callback)) })
+
+			response := securityAuditCall(router, action.method, action.path, browserJWT, proof, action.body)
+			model.DB, model.LOG_DB = originalDB, originalLogDB
+			require.EqualValues(t, 1, insertHits.Load(), "the intended mutation must reach its post-INSERT boundary")
+			require.EqualValues(t, 1, commitPool.commitFailures.Load(), "the underlying transaction Commit must actually return an error")
+			assert.False(t, commitPool.armed.Load())
+			require.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+			envelope := decodeSecurityAuditEnvelope(t, response)
+			assert.False(t, envelope.Success)
+			assert.Equal(t, "Please try again later.", envelope.Message)
+			assert.Nil(t, envelope.Data)
+			assert.Empty(t, response.Header().Get("Content-Disposition"))
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			for _, secret := range []string{"private protected-action", "private-db-host", "SELECT", "secret_column", "secret-storage-value", proof, browserJWT} {
+				assert.NotContains(t, response.Body.String(), secret)
+			}
+
+			var after []model.AuditLog
+			require.NoError(t, originalLogDB.Order("id").Find(&after).Error)
+			assert.Equal(t, before, after, "failed Commit preserves all rows and the checkpoint, not only the business-row count")
+			watermarkAfter, err := model.AuditClearWatermark(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, watermarkBefore, watermarkAfter)
+			var stored model.Option
+			require.NoError(t, originalDB.Where(&model.Option{Key: retentionKey}).Take(&stored).Error)
+			assert.Equal(t, "30", stored.Value)
+			assert.Equal(t, 30, operation_setting.AuditRetentionDays(), "a failed Commit cannot publish the rejected retention value")
+			common.OptionMapRWMutex.RLock()
+			published := common.OptionMap[retentionKey]
+			common.OptionMapRWMutex.RUnlock()
+			assert.Equal(t, "30", published)
+			var accepted int64
+			require.NoError(t, originalDB.Model(&model.AuditEventOutbox{}).
+				Where("action = ? AND route = ?", "option.update", action.path).Count(&accepted).Error)
+			assert.Zero(t, accepted, "a failed mutation leaves no accepted settings event")
+
+			replay := securityAuditCall(router, action.method, action.path, browserJWT, proof, action.body)
+			require.Equal(t, http.StatusForbidden, replay.Code, replay.Body.String())
+			assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, replay), "Commit failure never restores the consumed proof")
+			assert.EqualValues(t, 1, insertHits.Load(), "replay never re-enters the mutation")
+			assert.EqualValues(t, 1, commitPool.commitFailures.Load())
+		})
+	}
+}
+
+func TestSecurityAuditClearUnsupportedStoreKeepsExistingResponse(t *testing.T) {
+	browserJWT, _ := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	router := newSecurityAuditRouter()
+	proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditClear})
+	var before []model.AuditLog
+	require.NoError(t, model.LOG_DB.Order("id").Find(&before).Error)
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	// Exercise the existing unsupported-sink response gate without claiming a
+	// ClickHouse integration run. The real SQL stores must remain untouched.
+	common.SetDatabaseTypes(previousMain, common.DatabaseTypeClickHouse)
+	t.Cleanup(func() { common.SetDatabaseTypes(previousMain, previousLog) })
+	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", browserJWT, proof, "")
+	common.SetDatabaseTypes(previousMain, previousLog)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	assert.Equal(t, "AUDIT_CLEAR_UNSUPPORTED", errorCodeOf(t, response))
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	assert.False(t, envelope.Success)
+	assert.Equal(t, model.ErrSecurityAuditChainUnsupported.Error(), envelope.Message)
+	var after []model.AuditLog
+	require.NoError(t, model.LOG_DB.Order("id").Find(&after).Error)
+	assert.Equal(t, before, after)
+	replay := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", browserJWT, proof, "")
+	assert.Equal(t, http.StatusForbidden, replay.Code)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, replay))
+}
+
 func TestSecurityAuditProtectedActionsRejectInvalidProofs(t *testing.T) {
 	for _, action := range []struct {
 		name, method, path, body string
