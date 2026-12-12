@@ -690,7 +690,7 @@ func collectRequestContentBlobs(ctx context.Context, now int64, limit int, capac
 	// use the same tables as migrations, writes and the outer DELETE.
 	references := db.Model(&LogRequestChunkRef{}).Select("1").Where(clause.Eq{
 		Column: clause.Column{Table: clause.CurrentTable, Name: "hash"},
-		Value: clause.Column{Table: statement.Schema.Table, Name: "hash"},
+		Value:  clause.Column{Table: statement.Schema.Table, Name: "hash"},
 	})
 	query := db.Model(&LogRequestBlob{}).Where("NOT EXISTS (?)", references)
 	if !capacity {
@@ -1153,7 +1153,6 @@ func migrateRequestContentBlobs() error {
 			`CREATE TABLE IF NOT EXISTS log_request_chunk_refs (
 				ref String, hash String, seq Int64
 			) ENGINE = MergeTree()
-			PARTITION BY toYYYYMM(now())
 			ORDER BY (ref, seq)`,
 		} {
 			if err := LOG_DB.Exec(statement).Error; err != nil {
