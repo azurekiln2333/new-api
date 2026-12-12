@@ -617,6 +617,7 @@ jobs:
           : "${TEST_POSTGRES_DSN:?Required account PostgreSQL fixture DSN is missing}"
           go test -p 1 -count=1 -v ./model -run '^TestAccountStoreDatabaseMatrix$'
           for DIALECT in sqlite mysql postgres; do
+            TEST_SECURITY_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./controller -run '^TestAccountManagement'
             TEST_ACCOUNT_DIALECT="$DIALECT" go test -p 1 -count=1 -v ./service -run '^TestAccount(Data|ManagementView|UsageFetchAndStoredFailures)'
           done
 
