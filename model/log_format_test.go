@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1384,8 +1385,138 @@ func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
 		}
 		require.NoError(t, logs.Model(&LogRequestBlob{}).Count(&chunks).Error)
 		assert.Zero(t, chunks, "unreferenced chunks are reclaimed idempotently after the grace period")
+
+		t.Run("bounded_chunk_reads", func(t *testing.T) {
+			messages := make([]string, 0, 132)
+			for i := range 130 {
+				messages = append(messages, fmt.Sprintf(`{"role":"user","content":"message-%03d with \u0021"}`, i))
+			}
+			messages = append(messages, messages[0], messages[0])
+			body := []byte(`{ "unknown":true, "messages":[` + strings.Join(messages, ", ") + `],"tail":0 }`)
+			raw, _ := writeRequest(body, "bounded-read-session")
+			reads := 0
+			callback := "test:raw_chunk_read_budget"
+			require.NoError(t, logs.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestBlob" {
+					reads++
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, logs.Callback().Query().Remove(callback)) })
+			var output bytes.Buffer
+			n, digest, err := WriteLogRequestRaw(t.Context(), raw.Ref, &output)
+			require.NoError(t, err)
+			assert.Equal(t, body, output.Bytes())
+			assert.EqualValues(t, len(body), n)
+			assert.Equal(t, raw.SHA256, digest)
+			assert.LessOrEqual(t, reads, 4, "chunk reads scale by bounded groups, not by message count")
+		})
 	})
 }
+
+func TestRequestContentReadWindowsAndFailures(t *testing.T) {
+	db := openRequestLogSQLite(t)
+	useRequestLogTestStores(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&LogRequestBlob{}))
+	makeManifest := func(parts ...[]byte) *LogRequestManifest {
+		items := make([]ManifestItem, 0, len(parts))
+		digest := sha256.New()
+		var size int64
+		for _, data := range parts {
+			sum := sha256.Sum256(data)
+			hash := hex.EncodeToString(sum[:])
+			payload, codec, stored := encodeRequestBlobPayload(data)
+			require.NoError(t, db.Clauses(clause.OnConflict{DoNothing: true}).Create(&LogRequestBlob{
+				Hash: hash, Codec: codec, RawBytes: int64(len(data)), StoredBytes: stored, Payload: payload,
+			}).Error)
+			items = append(items, ManifestItem{Kind: "c", Hash: hash, Len: len(data)})
+			digest.Write(data)
+			size += int64(len(data))
+		}
+		payload, _ := encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems(items))
+		return &LogRequestManifest{TotalBytes: size, BodySHA256: hex.EncodeToString(digest.Sum(nil)), Items: payload}
+	}
+	t.Run("multiple_windows_and_oversize_chunk", func(t *testing.T) {
+		first := bytes.Repeat([]byte("a"), 1536<<10)
+		second := bytes.Repeat([]byte("b"), 1536<<10)
+		third := bytes.Repeat([]byte("c"), 1536<<10)
+		large := bytes.Repeat([]byte("d"), (4<<20)+1)
+		manifest := makeManifest(first, second, third, first, large, second)
+		written, err := reconstructRequestContent(t.Context(), db, manifest, io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, manifest.TotalBytes, written)
+	})
+	t.Run("corrupt_storage", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			mutate func(*LogRequestBlob)
+		}{
+			{"codec", func(b *LogRequestBlob) { b.Codec = "unknown" }},
+			{"base64", func(b *LogRequestBlob) { b.Payload = "%" }},
+			{"zstd", func(b *LogRequestBlob) {
+				b.Codec = requestBlobCodecZstd
+				b.Payload = LogRequestPayload(requestBlobZstdPrefix + "bm90LXpzdGQ=")
+			}},
+			{"raw_length", func(b *LogRequestBlob) { b.RawBytes++ }},
+			{"encoded_length", func(b *LogRequestBlob) {
+				b.Payload = LogRequestPayload(strings.Repeat("A", 4096))
+				b.StoredBytes = 4096
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				manifest := makeManifest([]byte("corrupt-" + tc.name))
+				items, err := requestManifestItems(manifest)
+				require.NoError(t, err)
+				var blob LogRequestBlob
+				require.NoError(t, db.Where("hash = ?", items[0].Hash).Take(&blob).Error)
+				tc.mutate(&blob)
+				require.NoError(t, db.Save(&blob).Error)
+				_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
+				require.ErrorIs(t, err, errRequestContentStorage)
+			})
+		}
+	})
+	t.Run("manifest_and_output_failures", func(t *testing.T) {
+		manifest := makeManifest([]byte("one"), []byte("two"))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := reconstructRequestContent(ctx, db, manifest, io.Discard)
+		require.ErrorIs(t, err, context.Canceled)
+		for _, output := range []struct {
+			name string
+			err  error
+		}{
+			{"writer_error", io.ErrClosedPipe}, {"short_write", nil},
+		} {
+			t.Run(output.name, func(t *testing.T) {
+				_, err := reconstructRequestContent(t.Context(), db, manifest, requestContentTestWriter{err: output.err})
+				if output.err != nil {
+					require.ErrorIs(t, err, output.err)
+				} else {
+					require.ErrorIs(t, err, io.ErrShortWrite)
+				}
+			})
+		}
+		badSize := *manifest
+		badSize.TotalBytes--
+		_, err = reconstructRequestContent(t.Context(), db, &badSize, io.Discard)
+		require.ErrorIs(t, err, errRequestContentStorage)
+		badDigest := *manifest
+		badDigest.BodySHA256 = strings.Repeat("0", 64)
+		_, err = reconstructRequestContent(t.Context(), db, &badDigest, io.Discard)
+		require.ErrorIs(t, err, errRequestContentStorage)
+		items, err := requestManifestItems(manifest)
+		require.NoError(t, err)
+		require.NoError(t, db.Where("hash = ?", items[0].Hash).Delete(&LogRequestBlob{}).Error)
+		_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
+		require.ErrorIs(t, err, errRequestContentStorage)
+	})
+}
+
+type requestContentTestWriter struct {
+	err error
+}
+
+func (w requestContentTestWriter) Write(p []byte) (int, error) { return 0, w.err }
 
 func runRequestLogStorageMatrix(t *testing.T, test func(*testing.T, *gorm.DB, bool)) {
 	t.Helper()
