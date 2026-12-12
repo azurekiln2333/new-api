@@ -4,7 +4,13 @@ import { z } from 'zod'
 import type { Account, AccountInput } from '../types'
 
 export const credentialFields = [
-  'access_token', 'refresh_token', 'id_token', 'account_id', 'expires_at', 'token', 'api_key',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'account_id',
+  'expires_at',
+  'token',
+  'api_key',
 ] as const
 
 export function accountFormSchema(t: TFunction) {
@@ -20,12 +26,21 @@ export function accountFormSchema(t: TFunction) {
     expires_at: z.number().int().min(0),
     auto_pause_on_expired: z.boolean(),
     schedulable: z.boolean(),
-    extra_json: z.string().max(24000).refine((value) => {
-      try {
-        const object: unknown = JSON.parse(value)
-        return object !== null && typeof object === 'object' && !Array.isArray(object)
-      } catch { return false }
-    }, t('Invalid JSON')),
+    extra_json: z
+      .string()
+      .max(24000)
+      .refine((value) => {
+        try {
+          const object: unknown = JSON.parse(value)
+          return (
+            object !== null &&
+            typeof object === 'object' &&
+            !Array.isArray(object)
+          )
+        } catch {
+          return false
+        }
+      }, t('Invalid JSON')),
     credentials: z.record(z.string(), z.string()),
     clear_credentials: z.array(z.string()),
   })
@@ -52,17 +67,34 @@ export function accountFormDefaults(account?: Account): AccountForm {
   }
 }
 
-export function accountFormMissingRequiredCredential(form: AccountForm): 'access_token' | 'token' | 'api_key' | undefined {
+export function accountFormMissingRequiredCredential(
+  form: AccountForm
+): 'access_token' | 'token' | 'api_key' | undefined {
   let field: 'access_token' | 'token' | 'api_key' = 'access_token'
   if (form.type === 'setup-token') field = 'token'
   if (form.type === 'apikey' || form.type === 'upstream') field = 'api_key'
   return form.credentials[field]?.trim() ? undefined : field
 }
 
-export function accountFormPayload(form: AccountForm, extraChanged = false): AccountInput {
+export function accountFormPayload(
+  form: AccountForm,
+  extraChanged = false
+): AccountInput {
   const credentials: Record<string, string> = {}
-  let fields: readonly string[] = ['access_token', 'refresh_token', 'expires_at']
-  if (form.platform === 'openai') fields = ['access_token', 'refresh_token', 'id_token', 'account_id', 'expires_at']
+  let fields: readonly string[] = [
+    'access_token',
+    'refresh_token',
+    'expires_at',
+  ]
+  if (form.platform === 'openai') {
+    fields = [
+      'access_token',
+      'refresh_token',
+      'id_token',
+      'account_id',
+      'expires_at',
+    ]
+  }
   if (form.type === 'setup-token') fields = ['token']
   if (form.type === 'apikey' || form.type === 'upstream') fields = ['api_key']
   for (const key of fields) {
@@ -70,10 +102,19 @@ export function accountFormPayload(form: AccountForm, extraChanged = false): Acc
     if (value) credentials[key] = value
   }
   return {
-    name: form.name, notes: form.notes, platform: form.platform, type: form.type,
-    concurrency: form.concurrency, priority: form.priority, rate_multiplier: form.rate_multiplier,
-    status: form.status, expires_at: form.expires_at, auto_pause_on_expired: form.auto_pause_on_expired,
-    schedulable: form.schedulable, extra_json: extraChanged ? form.extra_json : undefined,
-    credentials, clear_credentials: form.clear_credentials,
+    name: form.name,
+    notes: form.notes,
+    platform: form.platform,
+    type: form.type,
+    concurrency: form.concurrency,
+    priority: form.priority,
+    rate_multiplier: form.rate_multiplier,
+    status: form.status,
+    expires_at: form.expires_at,
+    auto_pause_on_expired: form.auto_pause_on_expired,
+    schedulable: form.schedulable,
+    extra_json: extraChanged ? form.extra_json : undefined,
+    credentials,
+    clear_credentials: form.clear_credentials,
   }
 }

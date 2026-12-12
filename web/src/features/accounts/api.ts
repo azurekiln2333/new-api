@@ -9,7 +9,10 @@ import type {
   AccountUsage,
 } from './types'
 
-export async function getAccounts(params: AccountListParams, signal?: AbortSignal) {
+export async function getAccounts(
+  params: AccountListParams,
+  signal?: AbortSignal
+) {
   return authResult<{ items: Account[]; total: number }>(
     api.get('/api/account/', { params, signal })
   )
@@ -19,7 +22,12 @@ export async function getAccount(id: number, signal?: AbortSignal) {
   return authResult<Account>(api.get(`/api/account/${id}`, { signal }))
 }
 
-export async function saveAccount(input: AccountInput, proof: string, id?: number, signal?: AbortSignal) {
+export async function saveAccount(
+  input: AccountInput,
+  proof: string,
+  id?: number,
+  signal?: AbortSignal
+) {
   const options = {
     ...authRequestOptions,
     signal,
@@ -32,19 +40,29 @@ export async function saveAccount(input: AccountInput, proof: string, id?: numbe
   return authResult<Account>(api.post('/api/account/', input, options))
 }
 
-export async function deleteAccounts(ids: number[], proof: string, signal?: AbortSignal) {
+export async function deleteAccounts(
+  ids: number[],
+  proof: string,
+  signal?: AbortSignal
+) {
   return authResult<number>(
-    api.post('/api/account/batch/delete', { ids }, {
-      ...authRequestOptions,
-      signal,
-      headers: { 'X-Security-Proof': proof },
-      singleUseAuthorization: true,
-    })
+    api.post(
+      '/api/account/batch/delete',
+      { ids },
+      {
+        ...authRequestOptions,
+        signal,
+        headers: { 'X-Security-Proof': proof },
+        singleUseAuthorization: true,
+      }
+    )
   )
 }
 
 export async function clearAccountErrors(ids: number[], signal?: AbortSignal) {
-  return authResult<number>(api.post('/api/account/batch/clear-error', { ids }, { signal }))
+  return authResult<number>(
+    api.post('/api/account/batch/clear-error', { ids }, { signal })
+  )
 }
 
 export async function refreshAccountUsage(id: number, signal?: AbortSignal) {
@@ -54,11 +72,17 @@ export async function refreshAccountUsage(id: number, signal?: AbortSignal) {
 }
 
 export async function testAccount(id: number, signal?: AbortSignal) {
-  return authResult<AccountUsage>(api.post(`/api/account/${id}/test`, {}, { signal }))
+  return authResult<AccountUsage>(
+    api.post(`/api/account/${id}/test`, {}, { signal })
+  )
 }
 
 export async function updateAccountCredentials(
-  ids: number[], credentialsJSON: string, clear: string[], proof: string, signal?: AbortSignal
+  ids: number[],
+  credentialsJSON: string,
+  clear: string[],
+  proof: string,
+  signal?: AbortSignal
 ) {
   // Syntax/object validation happens before authorization. Preserve the original
   // credential bytes rather than rounding numeric credentials through JS.
@@ -68,13 +92,20 @@ export async function updateAccountCredentials(
       ...authRequestOptions,
       signal,
       transformRequest: [(value: string) => value],
-      headers: { 'X-Security-Proof': proof, 'Content-Type': 'application/json' },
+      headers: {
+        'X-Security-Proof': proof,
+        'Content-Type': 'application/json',
+      },
       singleUseAuthorization: true,
     })
   )
 }
 
-export async function importAccounts(data: string, proof: string, signal?: AbortSignal) {
+export async function importAccounts(
+  data: string,
+  proof: string,
+  signal?: AbortSignal
+) {
   return authResult<AccountImportResult>(
     api.post('/api/account/import', data, {
       ...authRequestOptions,
@@ -82,13 +113,20 @@ export async function importAccounts(data: string, proof: string, signal?: Abort
       // Keep imported JSON bytes intact, including integers beyond JS's exact
       // number range. Parsing in the dialog validates syntax only.
       transformRequest: [(value: string) => value],
-      headers: { 'X-Security-Proof': proof, 'Content-Type': 'application/json' },
+      headers: {
+        'X-Security-Proof': proof,
+        'Content-Type': 'application/json',
+      },
       singleUseAuthorization: true,
     })
   )
 }
 
-export async function exportAccounts(ids: number[], proof: string, signal: AbortSignal) {
+export async function exportAccounts(
+  ids: number[],
+  proof: string,
+  signal: AbortSignal
+) {
   const response = await api.get<Blob>('/api/account/export', {
     ...authRequestOptions,
     params: { ids: ids.join(',') },

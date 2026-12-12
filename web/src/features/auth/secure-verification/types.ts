@@ -57,8 +57,29 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
-  | { scope: 'admin.account.manage'; context: { action: 'create' | 'update' | 'delete' | 'update-credentials' | 'import' | 'export' | 'import-credentials' | 'export-credentials'; ids: number[] } }
-  | { scope: 'cpa.settings.update'; context: { base_url: string; revision: string; key_action: 'keep' | 'replace' | 'clear' } }
+  | {
+      scope: 'admin.account.manage'
+      context: {
+        action:
+          | 'create'
+          | 'update'
+          | 'delete'
+          | 'update-credentials'
+          | 'import'
+          | 'export'
+          | 'import-credentials'
+          | 'export-credentials'
+        ids: number[]
+      }
+    }
+  | {
+      scope: 'cpa.settings.update'
+      context: {
+        base_url: string
+        revision: string
+        key_action: 'keep' | 'replace' | 'clear'
+      }
+    }
   | { scope: 'cpa.connection.test'; context: { revision: string } }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {

@@ -16,9 +16,9 @@ async function accountProof(page: Page, action: string, ids: number[]): Promise<
 }
 
 async function verifyCredentialAction(page: Page, action: 'import-credentials' | 'export-credentials'): Promise<void> {
-  const verification = page.getByRole('dialog').filter({ has: page.getByLabel('Password', { exact: true }) })
+  const verification = page.getByRole('dialog').filter({ has: page.getByLabel('Password', { exact: true }).and(page.locator('input')) })
   await expect(verification).toBeVisible()
-  await verification.getByLabel('Password', { exact: true }).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+  await verification.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
   const proof = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/verify' && request.method() === 'POST')
   await verification.getByRole('button', { name: 'Verify', exact: true }).click()
   // Frozen v3 overrides v1/v2: selected IDs belong to the attachment query,
@@ -183,7 +183,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
   await dialog.getByRole('combobox').selectOption('codearts2api')
   await dialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
-  const verification = page.getByRole('dialog').filter({ has: page.getByLabel('Password', { exact: true }) })
+  const verification = page.getByRole('dialog').filter({ has: page.getByLabel('Password', { exact: true }).and(page.locator('input')) })
   await verification.getByRole('button', { name: 'Cancel', exact: true }).click()
   dialog = page.getByRole('dialog', { name: 'Export credential files', exact: true })
   await expect(dialog.getByRole('combobox')).toHaveValue('codearts2api')

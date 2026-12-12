@@ -193,12 +193,14 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           ...(user?.role === ROLE.SUPER_ADMIN
-            ? [{
-                title: t('Accounts'),
-                url: '/accounts',
-                icon: Users,
-                requiredRole: ROLE.SUPER_ADMIN,
-              }]
+            ? [
+                {
+                  title: t('Accounts'),
+                  url: '/accounts',
+                  icon: Users,
+                  requiredRole: ROLE.SUPER_ADMIN,
+                },
+              ]
             : []),
           {
             title: t('Models'),

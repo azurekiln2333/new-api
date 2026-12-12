@@ -6,7 +6,7 @@ import { loginAsRoot } from './helpers/auth'
 async function verifyCPAAction(page: Page): Promise<void> {
   const dialog = page.getByRole('dialog', { name: 'Security verification', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByLabel('Password', { exact: true }).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+  await dialog.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
   await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
   await expect(dialog).toHaveCount(0)
 }
