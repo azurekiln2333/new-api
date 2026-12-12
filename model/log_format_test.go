@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -1214,6 +1215,176 @@ func TestLogRequestPayloadIsAStringDriverValue(t *testing.T) {
 	}
 	var payload LogRequestPayload
 	assert.Error(t, payload.Scan(int64(1)))
+}
+
+func TestRequestSessionCursorBindsSessionAndPosition(t *testing.T) {
+	cursor := encodeRequestSessionCursor("session-a", 42, 7)
+	seq, turn, err := DecodeRequestSessionCursor(cursor, "session-a")
+	require.NoError(t, err)
+	assert.EqualValues(t, 42, seq)
+	assert.Equal(t, 7, turn)
+	for _, tc := range []struct {
+		name, cursor, session string
+	}{
+		{"foreign session", cursor, "session-b"},
+		{"malformed base64", "not-a-cursor", "session-a"},
+		{"truncated position", base64.RawURLEncoding.EncodeToString([]byte("short")), "session-a"},
+		{"zero sequence", encodeRequestSessionCursor("session-a", 0, 7), "session-a"},
+		{"negative sequence", encodeRequestSessionCursor("session-a", -1, 7), "session-a"},
+		{"zero turn", encodeRequestSessionCursor("session-a", 42, 0), "session-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := DecodeRequestSessionCursor(tc.cursor, tc.session)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
+	runRequestLogStorageMatrix(t, func(t *testing.T, logs *gorm.DB, upgrade bool) {
+		legacy := Log{UserId: logFilterTestUser, RequestId: common.NewRequestId(), CreatedAt: 1000,
+			Type: LogTypeConsume, Other: `{"admin_info":{"legacy":true}}`}
+		var originalIndexes []gorm.Index
+		if upgrade {
+			// Log's released schema is unchanged; create and seed it before
+			// the additive raw-content tables, just like the existing matrix.
+			if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+				require.NoError(t, logs.Exec(clickHouseLogCreateTableSQL(0)).Error)
+			} else {
+				require.NoError(t, logs.AutoMigrate(&Log{}))
+				var err error
+				originalIndexes, err = logs.Migrator().GetIndexes(&Log{})
+				require.NoError(t, err)
+			}
+			require.NoError(t, logs.Create(&legacy).Error)
+		}
+		// The detail-only migration does not create logs, which both the
+		// write callback and surviving-link authorization below require.
+		require.NoError(t, migrateLOGDB())
+		require.NoError(t, migrateLOGDB(), "fresh and upgrade startup must be idempotent")
+		if upgrade {
+			var retained []Log
+			require.NoError(t, logs.Where("request_id = ?", legacy.RequestId).Find(&retained).Error)
+			require.Len(t, retained, 1)
+			assert.Equal(t, legacy.Other, retained[0].Other)
+		}
+		for _, index := range originalIndexes {
+			assert.True(t, logs.Migrator().HasIndex(&Log{}, index.Name()), "released log index %s must survive", index.Name())
+		}
+		versionQuery := "SELECT version()"
+		if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+			versionQuery = "SELECT sqlite_version()"
+		}
+		var version string
+		require.NoError(t, logs.Raw(versionQuery).Scan(&version).Error)
+		t.Logf("raw log store: %s %s, shared=%t upgrade=%t", common.LogDatabaseType(), version, requestContentSameStore(), upgrade)
+
+		writeRequest := func(body []byte, sessionKey string) (*common.RequestContentRaw, *LogRequestManifest) {
+			scan, err := common.GetRequestMessageScan(nil, body)
+			require.NoError(t, err)
+			segments := make([]common.RequestContentSegment, 0, len(scan.Segments))
+			for _, segment := range scan.Segments {
+				segments = append(segments, common.RequestContentSegment{Index: segment.Index, Start: segment.Start, End: segment.End,
+					Role: segment.Role, RawSHA256: hex.EncodeToString(segment.RawSHA256[:]),
+					CanonSHA256: hex.EncodeToString(segment.CanonSHA256[:]), Canonical: segment.Canonical})
+			}
+			bodyHash := sha256.Sum256(body)
+			raw := &common.RequestContentRaw{Ref: common.GetUUID(), RequestID: common.NewRequestId(), UserID: logFilterTestUser, TokenID: 17,
+				CreatedAt: 1000, TotalBytes: int64(len(body)), SHA256: hex.EncodeToString(bodyHash[:]),
+				ExplicitSessionKey: sessionKey, Segments: segments}
+			snapshot := &common.RequestContentSnapshot{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
+				CreatedAt: 1000, Status: common.RequestContentStatusRecorded, Payload: []byte(`{"messages":[]}`), CapturedBytes: 15}
+			require.NoError(t, WithLogRequestDetail(t.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+				if detailErr != nil {
+					return detailErr
+				}
+				linkID, _ := logDB.Statement.Context.Value(requestContentLinkKey{}).(string)
+				other := NewLogOther()
+				other.SetAdmin("request_content", requestContentLogLink{
+					RequestContentMetadata: common.RequestContentMetadata{Ref: raw.Ref, Status: snapshot.Status}, LinkID: linkID,
+				})
+				return logDB.Create(&Log{UserId: raw.UserID, TokenId: raw.TokenID, RequestId: raw.RequestID,
+					CreatedAt: 1001, Type: LogTypeConsume, Other: other.JSONString()}).Error
+			}))
+			require.NoError(t, storeRequestRaw(t.Context(), raw, bytes.NewReader(body)))
+			manifest, err := loadRequestContentManifest(requestContentStore(logs, t.Context()), raw.Ref)
+			require.NoError(t, err)
+			return raw, manifest
+		}
+		body := []byte(`{"before":1,"messages":[ { "role":"user", "content":"hello\\u0021" },{"role":"assistant","content":"world"}],"after":true}`)
+		raw, first := writeRequest(body, "matrix-session-a")
+		_, other := writeRequest(body, "matrix-session-b")
+		continuedBody := bytes.Replace(body, []byte(`"after":true`), []byte(`"after":false`), 1)
+		_, latest := writeRequest(continuedBody, "matrix-session-a")
+		require.NotEmpty(t, first.SessionID)
+		assert.NotEqual(t, first.SessionID, other.SessionID, "interleaved explicit sessions stay separate despite identical messages")
+		assert.Equal(t, first.SessionID, latest.SessionID)
+		assert.EqualValues(t, 1, first.TurnSeq)
+		assert.EqualValues(t, 1, other.TurnSeq)
+		assert.EqualValues(t, 2, latest.TurnSeq)
+		var reconstructed bytes.Buffer
+		written, digest, err := WriteLogRequestRaw(t.Context(), raw.Ref, &reconstructed)
+		require.NoError(t, err)
+		assert.Equal(t, int64(len(body)), written)
+		assert.Equal(t, raw.SHA256, digest)
+		assert.Equal(t, body, reconstructed.Bytes(), "splice reconstruction preserves whitespace, escapes, field order and surrounding fields")
+
+		window, err := ReadRequestSession(t.Context(), first.SessionID, SessionReadOptions{
+			UserID: raw.UserID, TokenID: raw.TokenID, Direction: "forward", Limit: 1,
+		})
+		require.NoError(t, err)
+		require.Len(t, window.Turns, 1)
+		assert.True(t, window.HasMore)
+		assert.Equal(t, first.Ref, window.Turns[0].Ref)
+		require.Len(t, window.Turns[0].Messages, 2)
+		assert.Equal(t, "user", window.Turns[0].Messages[0].Role)
+		assert.Equal(t, raw.Segments[1].CanonSHA256, window.Turns[0].Messages[1].CanonSHA256)
+		assert.False(t, window.Turns[0].Messages[0].Reused)
+		assert.Empty(t, window.Context.Turns)
+		seq, turn, err := DecodeRequestSessionCursor(window.NextCursor, first.SessionID)
+		require.NoError(t, err)
+		assert.Equal(t, first.TurnSeq, seq)
+		assert.Equal(t, first.Turn, turn)
+		next, err := ReadRequestSession(t.Context(), first.SessionID, SessionReadOptions{
+			UserID: raw.UserID, TokenID: raw.TokenID, Direction: "forward", AfterTurnSeq: seq, Limit: 1, ContextTurns: 1,
+		})
+		require.NoError(t, err)
+		require.Len(t, next.Turns, 1)
+		assert.False(t, next.HasMore)
+		assert.Equal(t, latest.Ref, next.Turns[0].Ref)
+		require.Len(t, next.Turns[0].Messages, 2)
+		assert.True(t, next.Turns[0].Messages[0].Reused)
+		require.Len(t, next.Context.Turns, 1)
+		assert.Equal(t, first.Ref, next.Context.Turns[0].Ref)
+		for _, scope := range []SessionReadOptions{
+			{UserID: raw.UserID + 1, TokenID: raw.TokenID, Direction: "forward"},
+			{UserID: raw.UserID, TokenID: raw.TokenID + 1, Direction: "forward"},
+		} {
+			foreign, err := ReadRequestSession(t.Context(), first.SessionID, scope)
+			require.NoError(t, err)
+			assert.Empty(t, foreign.Turns)
+		}
+
+		// Remove the two older turns; the latest turn still needs both chunks.
+		for _, manifest := range []*LogRequestManifest{first, other} {
+			require.NoError(t, deleteRequestContentDetail(requestContentStore(logs, t.Context()), manifest.Ref))
+		}
+		gcTime := common.GetTimestamp() + requestBlobOrphanGrace + 60
+		require.NoError(t, CollectOrphanRequestContentBlobs(t.Context(), gcTime, 10))
+		var chunks int64
+		require.NoError(t, logs.Model(&LogRequestBlob{}).Count(&chunks).Error)
+		assert.EqualValues(t, 2, chunks, "shared chunks survive expiry of the older turns")
+		reconstructed.Reset()
+		_, _, err = WriteLogRequestRaw(t.Context(), latest.Ref, &reconstructed)
+		require.NoError(t, err)
+		assert.Equal(t, continuedBody, reconstructed.Bytes())
+		require.NoError(t, deleteRequestContentDetail(requestContentStore(logs, t.Context()), latest.Ref))
+		for range 2 {
+			require.NoError(t, CollectOrphanRequestContentBlobs(t.Context(), gcTime, 10))
+		}
+		require.NoError(t, logs.Model(&LogRequestBlob{}).Count(&chunks).Error)
+		assert.Zero(t, chunks, "unreferenced chunks are reclaimed idempotently after the grace period")
+	})
 }
 
 func runRequestLogStorageMatrix(t *testing.T, test func(*testing.T, *gorm.DB, bool)) {

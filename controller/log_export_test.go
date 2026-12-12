@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -746,6 +747,7 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 
 	router := gin.New()
 	router.GET("/api/log/request/:ref", middleware.DisableCache(), middleware.AdminAuth(), GetLogRequestContent)
+	router.GET("/api/log/request-id/:request_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestByID)
 	snapshot := &common.RequestContentSnapshot{
 		Ref: common.GetUUID(), RequestID: common.NewRequestId(), UserID: user.Id, SubmitNodeName: "hk01",
 		CreatedAt: common.GetTimestamp(), Status: common.RequestContentStatusRecorded,
@@ -765,6 +767,12 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 		return db.Create(&linked).Error
 	}))
 	path := "/api/log/request/" + snapshot.Ref
+	requestIDPath := "/api/log/request-id/" + snapshot.RequestID
+	requestIDResponse := accessTokenRequest(router, http.MethodGet, requestIDPath, adminJWT, "", "")
+	require.Equal(t, http.StatusOK, requestIDResponse.Code)
+	assert.Contains(t, requestIDResponse.Body.String(), snapshot.Ref)
+	exactIDMismatch := accessTokenRequest(router, http.MethodGet, "/api/log/request-id/"+strings.ToUpper(snapshot.RequestID), adminJWT, "", "")
+	assert.Equal(t, http.StatusNotFound, exactIDMismatch.Code, "request id matching remains exact under case-insensitive collations")
 	for _, tc := range []struct {
 		name, credential string
 		status           int
