@@ -29,14 +29,25 @@ for (const width of [1440, 375]) {
         localStorage.setItem('newapi:theme:v1:mode', 'system')
       })
       await loginAsRoot(page)
+      await page.goto('/wallet')
+      await expect(page.getByRole('heading', { name: 'Wallet', exact: true })).toBeVisible()
       const summaryResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/data/site-summary')
+        .then(async (response) => ({
+          response,
+          body: await response.json() as { success: boolean; data: SiteSummary },
+        }))
       const personalResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/data/self')
+        .then(async (response) => ({
+          response,
+          body: await response.json() as PersonalUsage,
+        }))
       await page.goto('/dashboard/overview')
-      const [response, personal] = await Promise.all([summaryResponse, personalResponse])
+      const [
+        { response, body: summary },
+        { response: personal, body: personalUsage },
+      ] = await Promise.all([summaryResponse, personalResponse])
       expect(response.ok()).toBe(true)
       expect(personal.ok()).toBe(true)
-      const summary = await response.json() as { success: boolean; data: SiteSummary }
-      const personalUsage = await personal.json() as PersonalUsage
       expect(summary.success).toBe(true)
       expect(personalUsage.success).toBe(true)
       const hasObservedTrend = personalUsage.coverage?.complete === true || personalUsage.data.length > 0
@@ -60,7 +71,7 @@ for (const width of [1440, 375]) {
         await expect(detail).toBeVisible()
         await expect(detail).not.toContainText(/NaN|Infinity/)
         const comparisonIsClipped = await detail.evaluate((element) =>
-          [...element.querySelectorAll<HTMLElement>('[title]')].some((value) =>
+          Array.from(element.querySelectorAll<HTMLElement>('[title]')).some((value) =>
             value.scrollWidth > value.clientWidth + 1 || value.scrollHeight > value.clientHeight + 1
           )
         )

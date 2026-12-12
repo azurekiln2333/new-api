@@ -242,12 +242,12 @@ function StatCardDetails(props: { details: StatCardDetail[] }) {
               'sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2'
           )}
         >
-          <div className='text-muted-foreground min-w-0 max-w-full text-[10px] leading-tight font-medium break-words sm:text-[11px]'>
+          <div className='text-muted-foreground max-w-full min-w-0 text-[10px] leading-tight font-medium break-words sm:text-[11px]'>
             {detail.label}
           </div>
           <div
             className={cn(
-              'min-w-0 max-w-full text-[11px] leading-tight font-medium break-words tabular-nums sm:text-xs',
+              'max-w-full min-w-0 text-[11px] leading-tight font-medium break-words tabular-nums sm:text-xs',
               DETAIL_TONE_CLASSES[detail.tone ?? 'default']
             )}
             title={detail.value}
