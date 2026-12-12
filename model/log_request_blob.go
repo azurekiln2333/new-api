@@ -347,68 +347,66 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 	if raw == nil || raw.TotalBytes <= 0 || raw.TotalBytes > common.RequestContentMaxMaxBytes || body == nil {
 		return nil, nil, nil, errRequestContentStorage
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	var segmentBytes int64
 	last := 0
-	for _, segment := range raw.Segments {
-		if segment.Start < last || segment.End <= segment.Start || int64(segment.End) > raw.TotalBytes {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		last = segment.End
-		segmentBytes += int64(segment.End - segment.Start)
-	}
-	if segmentBytes > raw.TotalBytes {
-		return nil, nil, nil, errRequestContentStorage
-	}
-	var segmentHashes []string
-	// The prefix digest is the hash of the ordered message hashes. It lets the
-	// binding layer select candidates by an indexed comparison instead of
-	// pulling an arbitrary page of manifests and calling it unique.
+	lengths := make(map[string]int64, len(raw.Segments))
+	hashes := make([]string, 0, len(raw.Segments))
 	prefixHasher := sha256.New()
 	for _, segment := range raw.Segments {
-		segmentHashes = append(segmentHashes, segment.RawSHA256)
+		if segment.Start < last || segment.End <= segment.Start || int64(segment.End) > raw.TotalBytes || len(segment.RawSHA256) != sha256.Size*2 {
+			return nil, nil, nil, errRequestContentStorage
+		}
+		for _, char := range segment.RawSHA256 {
+			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+				return nil, nil, nil, errRequestContentStorage
+			}
+		}
+		last = segment.End
+		size := int64(segment.End - segment.Start)
+		segmentBytes += size
+		if previous, exists := lengths[segment.RawSHA256]; exists && previous != size {
+			return nil, nil, nil, errRequestContentStorage
+		}
+		lengths[segment.RawSHA256] = size
+		hashes = append(hashes, segment.RawSHA256)
 		prefixHasher.Write([]byte(segment.RawSHA256))
-		prefixHasher.Write([]byte("\x00"))
+		prefixHasher.Write([]byte{0})
 	}
-	_ = ctx
-	literalBytes := raw.TotalBytes - segmentBytes
-	digest := sha256.New()
 	manifest := &LogRequestManifest{
 		Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
 		BodySHA256: raw.SHA256, TotalBytes: raw.TotalBytes, Status: common.RequestContentStatusRecorded,
 		CreatedAt: raw.CreatedAt, SegmentCount: len(raw.Segments),
 		PrefixDigest: hex.EncodeToString(prefixHasher.Sum(nil)),
 	}
+	literalBytes := raw.TotalBytes - segmentBytes
+	requested := lengths
 	if literalBytes > requestManifestLiteralsMax {
-		// Interstitial bytes dominate (a non-JSON body, or a body this store
-		// cannot splice). Store it as a single chunk: one buffer, no body copy.
-		data := make([]byte, raw.TotalBytes)
-		if _, err := io.ReadFull(body, data); err != nil {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		// Hash the bytes as read; digest.Sum on an empty hasher would both
-		// return the empty-input digest and overwrite the body prefix.
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != raw.SHA256 {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		segmentJSON, err := common.Marshal(raw.Segments)
-		if err != nil {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		manifest.Segments = LogRequestPayload(segmentJSON)
-		result, chunks, hashes, err := buildWholeBodyManifest(manifest, data)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		return result, chunks, hashes, nil
+		requested = map[string]int64{raw.SHA256: raw.TotalBytes}
+	}
+	// The caller holds the writer registration from this lookup through log
+	// publication. GC therefore cannot remove a hit before its new refs commit.
+	chunks, err := probeRequestContentBlobs(requestContentStore(LOG_DB, ctx), requested)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if literalBytes > requestManifestLiteralsMax {
+		return buildWholeBodyManifest(ctx, manifest, raw, body, chunks[raw.SHA256])
 	}
 
+	digest := sha256.New()
 	literals := make([]byte, 0, literalBytes)
 	items := make([]ManifestItem, 0, len(raw.Segments)*2+1)
-	blobs := make([]*LogRequestBlob, 0, len(raw.Segments))
-	hashes := make([]string, 0, len(raw.Segments))
+	blobs := make([]*LogRequestBlob, 0, len(lengths))
+	emitted := make(map[string]bool, len(lengths))
+	var scratch []byte
 	position := int64(0)
-	for index, segment := range raw.Segments {
+	for _, segment := range raw.Segments {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		if gap := int64(segment.Start) - position; gap > 0 {
 			gapStart := len(literals)
 			literals = append(literals, make([]byte, gap)...)
@@ -420,24 +418,37 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 			position += gap
 		}
 		size := int64(segment.End - segment.Start)
-		chunk := make([]byte, size)
-		if _, err := io.ReadFull(body, chunk); err != nil {
-			return nil, nil, nil, errRequestContentStorage
+		hash := segment.RawSHA256
+		blob := chunks[hash]
+		if blob != nil {
+			if scratch == nil {
+				scratch = make([]byte, 64<<10)
+			}
+			// Hits and in-body duplicates still verify every source byte and
+			// segment hash, but allocate no chunk-sized raw/encoded payload.
+			if err := verifyRequestContentSpan(ctx, body, size, hash, digest, scratch); err != nil {
+				return nil, nil, nil, err
+			}
+		} else {
+			data := make([]byte, size)
+			if _, err := io.ReadFull(body, data); err != nil {
+				return nil, nil, nil, errRequestContentStorage
+			}
+			digest.Write(data)
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != hash {
+				return nil, nil, nil, errRequestContentStorage
+			}
+			payload, codec, stored := encodeRequestBlobPayload(data)
+			blob = &LogRequestBlob{Hash: hash, Codec: codec, RawBytes: size, StoredBytes: stored, Payload: payload}
+			chunks[hash] = blob
 		}
-		digest.Write(chunk)
-		sum := sha256.Sum256(chunk)
-		hash := hex.EncodeToString(sum[:])
-		if hash != segment.RawSHA256 {
-			return nil, nil, nil, errRequestContentStorage
+		if !emitted[hash] {
+			blobs = append(blobs, blob)
+			emitted[hash] = true
 		}
-		payload, codec, stored := encodeRequestBlobPayload(chunk)
-		blobs = append(blobs, &LogRequestBlob{
-			Hash: hash, Codec: codec, RawBytes: size, StoredBytes: stored, Payload: payload,
-		})
-		hashes = append(hashes, hash)
 		items = append(items, ManifestItem{Kind: "c", Hash: hash, Len: int(size)})
 		position += size
-		_ = index
 	}
 	if tail := raw.TotalBytes - position; tail > 0 {
 		tailStart := len(literals)
@@ -448,7 +459,8 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 		digest.Write(literals[tailStart:])
 		items = append(items, ManifestItem{Kind: "l", Src: "literals", Off: int64(tailStart), Len: int(tail)})
 	}
-	if hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
+	var extra [1]byte
+	if _, err := io.ReadFull(body, extra[:]); err != io.EOF || hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
 		return nil, nil, nil, errRequestContentStorage
 	}
 	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems(items))
@@ -459,34 +471,133 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 		return nil, nil, nil, errRequestContentStorage
 	}
 	manifest.Segments = LogRequestPayload(segmentJSON)
-	// A manifest's own bytes are its item list plus its literal buffer. Chunks
-	// are counted once per distinct hash by capacity, so a shared history or a
-	// repeated message inside one request is never charged again here.
 	manifest.StoredBytes = itemsStored + literalsStored + int64(len(segmentJSON))
-	if len(blobs) != len(hashes) {
-		return nil, nil, nil, errRequestContentStorage
-	}
 	return manifest, blobs, hashes, nil
 }
 
-func buildWholeBodyManifest(manifest *LogRequestManifest, data []byte) (*LogRequestManifest, []*LogRequestBlob, []string, error) {
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
-	if manifest.BodySHA256 != hash {
+func buildWholeBodyManifest(ctx context.Context, manifest *LogRequestManifest, raw *common.RequestContentRaw, body io.Reader, blob *LogRequestBlob) (*LogRequestManifest, []*LogRequestBlob, []string, error) {
+	if blob == nil {
+		data := make([]byte, raw.TotalBytes)
+		if _, err := io.ReadFull(body, data); err != nil {
+			return nil, nil, nil, errRequestContentStorage
+		}
+		for _, segment := range raw.Segments {
+			sum := sha256.Sum256(data[segment.Start:segment.End])
+			if hex.EncodeToString(sum[:]) != segment.RawSHA256 {
+				return nil, nil, nil, errRequestContentStorage
+			}
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != raw.SHA256 {
+			return nil, nil, nil, errRequestContentStorage
+		}
+		payload, codec, stored := encodeRequestBlobPayload(data)
+		blob = &LogRequestBlob{Hash: raw.SHA256, Codec: codec, RawBytes: raw.TotalBytes, StoredBytes: stored, Payload: payload}
+	} else {
+		digest := sha256.New()
+		scratch := make([]byte, 64<<10)
+		position := int64(0)
+		for _, segment := range raw.Segments {
+			if err := verifyRequestContentSpan(ctx, body, int64(segment.Start)-position, "", digest, scratch); err != nil {
+				return nil, nil, nil, err
+			}
+			if err := verifyRequestContentSpan(ctx, body, int64(segment.End-segment.Start), segment.RawSHA256, digest, scratch); err != nil {
+				return nil, nil, nil, err
+			}
+			position = int64(segment.End)
+		}
+		if err := verifyRequestContentSpan(ctx, body, raw.TotalBytes-position, "", digest, scratch); err != nil {
+			return nil, nil, nil, err
+		}
+		if hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
+			return nil, nil, nil, errRequestContentStorage
+		}
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
 		return nil, nil, nil, errRequestContentStorage
 	}
-	payload, codec, stored := encodeRequestBlobPayload(data)
-	blob := &LogRequestBlob{Hash: hash, Codec: codec, RawBytes: int64(len(data)), StoredBytes: stored, Payload: payload}
-	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems([]ManifestItem{{Kind: "c", Hash: hash, Len: len(data)}}))
-	manifest.Items = itemsPayload
-	segmentJSON := []byte(manifest.Segments)
-	if len(segmentJSON) == 0 {
-		segmentJSON = []byte("[]")
-		manifest.Segments = LogRequestPayload(segmentJSON)
+	segmentJSON, err := common.Marshal(raw.Segments)
+	if err != nil {
+		return nil, nil, nil, errRequestContentStorage
 	}
-	manifest.PrefixDigest = sha256HexString(hash)
+	manifest.Segments = LogRequestPayload(segmentJSON)
+	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix,
+		mustMarshalManifestItems([]ManifestItem{{Kind: "c", Hash: raw.SHA256, Len: int(raw.TotalBytes)}}))
+	manifest.Items = itemsPayload
+	manifest.PrefixDigest = sha256HexString(raw.SHA256)
 	manifest.StoredBytes = itemsStored + int64(len(segmentJSON))
-	return manifest, []*LogRequestBlob{blob}, []string{hash}, nil
+	return manifest, []*LogRequestBlob{blob}, []string{raw.SHA256}, nil
+}
+
+// probeRequestContentBlobs returns metadata only. Grouped min/max lengths reject
+// inconsistent physical duplicates without materializing ClickHouse payloads.
+func probeRequestContentBlobs(db *gorm.DB, lengths map[string]int64) (map[string]*LogRequestBlob, error) {
+	const batchSize = 128
+	hashes := make([]string, 0, len(lengths))
+	for hash, size := range lengths {
+		if len(hash) != sha256.Size*2 || size <= 0 || size > common.RequestContentMaxMaxBytes {
+			return nil, errRequestContentStorage
+		}
+		for _, char := range hash {
+			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+				return nil, errRequestContentStorage
+			}
+		}
+		hashes = append(hashes, hash)
+	}
+	found := make(map[string]*LogRequestBlob, len(lengths))
+	for start := 0; start < len(hashes); start += batchSize {
+		batch := hashes[start:min(start+batchSize, len(hashes))]
+		var rows []struct {
+			Hash                      string
+			MinRawBytes, MaxRawBytes  int64
+			MinLastSeenAt, LastSeenAt int64
+		}
+		if err := db.Model(&LogRequestBlob{}).
+			Select("hash, MIN(raw_bytes) AS min_raw_bytes, MAX(raw_bytes) AS max_raw_bytes, MIN(last_seen_at) AS min_last_seen_at, MAX(last_seen_at) AS last_seen_at").
+			Where("hash IN ?", batch).Group("hash").Limit(len(batch) + 1).Find(&rows).Error; err != nil {
+			return nil, errRequestContentStorage
+		}
+		if len(rows) > len(batch) {
+			return nil, errRequestContentStorage
+		}
+		for _, row := range rows {
+			size, requested := lengths[row.Hash]
+			if !requested || !slices.Contains(batch, row.Hash) || found[row.Hash] != nil || row.MinRawBytes != size || row.MaxRawBytes != size || row.MinLastSeenAt > row.LastSeenAt {
+				return nil, errRequestContentStorage
+			}
+			// A hot duplicate must not hide an older physical row from the
+			// refresh. GC selects hashes by any expired row before deleting all
+			// unreferenced copies; carry the oldest timestamp into touch planning.
+			found[row.Hash] = &LogRequestBlob{Hash: row.Hash, RawBytes: size, LastSeenAt: row.MinLastSeenAt}
+		}
+	}
+	return found, nil
+}
+
+// verifyRequestContentSpan hashes a known chunk (or a literal whole-body span)
+// directly from the owned source with one request-local bounded scratch buffer.
+func verifyRequestContentSpan(ctx context.Context, body io.Reader, size int64, expected string, digest io.Writer, scratch []byte) error {
+	segment := sha256.New()
+	for size > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data := scratch[:min(size, int64(len(scratch)))]
+		if _, err := io.ReadFull(body, data); err != nil {
+			return errRequestContentStorage
+		}
+		digest.Write(data)
+		if expected != "" {
+			segment.Write(data)
+		}
+		size -= int64(len(data))
+	}
+	if expected != "" && hex.EncodeToString(segment.Sum(nil)) != expected {
+		return errRequestContentStorage
+	}
+	return nil
 }
 
 func mustMarshalManifestItems(items []ManifestItem) []byte {
@@ -509,43 +620,65 @@ func sha256HexString(values ...string) string {
 // manifest. A chunk insert is idempotent; a dedup hit only refreshes the lazy
 // last-seen timestamp, so concurrent writers never contend on a counter row.
 func writeRequestContentManifest(db *gorm.DB, manifest *LogRequestManifest, blobs []*LogRequestBlob, hashes []string) error {
+	const batchRows = 128
+	const batchPayload = 512 << 10
 	now := common.GetTimestamp()
+	missing := make([]*LogRequestBlob, 0, len(blobs))
+	touch := make([]string, 0, len(blobs))
 	for _, blob := range blobs {
-		blob.CreatedAt = manifest.CreatedAt
-		blob.LastSeenAt = now
-		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-			// ClickHouse has no unique constraint, so an unconditional insert
-			// would create a second physical copy on every dedup hit. Insert only
-			// when the hash is genuinely absent; ReplacingMergeTree collapses the
-			// rare concurrent duplicate, and the reference row keeps it alive.
-			var existing int64
-			if err := db.Model(&LogRequestBlob{}).
-				Where("hash = ?", blob.Hash).Count(&existing).Error; err != nil {
-				return errRequestContentStorage
+		if blob.Payload == "" {
+			if blob.LastSeenAt < now-600 {
+				touch = append(touch, blob.Hash)
 			}
-			if existing == 0 {
-				if err := db.Create(blob).Error; err != nil {
-					return errRequestContentStorage
-				}
-			}
-			blob.Payload = ""
 			continue
 		}
-		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(blob).Error; err != nil {
+		blob.CreatedAt, blob.LastSeenAt = manifest.CreatedAt, now
+		missing = append(missing, blob)
+	}
+	for start := 0; start < len(missing); {
+		end, payloadBytes := start, 0
+		for end < len(missing) && end-start < batchRows {
+			size := len(missing[end].Payload)
+			if end > start && size > batchPayload-payloadBytes {
+				break
+			}
+			payloadBytes += size
+			end++
+		}
+		// A chunk larger than the packet budget stays a singleton, as before;
+		// several normal chunks can never combine into an unbounded packet.
+		batch := missing[start:end]
+		insertion := db
+		if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			insertion = db.Clauses(clause.OnConflict{DoNothing: true})
+		}
+		if err := insertion.CreateInBatches(batch, batchRows).Error; err != nil {
 			return errRequestContentStorage
 		}
-		if err := db.Model(&LogRequestBlob{}).Where("hash = ? AND last_seen_at < ?", blob.Hash, now-600).
+		for _, blob := range batch {
+			blob.Payload = ""
+		}
+		start = end
+	}
+	for start := 0; start < len(touch); start += batchRows {
+		batch := touch[start:min(start+batchRows, len(touch))]
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			if err := db.Exec(`ALTER TABLE log_request_blobs UPDATE last_seen_at = ?
+				WHERE hash IN ? AND last_seen_at < ? SETTINGS mutations_sync = 1`, now, batch, now-600).Error; err != nil {
+				return errRequestContentStorage
+			}
+		} else if err := db.Model(&LogRequestBlob{}).Where("hash IN ? AND last_seen_at < ?", batch, now-600).
 			Update("last_seen_at", now).Error; err != nil {
 			return errRequestContentStorage
 		}
-		blob.Payload = ""
 	}
-	refs := make([]LogRequestChunkRef, 0, len(hashes))
-	for index, hash := range hashes {
-		refs = append(refs, LogRequestChunkRef{Ref: manifest.Ref, Hash: hash, Seq: index})
-	}
-	if len(refs) > 0 {
-		if err := db.Create(&refs).Error; err != nil {
+	refs := make([]LogRequestChunkRef, 0, min(batchRows, len(hashes)))
+	for start := 0; start < len(hashes); start += batchRows {
+		refs = refs[:0]
+		for index := start; index < min(start+batchRows, len(hashes)); index++ {
+			refs = append(refs, LogRequestChunkRef{Ref: manifest.Ref, Hash: hashes[index], Seq: index})
+		}
+		if err := db.CreateInBatches(refs, batchRows).Error; err != nil {
 			return errRequestContentStorage
 		}
 	}
@@ -1703,6 +1836,11 @@ func writeRequestRawJob(job requestRawWrite) {
 func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io.Reader) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if LOG_DB == nil {
+		return errRequestContentNoStore
+	}
+	// Keep the registration live across metadata probes, verification and the
+	// unchanged publication transaction; no payload presence cache outlives it.
 	writerToken, err := acquireRequestBlobGate(ctx, false)
 	if err != nil {
 		return err
