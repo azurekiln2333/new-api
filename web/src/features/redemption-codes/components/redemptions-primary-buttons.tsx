@@ -23,8 +23,8 @@ import { Trans, useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { useCodeExport } from '@/components/code-export/code-export-provider'
+import { CodeManagementToolbar } from '@/components/code-management/code-toolbar'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { Button } from '@/components/ui/button'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { deleteInvalidRedemptions } from '../api'
@@ -65,41 +65,43 @@ export function RedemptionsPrimaryButtons() {
 
   return (
     <>
-      <div className='flex flex-wrap gap-2'>
-        <Button size='sm' variant='outline' onClick={openHistory}>
-          <History className='h-4 w-4' />
-          {t('Create history')}
-        </Button>
-        <Button
-          size='sm'
-          variant='outline'
-          onClick={() =>
-            exportFiltered({
-              keyword: search.filter ?? '',
-              status: search.status?.[0] ?? '',
-              redemptionKind: search.kind?.[0],
-              subscriptionPlanId: search.subscription_plan_id?.[0]
-                ? Number(search.subscription_plan_id[0])
-                : undefined,
-            })
-          }
-        >
-          <Download className='h-4 w-4' />
-          {t('Export filtered')}
-        </Button>
-        <Button
-          size='sm'
-          variant='outline'
-          onClick={() => setShowDeleteInvalidConfirm(true)}
-        >
-          <Trash2 className='text-destructive h-4 w-4' />
-          {t('Delete Invalid')}
-        </Button>
-        <Button size='sm' onClick={() => setOpen('create')}>
-          <Plus className='h-4 w-4' />
-          {t('Create Code')}
-        </Button>
-      </div>
+      <CodeManagementToolbar
+        actions={[
+          {
+            key: 'history',
+            label: t('Create history'),
+            icon: <History aria-hidden='true' />,
+            onClick: openHistory,
+          },
+          {
+            key: 'export-filtered',
+            label: t('Export filtered'),
+            icon: <Download aria-hidden='true' />,
+            onClick: () =>
+              exportFiltered({
+                keyword: search.filter ?? '',
+                status: search.status?.[0] ?? '',
+                redemptionKind: search.kind?.[0],
+                subscriptionPlanId: search.subscription_plan_id?.[0]
+                  ? Number(search.subscription_plan_id[0])
+                  : undefined,
+              }),
+          },
+          {
+            key: 'clean-invalid',
+            label: t('Delete Invalid'),
+            icon: <Trash2 className='text-destructive' aria-hidden='true' />,
+            onClick: () => setShowDeleteInvalidConfirm(true),
+          },
+          {
+            key: 'create',
+            label: t('Create Code'),
+            icon: <Plus aria-hidden='true' />,
+            variant: 'default',
+            onClick: () => setOpen('create'),
+          },
+        ]}
+      />
 
       <ConfirmDialog
         destructive

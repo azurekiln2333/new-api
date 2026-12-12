@@ -19,10 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { CodeDetailsDialog } from '@/components/code-export/code-details-dialog'
+import { getCodeVisualState } from '@/components/code-management/code-visual-state'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
 
-import { REDEMPTION_STATUSES } from '../constants'
-import { isRedemptionExpired } from '../lib'
 import type { Redemption } from '../types'
 
 export function RedemptionsDetailsDialog(props: {
@@ -31,11 +30,7 @@ export function RedemptionsDetailsDialog(props: {
 }) {
   const { t } = useTranslation()
   const redemption = props.redemption
-  const statusConfig = REDEMPTION_STATUSES[redemption.status]
-  let status = statusConfig ? t(statusConfig.labelKey) : t('Unknown')
-  if (isRedemptionExpired(redemption.expired_time, redemption.status)) {
-    status = t('Expired')
-  }
+  const status = t(getCodeVisualState(redemption).labelKey)
 
   return (
     <CodeDetailsDialog

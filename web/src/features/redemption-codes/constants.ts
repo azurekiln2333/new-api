@@ -18,46 +18,23 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { StatusBadgeProps } from '@/components/status-badge'
+import {
+  CODE_STATUS,
+  CODE_STATUSES,
+} from '@/components/code-management/code-visual-state'
 
 // ============================================================================
 // Redemption Status Configuration
 // ============================================================================
 
-export const REDEMPTION_STATUS = {
-  ENABLED: 1,
-  DISABLED: 2,
-  USED: 3,
-} as const
+export const REDEMPTION_STATUS = CODE_STATUS
 
 export const REDEMPTION_STATUS_VALUES = Object.values(REDEMPTION_STATUS).map(
   (value) => String(value)
 ) as `${number}`[]
 
 // labelKey values are i18n keys; use t(config.labelKey) in components
-export const REDEMPTION_STATUSES: Record<
-  number,
-  Pick<StatusBadgeProps, 'variant'> & {
-    labelKey: string
-    value: number
-  }
-> = {
-  [REDEMPTION_STATUS.ENABLED]: {
-    labelKey: 'Unused',
-    variant: 'success',
-    value: REDEMPTION_STATUS.ENABLED,
-  },
-  [REDEMPTION_STATUS.DISABLED]: {
-    labelKey: 'Disabled',
-    variant: 'neutral',
-    value: REDEMPTION_STATUS.DISABLED,
-  },
-  [REDEMPTION_STATUS.USED]: {
-    labelKey: 'Used',
-    variant: 'neutral',
-    value: REDEMPTION_STATUS.USED,
-  },
-} as const
+export const REDEMPTION_STATUSES = CODE_STATUSES
 
 // Virtual status filter value for expired redemption codes
 // Note: "Expired" is not a real DB status, it's computed from expired_time
