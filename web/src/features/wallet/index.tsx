@@ -303,16 +303,15 @@ export function Wallet(props: WalletProps) {
           <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
             <WalletStatsCard user={user} loading={userLoading} />
 
-            {/* xl: recharge left; check-in then plans right. */}
+            {/* xl: funding and check-in share the first row; plans follow. */}
             <div
               className={cn(
                 'grid gap-4',
-                hasSideColumn &&
-                  'xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
+                hasSideColumn && 'xl:grid-cols-2 xl:items-stretch'
               )}
             >
               {checkinEnabled && (
-                <div className='min-w-0 xl:col-start-2 xl:row-start-1'>
+                <div className='flex min-w-0 flex-col xl:col-start-2 xl:row-start-1 [&>[data-slot=card]]:flex-1'>
                   <CheckinCalendarCard
                     checkinEnabled={checkinEnabled}
                     turnstileEnabled={turnstileEnabled}
@@ -324,9 +323,8 @@ export function Wallet(props: WalletProps) {
               <div
                 id='wallet-add-funds'
                 className={cn(
-                  'scroll-mt-4',
-                  hasSideColumn && 'xl:col-start-1 xl:row-start-1',
-                  checkinEnabled && showSubscriptionPanel && 'xl:row-span-2'
+                  'flex min-w-0 scroll-mt-4 flex-col [&>[data-slot=card]]:flex-1',
+                  hasSideColumn && 'xl:col-start-1 xl:row-start-1'
                 )}
               >
                 <RechargeFormCard
@@ -365,7 +363,8 @@ export function Wallet(props: WalletProps) {
               <div
                 className={cn(
                   'empty:hidden',
-                  hasSideColumn && 'xl:col-start-2'
+                  hasSideColumn &&
+                    (checkinEnabled ? 'xl:col-span-2' : 'xl:col-start-2')
                 )}
               >
                 <SubscriptionPlansCard
