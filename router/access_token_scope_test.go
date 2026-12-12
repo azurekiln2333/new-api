@@ -811,12 +811,11 @@ func TestOptionBatchAccessTokenScopes(t *testing.T) {
 	require.NoError(t, fixture.database.Where("action = ?", "option.update").Find(&events).Error)
 	require.Len(t, events, 1, "the batch handler must suppress generic duplicate success auditing")
 	assert.Contains(t, events[0].ParamsJson, key)
-	var metadata struct {
-		Other model.AuditOther `json:"other"`
-	}
-	require.NoError(t, common.Unmarshal([]byte(events[0].ParamsJson), &metadata))
-	require.NotNil(t, metadata.Other.Op)
-	encodedChanges, err := common.Marshal(metadata.Other.Op.Params["changed_settings"])
+	model.DrainAuditOutbox(t.Context())
+	var delivered model.AuditLog
+	require.NoError(t, fixture.database.Where("event_id = ?", events[0].EventId).Take(&delivered).Error)
+	require.NotNil(t, delivered.Other.Op)
+	encodedChanges, err := common.Marshal(delivered.Other.Op.Params["changed_settings"])
 	require.NoError(t, err)
 	var changes []model.SecurityAuditSettingChange
 	require.NoError(t, common.Unmarshal(encodedChanges, &changes))
