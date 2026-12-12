@@ -116,7 +116,7 @@ type requestContentCapture struct {
 // protocol preparation, plugin or parameter override can rewrite its body. It
 // returns true only for the middleware that owns this capture's lifetime.
 func BeginRequestContentCapture(c *gin.Context) bool {
-	if c == nil || c.Request == nil || c.Request.Method != http.MethodPost || c.GetInt("id") <= 0 {
+	if c == nil || c.Request == nil || IsSiteReview(c) || c.Request.Method != http.MethodPost || c.GetInt("id") <= 0 {
 		return false
 	}
 	if _, exists := c.Get(requestContentContextKey); exists {
@@ -143,7 +143,7 @@ func BeginRequestContentCapture(c *gin.Context) bool {
 
 // RequestContent returns a detached, immutable snapshot. Payload owns its bytes.
 func RequestContent(c *gin.Context) *RequestContentSnapshot {
-	if c == nil {
+	if c == nil || IsSiteReview(c) {
 		return nil
 	}
 	state, ok := requestContentState(c)

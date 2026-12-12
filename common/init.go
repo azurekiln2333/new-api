@@ -57,10 +57,12 @@ func InitEnv() {
 			log.Fatal(LogText("Please set SESSION_SECRET to a random string."))
 		} else {
 			SessionSecret = ss
+			CryptoSecretStable = true
 		}
 	}
 	if os.Getenv("CRYPTO_SECRET") != "" {
 		CryptoSecret = os.Getenv("CRYPTO_SECRET")
+		CryptoSecretStable = true
 	} else {
 		CryptoSecret = SessionSecret
 	}

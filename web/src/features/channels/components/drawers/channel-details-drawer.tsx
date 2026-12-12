@@ -52,6 +52,8 @@ import {
 } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
 import { ChannelActions } from '../channel-actions'
+import { ChannelGroupWarning } from '../channel-group-warning'
+import { useChannels } from '../channels-provider'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelModelAvailability } from './channel-model-availability'
@@ -97,6 +99,7 @@ function ChannelIdentity(props: { channel: Channel }) {
 
 export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
   const { t } = useTranslation()
+  const { sensitiveVisible } = useChannels()
   // A closed drawer must not fetch, so the channel id only reaches the hook
   // while the details are actually visible.
   const channelId = props.open ? (props.channel?.id ?? null) : null
@@ -192,7 +195,13 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
           {props.channel ? (
             <div className='space-y-6'>
               <ChannelConcurrencySummary channelId={props.channel.id} />
-              <ChannelGroupModels channel={props.channel} />
+              <div className='space-y-3'>
+                <ChannelGroupWarning
+                  group={props.channel.group}
+                  sensitiveVisible={sensitiveVisible}
+                />
+                <ChannelGroupModels channel={props.channel} />
+              </div>
               {props.open ? (
                 <ChannelModelAvailability
                   key={props.channel.id}
