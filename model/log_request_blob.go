@@ -550,12 +550,12 @@ func probeRequestContentBlobs(db *gorm.DB, lengths map[string]int64) (map[string
 	for start := 0; start < len(hashes); start += batchSize {
 		batch := hashes[start:min(start+batchSize, len(hashes))]
 		var rows []struct {
-			Hash                      string
-			MinRawBytes, MaxRawBytes  int64
-			MinLastSeenAt, LastSeenAt int64
+			Hash                         string
+			MinRawBytes, MaxRawBytes     int64
+			MinLastSeenAt, MaxLastSeenAt int64
 		}
 		if err := db.Model(&LogRequestBlob{}).
-			Select("hash, MIN(raw_bytes) AS min_raw_bytes, MAX(raw_bytes) AS max_raw_bytes, MIN(last_seen_at) AS min_last_seen_at, MAX(last_seen_at) AS last_seen_at").
+			Select("hash, MIN(raw_bytes) AS min_raw_bytes, MAX(raw_bytes) AS max_raw_bytes, MIN(last_seen_at) AS min_last_seen_at, MAX(last_seen_at) AS max_last_seen_at").
 			Where("hash IN ?", batch).Group("hash").Limit(len(batch) + 1).Find(&rows).Error; err != nil {
 			return nil, errRequestContentStorage
 		}
@@ -564,7 +564,7 @@ func probeRequestContentBlobs(db *gorm.DB, lengths map[string]int64) (map[string
 		}
 		for _, row := range rows {
 			size, requested := lengths[row.Hash]
-			if !requested || !slices.Contains(batch, row.Hash) || found[row.Hash] != nil || row.MinRawBytes != size || row.MaxRawBytes != size || row.MinLastSeenAt > row.LastSeenAt {
+			if !requested || !slices.Contains(batch, row.Hash) || found[row.Hash] != nil || row.MinRawBytes != size || row.MaxRawBytes != size || row.MinLastSeenAt > row.MaxLastSeenAt {
 				return nil, errRequestContentStorage
 			}
 			// A hot duplicate must not hide an older physical row from the
