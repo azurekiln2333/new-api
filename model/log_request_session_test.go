@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -281,6 +282,7 @@ func TestRequestSessionScopingSeparatesTenants(t *testing.T) {
 func TestRequestSessionRetryReusesAllocatedTurn(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
 		require.NoError(t, migrateRequestContentBinding())
+		t.Run("bounded_raw_writes", testRequestRawWriteBatches)
 		raw := &common.RequestContentRaw{RequestID: "req-retry-exact", UserID: 7, TokenID: 11, ExplicitSessionKey: "chat-a"}
 		first, err := resolveRequestSession(t.Context(), raw, nil)
 		require.NoError(t, err)
@@ -334,6 +336,345 @@ func TestRequestSessionRetryReusesAllocatedTurn(t *testing.T) {
 		require.Len(t, refs, 1)
 		assert.Zero(t, refs[0].Seq, "chunk zero must stay zero instead of using an auto increment")
 		assert.Equal(t, invalid.SHA256, refs[0].Hash)
+	})
+}
+
+// requestRawWriteBudget observes actual chunk-store statements, not their SQL
+// spelling. Exact reconstruction assertions accompany every successful write.
+type requestRawWriteBudget struct {
+	reads, inserts, touches, refInserts int
+	insertRows, maxRows, maxRefs        int
+	maxHashes, maxPayload               int
+}
+
+func observeRequestRawWriteBudget(t *testing.T) *requestRawWriteBudget {
+	t.Helper()
+	budget := &requestRawWriteBudget{}
+	callback := "test:request_raw_write_budget"
+	require.NoError(t, LOG_DB.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "LogRequestBlob" {
+			return
+		}
+		budget.reads++
+		hashes := 0
+		for _, value := range tx.Statement.Vars {
+			if value, ok := value.(string); ok && len(value) == 64 {
+				hashes++
+			}
+		}
+		budget.maxHashes = max(budget.maxHashes, hashes)
+	}))
+	require.NoError(t, LOG_DB.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil {
+			return
+		}
+		rows := 1
+		value := tx.Statement.ReflectValue
+		if value.Kind() == reflect.Slice || value.Kind() == reflect.Array {
+			rows = value.Len()
+		}
+		switch tx.Statement.Schema.Name {
+		case "LogRequestBlob":
+			budget.inserts++
+			budget.insertRows += rows
+			budget.maxRows = max(budget.maxRows, rows)
+			payload := 0
+			field := tx.Statement.Schema.LookUpField("Payload")
+			for i := range rows {
+				row := value
+				if value.Kind() == reflect.Slice || value.Kind() == reflect.Array {
+					row = value.Index(i)
+				}
+				stored, _ := field.ValueOf(tx.Statement.Context, row)
+				payload += len(stored.(LogRequestPayload))
+			}
+			budget.maxPayload = max(budget.maxPayload, payload)
+		case "LogRequestChunkRef":
+			budget.refInserts++
+			budget.maxRefs = max(budget.maxRefs, rows)
+		}
+	}))
+	require.NoError(t, LOG_DB.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestBlob" {
+			budget.touches++
+		}
+	}))
+	require.NoError(t, LOG_DB.Callback().Raw().After("gorm:raw").Register(callback, func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "log_request_blobs UPDATE last_seen_at") {
+			budget.touches++
+		}
+	}))
+	t.Cleanup(func() {
+		assert.NoError(t, LOG_DB.Callback().Query().Remove(callback))
+		assert.NoError(t, LOG_DB.Callback().Create().Remove(callback))
+		assert.NoError(t, LOG_DB.Callback().Update().Remove(callback))
+		assert.NoError(t, LOG_DB.Callback().Raw().Remove(callback))
+	})
+	return budget
+}
+
+type requestRawBoundedReader struct {
+	*bytes.Reader
+	maxRead int
+}
+
+func (r *requestRawBoundedReader) Read(p []byte) (int, error) {
+	r.maxRead = max(r.maxRead, len(p))
+	return r.Reader.Read(p)
+}
+
+// testRequestRawWriteBatches runs inside the existing CI-selected real-store
+// suite, including independent logs, released upgrades and minimum MySQL.
+func testRequestRawWriteBatches(t *testing.T) {
+	store := requestContentStore(LOG_DB, t.Context())
+	budget := observeRequestRawWriteBudget(t)
+	messages := make([]string, 0, 132)
+	for i := range 130 {
+		messages = append(messages, fmt.Sprintf(`{ "role":"user", "content":"write-message-%03d with \\u0021" }`, i))
+	}
+	messages = append(messages, messages[0], messages[0])
+	body := []byte(`{ "extra":true, "messages":[` + strings.Join(messages, ", ") + `],"tail":0 }`)
+	var firstSession string
+	for turn, tc := range []struct {
+		name      string
+		body      []byte
+		newChunks int
+	}{
+		{"cold", body, 130},
+		{"hot", body, 0},
+		{"mixed", bytes.Replace(body, []byte("write-message-129"), []byte("write-message-new"), 1), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := newLinkedRequestSessionCapture(t, tc.body, 7, 11, 1000+int64(turn), "write-batches")
+			*budget = requestRawWriteBudget{}
+			require.NoError(t, storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(tc.body)))
+			assert.LessOrEqual(t, budget.reads, 2, "130 distinct hashes need at most two metadata probes")
+			assert.LessOrEqual(t, budget.maxHashes, 128)
+			assert.Equal(t, tc.newChunks, budget.insertRows, "hits and repeated hashes never insert another chunk")
+			assert.LessOrEqual(t, budget.inserts, (tc.newChunks+127)/128)
+			assert.Zero(t, budget.touches, "fresh hits need no timestamp writes")
+			assert.Equal(t, 2, budget.refInserts)
+			assert.LessOrEqual(t, budget.maxRows, 128)
+			assert.LessOrEqual(t, budget.maxRefs, 128)
+			var output bytes.Buffer
+			written, digest, err := WriteLogRequestRaw(t.Context(), snapshot.Ref, &output)
+			require.NoError(t, err)
+			assert.Equal(t, tc.body, output.Bytes())
+			assert.EqualValues(t, len(tc.body), written)
+			assert.Equal(t, snapshot.Raw.SHA256, digest)
+			manifest, err := loadRequestContentManifest(store, snapshot.Ref)
+			require.NoError(t, err)
+			assert.EqualValues(t, turn+1, manifest.TurnSeq)
+			if firstSession == "" {
+				firstSession = manifest.SessionID
+			}
+			assert.Equal(t, firstSession, manifest.SessionID)
+			var refs []LogRequestChunkRef
+			require.NoError(t, store.Where("ref = ?", snapshot.Ref).Order("seq").Find(&refs).Error)
+			require.Len(t, refs, len(snapshot.Raw.Segments))
+			for i, ref := range refs {
+				assert.Equal(t, i, ref.Seq)
+				assert.Equal(t, snapshot.Raw.Segments[i].RawSHA256, ref.Hash)
+			}
+			var physical int64
+			require.NoError(t, store.Model(&LogRequestBlob{}).Count(&physical).Error)
+			assert.EqualValues(t, 130+max(0, turn-1), physical)
+		})
+	}
+
+	t.Run("payload_budget_and_verified_hits", func(t *testing.T) {
+		largeMessages := make([]string, 5)
+		for i := range largeMessages {
+			var text strings.Builder
+			for block := range 4096 {
+				sum := sha256.Sum256([]byte(fmt.Sprintf("payload-batch-%d-%d", i, block)))
+				text.WriteString(hex.EncodeToString(sum[:]))
+			}
+			largeMessages[i] = fmt.Sprintf(`{"role":"user","content":%q}`, text.String())
+		}
+		largeMessages = append(largeMessages, largeMessages[0])
+		body := []byte(`{"messages":[` + strings.Join(largeMessages, ",") + `]}`)
+		first := newLinkedRequestSessionCapture(t, body, 7, 11, 1100, "payload-budget")
+		*budget = requestRawWriteBudget{}
+		require.NoError(t, storeRequestRaw(t.Context(), first.Raw, bytes.NewReader(body)))
+		assert.Equal(t, 5, budget.insertRows)
+		assert.Greater(t, budget.inserts, 1, "encoded payload bytes, not only row count, bound an insert")
+		assert.LessOrEqual(t, budget.maxPayload, 512<<10)
+		var blob LogRequestBlob
+		require.NoError(t, store.Where("hash = ?", first.Raw.Segments[0].RawSHA256).Take(&blob).Error)
+		assert.Equal(t, requestBlobCodecZstd, blob.Codec)
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			// Physical duplicates are legal before ReplacingMergeTree compacts.
+			duplicate := blob
+			duplicate.LastSeenAt--
+			require.NoError(t, store.Create(&duplicate).Error)
+		}
+		second := newLinkedRequestSessionCapture(t, body, 7, 11, 1101, "payload-budget")
+		reader := &requestRawBoundedReader{Reader: bytes.NewReader(body)}
+		token, err := acquireRequestBlobGate(t.Context(), false)
+		require.NoError(t, err)
+		manifest, chunks, hashes, buildErr := buildRequestContentManifest(t.Context(), second.Raw, reader)
+		releaseRequestBlobGate(token, false)
+		require.NoError(t, buildErr)
+		assert.Equal(t, second.Raw.SHA256, manifest.BodySHA256)
+		assert.Len(t, hashes, 6, "ordered repeats are retained")
+		assert.Len(t, chunks, 5, "builder output contains each physical hash only once")
+		for _, chunk := range chunks {
+			assert.Empty(t, chunk.Payload, "a known chunk does not need re-encoding")
+		}
+		assert.LessOrEqual(t, reader.maxRead, 64<<10, "hits verify through bounded scratch, never a full-chunk allocation")
+		assert.Zero(t, reader.Len(), "all source bytes, including repeated hits, are verified")
+		*budget = requestRawWriteBudget{}
+		require.NoError(t, storeRequestRaw(t.Context(), second.Raw, bytes.NewReader(body)))
+		assert.Zero(t, budget.inserts)
+		assert.Zero(t, budget.touches)
+		var output bytes.Buffer
+		_, digest, err := WriteLogRequestRaw(t.Context(), second.Ref, &output)
+		require.NoError(t, err)
+		assert.Equal(t, body, output.Bytes())
+		assert.Equal(t, second.Raw.SHA256, digest)
+	})
+
+	t.Run("whole_body_and_source_mutation", func(t *testing.T) {
+		body := []byte(`{"padding":"` + strings.Repeat("p", (256<<10)+1) + `","messages":[{"role":"user","content":"whole-body-message"}]}`)
+		first := newLinkedRequestSessionCapture(t, body, 7, 11, 1200, "whole-body")
+		require.NoError(t, storeRequestRaw(t.Context(), first.Raw, bytes.NewReader(body)))
+		second := newLinkedRequestSessionCapture(t, body, 7, 11, 1201, "whole-body")
+		reader := &requestRawBoundedReader{Reader: bytes.NewReader(body)}
+		*budget = requestRawWriteBudget{}
+		require.NoError(t, storeRequestRaw(t.Context(), second.Raw, reader))
+		assert.Zero(t, budget.inserts)
+		assert.Zero(t, budget.touches)
+		assert.LessOrEqual(t, reader.maxRead, 64<<10)
+		var output bytes.Buffer
+		_, digest, err := WriteLogRequestRaw(t.Context(), second.Ref, &output)
+		require.NoError(t, err)
+		assert.Equal(t, body, output.Bytes())
+		assert.Equal(t, second.Raw.SHA256, digest)
+		for _, tc := range []struct {
+			name   string
+			mutate func(*common.RequestContentRaw, []byte) []byte
+		}{
+			{"empty_segment_hash", func(raw *common.RequestContentRaw, data []byte) []byte {
+				raw.Segments[0].RawSHA256 = ""
+				return data
+			}},
+			{"segment_hash_even_in_fallback", func(raw *common.RequestContentRaw, data []byte) []byte {
+				raw.Segments[0].RawSHA256 = sha256HexString("not-this-segment")
+				return data
+			}},
+			{"changed_hit", func(raw *common.RequestContentRaw, data []byte) []byte {
+				data[raw.Segments[0].Start+2] ^= 1
+				return data
+			}},
+			{"changed_literal", func(_ *common.RequestContentRaw, data []byte) []byte { data[20] ^= 1; return data }},
+			{"truncated", func(_ *common.RequestContentRaw, data []byte) []byte { return data[:len(data)-1] }},
+			{"extra_bytes", func(_ *common.RequestContentRaw, data []byte) []byte { return append(data, 'x') }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1202, "whole-body")
+				input := tc.mutate(snapshot.Raw, bytes.Clone(body))
+				require.ErrorIs(t, storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(input)), errRequestContentStorage)
+				var count int64
+				require.NoError(t, store.Model(&LogRequestManifest{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
+				assert.Zero(t, count, "a changed source cannot publish a manifest even on a known hit")
+			})
+		}
+	})
+
+	t.Run("lazy_touch", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"aged-shared-chunk"}]}`)
+		first := newLinkedRequestSessionCapture(t, body, 7, 11, 1300, "lazy-touch")
+		require.NoError(t, storeRequestRaw(t.Context(), first.Raw, bytes.NewReader(body)))
+		hash := first.Raw.Segments[0].RawSHA256
+		old := common.GetTimestamp() - 601
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			require.NoError(t, store.Exec("ALTER TABLE log_request_blobs UPDATE last_seen_at = ? WHERE hash = ? SETTINGS mutations_sync = 1", old, hash).Error)
+		} else {
+			require.NoError(t, store.Model(&LogRequestBlob{}).Where("hash = ?", hash).Update("last_seen_at", old).Error)
+		}
+		second := newLinkedRequestSessionCapture(t, body, 7, 11, 1301, "lazy-touch")
+		*budget = requestRawWriteBudget{}
+		require.NoError(t, storeRequestRaw(t.Context(), second.Raw, bytes.NewReader(body)))
+		assert.Zero(t, budget.inserts)
+		assert.Equal(t, 1, budget.touches)
+		var refreshed LogRequestBlob
+		require.NoError(t, store.Where("hash = ?", hash).Take(&refreshed).Error)
+		assert.Greater(t, refreshed.LastSeenAt, old)
+	})
+
+	t.Run("lookup_and_publication_failures", func(t *testing.T) {
+		for _, failure := range []string{"lookup", "blob", "refs", "manifest", "detail", "touch"} {
+			t.Run(failure, func(t *testing.T) {
+				body := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":"failure-%s"}]}`, failure))
+				if failure == "touch" {
+					first := newLinkedRequestSessionCapture(t, body, 7, 11, 1400, "failure-touch")
+					require.NoError(t, storeRequestRaw(t.Context(), first.Raw, bytes.NewReader(body)))
+					hash := first.Raw.Segments[0].RawSHA256
+					old := common.GetTimestamp() - 601
+					if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+						require.NoError(t, store.Exec("ALTER TABLE log_request_blobs UPDATE last_seen_at = ? WHERE hash = ? SETTINGS mutations_sync = 1", old, hash).Error)
+					} else {
+						require.NoError(t, store.Model(&LogRequestBlob{}).Where("hash = ?", hash).Update("last_seen_at", old).Error)
+					}
+				}
+				snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1401, "failure-"+failure)
+				callback := "test:request_raw_write_failure"
+				injected := errors.New("injected raw storage failure")
+				hits := 0
+				check := func(tx *gorm.DB) {
+					name := ""
+					if tx.Statement.Schema != nil {
+						name = tx.Statement.Schema.Name
+					}
+					if failure == "lookup" && name == "LogRequestBlob" || failure == "blob" && name == "LogRequestBlob" ||
+						failure == "refs" && name == "LogRequestChunkRef" || failure == "manifest" && name == "LogRequestManifest" ||
+						failure == "detail" && name == "LogRequestDetail" || failure == "touch" && name == "LogRequestBlob" ||
+						failure == "detail" && strings.Contains(tx.Statement.SQL.String(), "log_request_details UPDATE") ||
+						failure == "touch" && strings.Contains(tx.Statement.SQL.String(), "log_request_blobs UPDATE") {
+						hits++
+						tx.AddError(injected)
+					}
+				}
+				switch failure {
+				case "lookup":
+					require.NoError(t, LOG_DB.Callback().Query().Before("gorm:query").Register(callback, check))
+				case "blob", "refs", "manifest":
+					require.NoError(t, LOG_DB.Callback().Create().Before("gorm:create").Register(callback, check))
+				default:
+					require.NoError(t, LOG_DB.Callback().Update().Before("gorm:update").Register(callback, check))
+					require.NoError(t, LOG_DB.Callback().Raw().Before("gorm:raw").Register(callback, check))
+				}
+				err := storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(body))
+				require.NoError(t, LOG_DB.Callback().Query().Remove(callback))
+				require.NoError(t, LOG_DB.Callback().Create().Remove(callback))
+				require.NoError(t, LOG_DB.Callback().Update().Remove(callback))
+				require.NoError(t, LOG_DB.Callback().Raw().Remove(callback))
+				require.Error(t, err)
+				assert.Greater(t, hits, 0, "the intended storage failure was exercised")
+				var pending int64
+				require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Count(&pending).Error)
+				assert.EqualValues(t, 1, pending, "unknown/failed publication retains its durable pending marker")
+				var detail LogRequestDetail
+				require.NoError(t, store.Where("ref = ?", snapshot.Ref).Take(&detail).Error)
+				assert.Equal(t, 3, detail.StorageVersion)
+				if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+					var count int64
+					require.NoError(t, store.Model(&LogRequestManifest{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
+					assert.Zero(t, count)
+					require.NoError(t, store.Model(&LogRequestChunkRef{}).Where("ref = ?", snapshot.Ref).Count(&count).Error)
+					assert.Zero(t, count, "refs and manifest roll back with failed publication")
+				}
+				var writers int64
+				require.NoError(t, DB.Model(&LogRequestBlobWriter{}).Count(&writers).Error)
+				assert.Zero(t, writers, "failure releases writer exclusion")
+				legacy, err := GetLogRequestDetail(t.Context(), snapshot.Ref)
+				if failure != "detail" || !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+					require.NoError(t, err)
+					assert.NotEmpty(t, legacy.Payload, "the committed legacy projection remains readable")
+				}
+			})
+		}
 	})
 }
 
