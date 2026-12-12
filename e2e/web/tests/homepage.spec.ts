@@ -66,6 +66,9 @@ test('public Model Square hides private group labels and private-only models', a
     expect(pricing.data.find((model) => model.model_name === 'security-plaza-shared')?.enable_groups).toEqual(['default'])
     expect(pricing.data.some((model) => model.model_name === 'security-plaza-private-only')).toBe(false)
     await expect(publicPage.getByRole('heading', { name: 'Model Square', exact: true })).toBeVisible()
+    // Other browser projects leave models in the shared catalog. Search for
+    // both fixtures so pagination cannot hide the public or a leaked private model.
+    await publicPage.getByRole('textbox', { name: 'Search models', exact: true }).fill('security-plaza-')
     await expect(publicPage.getByText('security-plaza-shared', { exact: true }).first()).toBeVisible()
     await expect(publicPage.getByText('security-plaza-private-only', { exact: true })).toHaveCount(0)
     await expect(publicPage.getByText('security-private', { exact: true })).toHaveCount(0)
