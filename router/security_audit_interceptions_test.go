@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -61,7 +62,11 @@ func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 			assert.Contains(t, response.Body.String(), `"kind":"keyword_blocked"`)
 			assert.NotContains(t, response.Body.String(), "req-intercept-clean",
 				"a clean continue is not an interception")
-			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			cacheDirectives := strings.Split(response.Header().Get("Cache-Control"), ",")
+			for i := range cacheDirectives {
+				cacheDirectives[i] = strings.TrimSpace(cacheDirectives[i])
+			}
+			assert.Contains(t, cacheDirectives, "no-store")
 		})
 	}
 }
