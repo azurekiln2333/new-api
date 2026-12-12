@@ -182,9 +182,15 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 	createC5Log(t, db, "req-fail-without-error-class", []any{map[string]any{
 		"instance": "content-review", "plugin": "content-moderation", "stage": "ingress", "action": "fail",
 	}}, now-100)
+	createC5Log(t, db, "req-unowned-observe", []any{map[string]any{
+		"instance": "other-plugin-instance", "plugin": "other-plugin", "stage": "ingress", "action": "continue", "hit_action": "observe",
+		"findings": []any{map[string]any{"rule": "policy", "category": "sensitive", "count": 1}},
+	}}, now-101)
 	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now})
 	require.NoError(t, err)
 	require.Len(t, page.Items, len(cases))
+	assert.Equal(t, int64(len(cases)), page.Total, "an unowned plugin observe marker is not an async-review finding")
+	assert.NotContains(t, page.Counts, InterceptionKindAsyncFlagged)
 	byRequest := map[string]InterceptionEntry{}
 	for _, item := range page.Items {
 		byRequest[item.RequestID] = item
@@ -195,6 +201,33 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 		assert.Equal(t, tc.expected, item.Kind, tc.name)
 		assert.Equal(t, tc.outcome, item.Outcome, tc.name)
 	}
+}
+
+func TestInterceptionSourceAndMatchedCategoryFilters(t *testing.T) {
+	db := interceptionLogStore(t)
+	now := time.Now().Unix()
+	for _, entry := range []struct {
+		requestID, instance, plugin, category string
+	}{
+		{"req-filter-policy", "blocked-words-v1", "request-filter", "policy-a"},
+		{"req-filter-other", "blocked-words-v2", "request-filter", "policy-b"},
+		{"req-review-policy", "content-moderation", "content-moderation", "policy-a"},
+	} {
+		createC5Log(t, db, entry.requestID, []any{map[string]any{
+			"instance": entry.instance, "name": entry.instance, "plugin": entry.plugin,
+			"stage": "ingress", "action": "reject", "hit_action": "reject", "rule": "keywords",
+			"findings": []any{map[string]any{"rule": "keywords", "category": entry.category, "count": 1}},
+		}}, now-10)
+	}
+
+	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
+		ViewerRole: common.RoleAdminUser, Now: now, Source: "request-filter", Category: "policy-a",
+	})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "req-filter-policy", page.Items[0].RequestID)
+	assert.Equal(t, int64(1), page.Total)
+	assert.Equal(t, map[string]int64{InterceptionKindKeywordBlocked: 1}, page.Counts)
 }
 
 func TestInterceptionReadsRuleFromStoredRequestPluginStep(t *testing.T) {
