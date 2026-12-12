@@ -55,7 +55,7 @@ func TestUserSettingIgnoresRecordIpLogAndSavesNotifications(t *testing.T) {
 	require.NoError(t, db.First(&user, user.Id).Error)
 	saved := user.GetSetting()
 	assert.Equal(t, dto.NotifyTypeBark, saved.NotifyType, "the notification fields of the same payload still save")
-	assert.Equal(t, 2500, saved.QuotaWarningThreshold)
+	assert.Equal(t, float64(2500), saved.QuotaWarningThreshold)
 	assert.Equal(t, "https://api.day.app/key", saved.BarkUrl)
 	assert.True(t, saved.RecordIpLog, "the personal flag mirrors the site-wide value and never disables recording")
 

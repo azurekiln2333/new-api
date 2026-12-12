@@ -534,9 +534,17 @@ func TestSecurityAuditClearWritesTombstoneBeforeSuccess(t *testing.T) {
 			require.NoError(t, db.Where("event_id = ?", result.TombstoneEventId).Take(&tombstone).Error)
 			assert.Equal(t, SecurityAuditActionClear, tombstone.Action)
 			require.NotNil(t, tombstone.Other.Op)
-			assert.EqualValues(t, 5, tombstone.Other.Op.Params["deleted"])
-			assert.EqualValues(t, start, tombstone.Other.Op.Params["start_timestamp"])
-			assert.EqualValues(t, start+40, tombstone.Other.Op.Params["end_timestamp"])
+			params, err := common.Marshal(tombstone.Other.Op.Params)
+			require.NoError(t, err)
+			var decodedParams struct {
+				Deleted        int64 `json:"deleted"`
+				StartTimestamp int64 `json:"start_timestamp"`
+				EndTimestamp   int64 `json:"end_timestamp"`
+			}
+			require.NoError(t, common.Unmarshal(params, &decodedParams))
+			assert.EqualValues(t, 5, decodedParams.Deleted)
+			assert.EqualValues(t, start, decodedParams.StartTimestamp)
+			assert.EqualValues(t, start+40, decodedParams.EndTimestamp)
 			assert.Contains(t, tombstone.Content, "5 rows")
 			assert.True(t, tombstone.Success)
 			assert.NotEmpty(t, tombstone.ChainHash, "the tombstone is a chained row of the new generation")

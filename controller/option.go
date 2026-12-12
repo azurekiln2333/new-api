@@ -359,6 +359,13 @@ func auditChangedSettings(values map[string]string) []model.SecurityAuditSetting
 	if len(values) == 0 {
 		return nil
 	}
+	// Announcement values can contain unpublished drafts. Audit the key change
+	// while keeping the content out of both the durable event and its outbox.
+	for key := range values {
+		if key == "console_setting.announcements" {
+			return []model.SecurityAuditSettingChange{{Key: key, Secret: true}}
+		}
+	}
 	common.OptionMapRWMutex.RLock()
 	before := make(map[string]string, len(values))
 	for key := range values {

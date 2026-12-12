@@ -155,6 +155,15 @@ func setupSecurityAuditOperator(t *testing.T) *model.User {
 // root operator with a browser session and the audit read permission.
 func setupSecurityAuditController(t *testing.T) (string, service.AuthIdentity) {
 	t.Helper()
+	previousOptionMap := common.OptionMap
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptionMap
+		common.OptionMapRWMutex.Unlock()
+	})
 	user := setupSecurityAuditOperator(t)
 	promoteSecurityAuditRoot(t, user.Id)
 	grantSecurityAuditRead(t, user.Id, true)
@@ -308,11 +317,12 @@ func insertSecurityAuditRawRequestForController(t *testing.T, requestId string, 
 	t.Helper()
 	payload := `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}],"authorization":"Bearer sk-hidden"}`
 	ref := strings.Repeat("c", 32)
-	require.NoError(t, model.LOG_DB.AutoMigrate(&model.LogRequestContentProtection{}, &model.LogRequestDetail{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.LogRequestContentProtection{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.LogRequestDetail{}))
 	// The protection row must be in the ready phase (the stored literal) for the
 	// reader to resolve the ref; that constant is unexported in model, so the
 	// controller fixture writes the same stored value directly.
-	require.NoError(t, model.LOG_DB.Create(&model.LogRequestContentProtection{
+	require.NoError(t, model.DB.Create(&model.LogRequestContentProtection{
 		Ref: ref, RequestID: requestId, UserID: ownerId, CreatedAt: common.GetTimestamp(),
 		Phase: "ready",
 	}).Error)
