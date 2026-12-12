@@ -918,6 +918,9 @@ func TestUpdateOptionRequestContentCapacityReadFailure(t *testing.T) {
 	require.NoError(t, UpdateOption(key, "100"))
 	const callback = "test:reject_capacity_readback"
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "key" {
+			return
+		}
 		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Option" {
 			tx.AddError(errors.New("capacity readback unavailable"))
 		}
@@ -1138,6 +1141,9 @@ func TestAnnouncementPublicationReadFailureRetainsCommittedSave(t *testing.T) {
 	require.NoError(t, UpdateOption(enabledKey, "true"))
 	const callback = "test:reject_saved_option_readback"
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "key" {
+			return
+		}
 		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Option" {
 			tx.AddError(fmt.Errorf("read unavailable"))
 		}
@@ -1170,6 +1176,9 @@ func TestAnnouncementPublicationReadFailureRetainsCommittedSave(t *testing.T) {
 	require.NoError(t, db.Model(&SystemTask{}).Where("type = ?", SyncTaskType(SyncTopicOptions)).Count(&beforeSyncCount).Error)
 	const passkeyReadFailureCallback = "test:reject_specialized_announcement_readback"
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(passkeyReadFailureCallback, func(tx *gorm.DB) {
+		if len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "key" {
+			return
+		}
 		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "Option" {
 			return
 		}

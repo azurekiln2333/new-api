@@ -185,6 +185,27 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, err
 		}
 		normalized = context
+	case VerificationScopeCPASettings:
+		var context CPASettingsContext
+		if len(fields) != 3 || common.GetJsonType(fields["base_url"]) != "string" ||
+			common.GetJsonType(fields["revision"]) != "string" || common.GetJsonType(fields["key_action"]) != "string" ||
+			common.Unmarshal(operation.Context, &context) != nil || len(context.Revision) > 64 ||
+			!slices.Contains([]string{"keep", "replace", "clear"}, context.KeyAction) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		baseURL, err := model.NormalizeCPABaseURL(context.BaseURL)
+		if err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.BaseURL = baseURL
+		normalized = context
+	case VerificationScopeCPAProbe:
+		var context CPAProbeContext
+		if len(fields) != 1 || common.GetJsonType(fields["revision"]) != "string" ||
+			common.Unmarshal(operation.Context, &context) != nil || context.Revision == "" || len(context.Revision) > 64 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
 		if len(fields) != 1 || common.Unmarshal(fields["channel_id"], &context.ChannelID) != nil || context.ChannelID <= 0 {
@@ -367,6 +388,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			return nil, model.ErrTwoFANotEnabled
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup, VerificationScopeAccountManage,
+		VerificationScopeCPASettings, VerificationScopeCPAProbe,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeTokenKeyRotate,
 		VerificationScopeTokenKeyCustomCreate,
@@ -419,7 +441,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeAccountManage) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -437,6 +459,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+				VerificationScopeCPASettings, VerificationScopeCPAProbe,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
