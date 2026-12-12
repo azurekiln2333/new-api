@@ -1409,6 +1409,11 @@ func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, len(body), n)
 			assert.Equal(t, raw.SHA256, digest)
 			assert.LessOrEqual(t, reads, 4, "chunk reads scale by bounded groups, not by message count")
+			stream, _, _, err := OpenLogRequestRaw(t.Context(), raw.Ref)
+			require.NoError(t, err)
+			_, err = stream.Read(make([]byte, 1))
+			require.NoError(t, err)
+			require.NoError(t, stream.Close(), "closing a partial stream joins the blocked producer")
 		})
 	})
 }
@@ -1461,6 +1466,8 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 				b.Payload = LogRequestPayload(strings.Repeat("A", 4096))
 				b.StoredBytes = 4096
 			}},
+			{"unicode_payload", func(b *LogRequestBlob) { b.Payload = LogRequestPayload(strings.Repeat("界", 40)) }},
+			{"nul_payload", func(b *LogRequestBlob) { b.Payload = LogRequestPayload("A\x00" + strings.Repeat("A", 4096)) }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				manifest := makeManifest([]byte("corrupt-" + tc.name))
@@ -1470,6 +1477,15 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 				require.NoError(t, db.Where("hash = ?", items[0].Hash).Take(&blob).Error)
 				tc.mutate(&blob)
 				require.NoError(t, db.Save(&blob).Error)
+				if tc.name == "unicode_payload" || tc.name == "nul_payload" || tc.name == "encoded_length" {
+					callback := "test:raw_chunk_reject_before_materialization"
+					require.NoError(t, db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+						if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestBlob" {
+							assert.Zero(t, tx.RowsAffected, "oversized stored bytes must be rejected before payload materialization")
+						}
+					}))
+					t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+				}
 				_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 				require.ErrorIs(t, err, errRequestContentStorage)
 			})
@@ -1504,6 +1520,22 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		badDigest.BodySHA256 = strings.Repeat("0", 64)
 		_, err = reconstructRequestContent(t.Context(), db, &badDigest, io.Discard)
 		require.ErrorIs(t, err, errRequestContentStorage)
+		for _, item := range []ManifestItem{
+			{Kind: "unknown", Len: int(manifest.TotalBytes)},
+			{Kind: "l", Off: 1 << 62, Len: int(manifest.TotalBytes)},
+		} {
+			malformed := *manifest
+			malformed.Items, _ = encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems([]ManifestItem{item}))
+			_, err = reconstructRequestContent(t.Context(), db, &malformed, io.Discard)
+			require.ErrorIs(t, err, errRequestContentStorage)
+		}
+		callback := "test:raw_chunk_query_failure"
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+			tx.AddError(errors.New("raw chunk lookup failed"))
+		}))
+		_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
+		require.ErrorIs(t, err, errRequestContentStorage)
+		require.NoError(t, db.Callback().Query().Remove(callback))
 		items, err := requestManifestItems(manifest)
 		require.NoError(t, err)
 		require.NoError(t, db.Where("hash = ?", items[0].Hash).Delete(&LogRequestBlob{}).Error)
