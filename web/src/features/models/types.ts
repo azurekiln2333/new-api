@@ -539,3 +539,77 @@ export interface DeploymentLogsResponse {
     cursor?: string
   }
 }
+
+// ============================================================================
+// Model Concurrency Types
+// ============================================================================
+
+export type ModelCapacityBound =
+  | { kind: 'finite'; value: number }
+  | { kind: 'unlimited' }
+  | { kind: 'unavailable' }
+
+export type ModelConcurrencyState = 'known' | 'partial' | 'unavailable'
+
+export type ModelConcurrencyErrorClass =
+  | 'coordinator_missing'
+  | 'coordinator_unavailable'
+  | 'invalid_response'
+  | 'incomplete'
+  | 'config_changed'
+  | 'scope_unavailable'
+  | 'graph_too_large'
+  | 'configuration_unavailable'
+  | 'count_out_of_range'
+
+export type ModelConcurrencyEntry = {
+  model: string
+  group: string
+  /** Capacity graph identity, independent of the route write revision. */
+  config_revision: string
+  /** Unique shared-resource owner count supplied by the coordinator. */
+  current: number | null
+  configured_limit: ModelCapacityBound
+  configured_remaining: ModelCapacityBound
+  effective_limit: ModelCapacityBound
+  effective_remaining: ModelCapacityBound
+  scope: 'cluster'
+  state: ModelConcurrencyState
+  error_class?: ModelConcurrencyErrorClass
+  resource_ids: string[]
+  membership_ids: string[]
+}
+
+export type ModelConcurrencyResource = {
+  id: string
+  current: number | null
+  configured_limit: ModelCapacityBound
+  state: ModelConcurrencyState
+  error_class?: ModelConcurrencyErrorClass
+} & (
+  | {
+      kind: 'channel_pool'
+      channel_id: number
+      /** Canonical signed decimal identity; never converted to Number. */
+      pool_id: string
+    }
+  | {
+      kind: 'account'
+      account_id: number
+    }
+)
+
+export type ModelConcurrencyMembership = {
+  id: string
+  channel_pool_id: string
+  account_resource_id: string | null
+}
+
+export type ModelConcurrencyData = {
+  /** Successful Redis TIME in milliseconds; null is not a known-zero sample. */
+  sample_time: number | null
+  enforcement: 'on' | 'off'
+  resources: ModelConcurrencyResource[]
+  memberships: ModelConcurrencyMembership[]
+  items: ModelConcurrencyEntry[]
+}
