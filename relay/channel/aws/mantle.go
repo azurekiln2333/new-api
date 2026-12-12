@@ -60,6 +60,11 @@ func mantleRequestURL(info *relaycommon.RelayInfo) (string, error) {
 // Mantle uses native Messages JSON and SSE, not the InvokeModel envelope.
 // Sign the final payload and headers, including administrator overrides.
 func (a *Adaptor) newMantleRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Request, error) {
+	var err error
+	requestBody, err = channel.PrepareSiteReviewBody(c, info, requestBody)
+	if err != nil {
+		return nil, err
+	}
 	endpoint, err := mantleRequestURL(info)
 	if err != nil {
 		return nil, err

@@ -35,7 +35,7 @@ const planContextKey = "request_plugin_plan"
 // InitDiagnosticAttempt binds the attempt hooks to a synthetic request. There
 // is no client ingress body or client response to capture for reporting.
 func InitDiagnosticAttempt(c *gin.Context) {
-	c.Set(planContextKey, NewPlan())
+	c.Set(planContextKey, NewPlan(c.Request.Context()))
 }
 
 func planOf(c *gin.Context) *Plan {
@@ -54,7 +54,7 @@ func planOf(c *gin.Context) *Plan {
 // the request, it starts capturing the response for Report; Reply starts it
 // for those a channel attempt brings.
 func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
-	plan := NewPlan()
+	plan := NewPlan(c.Request.Context())
 	if plan == nil {
 		return nil, nil, nil
 	}
@@ -71,7 +71,7 @@ func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPlu
 // again. It returns the audit steps and the public record for
 // RelayInfo.SetRequestPluginIngress.
 func SubmitIngress(c *gin.Context, format types.RelayFormat, model string) (bool, []relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
-	plan := NewPlan()
+	plan := NewPlan(c.Request.Context())
 	if plan == nil {
 		return false, nil, nil, nil
 	}
@@ -750,6 +750,7 @@ func DryRun(ctx context.Context, input DryRunInput) DryRunResult {
 	if plan == nil {
 		return result
 	}
+	plan.reviewDryRun = true
 	call := Call{Format: input.Format, Path: input.Path, Model: input.Model, UpstreamModel: input.Model, Group: input.Group, User: input.User, Body: input.Body}
 	stages := append([]struct {
 		stage string

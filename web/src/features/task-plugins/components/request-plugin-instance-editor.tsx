@@ -76,6 +76,8 @@ type RequestPluginInstanceEditorProps = {
   /** Model names to pick from; other names can be typed in. */
   models: string[]
   saving: boolean
+  /** Clears the write-only field after dispatch without resetting other edits. */
+  secretResetVersion?: number
   /** The gateway's validation message for the last save. */
   error?: string
   onOpenChange: (open: boolean) => void
@@ -196,7 +198,7 @@ export function RequestPluginInstanceEditor(
     setWasOpen(props.open)
     if (props.open) setSession((current) => current + 1)
   }
-  return <InstanceEditorDialog key={session} {...props} />
+  return props.open ? <InstanceEditorDialog key={session} {...props} /> : null
 }
 
 function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
@@ -206,6 +208,10 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
   const [name, setName] = useState(props.instance?.name ?? '')
   const [renaming, setRenaming] = useState(false)
   const [enabled, setEnabled] = useState(props.instance?.enabled ?? true)
+  const [clearReviewKey, setClearReviewKey] = useState(false)
+  const [secretResetVersion, setSecretResetVersion] = useState(
+    props.secretResetVersion
+  )
   // A new instance takes its place once a plugin is picked.
   const [scope, setScope] = useState<InstanceScope>(() => {
     if (props.instance?.plugin_scope) return 'plugin'
@@ -225,6 +231,13 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
         requestPluginConfigDefaults(plugin?.configSchema)
     )
   )
+  // A submitted credential belongs only to that operation, never a closed
+  // editor or a later retry. Keep the unrelated draft intact.
+  if (secretResetVersion !== props.secretResetVersion) {
+    setSecretResetVersion(props.secretResetVersion)
+    setDraft((current) => ({ ...current, reviewApiKey: '' }))
+    setClearReviewKey(false)
+  }
   // Problems show as the admin edits; the rest show once a save is tried.
   const [showAllErrors, setShowAllErrors] = useState(false)
   // An instance whose plugin is gone keeps its saved settings untouched.
@@ -282,6 +295,8 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
       groups: scope === 'groups' ? groups : [],
       models: modelScope === 'chosen' ? models : [],
       config,
+      ...(clearReviewKey &&
+        pluginKey === 'request-filter' && { clear_review_key: true }),
     }
     if (!followsPlugin) return instance
     return {
@@ -449,6 +464,13 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
             <h3 className='text-muted-foreground text-xs font-medium'>
               {t('Settings')}
             </h3>
+            {pluginKey === 'request-filter' && draft.reviewEnabled === true && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Selected request text is sent to the review model upstream provider.'
+                )}
+              </p>
+            )}
             {plugin ? (
               <RequestPluginConfigForm
                 pluginKey={pluginKey}
@@ -457,7 +479,22 @@ function InstanceEditorDialog(props: RequestPluginInstanceEditorProps) {
                 errors={parsed.errors}
                 showAllErrors={showAllErrors}
                 disabled={props.saving}
-                onChange={setDraft}
+                reviewKeyConfigured={props.instance?.review_key_configured}
+                clearReviewKey={clearReviewKey}
+                onClearReviewKey={() => {
+                  setClearReviewKey(true)
+                  setDraft((current) => ({ ...current, reviewApiKey: '' }))
+                }}
+                onKeepReviewKey={() => setClearReviewKey(false)}
+                onChange={(next) => {
+                  if (
+                    typeof next.reviewApiKey === 'string' &&
+                    next.reviewApiKey !== ''
+                  ) {
+                    setClearReviewKey(false)
+                  }
+                  setDraft(next)
+                }}
               />
             ) : (
               <p className='text-muted-foreground rounded-xl border p-4 text-sm'>

@@ -72,6 +72,13 @@ func injectGlobals(runtime *moejs.Runtime, identity func() string, now func() ti
 			}
 			return call.fetch(r, moejs.Arg(args, 0))
 		}),
+		"reviewModel": runtime.Function("reviewModel", 1, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			call := currentCall()
+			if call == nil {
+				return moejs.Undefined(), fmt.Errorf("utils.reviewModel is not available outside hooks")
+			}
+			return call.reviewModel(r, moejs.Arg(args, 0))
+		}),
 		"paramOverride": runtime.Function("paramOverride", 2, func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			call := currentCall()
 			if call == nil {

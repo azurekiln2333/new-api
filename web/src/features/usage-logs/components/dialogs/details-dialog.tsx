@@ -1103,6 +1103,26 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         ) : null}
 
+        {props.isAdmin && adminInfo?.review_call ? (
+          <DetailSection label={t('Site model review call')}>
+            <DetailRow
+              label={t('Review model')}
+              value={adminInfo.review_call.review_model}
+              mono
+            />
+            <DetailRow
+              label={t('Source request ID')}
+              value={adminInfo.review_call.source_request_id}
+              mono
+            />
+            <DetailRow
+              label={t('Review outcome')}
+              value={adminInfo.review_call.outcome}
+              mono
+            />
+          </DetailSection>
+        ) : null}
+
         {props.isAdmin && adminInfo?.request_plugins?.length ? (
           <DetailSection label={t('Request processing steps')}>
             <RequestPluginAdminSteps steps={adminInfo.request_plugins} />
