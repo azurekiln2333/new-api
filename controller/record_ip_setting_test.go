@@ -184,7 +184,7 @@ func TestConsumeLogRecordsIPDespiteLegacyPersonalFalse(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	c.Request.RemoteAddr = "198.51.100.79:41234"
 	c.Set(common.RequestIdKey, "legacy-ip-error-capture")
-	model.RecordErrorLog(c, user.Id, 0, "capture-model", "capture failure", 0, 0, false, "default", model.NewLogOther())
+	model.RecordErrorLog(c, user.Id, 0, "capture-model", "capture-token", "capture failure", 0, 0, false, "default", model.NewLogOther())
 	stored = model.Log{}
 	require.NoError(t, db.Where("request_id = ?", "legacy-ip-error-capture").Take(&stored).Error)
 	assert.Equal(t, "198.51.100.79", stored.Ip)

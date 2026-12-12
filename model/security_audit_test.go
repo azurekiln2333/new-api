@@ -142,6 +142,10 @@ func securityAuditFixture(t *testing.T, dialect string) *gorm.DB {
 	common.CryptoSecret = "security-audit-test-secret"
 	common.CryptoSecretStable = true
 	require.NoError(t, MigrateAuditLogs())
+	// Clear and delivery regressions exercise the durable outbox on the same
+	// isolated store as the audit rows. Production migration registers this
+	// model from main.go; the fixture must create it explicitly as well.
+	require.NoError(t, db.AutoMigrate(&AuditEventOutbox{}))
 	return db
 }
 
