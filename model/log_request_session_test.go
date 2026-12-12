@@ -488,7 +488,11 @@ func testRequestRawWriteBatches(t *testing.T) {
 			var text strings.Builder
 			for block := range 4096 {
 				sum := sha256.Sum256([]byte(fmt.Sprintf("payload-batch-%d-%d", i, block)))
-				text.WriteString(hex.EncodeToString(sum[:]))
+				encoded := hex.EncodeToString(sum[:])
+				// Adjacent repeats guarantee compression; distinct blocks keep
+				// the five encoded chunks larger than one payload batch.
+				text.WriteString(encoded)
+				text.WriteString(encoded)
 			}
 			largeMessages[i] = fmt.Sprintf(`{"role":"user","content":%q}`, text.String())
 		}
@@ -506,7 +510,10 @@ func testRequestRawWriteBatches(t *testing.T) {
 		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			// Physical duplicates are legal before ReplacingMergeTree compacts.
 			duplicate := blob
-			duplicate.LastSeenAt--
+			duplicate.LastSeenAt = common.GetTimestamp() - requestBlobOrphanGrace - 1
+			// Separate partitions keep both physical rows present regardless of
+			// background merges, without changing the fixture's table settings.
+			duplicate.CreatedAt += 32 * 86400
 			require.NoError(t, store.Create(&duplicate).Error)
 		}
 		second := newLinkedRequestSessionCapture(t, body, 7, 11, 1101, "payload-budget")
@@ -527,12 +534,31 @@ func testRequestRawWriteBatches(t *testing.T) {
 		*budget = requestRawWriteBudget{}
 		require.NoError(t, storeRequestRaw(t.Context(), second.Raw, bytes.NewReader(body)))
 		assert.Zero(t, budget.inserts)
-		assert.Zero(t, budget.touches)
+		expectedTouches := 0
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			expectedTouches = 1
+		}
+		assert.Equal(t, expectedTouches, budget.touches, "an old physical duplicate must refresh even when another row is hot")
 		var output bytes.Buffer
 		_, digest, err := WriteLogRequestRaw(t.Context(), second.Ref, &output)
 		require.NoError(t, err)
 		assert.Equal(t, body, output.Bytes())
 		assert.Equal(t, second.Raw.SHA256, digest)
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			var rows []LogRequestBlob
+			require.NoError(t, store.Where("hash = ?", blob.Hash).Find(&rows).Error)
+			require.Len(t, rows, 2, "both partitions retain a physical duplicate")
+			for _, row := range rows {
+				assert.Greater(t, row.LastSeenAt, common.GetTimestamp()-600)
+			}
+			for _, snapshot := range []*common.RequestContentSnapshot{first, second} {
+				require.NoError(t, deleteRequestContentDetail(store, snapshot.Ref))
+			}
+			require.NoError(t, CollectOrphanRequestContentBlobs(t.Context(), common.GetTimestamp(), 10))
+			var retained int64
+			require.NoError(t, store.Model(&LogRequestBlob{}).Where("hash = ?", blob.Hash).Count(&retained).Error)
+			assert.EqualValues(t, 2, retained, "deleting the last refs does not bypass the recent-hit orphan grace")
+		}
 	})
 
 	t.Run("whole_body_and_source_mutation", func(t *testing.T) {
