@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -73,5 +72,5 @@ func writeNonProxyMihomoOption(tx *gorm.DB, option Option) error {
 	if err := rejectProxyMihomoOption(tx, option.Key); err != nil {
 		return err
 	}
-	return tx.Session(&gorm.Session{Logger: logger.Discard}).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&option).Error
+	return writeNonCPAOption(tx, option.Key, option.Value)
 }

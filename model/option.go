@@ -316,7 +316,7 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	if IsProxyMihomoOption(key) {
 		return ErrProxyInvalid
 	}
-	if key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
+	if IsCPAOption(key) || key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
 	if (key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "AffiliateCardEnabled" || key == "LoginVerificationRequiredEnabled" || key == "global.model_id_case_insensitive") && value != "true" && value != "false" {
@@ -469,8 +469,8 @@ func UpdateOption(key string, value string) error {
 	// FirstOrCreate and Save results, then announced the new value in the local
 	// map and bumped the sync topic, so a failed write was reported as a success
 	// and the console showed a value the database never stored. One portable
-	// upsert statement keeps this to a single round trip: insert the row, and on
-	// a primary-key conflict update only the value column.
+	// upsert updates only the value column on a primary-key conflict; its
+	// collated row identity is verified before the transaction may commit.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := writeNonProxyMihomoOption(tx, Option{Key: key, Value: value}); err != nil {
 			return err
@@ -599,7 +599,7 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 	if err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for _, option := range options {
 			if err := writeNonProxyMihomoOption(tx, option); err != nil {
-				return &OptionUpdateError{Key: option.Key, Err: common.NewMessage("Failed to update setting")}
+				return &OptionUpdateError{Key: option.Key, Err: err}
 			}
 		}
 		if err := bumpSyncTopic(tx, SyncTopicOptions); err != nil {
@@ -727,7 +727,7 @@ func updateOptionMapLocked(key string, value string) (err error) {
 		delete(common.OptionMap, key)
 		return nil
 	}
-	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
+	if IsCPAOption(key) || key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		delete(common.OptionMap, key)
 		return nil
 	}
