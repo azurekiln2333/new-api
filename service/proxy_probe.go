@@ -99,12 +99,14 @@ func NewManagedProxyHTTPClient(proxy *model.Proxy) (*http.Client, error) {
 		return nil, ErrManagedProxyUnavailable
 	}
 	if proxy.NodeId != nil {
-		if model.ReadyManagedProxy(context.Background(), proxy) != nil { return nil, ErrManagedProxyUnavailable }
+		if model.ReadyManagedProxy(context.Background(), proxy) != nil {
+			return nil, ErrManagedProxyUnavailable
+		}
 		transport := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-			TLSHandshakeTimeout: 5*time.Second, ResponseHeaderTimeout: 10*time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: false}
+			TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: false}
 		owner := &managedListenerTransport{transport: transport, proxy: *proxy}
 		transport.DialContext = owner.dial
-		return &http.Client{Transport: owner, Timeout: 15*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+		return &http.Client{Transport: owner, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 	}
 	password, err := proxy.OpenPassword()
 	if err != nil {
@@ -116,8 +118,8 @@ func NewManagedProxyHTTPClient(proxy *model.Proxy) (*http.Client, error) {
 		address.User = url.UserPassword(proxy.Username, string(password))
 	}
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
 		IdleConnTimeout: 30 * time.Second, MaxIdleConns: 4, MaxIdleConnsPerHost: 2, ForceAttemptHTTP2: true,
 	}

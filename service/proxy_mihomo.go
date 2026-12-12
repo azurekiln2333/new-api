@@ -67,13 +67,13 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		}
 	}()
 	config := struct {
-		AllowLAN        bool              `yaml:"allow-lan"`
-		LogLevel        string            `yaml:"log-level"`
-		Mode            string            `yaml:"mode"`
-		FindProcessMode string            `yaml:"find-process-mode"`
-		Proxies         []map[string]any  `yaml:"proxies"`
+		AllowLAN        bool             `yaml:"allow-lan"`
+		LogLevel        string           `yaml:"log-level"`
+		Mode            string           `yaml:"mode"`
+		FindProcessMode string           `yaml:"find-process-mode"`
+		Proxies         []map[string]any `yaml:"proxies"`
 		Listeners       []mihomoListener `yaml:"listeners"`
-		Rules           []string          `yaml:"rules"`
+		Rules           []string         `yaml:"rules"`
 	}{AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off", Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)), Rules: []string{"MATCH,REJECT"}}
 	byNode := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {

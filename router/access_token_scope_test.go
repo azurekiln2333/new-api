@@ -491,7 +491,7 @@ func TestManagedProxyRootOnlyRoutesRejectAnonymousUserAdminAndPAT(t *testing.T) 
 		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-root-aff", AuthVersion: 1}
 	require.NoError(t, fixture.database.Create(root).Error)
 	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
-	for _, route := range []struct{method, path string}{
+	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/api/proxy/"}, {http.MethodGet, "/api/proxy/1"}, {http.MethodGet, "/api/proxy/1/accounts"},
 		{http.MethodGet, "/api/proxy/1/stats"}, {http.MethodPost, "/api/proxy/"}, {http.MethodPut, "/api/proxy/1"},
 		{http.MethodDelete, "/api/proxy/1"}, {http.MethodPost, "/api/proxy/batch/create"}, {http.MethodPost, "/api/proxy/batch/delete"},
@@ -504,7 +504,9 @@ func TestManagedProxyRootOnlyRoutesRejectAnonymousUserAdminAndPAT(t *testing.T) 
 		for _, credential := range []string{"", fixture.ordinarySession, fixture.adminSession, rootPAT} {
 			response := fixture.request(route.method, route.path, credential, `{"password":"synthetic-never-echo","url":"https://subscription.invalid/?token=synthetic-never-echo"}`)
 			status := http.StatusForbidden
-			if credential == "" { status = http.StatusUnauthorized }
+			if credential == "" {
+				status = http.StatusUnauthorized
+			}
 			assert.Equal(t, status, response.Code, route.method+" "+route.path+": "+response.Body.String())
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store", route.path)
 			assert.NotContains(t, response.Body.String(), "synthetic-never-echo")
@@ -517,7 +519,9 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	t.Setenv("CRYPTO_SECRET", "synthetic-proxy-router-key")
 	previousLogin, previousEncryption := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
 	common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
-	t.Cleanup(func() { common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption })
+	t.Cleanup(func() {
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption
+	})
 	password, err := common.Password2Hash("Synthetic-Proxy-Root-Password!")
 	require.NoError(t, err)
 	root := &model.User{Username: "proxy-crud-root", Password: password, Role: common.RoleRootUser,
@@ -532,7 +536,12 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	proofResponse := fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
 		`{"scope":"proxy.manage","context":{"action":"create","ids":[]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
 	require.Equal(t, http.StatusOK, proofResponse.Code, proofResponse.Body.String())
-	var proof struct {Success bool `json:"success"`; Data struct{Token string `json:"proof_token"`} `json:"data"`}
+	var proof struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Token string `json:"proof_token"`
+		} `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
 	require.True(t, proof.Success, proofResponse.Body.String())
 	require.NotEmpty(t, proof.Data.Token)
@@ -542,13 +551,19 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	response = httptest.NewRecorder()
 	fixture.engine.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var created struct{Success bool `json:"success"`; Data struct{ID int `json:"id"`; PasswordConfigured bool `json:"password_configured"`} `json:"data"`}
+	var created struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID                 int  `json:"id"`
+			PasswordConfigured bool `json:"password_configured"`
+		} `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &created))
 	require.True(t, created.Success, response.Body.String())
 	require.Positive(t, created.Data.ID)
 	assert.True(t, created.Data.PasswordConfigured)
 	assert.NotContains(t, response.Body.String(), "synthetic-router-password")
-	for _, path := range []string{"/api/proxy/", "/api/proxy/"+strconv.Itoa(created.Data.ID)} {
+	for _, path := range []string{"/api/proxy/", "/api/proxy/" + strconv.Itoa(created.Data.ID)} {
 		read := fixture.request(http.MethodGet, path, bundle.AccessToken, "")
 		require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 		assert.NotContains(t, read.Body.String(), "synthetic-router-password")

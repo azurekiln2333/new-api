@@ -465,11 +465,11 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.Equal(t, 1, synced.Applied)
 	assert.EqualValues(t, 2, calls.Load())
 	var config struct {
-		Proxies []map[string]any `yaml:"proxies"`
+		Proxies   []map[string]any `yaml:"proxies"`
 		Listeners []struct {
-			Name string `yaml:"name"`
-			Type string `yaml:"type"`
-			Port int `yaml:"port"`
+			Name  string `yaml:"name"`
+			Type  string `yaml:"type"`
+			Port  int    `yaml:"port"`
 			Proxy string `yaml:"proxy"`
 			Users []struct {
 				Username string `yaml:"username"`
@@ -794,7 +794,10 @@ func TestManagedProxyMihomoListenerRequiresRFC1929AndHonorsCancellation(t *testi
 					cancel()
 					var probe [1]byte
 					_, err = connection.Read(probe[:])
-					if err == nil { done <- errors.New("cancelled checker did not close the connection"); return }
+					if err == nil {
+						done <- errors.New("cancelled checker did not close the connection")
+						return
+					}
 					done <- nil
 					return
 				case "truncated reply":
@@ -806,23 +809,41 @@ func TestManagedProxyMihomoListenerRequiresRFC1929AndHonorsCancellation(t *testi
 				default:
 					_, err = connection.Write([]byte{5, 2})
 					var header [2]byte
-					if err == nil { _, err = io.ReadFull(connection, header[:]) }
+					if err == nil {
+						_, err = io.ReadFull(connection, header[:])
+					}
 					username := make([]byte, int(header[1]))
-					if err == nil { _, err = io.ReadFull(connection, username) }
+					if err == nil {
+						_, err = io.ReadFull(connection, username)
+					}
 					var length [1]byte
-					if err == nil { _, err = io.ReadFull(connection, length[:]) }
+					if err == nil {
+						_, err = io.ReadFull(connection, length[:])
+					}
 					secret := make([]byte, int(length[0]))
-					if err == nil { _, err = io.ReadFull(connection, secret) }
-					if err == nil && (header[0] != 1 || string(username) != proxy.Username || string(secret) != "synthetic-socks-password") { err = errors.New("unexpected SOCKS authentication") }
+					if err == nil {
+						_, err = io.ReadFull(connection, secret)
+					}
+					if err == nil && (header[0] != 1 || string(username) != proxy.Username || string(secret) != "synthetic-socks-password") {
+						err = errors.New("unexpected SOCKS authentication")
+					}
 					clear(secret)
 					status := byte(0)
-					if scenario == "rejected" { status = 1 }
-					if err == nil { _, err = connection.Write([]byte{1, status}) }
+					if scenario == "rejected" {
+						status = 1
+					}
+					if err == nil {
+						_, err = connection.Write([]byte{1, status})
+					}
 				}
 				done <- err
 			}()
 			err = CheckMihomoListener(ctx, proxy)
-			if scenario == "authenticated" { assert.NoError(t, err) } else { assert.ErrorIs(t, err, ErrManagedProxyUnavailable) }
+			if scenario == "authenticated" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrManagedProxyUnavailable)
+			}
 			select {
 			case peerErr := <-done:
 				require.NoError(t, peerErr)
@@ -881,44 +902,78 @@ func TestManagedProxyMihomoTransportRequiresAuthOnTheActualForwardingConnection(
 			peer := make(chan error, 1)
 			go func() {
 				connection, err := listener.Accept()
-				if err != nil { peer <- err; return }
+				if err != nil {
+					peer <- err
+					return
+				}
 				defer connection.Close()
 				_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
 				var header [2]byte
-				if _, err = io.ReadFull(connection, header[:]); err != nil { peer <- err; return }
+				if _, err = io.ReadFull(connection, header[:]); err != nil {
+					peer <- err
+					return
+				}
 				methods := make([]byte, int(header[1]))
-				if _, err = io.ReadFull(connection, methods); err != nil { peer <- err; return }
-				if header[0] != 5 || string(methods) != string([]byte{2}) { peer <- errors.New("forwarding offered an unauthenticated SOCKS method"); return }
+				if _, err = io.ReadFull(connection, methods); err != nil {
+					peer <- err
+					return
+				}
+				if header[0] != 5 || string(methods) != string([]byte{2}) {
+					peer <- errors.New("forwarding offered an unauthenticated SOCKS method")
+					return
+				}
 				if !allowAuth {
 					_, err = connection.Write([]byte{5, 0})
 					peer <- err
 					return
 				}
 				_, err = connection.Write([]byte{5, 2})
-				if err == nil { _, err = io.ReadFull(connection, header[:]) }
+				if err == nil {
+					_, err = io.ReadFull(connection, header[:])
+				}
 				user := make([]byte, int(header[1]))
-				if err == nil { _, err = io.ReadFull(connection, user) }
+				if err == nil {
+					_, err = io.ReadFull(connection, user)
+				}
 				var length [1]byte
-				if err == nil { _, err = io.ReadFull(connection, length[:]) }
+				if err == nil {
+					_, err = io.ReadFull(connection, length[:])
+				}
 				secret := make([]byte, int(length[0]))
-				if err == nil { _, err = io.ReadFull(connection, secret) }
-				if err == nil && (header[0] != 1 || string(user) != proxy.Username || string(secret) != string(password)) { err = errors.New("forwarding used wrong SOCKS identity") }
+				if err == nil {
+					_, err = io.ReadFull(connection, secret)
+				}
+				if err == nil && (header[0] != 1 || string(user) != proxy.Username || string(secret) != string(password)) {
+					err = errors.New("forwarding used wrong SOCKS identity")
+				}
 				clear(secret)
-				if err == nil { _, err = connection.Write([]byte{1, 0}) }
+				if err == nil {
+					_, err = connection.Write([]byte{1, 0})
+				}
 				var connect [5]byte
-				if err == nil { _, err = io.ReadFull(connection, connect[:]) }
-				if err == nil && (connect[0] != 5 || connect[1] != 1 || connect[2] != 0 || connect[3] != 3) { err = errors.New("unexpected SOCKS CONNECT") }
+				if err == nil {
+					_, err = io.ReadFull(connection, connect[:])
+				}
+				if err == nil && (connect[0] != 5 || connect[1] != 1 || connect[2] != 0 || connect[3] != 3) {
+					err = errors.New("unexpected SOCKS CONNECT")
+				}
 				destination := make([]byte, int(connect[4])+2)
-				if err == nil { _, err = io.ReadFull(connection, destination) }
-				if err == nil && string(destination[:len(destination)-2]) != "forward.invalid" { err = errors.New("unexpected forwarding host") }
-				if err == nil { _, err = connection.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 1}) }
+				if err == nil {
+					_, err = io.ReadFull(connection, destination)
+				}
+				if err == nil && string(destination[:len(destination)-2]) != "forward.invalid" {
+					err = errors.New("unexpected forwarding host")
+				}
+				if err == nil {
+					_, err = connection.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 1})
+				}
 				if err == nil {
 					reader := bufio.NewReader(connection)
 					request, readErr := http.ReadRequest(reader)
 					err = readErr
 					if err == nil {
 						_ = request.Body.Close()
-						_, err = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nforwarded-via-node")
+						_, err = io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\nforwarded-via-node")
 					}
 				}
 				peer <- err
@@ -940,8 +995,10 @@ func TestManagedProxyMihomoTransportRequiresAuthOnTheActualForwardingConnection(
 				assert.Nil(t, response)
 			}
 			select {
-			case err := <-peer: require.NoError(t, err)
-			case <-time.After(10 * time.Second): t.Fatal("forwarding peer did not complete")
+			case err := <-peer:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("forwarding peer did not complete")
 			}
 		})
 	}
@@ -952,11 +1009,18 @@ func TestManagedProxyMihomoEverySyncUsesDistinctRuntimeNames(t *testing.T) {
 	_, _ = managedMihomoNodeFixture(t, db, "mihomo", 17890)
 	var names, listenerNames []string
 	client := MihomoClient{Client: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
-		var envelope struct { Payload string `json:"payload"` }
+		var envelope struct {
+			Payload string `json:"payload"`
+		}
 		require.NoError(t, common.DecodeJson(request.Body, &envelope))
 		var config struct {
-			Proxies []struct { Name string `yaml:"name"` } `yaml:"proxies"`
-			Listeners []struct { Name string `yaml:"name"`; Proxy string `yaml:"proxy"` } `yaml:"listeners"`
+			Proxies []struct {
+				Name string `yaml:"name"`
+			} `yaml:"proxies"`
+			Listeners []struct {
+				Name  string `yaml:"name"`
+				Proxy string `yaml:"proxy"`
+			} `yaml:"listeners"`
 		}
 		require.NoError(t, yaml.Unmarshal([]byte(envelope.Payload), &config))
 		require.Len(t, config.Proxies, 1)
@@ -966,7 +1030,10 @@ func TestManagedProxyMihomoEverySyncUsesDistinctRuntimeNames(t *testing.T) {
 		listenerNames = append(listenerNames, config.Listeners[0].Name)
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	})}, CheckListener: func(context.Context, *model.Proxy) error { return nil }}
-	for range 2 { _, err := client.Sync(t.Context()); require.NoError(t, err) }
+	for range 2 {
+		_, err := client.Sync(t.Context())
+		require.NoError(t, err)
+	}
 	require.Len(t, names, 2)
 	assert.NotEqual(t, names[0], names[1], "late old config must not reuse the special-proxy name of a currently authenticated connection")
 	assert.NotEqual(t, listenerNames[0], listenerNames[1], "old listener ownership must remain distinct from the new generation")
