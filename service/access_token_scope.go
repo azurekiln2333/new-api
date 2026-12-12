@@ -257,6 +257,11 @@ var accessTokenVerificationScopes = map[string]string{
 	// personal access token must not be able to mint the credential it wants.
 	VerificationScopeTokenKeyCustomCreate: "",
 	VerificationScopeLogin:                "",
+	// The security audit writes are root-only browser actions: a personal
+	// access token must never obtain their proof.
+	VerificationScopeAuditClear:     "",
+	VerificationScopeAuditExport:    "",
+	VerificationScopeAuditRetention: "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

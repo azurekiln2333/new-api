@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,6 +40,13 @@ const (
 	VerificationScopePasswordSet            = "account.password.set"
 	VerificationScopePasswordChange         = "account.password.change"
 	VerificationScopeAccountDelete          = "account.delete"
+
+	// Security audit operations are root-only and always need a fresh proof.
+	// clear and export bind to the action and session only; retention binds to
+	// the exact day value it will write.
+	VerificationScopeAuditClear     = "audit.clear"
+	VerificationScopeAuditExport    = "audit.export"
+	VerificationScopeAuditRetention = "audit.retention"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -104,6 +112,12 @@ type AdminUserBindingContext struct {
 
 type AdminUserCreateContext struct {
 	Role int `json:"role"`
+}
+
+// AuditRetentionContext binds a retention change to the exact day value written,
+// after the server normalizes the submitted value into the supported range.
+type AuditRetentionContext struct {
+	RetentionDays int `json:"retention_days"`
 }
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
@@ -304,6 +318,33 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeAuditClear, VerificationScopeAuditExport:
+		if len(fields) != 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct{}{}
+	case VerificationScopeAuditRetention:
+		if len(fields) != 1 || fields["retention_days"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		// The submitted day value may arrive as a number or a numeric string;
+		// normalize it here so the proof binds the exact value the server writes.
+		var days int
+		if common.Unmarshal(fields["retention_days"], &days) != nil {
+			var text string
+			if common.Unmarshal(fields["retention_days"], &text) != nil {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+			parsed, err := strconv.Atoi(strings.TrimSpace(text))
+			if err != nil {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+			days = parsed
+		}
+		if days < 0 || days > model.SecurityAuditRetentionMaxDays {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = AuditRetentionContext{RetentionDays: days}
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable:
@@ -377,6 +418,17 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
+		}
+	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
+		if state.Role != common.RoleRootUser {
+			return nil, ErrVerificationForbidden
+		}
+		if len(methods) == 0 {
+			if state.HasPassword {
+				methods = []string{VerificationMethodPassword}
+			} else {
+				methods = []string{VerificationMethodOAuth}
+			}
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
 		VerificationScopeCPASettings, VerificationScopeCPAProbe,
@@ -453,7 +505,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeCPASettings, VerificationScopeCPAProbe,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
+				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
+				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

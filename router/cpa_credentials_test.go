@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	sqlmysql "github.com/go-sql-driver/mysql"
@@ -1806,4 +1807,38 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 		assert.Equal(t, "Ordinary status remains readable", plain.StatusMessage)
 	}
 	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
+}
+
+func TestOrdinaryOptionsRejectDatabaseEquivalentAuditRetentionKey(t *testing.T) {
+	fixture := newCPAFixture(t)
+	if fixture.database.Dialector.Name() != "mysql" {
+		t.Skip("the retention alias regression targets the supported MySQL options.key collation")
+	}
+	const canonical = operation_setting.AuditRetentionDaysOptionKey
+	alias := strings.ToUpper(canonical)
+	var collation string
+	require.NoError(t, fixture.database.Raw("SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'options' AND COLUMN_NAME = 'key'").Scan(&collation).Error)
+	require.Equal(t, "utf8mb4_unicode_ci", collation)
+	var equivalent bool
+	require.NoError(t, fixture.database.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", alias, canonical).Scan(&equivalent).Error)
+	require.True(t, equivalent, "the alias must compare equal under the deployed options.key collation")
+	require.NoError(t, model.UpdateOption(canonical, "30"))
+	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+	for _, tc := range []struct {
+		path string
+		body any
+	}{
+		{path: "/api/option/", body: controller.OptionUpdateRequest{Key: alias, Value: "60"}},
+		{path: "/api/option/batch", body: map[string]any{"options": []controller.OptionUpdateRequest{{Key: "AuditRetentionAliasSentinel", Value: "must-not-commit"}, {Key: alias, Value: "60"}}}},
+	} {
+		response := fixture.request(t, http.MethodPut, tc.path, pat, "", tc.body)
+		assert.Contains(t, response.Body.String(), "\"success\":false", tc.path)
+		var stored model.Option
+		require.NoError(t, fixture.database.Where("key = ?", canonical).Take(&stored).Error)
+		assert.Equal(t, canonical, stored.Key)
+		assert.Equal(t, "30", stored.Value)
+		var sentinel int64
+		require.NoError(t, fixture.database.Model(&model.Option{}).Where("key = ?", "AuditRetentionAliasSentinel").Count(&sentinel).Error)
+		assert.Zero(t, sentinel)
+	}
 }

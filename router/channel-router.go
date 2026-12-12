@@ -24,6 +24,15 @@ func handlePermissionRoute(group *gin.RouterGroup, method, relativePath string, 
 	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
 }
 
+// handleSessionPermissionRoute registers a Casbin-guarded route that only a
+// browser session may call. The Casbin permission still applies, but no access
+// token is accepted, so a sensitive root action cannot be triggered from a
+// personal access token even when the caller holds the resource permission.
+func handleSessionPermissionRoute(group *gin.RouterGroup, method, relativePath string, permission authz.Permission, handlers ...gin.HandlerFunc) {
+	middleware.DeclareAccessTokenSessionRoute(method, joinPaths(group.BasePath(), relativePath))
+	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
+}
+
 // joinPaths matches gin's route path joining, which keeps a trailing slash
 // from the relative path, so declared keys equal c.FullPath().
 func joinPaths(absolutePath, relativePath string) string {

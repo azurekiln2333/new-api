@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 
@@ -301,7 +302,7 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			assert.Zero(t, total)
 			assert.Empty(t, logs)
 			var audits []model.AuditLog
-			require.NoError(t, model.LOG_DB.Find(&audits).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 			require.Len(t, audits, 1)
 			assert.Equal(t, 9999, audits[0].UserId)
 			assert.Equal(t, "root-operator", audits[0].Username)
@@ -346,12 +347,13 @@ func TestManageUserQuotaFailuresDoNotRecordTopup(t *testing.T) {
 			assert.Equal(t, 1000, user.Quota)
 			var logCount, auditCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&logCount).Error)
-			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Count(&auditCount).Error)
+			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&auditCount).Error)
 			assert.Zero(t, logCount)
 			assert.EqualValues(t, 1, auditCount)
 			var audit model.AuditLog
-			require.NoError(t, model.LOG_DB.First(&audit).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).First(&audit).Error)
 			assert.False(t, audit.Success)
+			assertAuditChainCheckpointCount(t)
 			params, err := common.Marshal(audit.Other.Op.Params)
 			require.NoError(t, err)
 			assert.NotContains(t, string(params), `"from"`)
@@ -386,7 +388,7 @@ func TestManageUserQuotaLogFailureKeepsSuccessfulAdjustment(t *testing.T) {
 			assert.Equal(t, 1500, user.Quota)
 			var logCount, auditCount int64
 			require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&logCount).Error)
-			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Count(&auditCount).Error)
+			require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&auditCount).Error)
 			if failedTable == "logs" {
 				assert.Zero(t, logCount)
 				assert.EqualValues(t, 1, auditCount)
@@ -449,7 +451,7 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 			require.NoError(t, db.Unscoped().First(&user, user.Id).Error)
 			assert.Equal(t, tc.before, user.Quota)
 			var audits []model.AuditLog
-			require.NoError(t, model.LOG_DB.Find(&audits).Error)
+			require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 			require.Len(t, audits, 1)
 			assert.False(t, audits[0].Success)
 			params, err := common.Marshal(audits[0].Other.Op.Params)
@@ -747,6 +749,16 @@ func TestUserListStatisticsDatabase(t *testing.T) {
 // their stored values. Only administrators change the channel and upstream
 // switches, and a threshold of 0 means the site default.
 func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
+	logSettings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.Lock()
+	previousRecordIP := logSettings.RecordIPEnabled
+	logSettings.RecordIPEnabled = true
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		logSettings.RecordIPEnabled = previousRecordIP
+		common.OptionMapRWMutex.Unlock()
+	})
 	on, off := true, false
 	stored := dto.UserSetting{
 		NotifyType:                       dto.NotifyTypeBark,
@@ -761,6 +773,7 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 	}
 	kept := func(setting dto.UserSetting) dto.UserSetting {
 		setting.Language, setting.SidebarModules, setting.BillingPreference = stored.Language, stored.SidebarModules, stored.BillingPreference
+		setting.RecordIpLog = true // A successful save mirrors the administrator's site-wide policy.
 		return setting
 	}
 	switchesChanged := `{"notify_type":"email","quota_warning_threshold":0,"quota_warning_enabled":true,"channel_notify_enabled":false,"upstream_model_update_notify_enabled":false}`

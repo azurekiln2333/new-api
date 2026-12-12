@@ -228,7 +228,20 @@ func TestUpdateOptionsBatchCommitsSectionWithOneAuditAndSync(t *testing.T) {
 	var events []model.AuditEventOutbox
 	require.NoError(t, model.DB.Where("action = ?", "option.update").Find(&events).Error)
 	require.Len(t, events, 1)
-	assert.Contains(t, events[0].ParamsJson, "TurnstileSecretKey")
+	var audited struct {
+		ChangedSettings []model.SecurityAuditSettingChange `json:"changed_settings"`
+	}
+	require.NoError(t, common.Unmarshal([]byte(events[0].ParamsJson), &audited))
+	require.Len(t, audited.ChangedSettings, 3)
+	changesByKey := make(map[string]model.SecurityAuditSettingChange, len(audited.ChangedSettings))
+	for _, change := range audited.ChangedSettings {
+		changesByKey[change.Key] = change
+	}
+	secretChange, ok := changesByKey["TurnstileSecretKey"]
+	require.True(t, ok)
+	assert.True(t, secretChange.Secret)
+	assert.Nil(t, secretChange.Before)
+	assert.Nil(t, secretChange.After)
 	assert.NotContains(t, events[0].Content+events[0].ParamsJson, "must-not-be-audited")
 	var syncCount int64
 	require.NoError(t, model.DB.Model(&model.SystemTask{}).Where("type = ?", model.SyncTaskType(model.SyncTopicOptions)).Count(&syncCount).Error)
@@ -311,7 +324,15 @@ func TestUpdateOptionAnnouncementCommitsWithAuditAndSync(t *testing.T) {
 	assert.Equal(t, user.Id, events[0].ActorUserId)
 	assert.Equal(t, user.Username, events[0].ActorUsername)
 	assert.Equal(t, "announcement-save", events[0].RequestId)
-	assert.JSONEq(t, `{"key":"console_setting.announcements"}`, events[0].ParamsJson)
+	var announcementDiff struct {
+		ChangedSettings []model.SecurityAuditSettingChange `json:"changed_settings"`
+	}
+	require.NoError(t, common.Unmarshal([]byte(events[0].ParamsJson), &announcementDiff))
+	require.Len(t, announcementDiff.ChangedSettings, 1)
+	assert.Equal(t, key, announcementDiff.ChangedSettings[0].Key)
+	assert.True(t, announcementDiff.ChangedSettings[0].Secret)
+	assert.Nil(t, announcementDiff.ChangedSettings[0].Before)
+	assert.Nil(t, announcementDiff.ChangedSettings[0].After)
 	assert.NotContains(t, events[0].Content+events[0].ParamsJson, "private draft content")
 	assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyAuditLogged))
 	var syncCount, deliveredCount int64

@@ -375,6 +375,19 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 	permissionRouteRules[key] = rule
 }
 
+// DeclareAccessTokenSessionRoute records that a route is browser-session only:
+// no personal or legacy access token may reach it. It is used for root-only
+// writes that must never obtain a step-up proof from a token identity.
+func DeclareAccessTokenSessionRoute(method, fullPath string) {
+	key := method + " " + fullPath
+	permissionRouteRulesMu.Lock()
+	defer permissionRouteRulesMu.Unlock()
+	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
+		panic(fmt.Sprintf("access token route %s is declared twice", key))
+	}
+	permissionRouteRules[key] = accessTokenSessionRule
+}
+
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".
 func AccessTokenRouteRule(key string) (accessTokenRouteRule, bool) {
 	if rule, ok := accessTokenRouteRules[key]; ok {

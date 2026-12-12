@@ -1099,7 +1099,7 @@ func TestOptionBatchAccessTokenScopes(t *testing.T) {
 	writePAT := createAdminSurfacePAT(t, fixture.adminId, authz.Permission{Resource: "option", Action: authz.ActionWrite})
 	readPAT := createAdminSurfacePAT(t, fixture.adminId, authz.Permission{Resource: "option", Action: authz.ActionRead})
 	const key = "TestBatchPATSetting"
-	const body = `{"options":[{"key":"TestBatchPATSetting","value":"committed"},{"key":"TestBatchPATSecond","value":false}]}`
+	const body = `{"options":[{"key":"TestBatchPATSetting","value":"committed"},{"key":"TestBatchPATSecond","value":false},{"key":"TestBatchPATSecret","value":"sensitive-value"}]}`
 
 	for _, credential := range []string{readPAT, fixture.ordinarySession, ""} {
 		response := fixture.request(http.MethodPut, "/api/option/batch", credential, body)
@@ -1127,7 +1127,32 @@ func TestOptionBatchAccessTokenScopes(t *testing.T) {
 	require.NoError(t, fixture.database.Where("action = ?", "option.update").Find(&events).Error)
 	require.Len(t, events, 1, "the batch handler must suppress generic duplicate success auditing")
 	assert.Contains(t, events[0].ParamsJson, key)
-	assert.NotContains(t, events[0].ParamsJson+events[0].Content, "committed")
+	model.DrainAuditOutbox(t.Context())
+	var delivered model.AuditLog
+	require.NoError(t, fixture.database.Where("event_id = ?", events[0].EventId).Take(&delivered).Error)
+	require.NotNil(t, delivered.Other.Op)
+	encodedChanges, err := common.Marshal(delivered.Other.Op.Params["changed_settings"])
+	require.NoError(t, err)
+	var changes []model.SecurityAuditSettingChange
+	require.NoError(t, common.Unmarshal(encodedChanges, &changes))
+	require.Len(t, changes, 3)
+	changeByKey := make(map[string]model.SecurityAuditSettingChange, len(changes))
+	for _, change := range changes {
+		changeByKey[change.Key] = change
+	}
+	ordinary, ok := changeByKey[key]
+	require.True(t, ok)
+	require.NotNil(t, ordinary.Before)
+	require.NotNil(t, ordinary.After)
+	assert.Empty(t, *ordinary.Before)
+	assert.Equal(t, "committed", *ordinary.After)
+	assert.False(t, ordinary.Secret)
+	secret, ok := changeByKey["TestBatchPATSecret"]
+	require.True(t, ok)
+	assert.True(t, secret.Secret)
+	assert.Nil(t, secret.Before)
+	assert.Nil(t, secret.After)
+	assert.NotContains(t, events[0].ParamsJson+events[0].Content, "sensitive-value")
 
 	// Even option:write cannot grant an administrator root-only privileges.
 	require.NoError(t, fixture.database.Model(&model.User{}).Where("id = ?", fixture.adminId).Update("role", common.RoleAdminUser).Error)
