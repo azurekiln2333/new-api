@@ -117,6 +117,17 @@ func CleanupBodyStorage(c *gin.Context) {
 		}
 		c.Set(KeyBodyStorage, nil)
 	}
+	dropRequestMessageScan(c)
+}
+
+// SetBodyStorage replaces the installed body and invalidates any cached message
+// scan. The caller retains ownership of closing the previous storage.
+func SetBodyStorage(c *gin.Context, storage BodyStorage) {
+	if c == nil {
+		return
+	}
+	c.Set(KeyBodyStorage, storage)
+	dropRequestMessageScan(c)
 }
 
 func UnmarshalBodyReusable(c *gin.Context, v any) error {

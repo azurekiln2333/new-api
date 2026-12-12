@@ -2,6 +2,7 @@ package common
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/msgscan"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -966,4 +968,378 @@ func legacyBoundRequestContentString(value string, limit int) (string, bool) {
 		}
 	}
 	return strings.ToValidUTF8(value[:low], ""), true
+}
+
+// requestMessageScanMemoryContext installs an immutable memory body without
+// enabling raw capture or depending on process-wide disk-cache settings.
+func requestMessageScanMemoryContext(t *testing.T, payload []byte) (*gin.Context, BodyStorage) {
+	t.Helper()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	storage := newMemoryStorage(payload)
+	c.Set(KeyBodyStorage, storage)
+	t.Cleanup(func() { require.NoError(t, storage.Close()) })
+	t.Cleanup(func() { CleanupBodyStorage(c) })
+	return c, storage
+}
+
+// countedMessageScanStorage mimics disk-backed storage while making whole-body
+// reads and scanner window sizes observable without allocating a disk fixture.
+type countedMessageScanStorage struct {
+	BodyStorage
+	data         []byte
+	snapshotID   uint64
+	readerCalls  int
+	readerCloses int
+	bytesCalls   int
+	maxWindow    int
+	totalRead    int
+}
+
+func (s *countedMessageScanStorage) SnapshotID() uint64 { return s.snapshotID }
+func (s *countedMessageScanStorage) Size() int64        { return int64(len(s.data)) }
+func (s *countedMessageScanStorage) IsDisk() bool       { return true }
+
+func (s *countedMessageScanStorage) Bytes() ([]byte, error) {
+	s.bytesCalls++
+	return nil, errors.New("whole-body Bytes must not be called")
+}
+
+func (s *countedMessageScanStorage) NewReader() (io.ReadCloser, error) {
+	s.readerCalls++
+	return &countedMessageScanReader{storage: s, Reader: bytes.NewReader(s.data)}, nil
+}
+
+type countedMessageScanReader struct {
+	storage *countedMessageScanStorage
+	next    int64
+	*bytes.Reader
+}
+
+func (r *countedMessageScanReader) ReadAt(p []byte, offset int64) (int, error) {
+	r.storage.maxWindow = max(r.storage.maxWindow, len(p))
+	if offset != r.next {
+		return 0, errors.New("message scan repeated or skipped body bytes")
+	}
+	n, err := r.Reader.ReadAt(p, offset)
+	r.next += int64(n)
+	r.storage.totalRead += n
+	return n, err
+}
+
+func (r *countedMessageScanReader) Close() error {
+	r.storage.readerCloses++
+	return nil
+}
+
+func TestGetRequestMessageScanReusesStorageAndMemoryBacking(t *testing.T) {
+	payload := []byte(`{"messages":[{"role":"user","content":"memory body"}]}`)
+	c, storage := requestMessageScanMemoryContext(t, payload)
+
+	fromStorage, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Len(t, fromStorage.Segments, 1)
+	fromNilAgain, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Len(t, fromNilAgain.Segments, 1)
+	assert.Same(t, &fromStorage.Segments[0], &fromNilAgain.Segments[0], "repeated storage lookups reuse the cached segment slice")
+
+	backing, err := storage.Bytes()
+	require.NoError(t, err)
+	fromBacking, err := GetRequestMessageScan(c, backing)
+	require.NoError(t, err)
+	require.Len(t, fromBacking.Segments, 1)
+	assert.Same(t, &fromStorage.Segments[0], &fromBacking.Segments[0], "memory storage's own backing bytes share the nil-body scan")
+
+	anotherContext, _ := requestMessageScanMemoryContext(t, payload)
+	another, err := GetRequestMessageScan(anotherContext, nil)
+	require.NoError(t, err)
+	require.Len(t, another.Segments, 1)
+	assert.NotSame(t, &fromStorage.Segments[0], &another.Segments[0], "each request owns its cache even when it shares immutable input bytes")
+}
+
+func TestGetRequestMessageScanDiskUsesBoundedReaderAtOnce(t *testing.T) {
+	message := `{"role":"user","content":"` + strings.Repeat("bounded scan ", 6000) + `"}`
+	payload := []byte(`{"messages":[` + message + `]}`)
+	require.Greater(t, len(payload), 32<<10)
+	for _, identified := range []bool{true, false} {
+		t.Run(map[bool]string{true: "snapshot identity", false: "custom BodyStorage without identity"}[identified], func(t *testing.T) {
+			base := newMemoryStorage(payload)
+			storage := &countedMessageScanStorage{BodyStorage: base, data: payload, snapshotID: base.SnapshotID()}
+			var installed BodyStorage = storage
+			wantReads := 1
+			if !identified {
+				// Embedding only the public BodyStorage interface hides the
+				// optional SnapshotID extension, as external implementations do.
+				installed = struct{ BodyStorage }{storage}
+				wantReads = 2
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(KeyBodyStorage, installed)
+			t.Cleanup(func() { CleanupBodyStorage(c) })
+
+			first, err := GetRequestMessageScan(c, nil)
+			require.NoError(t, err)
+			require.Equal(t, "messages", first.Container)
+			require.Len(t, first.Segments, 1)
+			assert.Equal(t, message, string(first.Segments[0].Bytes(payload)))
+			assert.Equal(t, sha256.Sum256([]byte(message)), first.Segments[0].RawSHA256)
+			second, err := GetRequestMessageScan(c, nil)
+			require.NoError(t, err)
+			require.Len(t, second.Segments, 1)
+			if identified {
+				assert.Same(t, &first.Segments[0], &second.Segments[0], "the cached storage identity avoids a second ReaderAt scan")
+			} else {
+				assert.Equal(t, first, second)
+			}
+			assert.Equal(t, wantReads, storage.readerCalls)
+			assert.Equal(t, wantReads, storage.readerCloses, "each ReaderAt view is closed after scanning")
+			assert.Zero(t, storage.bytesCalls, "disk scanning must not allocate the whole body through Bytes")
+			assert.Equal(t, wantReads*len(payload), storage.totalRead, "each scan reads every body byte exactly once")
+			assert.Positive(t, storage.maxWindow)
+			assert.LessOrEqual(t, storage.maxWindow, 32<<10, "disk scanning uses bounded ReaderAt windows")
+		})
+	}
+}
+
+func TestGetRequestMessageScanConcurrentConsumersShareOneScan(t *testing.T) {
+	payload := []byte(`{"messages":[{"role":"user","content":"shared"}]}`)
+	base := newMemoryStorage(payload)
+	storage := &countedMessageScanStorage{BodyStorage: base, data: payload, snapshotID: base.SnapshotID()}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(KeyBodyStorage, storage)
+	t.Cleanup(func() { CleanupBodyStorage(c) })
+
+	var results [2]struct {
+		scan msgscan.Scan
+		err  error
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i].scan, results[i].err = GetRequestMessageScan(c, nil)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, result := range results {
+		require.NoError(t, result.err)
+		require.Len(t, result.scan.Segments, 1)
+	}
+	assert.Same(t, &results[0].scan.Segments[0], &results[1].scan.Segments[0])
+	assert.Equal(t, 1, storage.readerCalls)
+	assert.Equal(t, len(payload), storage.totalRead)
+}
+
+func TestGetRequestMessageScanSeparatesForeignBuffersAndReplacement(t *testing.T) {
+	c, original := requestMessageScanMemoryContext(t, []byte(`{"messages":[{"role":"user","content":"original"}]}`))
+	fromStorage, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Len(t, fromStorage.Segments, 1)
+
+	foreign := []byte(`{"input":[{"role":"assistant","content":"override"}]}`)
+	fromForeign, err := GetRequestMessageScan(c, foreign)
+	require.NoError(t, err)
+	require.Equal(t, "input", fromForeign.Container)
+	require.Len(t, fromForeign.Segments, 1)
+	require.Equal(t, "assistant", fromForeign.Segments[0].Role)
+	foreignAgain, err := GetRequestMessageScan(c, foreign)
+	require.NoError(t, err)
+	require.Len(t, foreignAgain.Segments, 1)
+	assert.Same(t, &fromForeign.Segments[0], &foreignAgain.Segments[0], "the same foreign buffer reuses its scan")
+
+	foreignCopy := append([]byte(nil), foreign...)
+	copyScan, err := GetRequestMessageScan(c, foreignCopy)
+	require.NoError(t, err)
+	require.Len(t, copyScan.Segments, 1)
+	assert.Equal(t, fromForeign.Segments, copyScan.Segments)
+	assert.NotSame(t, &fromForeign.Segments[0], &copyScan.Segments[0], "equal bytes in another backing buffer have a distinct identity")
+
+	_, err = GetRequestMessageScan(c, []byte{})
+	require.Error(t, err, "an explicit empty buffer is invalid JSON, not the installed body or an absent body")
+
+	backToStorage, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "messages", backToStorage.Container)
+	assert.Equal(t, fromStorage.Segments, backToStorage.Segments)
+
+	replacement := newMemoryStorage([]byte(`{"prompt":"replacement"}`))
+	SetBodyStorage(c, replacement)
+	oldReader, err := original.NewReader()
+	require.NoError(t, err, "replacement leaves the previous storage open for its owner")
+	require.NoError(t, oldReader.Close())
+	require.NoError(t, original.Close())
+	afterReplacement, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	require.Len(t, afterReplacement.Segments, 1)
+	assert.Equal(t, "prompt", afterReplacement.Container)
+	assert.NotSame(t, &fromStorage.Segments[0], &afterReplacement.Segments[0])
+	CleanupBodyStorage(c)
+	afterCleanup, err := GetRequestMessageScan(c, nil)
+	require.NoError(t, err)
+	assert.Empty(t, afterCleanup.Segments, "cleanup no longer names the replaced storage")
+	_, err = replacement.NewReader()
+	assert.ErrorIs(t, err, ErrStorageClosed)
+}
+
+func TestGetRequestMessageScanReplacementTracksStorageIdentity(t *testing.T) {
+	for _, kind := range []string{"memory", "disk bytes", "disk reader"} {
+		t.Run(kind, func(t *testing.T) {
+			diskCacheTestFixture(t)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { CleanupBodyStorage(c) })
+			var previousHash [32]byte
+			var previousID uint64
+			for _, content := range []string{"first", "other"} {
+				message := `{"role":"user","content":"` + content + `"}`
+				payload := []byte(`{"messages":[` + message + `]}`)
+				var storage BodyStorage
+				var err error
+				switch kind {
+				case "memory":
+					storage = newMemoryStorage(payload)
+				case "disk bytes":
+					storage, err = newDiskStorage(payload, GetDiskCachePath())
+				case "disk reader":
+					storage, err = newDiskStorageFromReader(bytes.NewReader(payload), int64(len(payload)), GetDiskCachePath())
+				}
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, storage.Close()) })
+				identity, ok := storage.(BodySnapshotIdentity)
+				require.True(t, ok)
+				require.NotZero(t, identity.SnapshotID())
+				assert.NotEqual(t, previousID, identity.SnapshotID())
+				previousID = identity.SnapshotID()
+				// Legacy direct installation must invalidate by snapshot identity
+				// even when no explicit scan-drop helper was called.
+				c.Set(KeyBodyStorage, storage)
+				scan, err := GetRequestMessageScan(c, nil)
+				require.NoError(t, err)
+				require.Len(t, scan.Segments, 1)
+				assert.Equal(t, message, string(scan.Segments[0].Bytes(payload)))
+				assert.Equal(t, sha256.Sum256([]byte(message)), scan.Segments[0].RawSHA256)
+				assert.NotEqual(t, previousHash, scan.Segments[0].RawSHA256, "equal-length replacement bytes must not reuse the old snapshot's hashes")
+				previousHash = scan.Segments[0].RawSHA256
+			}
+			closed := requestBodyStorage(c)
+			require.NoError(t, closed.Close())
+			SetBodyStorage(c, closed)
+			_, err := GetRequestMessageScan(c, nil)
+			require.ErrorIs(t, err, ErrStorageClosed, "a fresh scan respects the installed storage's lifecycle")
+		})
+	}
+}
+
+// streamMessageScanStorage has only the original BodyStorage methods; its
+// NewReader deliberately hides ReaderAt to exercise the custom-storage boundary.
+type streamMessageScanStorage struct {
+	BodyStorage
+	readerCalls  int
+	readerCloses int
+	bytesCalls   int
+}
+
+func (s *streamMessageScanStorage) Bytes() ([]byte, error) {
+	s.bytesCalls++
+	return s.BodyStorage.Bytes()
+}
+
+func (s *streamMessageScanStorage) NewReader() (io.ReadCloser, error) {
+	s.readerCalls++
+	reader, err := s.BodyStorage.NewReader()
+	if err != nil {
+		return nil, err
+	}
+	return &streamMessageScanReader{ReadCloser: reader, storage: s}, nil
+}
+
+type streamMessageScanReader struct {
+	io.ReadCloser
+	storage *streamMessageScanStorage
+}
+
+func (r *streamMessageScanReader) Close() error {
+	r.storage.readerCloses++
+	return r.ReadCloser.Close()
+}
+
+func TestGetRequestMessageScanStreamOnlyStorageKeepsExplicitBytesUsable(t *testing.T) {
+	payload := []byte(`{"messages":[{"role":"user","content":"stream only"}]}`)
+	storage := &streamMessageScanStorage{BodyStorage: newMemoryStorage(payload)}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(KeyBodyStorage, storage)
+	t.Cleanup(func() { CleanupBodyStorage(c) })
+
+	_, err := GetRequestMessageScan(c, nil)
+	require.ErrorIs(t, err, errMessageScanSource)
+	assert.Equal(t, 1, storage.readerCalls)
+	assert.Equal(t, 1, storage.readerCloses)
+	assert.Zero(t, storage.bytesCalls, "unsupported random access must not fall back to materializing the whole storage")
+	scan, err := GetRequestMessageScan(c, payload)
+	require.NoError(t, err)
+	require.Len(t, scan.Segments, 1)
+	assert.Equal(t, `{"role":"user","content":"stream only"}`, string(scan.Segments[0].Bytes(payload)))
+}
+
+func TestGetRequestMessageScanCleanupDropsExplicitBufferIdentity(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	body := []byte(`{"messages":[{"role":"user","content":"first"}]}`)
+	first, err := GetRequestMessageScan(c, body)
+	require.NoError(t, err)
+	require.Len(t, first.Segments, 1)
+	require.Equal(t, `{"role":"user","content":"first"}`, string(first.Segments[0].Bytes(body)))
+
+	CleanupBodyStorage(c)
+	copy(body[bytes.Index(body, []byte("first")):], "other")
+	afterCleanup, err := GetRequestMessageScan(c, body)
+	require.NoError(t, err)
+	require.Len(t, afterCleanup.Segments, 1)
+	assert.Equal(t, `{"role":"user","content":"other"}`, string(afterCleanup.Segments[0].Bytes(body)))
+	assert.NotEqual(t, first.Segments[0].RawSHA256, afterCleanup.Segments[0].RawSHA256)
+	assert.NotSame(t, &first.Segments[0], &afterCleanup.Segments[0])
+}
+
+func TestBindRequestMessageScanFollowsReplacementStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		storedBody string
+		bindBody   string
+		shared     bool
+	}{
+		{name: "same body", storedBody: "{\"messages\":[{\"role\":\"user\",\"content\":\"shared\"}]}", bindBody: "{\"messages\":[{\"role\":\"user\",\"content\":\"shared\"}]}", shared: true},
+		{name: "different equal length body", storedBody: "{\"messages\":[{\"role\":\"user\",\"content\":\"changed\"}]}", bindBody: "{\"messages\":[{\"role\":\"user\",\"content\":\"initial\"}]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diskCacheTestFixture(t)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			originalBody := []byte(tc.bindBody)
+			original, err := GetRequestMessageScan(c, originalBody)
+			require.NoError(t, err)
+			require.Len(t, original.Segments, 1)
+
+			replacementBody := []byte(tc.storedBody)
+			replacement, err := newDiskStorage(replacementBody, GetDiskCachePath())
+			require.NoError(t, err)
+			SetBodyStorage(c, replacement)
+			bindBody := originalBody
+			if !tc.shared {
+				bindBody = []byte(tc.bindBody)
+			}
+			BindRequestMessageScan(c, replacement, bindBody)
+			t.Cleanup(func() { CleanupBodyStorage(c) })
+
+			got, err := GetRequestMessageScan(c, nil)
+			require.NoError(t, err)
+			require.Len(t, got.Segments, 1)
+			if tc.shared {
+				assert.Same(t, &original.Segments[0], &got.Segments[0], "the scan transfers to the replacement snapshot only for the exact source slice")
+			} else {
+				assert.NotSame(t, &original.Segments[0], &got.Segments[0])
+				assert.Equal(t, sha256.Sum256([]byte("{\"role\":\"user\",\"content\":\"changed\"}")), got.Segments[0].RawSHA256)
+			}
+		})
+	}
 }
