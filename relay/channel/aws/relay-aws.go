@@ -62,7 +62,7 @@ func newAwsInvokeError(requestContext context.Context, err error, operation stri
 }
 
 func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.Client, error) {
-	httpClient, err := service.GetRelayHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	httpClient, err := service.GetRelayHttpClientForContext(c.Request.Context(), info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
@@ -91,10 +91,20 @@ func newAwsClient(c *gin.Context, info *relaycommon.RelayInfo) (*bedrockruntime.
 		return nil, errors.New("invalid aws secret key")
 	}
 
+	if common.IsSiteReview(c) {
+		// SDK retryers can replay below the gateway loop. Keep both a one-try
+		// SDK budget and the shared final HTTP dispatch claim.
+		return bedrockruntime.New(client.Options(), func(options *bedrockruntime.Options) { options.RetryMaxAttempts = 1 }), nil
+	}
 	return client, nil
 }
 
 func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor, requestBody io.Reader) (any, error) {
+	var err error
+	requestBody, err = channel.PrepareSiteReviewBody(c, info, requestBody)
+	if err != nil {
+		return nil, err
+	}
 	awsCli, err := newAwsClient(c, info)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeChannelAwsClientError)
@@ -123,7 +133,15 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 
 	if isNovaModel(awsModelId) {
 		var novaReq *NovaRequest
-		err = common.DecodeJson(requestBody, &novaReq)
+		var reqBody []byte
+		if common.IsSiteReview(c) {
+			reqBody, err = io.ReadAll(io.LimitReader(requestBody, (1<<20)+1))
+			if err == nil {
+				err = common.Unmarshal(reqBody, &novaReq)
+			}
+		} else {
+			err = common.DecodeJson(requestBody, &novaReq)
+		}
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "decode nova request fail"), types.ErrorCodeBadRequestBody)
 		}
@@ -135,7 +153,9 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 			ContentType: aws.String("application/json"),
 		}
 
-		reqBody, err := common.Marshal(novaReq)
+		if !common.IsSiteReview(c) {
+			reqBody, err = common.Marshal(novaReq)
+		}
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "marshal nova request"), types.ErrorCodeBadResponseBody)
 		}
@@ -143,7 +163,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 		a.AwsReq = awsReq
 		return nil, nil
 	} else {
-		awsClaudeReq, err := formatRequest(requestBody, requestHeader)
+		awsClaudeReq, err := formatRequest(c.Request.Context(), requestBody, requestHeader)
 		if err != nil {
 			return nil, types.NewError(errors.Wrap(err, "format aws request fail"), types.ErrorCodeBadRequestBody)
 		}
@@ -178,7 +198,7 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 
 // buildAwsRequestBody prepares the payload for AWS requests, applying passthrough rules when enabled.
 func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeReq any) ([]byte, error) {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
+	if !common.IsSiteReview(c) && (model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled) {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return nil, errors.Wrap(err, "get request body for pass-through fail")
