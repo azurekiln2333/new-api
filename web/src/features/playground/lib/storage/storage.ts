@@ -463,10 +463,13 @@ export function saveMessages(messages: Message[]): void {
 
 function saveMessagesToBaseKey(
   baseKey: string,
-  messages: Message[]
+  messages: Message[],
+  preserveHistory = false
 ): StorageSaveResult {
   try {
-    const parsed = trimAndValidateMessages(messages)
+    const parsed = preserveHistory
+      ? messagesSchema.parse(messages) as Message[]
+      : trimAndValidateMessages(messages)
     return writeStoredValue(baseKey, parsed, MAX_STORED_MESSAGES_BYTES)
   } catch (error) {
     // eslint-disable-next-line no-console
@@ -585,8 +588,32 @@ export function saveConversationIndex(
 }
 
 export function loadConversationMessages(
-  conversationId: string
+  conversationId: string,
+  preserveHistory = false
 ): Message[] | null {
+  if (preserveHistory) {
+    try {
+      const saved = readStoredMessagesValue(conversationMessagesBaseKey(conversationId))
+      if (saved === null) return null
+
+      const parsed = messagesSchema.parse(unwrapStoredValue(saved)) as Message[]
+      const sanitized = sanitizeMessagesOnLoad(parsed)
+      if (sanitized === parsed) return parsed
+
+      const restored = sanitized.map((message, index) =>
+        message === parsed[index]
+          ? message
+          : {
+              ...message,
+              versions: [message.versions[0], ...parsed[index].versions.slice(1)],
+            }
+      )
+      saveConversationMessages(conversationId, restored, true)
+      return restored
+    } catch {
+      return null
+    }
+  }
   return loadMessagesFromBaseKey(conversationMessagesBaseKey(conversationId))
 }
 
@@ -603,11 +630,13 @@ export function loadConversationMessagesForExport(
 
 export function saveConversationMessages(
   conversationId: string,
-  messages: Message[]
+  messages: Message[],
+  preserveHistory = false
 ): StorageSaveResult {
   return saveMessagesToBaseKey(
     conversationMessagesBaseKey(conversationId),
-    messages
+    messages,
+    preserveHistory
   )
 }
 
