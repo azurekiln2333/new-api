@@ -72,9 +72,9 @@ export function AuditSensitiveChangesTab(props: {
       aria-label={t('Change type')}
       className='w-44'
       value={kind}
-      onValueChange={(value) =>
-        value && setKind(value as SensitiveChangeKind | 'all')
-      }
+      onValueChange={(value: string | null) => {
+        if (value) setKind(value as SensitiveChangeKind | 'all')
+      }}
       options={KINDS.map((value) => ({
         value,
         label:

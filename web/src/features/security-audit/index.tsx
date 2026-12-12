@@ -29,6 +29,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditSummary } from './api'
+import { RequestContentDialog } from '@/features/usage-logs/components/dialogs/request-content-dialog'
 import { AuditAnomaliesTab } from './components/audit-anomalies-tab'
 import { AuditAuthenticationTab } from './components/audit-authentication-tab'
 import { AuditDetailDialog } from './components/audit-detail-dialog'
@@ -57,7 +58,17 @@ const DEFAULT_TAB: AuditTab = 'logs'
  * rows; the request body comes from the shared raw-request viewer, so nothing
  * here stores or copies a second audit record.
  */
-export function SecurityAuditPage() {
+export interface SecurityAuditSearch {
+  tab?: AuditTab
+  session_id?: string
+  request_id?: string
+  event_id?: string
+}
+
+export function SecurityAuditPage(props: {
+  search?: SecurityAuditSearch
+  onSearchChange?: (patch: Partial<SecurityAuditSearch>) => void
+} = {}) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const canRead =
@@ -68,9 +79,14 @@ export function SecurityAuditPage() {
       ADMIN_PERMISSION_RESOURCES.AUDIT,
       ADMIN_PERMISSION_ACTIONS.READ
     )
-  const [tab, setTab] = useState<AuditTab>(DEFAULT_TAB)
-  const [detailId, setDetailId] = useState<string | null>(null)
-  const openDetail = useCallback((eventId: string) => setDetailId(eventId), [])
+  const [localTab, setLocalTab] = useState<AuditTab>(DEFAULT_TAB)
+  const [localDetailId, setLocalDetailId] = useState<string | null>(null)
+  const tab = props.search?.tab ?? localTab
+  const detailId = props.search?.event_id ?? localDetailId
+  const openDetail = useCallback((eventId: string) => {
+    setLocalDetailId(eventId)
+    props.onSearchChange?.({ tab: 'logs', event_id: eventId, request_id: undefined, session_id: undefined })
+  }, [props.onSearchChange])
   const summary = useQuery({
     queryKey: ['security-audit-summary'],
     queryFn: ({ signal }) => getAuditSummary(signal),
@@ -120,7 +136,11 @@ export function SecurityAuditPage() {
       <SectionPageLayout.Content>
         <Tabs
           value={tab}
-          onValueChange={(value) => setTab(value as AuditTab)}
+          onValueChange={(value) => {
+            const next = value as AuditTab
+            setLocalTab(next)
+            props.onSearchChange?.({ tab: next })
+          }}
           className='flex h-full min-h-0 flex-col'
         >
           <div className='-mx-1 shrink-0 overflow-x-auto px-1 pb-2'>
@@ -146,7 +166,7 @@ export function SecurityAuditPage() {
               <AuditOverviewTab onOpenDetail={openDetail} />
             </TabsContent>
             <TabsContent value='logs' className='flex min-h-0 flex-col'>
-              <AuditLogTab />
+              <AuditLogTab onOpenDetail={openDetail} />
             </TabsContent>
             <TabsContent value='authentication' className='min-h-0'>
               <AuditAuthenticationTab onOpenDetail={openDetail} />
@@ -170,9 +190,20 @@ export function SecurityAuditPage() {
         </Tabs>
       </SectionPageLayout.Content>
       <AuditDetailDialog
-        eventId={detailId}
+        eventId={detailId ?? null}
         onOpenChange={(open) => {
-          if (!open) setDetailId(null)
+          if (!open) {
+            setLocalDetailId(null)
+            props.onSearchChange?.({ event_id: undefined })
+          }
+        }}
+      />
+      <RequestContentDialog
+        requestId={props.search?.request_id}
+        sessionId={props.search?.session_id}
+        open={!!(props.search?.request_id || props.search?.session_id)}
+        onOpenChange={(open) => {
+          if (!open) props.onSearchChange?.({ request_id: undefined, session_id: undefined })
         }}
       />
     </SectionPageLayout>

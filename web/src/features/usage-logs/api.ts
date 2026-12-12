@@ -33,6 +33,7 @@ import type {
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
   LogRequestContent,
+  RequestSessionWindow,
   TaskArtifactsResponse,
   UserInfo,
 } from './types'
@@ -188,12 +189,27 @@ const logRequestContentRequestConfig = {
   disableDuplicate: true,
 } satisfies ApiRequestConfig
 
-/**
- * Read the original prompt/messages behind one log reference. The server
- * returns nothing for a reference without a surviving associated log, so a
- * guessed ref never exposes content. Call only while an authorized detail
- * dialog is open; the list never preloads content.
- */
+const logRequestRawRequestConfig = {
+  skipErrorHandler: true,
+  disableDuplicate: true,
+} satisfies ApiRequestConfig
+
+/** Read byte-exact stored request content without JSON reconstruction. */
+export async function getLogRequestRaw(
+  ref: string,
+  signal?: AbortSignal
+): Promise<{ text: string; sha256: string }> {
+  const response = await api.get<ArrayBuffer>(
+    `/api/log/request/${encodeURIComponent(ref)}/raw`,
+    { ...logRequestRawRequestConfig, responseType: 'arraybuffer', signal }
+  )
+  return {
+    text: new TextDecoder().decode(response.data),
+    sha256: String(response.headers['x-content-sha256'] ?? ''),
+  }
+}
+
+/** Read only while an authorized detail is expanded; the server verifies its surviving link. */
 export async function getLogRequestContent(
   ref: string,
   signal?: AbortSignal
@@ -207,10 +223,34 @@ export async function getLogRequestContent(
     signal,
   })
   const detail = requireServerSuccess(response.data).data
-  if (!detail || detail.ref !== ref || detail.payload == null) {
+  if (!detail || detail.ref !== ref) {
     throw new Error('Original request content is no longer available')
   }
   return detail
+}
+
+// R10 metadata-only session contract. No target user/token scope is sent by UI.
+export async function getLogRequestSession(
+  sessionId: string,
+  cursor: string | undefined,
+  signal?: AbortSignal
+): Promise<RequestSessionWindow> {
+  const response = await api.get<{
+    success: boolean
+    message?: string
+    data?: RequestSessionWindow
+  }>(`/api/log/session/${encodeURIComponent(sessionId)}`, {
+    ...logRequestContentRequestConfig,
+    params: cursor
+      ? { direction: 'forward', limit: 50, context: 0, cursor }
+      : { direction: 'forward', limit: 50, context: 0 },
+    signal,
+  })
+  const data = requireServerSuccess(response.data).data
+  if (!data || !Array.isArray(data.turns) || (data.has_more && !data.next_cursor)) {
+    throw new Error('Failed to load session content')
+  }
+  return data
 }
 
 // ============================================================================

@@ -35,8 +35,22 @@ const TAB_VALUES = [
 export const Route = createFileRoute('/_authenticated/security-audit')({
   validateSearch: z.object({
     tab: z.enum(TAB_VALUES).optional().catch(undefined),
+    session_id: z.string().optional().catch(undefined),
     request_id: z.string().optional().catch(undefined),
     event_id: z.string().optional().catch(undefined),
   }),
-  component: SecurityAuditPage,
+  component: SecurityAuditRoute,
 })
+
+function SecurityAuditRoute() {
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
+  return (
+    <SecurityAuditPage
+      search={search}
+      onSearchChange={(patch) => {
+        void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true })
+      }}
+    />
+  )
+}

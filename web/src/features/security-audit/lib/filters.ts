@@ -113,7 +113,10 @@ export function buildAuditParams(
   if (timestamps.end_timestamp !== undefined) {
     params.end_timestamp = timestamps.end_timestamp
   }
-  const text: [keyof AuditFilters, string | undefined][] = [
+  const text: [
+    'username' | 'actor_email' | 'action' | 'method' | 'category' | 'client_ip' | 'request_id',
+    string | undefined,
+  ][] = [
     ['username', state.username],
     ['actor_email', state.actorEmail],
     ['action', state.action],
@@ -125,7 +128,7 @@ export function buildAuditParams(
   for (const [key, value] of text) {
     const trimmed = value?.trim()
     if (trimmed) {
-      ;(params as Record<string, unknown>)[key] = trimmed
+      params[key] = trimmed
     }
   }
   if (state.success) params.success = state.success

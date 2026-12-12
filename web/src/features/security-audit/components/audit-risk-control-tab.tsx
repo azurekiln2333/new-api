@@ -238,30 +238,27 @@ export function AuditRiskControlTab() {
   })
 
   const runtime = runtimeQuery.data
-  const windowUnits = [
-    { seconds: 86400, singular: 'Day', plural: 'days' },
-    { seconds: 3600, singular: 'Hour', plural: 'hours' },
-    { seconds: 60, singular: 'Minute', plural: 'minutes' },
-    { seconds: 1, singular: 'second', plural: 'seconds' },
-  ] as const
-  const banWindowSeconds = runtime?.auto_ban.window_seconds
-  const banWindowUnit = windowUnits.find(
-    (unit) => banWindowSeconds !== undefined && banWindowSeconds % unit.seconds === 0
-  )
-  const banWindow = runtime
-    ? `${formatNumber(
-        banWindowUnit
-          ? runtime.auto_ban.window_seconds / banWindowUnit.seconds
-          : runtime.auto_ban.window_seconds,
-        locale
-      )} ${t(
-        banWindowUnit
-          ? runtime.auto_ban.window_seconds / banWindowUnit.seconds === 1
-            ? banWindowUnit.singular
-            : banWindowUnit.plural
-          : 'seconds'
-      )}`
-    : ''
+  let banWindow = ''
+  if (runtime) {
+    const seconds = runtime.auto_ban.window_seconds
+    const windowUnits = [
+      { seconds: 86400, unit: 'day' },
+      { seconds: 3600, unit: 'hour' },
+      { seconds: 60, unit: 'minute' },
+      { seconds: 1, unit: 'second' },
+    ] as const
+    const exactUnit = windowUnits.find(
+      (candidate) => seconds > 0 && seconds % candidate.seconds === 0
+    )
+    // Unit inflection is not ordinary number formatting: Intl supplies the
+    // exact duration and locale's plural form without rounding a partial day.
+    banWindow = new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit: exactUnit?.unit ?? 'second',
+      unitDisplay: 'long',
+      maximumFractionDigits: 0,
+    }).format(seconds / (exactUnit?.seconds ?? 1))
+  }
   const relevant = (instancesQuery.data ?? []).filter((instance) =>
     (RISK_CONTROL_PLUGINS as readonly string[]).includes(instance.plugin)
   )
@@ -293,6 +290,7 @@ export function AuditRiskControlTab() {
             size='sm'
             className='gap-1'
             render={<a href='/request-processing' />}
+            role='link'
           >
             {t('Open request processing')}
             <ArrowUpRight className='size-3.5' />
@@ -389,7 +387,7 @@ export function AuditRiskControlTab() {
                     label={
                       runtime.cpu_paused
                         ? t('Paused: CPU above threshold')
-                        : t('Running')
+                        : t('CPU below threshold')
                     }
                     variant={runtime.cpu_paused ? 'warning' : 'success'}
                     copyable={false}
@@ -455,9 +453,13 @@ export function AuditRiskControlTab() {
                   )}
                 </div>
                 <p className='text-muted-foreground mt-2 text-xs'>
-                  {t(
-                    'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
-                  )}
+                  {runtime.auto_ban.enabled
+                    ? t(
+                        'Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
+                      )
+                    : t(
+                        'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.'
+                      )}
                 </p>
               </>
             )}

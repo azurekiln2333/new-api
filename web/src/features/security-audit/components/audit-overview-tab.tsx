@@ -28,7 +28,7 @@ import { formatNumber, formatTimestamp } from '@/lib/format'
 
 import { getAuditOverview } from '../api'
 import { categoryLabel, chainReasonLabel } from '../lib/labels'
-import type { AuditOverview, AuditRow } from '../types'
+import type { AuditRow } from '../types'
 import { ChainStatusBadge } from './chain-status-badge'
 import { EmptyPanel, EvidenceLinks } from './audit-primitives'
 import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'

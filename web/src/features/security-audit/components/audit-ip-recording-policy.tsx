@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -37,6 +38,7 @@ import { useAuthStore } from '@/stores/auth-store'
  */
 export function AuditIpRecordingPolicy(props: { recordIpEnabled: boolean }) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const [actionsContainer, setActionsContainer] =
     useState<HTMLDivElement | null>(null)
   const role = useAuthStore((state) => state.auth.user?.role ?? 0)
@@ -70,6 +72,11 @@ export function AuditIpRecordingPolicy(props: { recordIpEnabled: boolean }) {
         <SettingsPageProvider actionsContainer={actionsContainer}>
           <LogSettingsSection
             sections={['ip-recording']}
+            onSaved={() => {
+              void queryClient.invalidateQueries({
+                queryKey: ['security-audit-settings'],
+              })
+            }}
             defaultValues={{
               LogConsumeEnabled: false,
               'log_setting.user_export_enabled': true,

@@ -22,6 +22,11 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { hasPermission } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { AuditLogViewer } from './components/audit-log-viewer'
 
 /**
  * `/usage-logs/audit` is kept as a stable entry point for existing bookmarks
@@ -30,10 +35,13 @@ import { IconBadge } from '@/components/ui/icon-badge'
  */
 export function AuditLogs() {
   const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const canReadAll = !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'audit', 'read')
   return (
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
+        {canReadAll ? (
         <div className='flex h-full items-center justify-center'>
           <div className='max-w-lg space-y-3 text-center'>
             <IconBadge tone='chart-1' size='lg' className='mx-auto'>
@@ -56,6 +64,9 @@ export function AuditLogs() {
             </Link>
           </div>
         </div>
+        ) : (
+          <AuditLogViewer key={user?.id} scope='self' />
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

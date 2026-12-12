@@ -59,7 +59,13 @@ function isOptionalNonNegativeInteger(value: unknown): boolean {
   return value === undefined || isNonNegativeInteger(value)
 }
 
-function isAuditSettings(value: unknown): value is AuditSettings {
+type ValidatedAuditSettings = Omit<AuditSettings, 'record_ip_enabled'> & {
+  record_ip_enabled?: boolean
+}
+
+function isAuditSettings(
+  value: unknown
+): value is ValidatedAuditSettings {
   if (!isRecord(value) || !isRecord(value.chain)) return false
   const chain = value.chain
   return (
@@ -272,16 +278,16 @@ export function AuditSettingsTab() {
             label={t('Generation')}
             value={formatNumber(chain.generation, locale)}
           />
-          {resolved.firstBrokenSeq > 0 && (
+          {(resolved.firstBrokenSeq ?? 0) > 0 && (
             <ChainRow
               label={t('First broken sequence')}
-              value={formatNumber(resolved.firstBrokenSeq, locale)}
+              value={formatNumber(resolved.firstBrokenSeq ?? 0, locale)}
             />
           )}
-          {resolved.missingToSeq > 0 && (
+          {(resolved.missingToSeq ?? 0) > 0 && (
             <ChainRow
               label={t('Missing up to sequence')}
-              value={formatNumber(resolved.missingToSeq, locale)}
+              value={formatNumber(resolved.missingToSeq ?? 0, locale)}
             />
           )}
           {!!chain.retained_from_seq && (

@@ -56,7 +56,9 @@ export function AuditAuthenticationTab(props: {
       aria-label={t('Time range')}
       className='w-40'
       value={range}
-      onValueChange={(value) => value && setRange(value as AuthRange)}
+      onValueChange={(value: string | null) => {
+        if (value) setRange(value as AuthRange)
+      }}
       options={RANGES.map((value) => ({ value, label: t(rangeLabel(value)) }))}
     />
   )

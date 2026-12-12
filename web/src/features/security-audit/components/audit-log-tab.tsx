@@ -49,7 +49,7 @@ const EMPTY_ROWS: never[] = []
  * The audit log tab: a server-filtered, server-paginated table plus an
  * on-demand detail dialog and a proof-gated export of the current filter.
  */
-export function AuditLogTab() {
+export function AuditLogTab(props: { onOpenDetail?: (eventId: string) => void } = {}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState<AuditQueryState>({ range: 'all' })
@@ -72,7 +72,11 @@ export function AuditLogTab() {
     placeholderData: (previous) => previous,
   })
 
-  const openDetail = useCallback((eventId: string) => setDetailId(eventId), [])
+  const onOpenDetail = props.onOpenDetail
+  const openDetail = useCallback((eventId: string) => {
+    if (onOpenDetail) onOpenDetail(eventId)
+    else setDetailId(eventId)
+  }, [onOpenDetail])
   const columns = useAuditColumns(openDetail)
   const rows = query.data?.items ?? EMPTY_ROWS
   const { table } = useDataTable({

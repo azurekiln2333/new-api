@@ -93,6 +93,8 @@ type LogSettingsSectionProps = {
    * its full module list.
    */
   sections?: readonly LogSettingsSectionName[]
+  /** Called after a non-empty option batch has been saved successfully. */
+  onSaved?: () => void
 }
 
 type LogSettingsSectionName =
@@ -201,11 +203,13 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         values.system_task_setting.retention_days,
       ])
     }
-    await updateOption.mutateAsync(
-      changes
-        .filter(([key, value]) => value !== props.defaultValues[key])
-        .map(([key, value]) => ({ key, value }))
-    )
+    const updates = changes
+      .filter(([key, value]) => value !== props.defaultValues[key])
+      .map(([key, value]) => ({ key, value }))
+    if (updates.length > 0) {
+      await updateOption.mutateAsync(updates)
+      props.onSaved?.()
+    }
     void queryClient.invalidateQueries({ queryKey: ['log-storage-summary'] })
   }
 

@@ -58,12 +58,8 @@ export function AuditDetailDialog(props: {
   // permission check that decides whether this dialog opens at all.
   const canReadRawRequest = !!user && hasPermission(user, 'log', 'read')
   const query = useQuery({
-    queryKey: ['security-audit-detail', eventId, canReadRawRequest],
-    queryFn: ({ signal }) =>
-      getAuditDetail(eventId ?? '', {
-        includeRaw: canReadRawRequest,
-        signal,
-      }),
+    queryKey: ['security-audit-detail', user?.id, eventId, canReadRawRequest],
+    queryFn: ({ signal }) => getAuditDetail(eventId ?? '', { includeRaw: canReadRawRequest, signal }),
     enabled: eventId != null,
     retry: false,
     staleTime: 0,
@@ -186,7 +182,7 @@ function AuditDetailBody(props: {
       )}
 
       <DetailSection label={t('Original request')}>
-        {raw ? (
+        {raw && props.canReadRawRequest ? (
           <div className='min-w-0 space-y-2'>
             <div className='flex flex-wrap items-center gap-2 text-xs'>
               <span className='text-muted-foreground font-mono'>{raw.ref}</span>
@@ -206,6 +202,7 @@ function AuditDetailBody(props: {
                 captured_bytes: raw.captured_bytes,
                 truncated: raw.truncated,
               }}
+              summary={{ endpoint: detail.route, createdAt: raw.created_at }}
             />
           </div>
         ) : (

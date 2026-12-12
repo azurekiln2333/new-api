@@ -78,7 +78,7 @@ export function AuditLogFilters(props: AuditLogFiltersProps) {
             aria-label={t('Time range')}
             className='w-full'
             value={props.draft.range}
-            onValueChange={(value) => {
+            onValueChange={(value: string | null) => {
               if (value) props.onChange({ range: value as AuditRange })
             }}
             options={AUDIT_RANGES.map((range) => ({
@@ -95,7 +95,7 @@ export function AuditLogFilters(props: AuditLogFiltersProps) {
             aria-label={t('Category')}
             className='w-full'
             value={props.draft.category ?? 'all'}
-            onValueChange={(value) =>
+            onValueChange={(value: string | null) =>
               props.onChange({
                 category: !value || value === 'all' ? undefined : value,
               })
@@ -117,7 +117,7 @@ export function AuditLogFilters(props: AuditLogFiltersProps) {
             aria-label={t('Result')}
             className='w-full'
             value={props.draft.success ?? 'all'}
-            onValueChange={(value) =>
+            onValueChange={(value: string | null) =>
               props.onChange({
                 success:
                   !value || value === 'all'

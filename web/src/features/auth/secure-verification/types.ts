@@ -49,6 +49,9 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
+  | 'audit.clear'
+  | 'audit.export'
+  | 'audit.retention'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -92,6 +95,9 @@ export type VerificationOperation =
       context: { token_id: number } | { legacy: true }
     }
   | { scope: 'token.key.rotate'; context: { token_id: number } }
+  | { scope: 'audit.clear' }
+  | { scope: 'audit.export' }
+  | { scope: 'audit.retention'; context: { retention_days: number } }
   | {
       scope: Exclude<
         SecurityProofScope,
@@ -102,6 +108,9 @@ export type VerificationOperation =
         | 'access_token.update'
         | 'access_token.revoke'
         | 'token.key.rotate'
+        | 'audit.clear'
+        | 'audit.export'
+        | 'audit.retention'
         | `admin.user.${string}`
       >
       context?: Record<string, never>
