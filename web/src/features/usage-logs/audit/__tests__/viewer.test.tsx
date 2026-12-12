@@ -26,7 +26,13 @@ import {
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { AxiosError, type AxiosResponse } from 'axios'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -583,176 +589,62 @@ it('changing rows per page resets pagination and sends the selected page size', 
   )
 })
 
+async function renderLegacyEntry() {
+  const root = createRootRoute()
+  const legacy = createRoute({ getParentRoute: () => root, path: '/usage-logs/audit', component: AuditLogs })
+  const center = createRoute({ getParentRoute: () => root, path: '/security-audit', component: () => <p>Security center destination</p> })
+  const router = createRouter({
+    routeTree: root.addChildren([legacy, center]),
+    history: createMemoryHistory({ initialEntries: ['/usage-logs/audit'] }),
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
+  await screen.findByRole('heading', { name: 'Audit Logs', exact: true })
+  return { client, router }
+}
+
 it.each([10, 100])(
-  'role %i defaults to all audit records and can switch both ways',
+  'role %i with audit access enters the one center without fetching a second global list',
   async (role) => {
     useAuthStore.getState().auth.setUser({
-      id: 1,
-      username: 'admin',
-      role,
-      permissions: { admin_permissions: { audit: { read: role === 10 } } },
+      id: 1, username: 'admin', role,
+      permissions: { admin_permissions: { audit: { read: true } } },
     })
-    const get = vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: { items: [], total: 0 } },
-    })
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    render(
-      <QueryClientProvider client={client}>
-        <AuditLogs />
-      </QueryClientProvider>
-    )
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
-    await waitFor(() =>
-      expect(get).toHaveBeenCalledWith('/api/audit', expect.anything())
-    )
-    expect(get).not.toHaveBeenCalledWith('/api/audit/self', expect.anything())
-    await userEvent.click(screen.getByRole('tab', { name: 'Only Mine' }))
-    await waitFor(() =>
-      expect(get).toHaveBeenLastCalledWith('/api/audit/self', expect.anything())
-    )
-    expect(screen.getByRole('tab', { name: 'Only Mine' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
-    await userEvent.click(screen.getByRole('tab', { name: 'All' }))
-    await waitFor(() =>
-      expect(get).toHaveBeenLastCalledWith('/api/audit', expect.anything())
-    )
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    )
+    const get = vi.spyOn(api, 'get')
+    await renderLegacyEntry()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: 'Open security audit' }))
+    expect(await screen.findByText('Security center destination')).toBeVisible()
+    expect(get).not.toHaveBeenCalled()
   }
 )
 
 it.each([1, 10])(
-  'role %i without an audit grant queries only its own records without scope tabs',
+  'role %i without an audit grant retains self audit history without a global list',
   async (role) => {
     useAuthStore.getState().auth.setUser({ id: 2, username: 'alice', role })
     const get = vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { items: [], total: 0 } },
     })
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    render(
-      <QueryClientProvider client={client}>
-        <AuditLogs />
-      </QueryClientProvider>
-    )
-    await waitFor(() =>
-      expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
-    )
+    await renderLegacyEntry()
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything()))
     expect(get).not.toHaveBeenCalledWith('/api/audit', expect.anything())
-    expect(
-      screen.queryByRole('tablist', { name: 'View scope' })
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open security audit' })).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'All' })).not.toBeInTheDocument()
   }
 )
 
-it('clears global records and open details on revocation, falls back to self, and refreshes permissions', async () => {
-  const admin = {
-    id: 1,
-    username: 'admin',
-    role: 10,
-    permissions: { admin_permissions: { audit: { read: true } } },
-  }
-  useAuthStore.getState().auth.setUser(admin)
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  const forbidden = new AxiosError(
-    'Forbidden',
-    'ERR_BAD_REQUEST',
-    undefined,
-    undefined,
-    { status: 403 } as AxiosResponse
-  )
-  let revoked = false
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/self') {
-      return {
-        data: {
-          success: true,
-          data: {
-            ...admin,
-            permissions: { admin_permissions: { audit: { read: false } } },
-          },
-        },
-      }
-    }
-    if (url === '/api/audit' && revoked) throw forbidden
-    return {
-      data: {
-        success: true,
-        data: {
-          total: url === '/api/audit' ? 1 : 0,
-          items:
-            url === '/api/audit'
-              ? [
-                  {
-                    event_id: 'private-event',
-                    user_id: 2,
-                    username: 'other-account',
-                    actor_role: 10,
-                    created_at: 1788600600,
-                    category: 'operation',
-                    action: 'channel.update',
-                    content: 'Private operation',
-                    other: {},
-                    request_id: 'private-request',
-                    token_ref: '',
-                    user_agent: '',
-                    method: 'PUT',
-                    route: '/api/channel/',
-                    ip: '',
-                    status: 200,
-                    success: true,
-                  },
-                ]
-              : [],
-        },
-      },
-    }
-  })
-  client.setQueryData(['audit', 99, 'all'], { items: ['separate-session'] })
-  render(
-    <QueryClientProvider client={client}>
-      <AuditLogs />
-    </QueryClientProvider>
-  )
-  await screen.findByText('other-account')
-  await userEvent.click(screen.getByRole('button', { name: 'Details' }))
-  expect(
-    await screen.findByRole('dialog', { name: 'Log Details' })
-  ).toBeVisible()
-  revoked = true
-  await client.invalidateQueries({ queryKey: ['audit', 1, 'all'] })
-  await waitFor(() =>
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  )
-  await waitFor(() =>
-    expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
-  )
-  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/user/self'))
-  expect(screen.queryByText('other-account')).not.toBeInTheDocument()
-  expect(screen.queryByRole('tab', { name: 'All' })).not.toBeInTheDocument()
-  expect(client.getQueriesData({ queryKey: ['audit', 1, 'all'] })).toHaveLength(
-    0
-  )
-  expect(client.getQueryData(['audit', 99, 'all'])).toEqual({
-    items: ['separate-session'],
-  })
-  expect(
-    useAuthStore.getState().auth.user?.permissions?.admin_permissions?.audit
-      .read
-  ).toBe(false)
+it('falls back to the self viewer when audit access is revoked without querying global records', async () => {
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10, permissions: { admin_permissions: { audit: { read: true } } } })
+  const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: [], total: 0 } } })
+  const { client, router } = await renderLegacyEntry()
+  expect(screen.getByRole('link', { name: 'Open security audit' })).toBeVisible()
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
+  await router.invalidate()
+  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything()))
+  expect(screen.queryByRole('link', { name: 'Open security audit' })).not.toBeInTheDocument()
+  expect(get).not.toHaveBeenCalledWith('/api/audit', expect.anything())
+  client.clear()
 })
 
 it('mobile access history keeps pagination visible and puts result filters in a drawer', async () => {
