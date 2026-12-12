@@ -4167,11 +4167,64 @@ const modelListJsonTranslations = {
   },
 }
 
+const overviewSummaryTranslations = {
+  en: {
+    'Site-wide': 'Site-wide',
+    'Site-wide (observed)': 'Site-wide (observed)',
+    '{{total}} · {{share}} share': '{{total}} · {{share}} share',
+    'Request Count': 'Request Count',
+    Routes: 'Routes',
+  },
+  zh: {
+    'Site-wide': '全站',
+    'Site-wide (observed)': '全站（已记录）',
+    '{{total}} · {{share}} share': '{{total}} · 占比 {{share}}',
+    'Request Count': '请求计数',
+    Routes: '路由',
+  },
+  'zh-TW': {
+    'Site-wide': '全站',
+    'Site-wide (observed)': '全站（已記錄）',
+    '{{total}} · {{share}} share': '{{total}} · 佔比 {{share}}',
+    'Request Count': '請求計數',
+    Routes: '路由',
+  },
+  fr: {
+    'Site-wide': 'Tout le site',
+    'Site-wide (observed)': 'Tout le site (observé)',
+    '{{total}} · {{share}} share': '{{total}} · part {{share}}',
+    'Request Count': 'Nombre de requêtes',
+    Routes: 'Routes',
+  },
+  ja: {
+    'Site-wide': 'サイト全体',
+    'Site-wide (observed)': 'サイト全体（観測値）',
+    '{{total}} · {{share}} share': '{{total}} · 割合 {{share}}',
+    'Request Count': 'リクエスト数',
+    Routes: 'ルート',
+  },
+  ru: {
+    'Site-wide': 'Весь сайт',
+    'Site-wide (observed)': 'Весь сайт (учтено)',
+    '{{total}} · {{share}} share': '{{total}} · доля {{share}}',
+    'Request Count': 'Количество запросов',
+    Routes: 'Маршруты',
+  },
+  vi: {
+    'Site-wide': 'Toàn hệ thống',
+    'Site-wide (observed)': 'Toàn hệ thống (đã ghi nhận)',
+    '{{total}} · {{share}} share': '{{total}} · tỷ lệ {{share}}',
+    'Request Count': 'Số yêu cầu',
+    Routes: 'Tuyến',
+  },
+}
+
 for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], keyManagerR35Translations[locale])
   Object.assign(newKeys[locale], channel429AvoidTranslations[locale])
   Object.assign(newKeys[locale], channelProbeTranslations[locale])
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
+  Object.assign(newKeys[locale], overviewSummaryTranslations[locale])
 }
 
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
@@ -4187,6 +4240,9 @@ async function main() {
   if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
     translationsToApply = channel429AvoidTranslations
   }
+  if (process.env.OVERVIEW_SUMMARY_ONLY === '1') {
+    translationsToApply = overviewSummaryTranslations
+  }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
@@ -4196,6 +4252,7 @@ async function main() {
     for (const key of rawLogCapacityOnly ||
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
+    process.env.OVERVIEW_SUMMARY_ONLY === '1' ||
     keyManagerR35Only
       ? []
       : retiredWordingKeys) {
