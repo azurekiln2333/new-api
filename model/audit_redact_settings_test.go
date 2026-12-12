@@ -103,8 +103,8 @@ func TestAuditSettingsDiffSurvivesQueuedMetadata(t *testing.T) {
 					map[string]any{"key": "turnstile_secret_key", "before": "", "after": secretValue, "secret": true},
 					map[string]any{"key": "site_name", "before": "site_name", "after": "new name", "secret": false},
 				},
-				"echo": secretValue,
-				"identity": "turnstile_secret_key",
+				"echo":         secretValue,
+				"identity":     "turnstile_secret_key",
 				"exact_number": json.RawMessage(`{"id":9007199254740993}`),
 			}
 			draft := AuditEventDraft{EventId: "queued-settings", Action: "option.update", Content: "changed " + secretValue}
@@ -134,7 +134,7 @@ func TestAuditSettingsDiffSurvivesQueuedMetadata(t *testing.T) {
 			// Delivery and subsequent reads redact already-encoded metadata again.
 			RedactAuditSecrets(&entry)
 			raw, err = common.Marshal(entry.Other.Op.Params)
-				require.NoError(t, err)
+			require.NoError(t, err)
 			assert.NotContains(t, string(raw), secretValue)
 			assert.Contains(t, string(raw), `9007199254740993`)
 			var decoded struct {
