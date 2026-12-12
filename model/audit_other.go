@@ -8,6 +8,31 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+// AuditTokenReference marks a fingerprint obtained from a server-owned PAT
+// lookup or AccessTokenFingerprint, never from client metadata. Its authenticated
+// JSON form survives the controller's existing params serialization.
+type AuditTokenReference struct {
+	value string
+}
+
+func NewAuditTokenReference(value string) AuditTokenReference {
+	return AuditTokenReference{value: value}
+}
+
+func (reference AuditTokenReference) MarshalJSON() ([]byte, error) {
+	return common.Marshal(map[string]string{
+		"$audit_token_ref":     reference.value,
+		"$audit_token_ref_mac": auditTokenReferenceMAC("input", "", reference.value),
+	})
+}
+
+// AuditReferenceProof binds only the two fixed server reference slots to their
+// event identity. Arbitrary params and nested JSON never inherit this proof.
+type AuditReferenceProof struct {
+	Top       string `json:"top,omitempty"`
+	Operation string `json:"operation,omitempty"`
+}
+
 // AuditOther is the structured metadata stored with an audit event. Privileged
 // fields are separate so API projections can remove them without re-encoding JSON.
 type AuditOther struct {
@@ -18,6 +43,9 @@ type AuditOther struct {
 	LoginMethod string              `json:"login_method,omitempty"`
 	UserAgent   string              `json:"user_agent,omitempty"`
 	Chain       *AuditChainMetadata `json:"chain,omitempty"`
+	// ReferenceProof survives outbox/database JSON; it grants no authority to
+	// arbitrary metadata locations, even when they have the same field name.
+	ReferenceProof *AuditReferenceProof `json:"reference_proof,omitempty"`
 }
 
 type AuditOperation struct {
