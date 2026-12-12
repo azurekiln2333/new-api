@@ -1315,6 +1315,11 @@ func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
 		}
 		body := []byte(`{"before":1,"messages":[ { "role":"user", "content":"hello\\u0021" },{"role":"assistant","content":"world"}],"after":true}`)
 		raw, first := writeRequest(body, "matrix-session-a")
+		firstDetail, err := GetLogRequestDetail(t.Context(), raw.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, string(body), string(firstDetail.Payload), "materialized reads preserve original whitespace, escapes and unknown members")
+		assert.Equal(t, raw.SHA256, firstDetail.BodySHA256)
+		assert.Equal(t, len(body), firstDetail.CapturedBytes)
 		_, other := writeRequest(body, "matrix-session-b")
 		continuedBody := bytes.Replace(body, []byte(`"after":true`), []byte(`"after":false`), 1)
 		_, latest := writeRequest(continuedBody, "matrix-session-a")
@@ -1330,6 +1335,14 @@ func TestRequestRawManifestRoundTripDatabaseMatrix(t *testing.T) {
 		assert.Equal(t, int64(len(body)), written)
 		assert.Equal(t, raw.SHA256, digest)
 		assert.Equal(t, body, reconstructed.Bytes(), "splice reconstruction preserves whitespace, escapes, field order and surrounding fields")
+		latestDetail, err := GetLogRequestDetail(t.Context(), latest.Ref)
+		require.NoError(t, err)
+		assert.Equal(t, string(continuedBody), string(latestDetail.Payload))
+		assert.Equal(t, latest.BodySHA256, latestDetail.BodySHA256)
+		assert.Equal(t, len(continuedBody), latestDetail.CapturedBytes)
+		assert.Equal(t, string(body), string(firstDetail.Payload), "a later reconstruction must not overwrite an earlier detail's owned payload")
+		assert.Equal(t, raw.Ref, firstDetail.Ref)
+		assert.Equal(t, raw.SHA256, firstDetail.BodySHA256)
 
 		window, err := ReadRequestSession(t.Context(), first.SessionID, SessionReadOptions{
 			UserID: raw.UserID, TokenID: raw.TokenID, Direction: "forward", Limit: 1,
@@ -1495,6 +1508,11 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		written, err := reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 		require.NoError(t, err)
 		assert.Equal(t, manifest.TotalBytes, written)
+		materialized, err := loadRequestContentBody(t.Context(), db, manifest)
+		require.NoError(t, err)
+		assert.Equal(t, manifest.TotalBytes, int64(len(materialized)))
+		digest := sha256.Sum256([]byte(materialized))
+		assert.Equal(t, manifest.BodySHA256, hex.EncodeToString(digest[:]), "the materialized multi-window body must preserve every byte")
 	})
 	t.Run("mixed_codecs_keep_owned_bytes", func(t *testing.T) {
 		raw := []byte("raw\x00bytes")
@@ -1507,6 +1525,15 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, bytes.Join(parts, nil), output.Bytes(), "decode scratch cannot overwrite raw or earlier compressed chunks")
 		assert.Equal(t, manifest.TotalBytes, written)
+		materialized, err := loadRequestContentBody(t.Context(), db, manifest)
+		require.NoError(t, err)
+		assert.Equal(t, string(bytes.Join(parts, nil)), string(materialized))
+		nextParts := [][]byte{larger, raw, compressed}
+		next := makeManifest(nextParts...)
+		nextBody, err := loadRequestContentBody(t.Context(), db, next)
+		require.NoError(t, err)
+		assert.Equal(t, string(bytes.Join(nextParts, nil)), string(nextBody))
+		assert.Equal(t, string(bytes.Join(parts, nil)), string(materialized), "materialized payloads must outlive subsequent decoder and destination reuse")
 	})
 	t.Run("corrupt_storage", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1546,6 +1573,9 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 				}
 				_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 				require.ErrorIs(t, err, errRequestContentStorage)
+				materialized, err := loadRequestContentBody(t.Context(), db, manifest)
+				require.ErrorIs(t, err, errRequestContentStorage)
+				assert.Empty(t, materialized, "corrupt storage must not return materialized content")
 			})
 		}
 	})
@@ -1555,6 +1585,9 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		cancel()
 		_, err := reconstructRequestContent(ctx, db, manifest, io.Discard)
 		require.ErrorIs(t, err, context.Canceled)
+		materialized, err := loadRequestContentBody(ctx, db, manifest)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, materialized)
 		for _, output := range []struct {
 			name string
 			err  error
@@ -1578,6 +1611,14 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		badDigest.BodySHA256 = strings.Repeat("0", 64)
 		_, err = reconstructRequestContent(t.Context(), db, &badDigest, io.Discard)
 		require.ErrorIs(t, err, errRequestContentStorage)
+		for _, invalid := range []*LogRequestManifest{
+			&badSize, &badDigest,
+			{TotalBytes: 0}, {TotalBytes: -1}, {TotalBytes: common.RequestContentMaxMaxBytes + 1},
+		} {
+			materialized, err := loadRequestContentBody(t.Context(), db, invalid)
+			require.ErrorIs(t, err, errRequestContentStorage)
+			assert.Empty(t, materialized, "bounds, size and final digest failures must discard the materialized body")
+		}
 		for _, item := range []ManifestItem{
 			{Kind: "unknown", Len: int(manifest.TotalBytes)},
 			{Kind: "l", Off: 1 << 62, Len: int(manifest.TotalBytes)},
@@ -1593,12 +1634,18 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		}))
 		_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 		require.ErrorIs(t, err, errRequestContentStorage)
+		materialized, err = loadRequestContentBody(t.Context(), db, manifest)
+		require.ErrorIs(t, err, errRequestContentStorage)
+		assert.Empty(t, materialized, "a failed query cannot produce a materialized body")
 		require.NoError(t, db.Callback().Query().Remove(callback))
 		items, err := requestManifestItems(manifest)
 		require.NoError(t, err)
 		require.NoError(t, db.Where("hash = ?", items[0].Hash).Delete(&LogRequestBlob{}).Error)
 		_, err = reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 		require.ErrorIs(t, err, errRequestContentStorage)
+		materialized, err = loadRequestContentBody(t.Context(), db, manifest)
+		require.ErrorIs(t, err, errRequestContentStorage)
+		assert.Empty(t, materialized, "a missing chunk cannot produce a materialized body")
 	})
 }
 
