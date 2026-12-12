@@ -139,10 +139,16 @@ for (const viewport of [
       await expect.soft(hero.getByRole('link', { name: 'Create account', exact: true })).toHaveAttribute('href', '/sign-up')
       await expect.soft(footer.getByRole('link', { name: 'New API', exact: true })).toHaveAttribute('href', 'https://github.com/QuantumNous/new-api')
 
-      await expect.soft(hero).toHaveCSS('user-select', 'none')
-      for (const copy of [hero.getByRole('heading', { level: 1 }), hero.locator('.kiln-description'), hero.locator('.kiln-readout')]) {
+      const copyTargets = [hero.getByRole('heading', { level: 1 }), hero.locator('.kiln-description'), hero.locator('.kiln-readout')]
+      for (const target of [hero, ...copyTargets]) {
+        await expect.poll(() => target.evaluate((element) => {
+          const style = getComputedStyle(element)
+          // WebKit exposes the operative prefixed property, not user-select.
+          return style.getPropertyValue('user-select') || style.getPropertyValue('-webkit-user-select')
+        })).toBe('none')
+      }
+      for (const copy of copyTargets) {
         await expect.soft(copy).toHaveCSS('pointer-events', 'none')
-        await expect.soft(copy).toHaveCSS('user-select', 'none')
       }
       for (const action of await hero.locator('.kiln-actions a, .kiln-actions button').all()) {
         await expect.soft(action).toHaveCSS('pointer-events', 'auto')

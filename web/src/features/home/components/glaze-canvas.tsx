@@ -23,6 +23,7 @@ export function GlazeCanvas(props: {
     const temperature = props.temperatureRef.current
     const gauge = props.gaugeRef.current
     const state = props.stateRef.current
+    const igniteRef = props.igniteRef
     if (!canvas || !hero || !temperature || !gauge || !state) return
     const renderer = createGlazeRenderer(canvas)
     if (!renderer) return
@@ -88,7 +89,7 @@ export function GlazeCanvas(props: {
       burstAge = 0
       target = Math.min(1.1, target + 0.5)
     }
-    props.igniteRef.current = ignite
+    igniteRef.current = ignite
     const draw = (now: number) => {
       frame = 0
       if (!visible || document.hidden || contextLost) return
@@ -162,7 +163,7 @@ export function GlazeCanvas(props: {
       document.removeEventListener('visibilitychange', wake)
       canvas.removeEventListener('webglcontextlost', loseContext)
       hero.removeEventListener('pointermove', move)
-      props.igniteRef.current = null
+      igniteRef.current = null
       window.cancelAnimationFrame(frame)
       renderer.dispose()
       delete canvas.dataset.ready
