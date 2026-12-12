@@ -60,8 +60,12 @@ export function getRequestContentStatusLabel(status?: string): string {
 export function canLoadRequestContent(
   metadata: RequestContentMetadata | undefined
 ): metadata is RequestContentMetadata & { ref: string } {
-  if (!metadata?.ref) return false
-  return !metadata.status || RETRIEVABLE_STATUSES.has(metadata.status)
+  return (
+    !!metadata?.ref &&
+    (!metadata.status ||
+      RETRIEVABLE_STATUSES.has(metadata.status) ||
+      metadata.status === 'invalid')
+  )
 }
 
 /** Field name -> label for the prompt fields the server captures per protocol. */

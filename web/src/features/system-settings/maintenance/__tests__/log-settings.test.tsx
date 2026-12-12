@@ -32,7 +32,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
-import { Profiler, useState, type ComponentProps } from 'react'
+import { Profiler, useMemo, useState, type ComponentProps } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -60,25 +60,34 @@ type LogSettingsDefaults = ComponentProps<
   typeof LogSettingsSection
 >['defaultValues']
 
-function Fixture(props: { defaultValues?: Partial<LogSettingsDefaults> }) {
+function Fixture(props: {
+  defaultValues?: Partial<LogSettingsDefaults>
+  sections?: ComponentProps<typeof LogSettingsSection>['sections']
+}) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
+  const defaultValues = useMemo(
+    () => ({
+      LogConsumeEnabled: true,
+      'log_setting.user_export_enabled': true,
+      'log_setting.max_range_days': 30,
+      'log_setting.retention_days': 0,
+      'log_setting.request_content_retention_days': 0,
+      'log_setting.request_content_enabled': true,
+      'log_setting.request_content_max_bytes': 262144,
+      'log_setting.request_content_capacity_bytes': 0,
+      'log_setting.record_ip_enabled': true,
+      'system_task_setting.retention_days': 30,
+      ...props.defaultValues,
+    }),
+    [props.defaultValues]
+  )
   return (
     <>
       <div ref={setContainer} />
       <SettingsPageProvider actionsContainer={container}>
         <LogSettingsSection
-          defaultValues={{
-            LogConsumeEnabled: true,
-            'log_setting.user_export_enabled': true,
-            'log_setting.max_range_days': 30,
-            'log_setting.retention_days': 0,
-            'log_setting.request_content_retention_days': 0,
-            'log_setting.request_content_enabled': true,
-            'log_setting.request_content_max_bytes': 262144,
-            'log_setting.request_content_capacity_bytes': 0,
-            'system_task_setting.retention_days': 30,
-            ...props.defaultValues,
-          }}
+          defaultValues={defaultValues}
+          sections={props.sections}
         />
       </SettingsPageProvider>
     </>
@@ -208,6 +217,7 @@ test('the page shows the log modules in order, each with its own controls', asyn
     screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)
   ).toEqual([
     'Log recording',
+    'IP recording',
     'Log search and export',
     'Storage retention',
     'System task records',
@@ -242,6 +252,41 @@ test('the page shows the log modules in order, each with its own controls', asyn
   expect(
     await within(server).findByRole('button', { name: 'Clean Up Log Files' })
   ).toBeVisible()
+})
+
+test('the IP-only section saves only the IP policy after other edited sections are hidden', async () => {
+  const user = userEvent.setup()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Fixture />
+    </QueryClientProvider>
+  )
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: 'Usage log retention (days)' }),
+    { target: { value: '14' } }
+  )
+
+  view.rerender(
+    <QueryClientProvider client={client}>
+      <Fixture sections={['ip-recording']} />
+    </QueryClientProvider>
+  )
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Usage log retention (days)' })
+  ).not.toBeInTheDocument()
+  await user.click(
+    screen.getByRole('switch', { name: 'Record client IP address' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+    options: [{ key: 'log_setting.record_ip_enabled', value: false }],
+  })
 })
 
 test('confirming a history cleanup starts the task and shows its progress in that module', async () => {

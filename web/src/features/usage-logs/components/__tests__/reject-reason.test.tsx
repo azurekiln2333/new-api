@@ -19,9 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
@@ -88,7 +89,12 @@ function renderDetails(
   )
 }
 
+beforeEach(() => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+})
+
 afterEach(() => {
+  useAuthStore.getState().auth.reset()
   for (const queryClient of queryClients) {
     queryClient.clear()
   }
@@ -153,8 +159,9 @@ test.each([2, 5])(
     expect(toggle).toHaveTextContent('Captured (truncated)')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(dialog.queryByText(content)).not.toBeInTheDocument()
-    // The captured prompt is fetched by the open admin detail even while the
-    // section is collapsed, so expanding it never waits for another request.
+    // The shared viewer fetches only after explicit expansion.
+    expect(get).not.toHaveBeenCalled()
+    await userEvent.setup().click(toggle)
     expect(get).toHaveBeenCalledWith(
       '/api/log/request/opaque-ref',
       expect.objectContaining({
@@ -162,15 +169,14 @@ test.each([2, 5])(
         disableDuplicate: true,
       })
     )
-    await userEvent.setup().click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(await screen.findByText(content)).toBeVisible()
     expect(screen.getByText('system')).toBeVisible()
-    expect(screen.getByTitle('user')).toBeVisible()
+    expect(screen.getByText('user', { exact: true })).toBeVisible()
     expect(screen.getByText('Truncated to the configured limit')).toBeVisible()
     expect(document.querySelector('script')).toBeNull()
     expect(
-      screen.getByRole('button', { name: 'Copy original request' })
+      screen.getByRole('button', { name: 'Copy whole request' })
     ).toBeEnabled()
     // The captured request is the last section, after the log's own content.
     const labels = [...dialog.getAllByText(/^(Content|Original Request)$/)].map(

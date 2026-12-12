@@ -54,6 +54,7 @@ interface UsageLogsMobileListProps<TData> {
   emptyTitle?: string
   emptyDescription?: string
   logCategory: LogCategory
+  newRowIds?: ReadonlySet<number>
 }
 
 function UsageLogsMobileSkeleton(props: {
@@ -274,6 +275,7 @@ export function UsageLogsMobileList<TData>({
   emptyTitle,
   emptyDescription,
   logCategory,
+  newRowIds,
 }: UsageLogsMobileListProps<TData>) {
   const { t } = useTranslation()
   const { mobileLogViewMode, setMobileLogViewMode } = useUsageLogsContext()
@@ -367,11 +369,16 @@ export function UsageLogsMobileList<TData>({
 
         return (
           <div
-            key={row.id}
+            key={
+              logCategory === 'common' ? (row.original as UsageLog).id : row.id
+            }
             className={cn(
               rowClassName,
               logCategory === 'common' &&
-                'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none'
+                'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
+              logCategory === 'common' &&
+                newRowIds?.has((row.original as UsageLog).id) &&
+                'usage-log-row-arrive'
             )}
             data-usage-log-id={
               logCategory === 'common'

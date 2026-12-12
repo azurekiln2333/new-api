@@ -18,11 +18,23 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
 import { getRouteApi } from '@tanstack/react-router'
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react'
 
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import {
+  readLogAutoRefresh,
+  writeLogAutoRefresh,
+  type LogAutoRefreshOption,
+} from '../lib/auto-refresh'
 import {
   readMobileLogViewMode,
   writeMobileLogViewMode,
@@ -55,6 +67,11 @@ interface UsageLogsContextValue {
   setViewScope: (scope: LogsViewScope) => void
   mobileLogViewMode: MobileLogViewMode
   setMobileLogViewMode: (mode: MobileLogViewMode) => void
+  /** Persisted auto-refresh interval; Off keeps the list manual. */
+  autoRefresh: LogAutoRefreshOption
+  setAutoRefresh: (option: LogAutoRefreshOption) => void
+  detailDialogCount: number
+  setDetailDialogCount: Dispatch<SetStateAction<number>>
 }
 
 const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
@@ -71,10 +88,18 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   const [viewScope, setViewScope] = useState<LogsViewScope>('all')
   const [mobileLogViewMode, setMobileLogViewModeState] =
     useState<MobileLogViewMode>(readMobileLogViewMode)
+  const [autoRefresh, setAutoRefreshState] =
+    useState<LogAutoRefreshOption>(readLogAutoRefresh)
+  const [detailDialogCount, setDetailDialogCount] = useState(0)
 
   const setMobileLogViewMode = (mode: MobileLogViewMode) => {
     setMobileLogViewModeState(mode)
     writeMobileLogViewMode(mode)
+  }
+
+  const setAutoRefresh = (option: LogAutoRefreshOption) => {
+    setAutoRefreshState(option)
+    writeLogAutoRefresh(option)
   }
 
   return (
@@ -94,6 +119,10 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
         setViewScope,
         mobileLogViewMode,
         setMobileLogViewMode,
+        autoRefresh,
+        setAutoRefresh,
+        detailDialogCount,
+        setDetailDialogCount,
       }}
     >
       {children}

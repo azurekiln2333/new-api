@@ -84,7 +84,14 @@ export async function updateUserSettings(
     return { success: false, message: profile.message }
   }
   const settings = normalizeUserSettings(profile.data.setting)
-  const res = await api.put('/api/user/setting', { ...settings, ...data })
+  // IP recording is a site policy now, so a save never carries a personal
+  // choice. An old stored value is dropped instead of being written back; the
+  // server keeps accepting the field for older clients.
+  const { record_ip_log: _recordIpLog, ...carried } = {
+    ...settings,
+    ...data,
+  }
+  const res = await api.put('/api/user/setting', carried)
   return res.data
 }
 

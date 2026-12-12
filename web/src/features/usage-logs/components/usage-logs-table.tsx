@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import {
   useCallback,
+  useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
@@ -37,7 +38,9 @@ import {
   getSelfSubscriptionFull,
 } from '@/features/subscriptions/api'
 import { useMediaQuery } from '@/hooks'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -48,16 +51,24 @@ import {
   LOG_TYPE_ENUM,
 } from '../constants'
 import type { UsageLog } from '../data/schema'
+import { useLogAutoRefresh } from '../hooks/use-log-auto-refresh'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
-import type { LogCategory } from '../types'
+import type { GetLogsResponse, LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
+import { CommonLogsHeaderActions } from './common-logs-header-actions'
 import { DetailsDialog } from './dialogs/details-dialog'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
-import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
+import {
+  useLogsViewScope,
+  useUsageLogsContext,
+  type LogsViewAccess,
+} from './usage-logs-provider'
+
+import '../usage-logs.css'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
@@ -108,7 +119,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     viewAccess,
     userScope,
   } = useLogsViewScope()
+  const { autoRefresh, detailDialogCount, userInfoDialogOpen, affinityDialogOpen } = useUsageLogsContext()
+  const queryClient = useQueryClient()
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const visibility = usePollingVisibility<HTMLDivElement>()
+  const setRootRef = visibility.ref
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const [detailTarget, setDetailTarget] = useState<{
@@ -181,37 +197,52 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   // Table filter state follows navigation in an effect and can still describe
   // the previous search during the first render of a new URL.
   const requestColumnFilters = logCategory === 'common' ? [] : columnFilters
+  const silentPoll = useRef<{ queryHash: string; error?: unknown } | null>(null)
 
-  const { data, isLoading, isFetching } = useQuery({
-    queryKey: [
-      'logs',
-      logCategory,
-      viewAccess,
-      userScope,
-      userId,
-      pagination.pageIndex + 1,
-      pagination.pageSize,
-      requestColumnFilters,
-      searchParams,
-      t,
-    ],
+  const logsQueryKey = [
+    'logs',
+    logCategory,
+    viewAccess,
+    userScope,
+    userId,
+    pagination.pageIndex + 1,
+    pagination.pageSize,
+    requestColumnFilters,
+    searchParams,
+    t,
+  ] as const
+
+  const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery({
+    queryKey: logsQueryKey,
     queryFn: async ({ signal }) => {
-      const result = await fetchLogsByCategory({
-        logCategory,
-        isAdmin,
-        userScope,
-        signal,
-        page: pagination.pageIndex + 1,
-        pageSize: pagination.pageSize,
-        searchParams,
-        columnFilters: requestColumnFilters,
-      })
+      try {
+        const result = await fetchLogsByCategory({
+          logCategory,
+          isAdmin,
+          userScope,
+          signal,
+          page: pagination.pageIndex + 1,
+          pageSize: pagination.pageSize,
+          searchParams,
+          columnFilters: requestColumnFilters,
+        })
 
-      if (!result?.success) {
-        throw createServerError(result, t('Failed to load logs'))
+        if (!result?.success) {
+          throw createServerError(result, t('Failed to load logs'))
+        }
+
+        return result.data || DEFAULT_LOGS_DATA
+      } catch (error) {
+        const queryHash = hashKey(logsQueryKey)
+        if (silentPoll.current?.queryHash === queryHash) {
+          silentPoll.current.error = error
+          const previous = queryClient.getQueryData<
+            NonNullable<GetLogsResponse['data']> | typeof DEFAULT_LOGS_DATA
+          >(logsQueryKey)
+          if (previous) return previous
+        }
+        throw error
       }
-
-      return result.data || DEFAULT_LOGS_DATA
     },
     placeholderData: (previousData, previousQuery) => {
       if (
@@ -227,6 +258,46 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const logs = data?.items || []
+
+  // Use the existing observer and complete query key. A failed silent poll
+  // returns its cached page to React Query (preventing a global error toast),
+  // then reports that same failure to the hook's quiet status indicator.
+  const refreshLogs = useCallback(
+    async (silent = false) => {
+      const attempt: { queryHash: string; error?: unknown } = {
+        queryHash: hashKey(logsQueryKey),
+      }
+      if (silent) silentPoll.current = attempt
+      let result
+      try {
+        result = await refetch({ cancelRefetch: false })
+      } finally {
+        if (silent && silentPoll.current === attempt) silentPoll.current = null
+      }
+      if ('error' in attempt) throw attempt.error
+      if (result.isError) {
+        const failure = result.error ?? new Error(t('Failed to load logs'))
+        if (silent) throw failure
+        handleServerError(failure, t('Failed to load logs'))
+        return result.data?.items?.map((log) => log.id)
+      }
+      return result.data?.items?.map((log) => log.id)
+    },
+    [logsQueryKey, refetch, t]
+  )
+  const pollLogs = useCallback(() => refreshLogs(true), [refreshLogs])
+  const { newRowIds, failed: autoRefreshFailed } = useLogAutoRefresh({
+    option: logCategory === 'common' ? autoRefresh : 'off',
+    enabled: logCategory === 'common',
+    visible: visibility.visible,
+    firstPage: pagination.pageIndex === 0,
+    dialogOpen: detailTarget !== null || detailDialogCount > 0 || userInfoDialogOpen || affinityDialogOpen,
+    fetching: isFetching,
+    reducedMotion,
+    viewKey: hashKey(logsQueryKey),
+    refetch: pollLogs,
+    rowIds: data && !isPlaceholderData ? logs.map((log) => log.id) : null,
+  })
   const columns = useColumnsByCategory(
     logCategory,
     isAdmin,
@@ -245,6 +316,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ),
     pagination,
     enableRowSelection: false,
+    getRowId: (row, index) =>
+      logCategory === 'common' ? String(row.id) : String(index),
     onPaginationChange,
     onColumnFiltersChange,
     manualPagination: true,
@@ -329,6 +402,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   return (
     <>
       <div
+        ref={setRootRef}
         className='h-full min-h-0'
         onClick={openLogRowDetails}
         onKeyDown={handleLogRowKeyDown}
@@ -353,11 +427,26 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
               table={table}
               isLoading={isLoadingData}
               logCategory={logCategory}
+              newRowIds={newRowIds}
             />
           }
           toolbar={
             isCommon ? (
-              <CommonLogsFilterBar table={table} />
+              <CommonLogsFilterBar
+                table={table}
+                refreshActions={
+                  <CommonLogsHeaderActions
+                    refreshOnly
+                    refreshing={isFetching}
+                    failed={autoRefreshFailed}
+                    onRefresh={() => {
+                      void refreshLogs().catch((error: unknown) =>
+                        handleServerError(error, t('Failed to load logs'))
+                      )
+                    }}
+                  />
+                }
+              />
             ) : (
               <TaskLogsFilterBar table={table} logCategory={logCategory} />
             )
@@ -387,7 +476,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
                   'transition-colors',
                   isCommon &&
                     'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
-                  tintClass
+                  tintClass,
+                  logId != null &&
+                    newRowIds.has(logId) &&
+                    'usage-log-row-arrive'
                 )}
                 data-usage-log-id={logId}
                 tabIndex={isCommon ? 0 : undefined}

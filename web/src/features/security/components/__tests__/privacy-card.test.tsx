@@ -17,9 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Toaster, toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UserProfile } from '@/features/profile/types'
@@ -41,11 +40,10 @@ const profile: UserProfile = {
   aff_quota: 0,
   aff_history_quota: 0,
   created_time: 0,
-  setting: JSON.stringify({ record_ip_log: true }),
+  setting: JSON.stringify({ record_ip_log: false }),
 }
 
 afterEach(() => {
-  toast.dismiss()
   vi.restoreAllMocks()
 })
 
@@ -54,67 +52,42 @@ function renderPrivacy() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   const onUpdate = vi.fn()
-  const rendered = render(
+  render(
     <QueryClientProvider client={client}>
       <PrivacyCard profile={profile} onUpdate={onUpdate} />
-      <Toaster />
     </QueryClientProvider>
   )
-  return { ...rendered, onUpdate }
+  return { onUpdate }
 }
 
 describe('privacy settings', () => {
-  it('keyboard toggling off saves false and refreshes the displayed profile', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: profile },
-    })
+  it('offers no personal IP switch because the policy is site-wide', () => {
+    renderPrivacy()
+    expect(
+      screen.queryByRole('switch', { name: 'Record IP Address' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'IP recording is a site policy set by an administrator. It cannot be changed here.'
+      )
+    ).toBeVisible()
+    expect(screen.getByText('Managed by the administrator')).toBeVisible()
+  })
+
+  it('never writes a personal record_ip_log value', async () => {
     const put = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true } })
+    renderPrivacy()
     const user = userEvent.setup()
-    const { onUpdate } = renderPrivacy()
-    const toggle = screen.getByRole('switch', { name: 'Record IP Address' })
-    expect(toggle).toBeChecked()
-    toggle.focus()
-    await user.keyboard(' ')
-    expect(toggle).not.toBeChecked()
-    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    await waitFor(() => expect(onUpdate).toHaveBeenCalled())
-    expect(put).toHaveBeenCalledWith(
-      '/api/user/setting',
-      expect.objectContaining({ record_ip_log: false })
-    )
-  })
-
-  it('failed configuration reads preserve the edited toggle and do not submit or refresh', async () => {
-    vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
-    const put = vi.spyOn(api, 'put')
-    const user = userEvent.setup()
-    const { onUpdate } = renderPrivacy()
-    await user.click(screen.getByRole('switch', { name: 'Record IP Address' }))
-    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    expect(await screen.findByText('offline')).toBeVisible()
+    // Nothing on this card is interactive, but click the card and tab through
+    // it so a stray write handler would be observed.
+    await user.click(screen.getByText('Managed by the administrator'))
+    await user.tab()
     expect(put).not.toHaveBeenCalled()
-    expect(onUpdate).not.toHaveBeenCalled()
-    expect(
-      screen.getByRole('switch', { name: 'Record IP Address' })
-    ).not.toBeChecked()
-    expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled()
-  })
-
-  it('failed saves keep the draft available for retry without refreshing the profile', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: profile },
-    })
-    vi.spyOn(api, 'put').mockResolvedValue({ data: { success: false } })
-    const user = userEvent.setup()
-    const { onUpdate } = renderPrivacy()
-    await user.click(screen.getByRole('switch', { name: 'Record IP Address' }))
-    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    expect(await screen.findByText('Failed to update settings')).toBeVisible()
-    expect(onUpdate).not.toHaveBeenCalled()
-    expect(
-      screen.getByRole('switch', { name: 'Record IP Address' })
-    ).not.toBeChecked()
+    expect(api.put).not.toHaveBeenCalledWith(
+      '/api/user/setting',
+      expect.objectContaining({ record_ip_log: expect.anything() })
+    )
   })
 })

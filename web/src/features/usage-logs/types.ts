@@ -210,6 +210,12 @@ export type RequestPluginAdminStep = {
   version?: string
   stage: string
   action?: string
+  /**
+   * Set only when a rule actually matched: `reject` for a block and `observe`
+   * for a hit the rule let through. Absent on every step that did not match.
+   * Written by the relay only, under admin_info, never in the public record.
+   */
+  hit_action?: 'reject' | 'observe' | string
   duration_ms?: number
   error?: string
   error_class?: string
@@ -240,6 +246,9 @@ export interface RequestContentMetadata {
   status?: RequestContentStatus | string
   captured_bytes?: number
   truncated?: boolean
+  session_id?: string
+  turn?: number
+  body_sha256?: string
 }
 
 /**
@@ -253,7 +262,38 @@ export interface LogRequestContent {
   status?: RequestContentStatus | string
   captured_bytes?: number
   truncated?: boolean
-  payload?: unknown
+  payload?: unknown | null
+  session_id?: string
+  turn?: number
+  body_sha256?: string
+}
+
+export interface RequestSessionMessage {
+  index: number
+  role: string
+  raw_sha256: string
+  canon_sha256: string
+  bytes: number
+  reused: boolean
+}
+
+export interface RequestSessionTurn {
+  turn_seq: number
+  request_id: string
+  ref: string
+  created_at: number
+  status: string
+  total_bytes: number
+  body_sha256: string
+  messages: RequestSessionMessage[]
+  findings?: RequestPluginAdminStep[] | null
+}
+
+export interface RequestSessionWindow {
+  turns: RequestSessionTurn[]
+  next_cursor: string
+  has_more: boolean
+  context?: { turns?: RequestSessionTurn[] | null } | null
 }
 
 export interface LogOtherData {

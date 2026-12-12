@@ -4281,6 +4281,1704 @@ for (const locale of followUpTranslationLocales) {
 
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
+// Security audit center: the eight views, the shared request viewer and the
+// site-wide IP recording policy. English is the key itself, so the key list is
+// single-sourced and every other locale translates the same set.
+const securityAuditKeys = [
+  'A request processing rule matched this request and was configured to let it through.',
+  'API token',
+  'Accounts or IP addresses with several failed attempts in the selected period',
+  'Actor',
+  'After',
+  'All audit records',
+  'All change types',
+  'Allowed range: {{min}}–{{max}} days',
+  'Anchor sequence',
+  'Anomalies',
+  'Audit access required',
+  'Audit chain',
+  'Audit event',
+  'Audit log',
+  'Audit logs moved to the security audit center',
+  'Audit records',
+  'Audit records cleared',
+  'Audit records exported',
+  'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.',
+  'Authentication events',
+  'Before',
+  'Blocked',
+  'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.',
+  'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.',
+  'CSV',
+  'Categories',
+  'Change audit retention',
+  'Change type',
+  'Changed settings',
+  'Clear audit records',
+  'Collapse {{name}}',
+  'Confirm your identity before changing how long audit records are kept.',
+  'Confirm your identity before deleting every audit record.',
+  'Confirm your identity before exporting audit records.',
+  'Copy message',
+  'Copy request ID',
+  'Copy setting key',
+  'Copy whole request',
+  'Credential',
+  'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.',
+  'Event ID',
+  'Every audit record is deleted and a clear marker is kept. This cannot be undone.',
+  'Expand {{name}}',
+  'Export audit records',
+  'Export failed',
+  'Failed to clear audit records',
+  'Failed to load anomalies',
+  'Failed to load audit record',
+  'Failed to load audit settings',
+  'Failed to load authentication events',
+  'Failed to load interception records',
+  'Failed to load request processing instances',
+  'Failed to load sensitive changes',
+  'Failed to load the audit summary',
+  'Failed to load the security overview',
+  'Failed to update audit retention',
+  'Filtered by date range',
+  'First broken sequence',
+  'First broken sequence {{first}}, missing up to {{missing}}',
+  'Full details',
+  'Generation',
+  'High risk',
+  'IP recording',
+  'IP recording is a site policy set by an administrator. It cannot be changed here.',
+  'Interception category',
+  'Interception log',
+  'JSON lines',
+  'Last 24 hours',
+  'Logs do not keep the caller IP. This is a site policy, not a user preference.',
+  'Logs keep the caller IP of each request. This is a site policy, not a user preference.',
+  'Managed by the administrator',
+  'Missing up to sequence',
+  'No IP activity in this period',
+  'No additional details recorded',
+  'No anomalies detected in the last 30 days',
+  'No audit records',
+  'No audit records in this period',
+  'No authentication events in this period',
+  'No field matches the search',
+  'No high-risk events in this period',
+  'No interception records in this period',
+  'No message matches the search',
+  'No original request content was retained for this record',
+  'No repeated authentication failures',
+  'No request processing instance for blocking, moderation or redaction is configured',
+  'No sensitive changes in this period',
+  'No setting values were recorded for this change',
+  'Not configured: {{plugins}}',
+  'Not verified',
+  'Observed',
+  'Only a root administrator can change retention.',
+  'Only a root administrator can change the IP recording policy.',
+  'Only a root administrator can clear audit records.',
+  'Open request processing',
+  'Open security audit',
+  'Original request',
+  'Payload size',
+  'Raw request',
+  'Recent high-risk events',
+  'Repeated authentication failures',
+  'Request rule and review status',
+  'Retained sequence range',
+  'Retention',
+  'Retention updated',
+  'Risk control',
+  'Role, credential and retention changes recorded in the audit log',
+  'Save retention',
+  'Search in request',
+  'Secret value changed; the value is not recorded',
+  'Security audit',
+  'Security audit views',
+  'Sensitive changes',
+  'Sign-in',
+  'Stored size',
+  'Suspect hit',
+  'The chain is missing rows up to sequence {{missing}}',
+  'The chain is not verified for the current records.',
+  'The complete record of this event',
+  'The first broken sequence is {{first}}',
+  'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.',
+  'The stored request body is no longer available',
+  'This log database cannot verify the audit chain.',
+  'Top IP addresses',
+  'Totals start from {{date}}',
+  'Unknown model',
+  'Unusual sign-in, token and administrator activity in the last 30 days',
+  'Verified rows',
+  'You need the audit read permission to open the security audit center.',
+  '{{blocked}} blocked · {{observed}} observed',
+  '{{count}} cases',
+  '{{count}} events',
+  '{{count}} events in the selected period',
+  '{{count}} failed',
+  '{{count}} failures',
+  '{{count}} matching records',
+  '{{count}} messages',
+  '{{count}} of {{total}} messages match',
+  '{{count}} records',
+  '{{count}} records deleted',
+  '{{enabled}} of {{total}} instances enabled',
+  '{{success}} succeeded · {{failure}} failed',
+  '{{count}} matches',
+  '{{count}} matches in the raw request',
+  '{{count}} usage logs were scanned',
+  'Matched category',
+  'No match in the raw request',
+  'Rule instance or plugin',
+  'The scan stopped at its limit, so the counts cover the newest records only.',
+  'Automatic ban',
+  'Blocked keyword',
+  'Flagged after delivery',
+  'Observed keyword',
+  'Previously flagged message',
+  'Rejected by review',
+  'Review failed',
+  'Reading the original request needs log read permission.',
+]
+
+const securityAuditTranslations = {
+  en: Object.fromEntries(securityAuditKeys.map((key) => [key, key])),
+  zh: {
+    'A request processing rule matched this request and was configured to let it through.':
+      '请求处理规则匹配到该请求，并被配置为放行。',
+    'API token': 'API 令牌',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      '所选时段内多次尝试失败的账号或 IP 地址',
+    Actor: '操作者',
+    After: '变更后',
+    'All audit records': '全部审计记录',
+    'All change types': '全部变更类型',
+    'Allowed range: {{min}}–{{max}} days': '允许范围：{{min}}–{{max}} 天',
+    'Anchor sequence': '锚点序列',
+    Anomalies: '异常行为',
+    'Audit access required': '需要审计访问权限',
+    'Audit chain': '审计链',
+    'Audit event': '审计事件',
+    'Audit log': '审计日志',
+    'Audit logs moved to the security audit center':
+      '审计日志已移至安全审计中心',
+    'Audit records': '审计记录',
+    'Audit records cleared': '审计记录已清除',
+    'Audit records exported': '审计记录已导出',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      '超过此时段的审计记录会被日志清理任务删除。0 表示保留全部记录。',
+    'Authentication events': '认证事件',
+    Before: '变更前',
+    Blocked: '已拦截',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      '已拦截的请求被请求处理规则拒绝。观察中的情况匹配到的是配置为放行的规则。',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      '拦截、内容审核和脱敏规则属于请求处理插件。此视图仅展示其状态，请到请求处理页面修改。',
+    CSV: 'CSV',
+    Categories: '分类',
+    'Change audit retention': '修改审计保留期',
+    'Change type': '变更类型',
+    'Changed settings': '变更的设置',
+    'Clear audit records': '清除审计记录',
+    'Collapse {{name}}': '折叠{{name}}',
+    'Confirm your identity before changing how long audit records are kept.':
+      '修改审计记录保留时长前，请先验证身份。',
+    'Confirm your identity before deleting every audit record.':
+      '删除全部审计记录前，请先验证身份。',
+    'Confirm your identity before exporting audit records.':
+      '导出审计记录前，请先验证身份。',
+    'Copy message': '复制消息',
+    'Copy request ID': '复制请求 ID',
+    'Copy setting key': '复制设置项',
+    'Copy whole request': '复制完整请求',
+    Credential: '凭证',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      '删除全部审计记录，并保留一条清除标记，使本次删除本身仍可审计。此操作无法撤销。',
+    'Event ID': '事件 ID',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      '将删除全部审计记录，并保留一条清除标记。此操作无法撤销。',
+    'Expand {{name}}': '展开{{name}}',
+    'Export audit records': '导出审计记录',
+    'Export failed': '导出失败',
+    'Failed to clear audit records': '清除审计记录失败',
+    'Failed to load anomalies': '加载异常行为失败',
+    'Failed to load audit record': '加载审计记录失败',
+    'Failed to load audit settings': '加载审计设置失败',
+    'Failed to load authentication events': '加载认证事件失败',
+    'Failed to load interception records': '加载拦截记录失败',
+    'Failed to load request processing instances': '加载请求处理实例失败',
+    'Failed to load sensitive changes': '加载敏感变更失败',
+    'Failed to load the audit summary': '加载审计摘要失败',
+    'Failed to load the security overview': '加载安全概览失败',
+    'Failed to update audit retention': '更新审计保留期失败',
+    'Filtered by date range': '已按时间范围筛选',
+    'First broken sequence': '首个断裂序号',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      '首个断裂序号 {{first}}，缺失截至 {{missing}}',
+    'Full details': '完整详情',
+    Generation: '代次',
+    'High risk': '高风险',
+    'IP recording': 'IP 记录',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'IP 记录是由管理员设置的站点策略，无法在此修改。',
+    'Interception category': '拦截分类',
+    'Interception log': '拦截日志',
+    'JSON lines': 'JSON 行',
+    'Last 24 hours': '最近 24 小时',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      '日志不记录调用方 IP。这是站点策略，不是用户个人偏好。',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      '日志记录每个请求的调用方 IP。这是站点策略，不是用户个人偏好。',
+    'Managed by the administrator': '由管理员管理',
+    'Missing up to sequence': '缺失截至序号',
+    'No IP activity in this period': '此时段内没有 IP 活动',
+    'No additional details recorded': '没有其他已记录的详情',
+    'No anomalies detected in the last 30 days': '最近 30 天未检测到异常',
+    'No audit records': '没有审计记录',
+    'No audit records in this period': '此时段内没有审计记录',
+    'No authentication events in this period': '此时段内没有认证事件',
+    'No field matches the search': '没有字段匹配搜索',
+    'No high-risk events in this period': '此时段内没有高风险事件',
+    'No interception records in this period': '此时段内没有拦截记录',
+    'No message matches the search': '没有消息匹配搜索',
+    'No original request content was retained for this record':
+      '此记录未保留原始请求内容',
+    'No repeated authentication failures': '没有重复的认证失败',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      '未配置用于拦截、内容审核或脱敏的请求处理实例',
+    'No sensitive changes in this period': '此时段内没有敏感变更',
+    'No setting values were recorded for this change': '此变更未记录设置值',
+    'Not configured: {{plugins}}': '未配置：{{plugins}}',
+    'Not verified': '未验证',
+    Observed: '观察中',
+    'Only a root administrator can change retention.':
+      '只有根管理员可以修改保留期。',
+    'Only a root administrator can change the IP recording policy.':
+      '只有根管理员可以修改 IP 记录策略。',
+    'Only a root administrator can clear audit records.':
+      '只有根管理员可以清除审计记录。',
+    'Open request processing': '打开请求处理',
+    'Open security audit': '打开安全审计',
+    'Original request': '原始请求',
+    'Payload size': '内容大小',
+    'Raw request': '原始请求',
+    'Recent high-risk events': '最近高风险事件',
+    'Repeated authentication failures': '重复认证失败',
+    'Request rule and review status': '请求规则与审核状态',
+    'Retained sequence range': '保留序列范围',
+    Retention: '保留期',
+    'Retention updated': '保留期已更新',
+    'Risk control': '风险控制',
+    'Role, credential and retention changes recorded in the audit log':
+      '审计日志中记录的角色、凭证和保留期变更',
+    'Save retention': '保存保留期',
+    'Search in request': '在请求中搜索',
+    'Secret value changed; the value is not recorded':
+      '密钥值已变更；值不被记录',
+    'Security audit': '安全审计',
+    'Security audit views': '安全审计视图',
+    'Sensitive changes': '敏感变更',
+    'Sign-in': '登录',
+    'Stored size': '存储大小',
+    'Suspect hit': '疑似命中',
+    'The chain is missing rows up to sequence {{missing}}':
+      '审计链缺失截至序号 {{missing}} 的记录',
+    'The chain is not verified for the current records.':
+      '当前记录未能通过链验证。',
+    'The complete record of this event': '此事件的完整记录',
+    'The first broken sequence is {{first}}': '首个断裂序号为 {{first}}',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      '安全审计中心展示同一批审计记录，并提供认证、敏感变更、异常行为和保留期视图。',
+    'The stored request body is no longer available':
+      '已存储的请求内容不再可用',
+    'This log database cannot verify the audit chain.':
+      '当前日志数据库无法验证审计链。',
+    'Top IP addresses': '主要 IP 地址',
+    'Totals start from {{date}}': '总计自 {{date}} 起',
+    'Unknown model': '未知模型',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      '最近 30 天异常的登录、令牌和管理员活动',
+    'Verified rows': '已验证行数',
+    'You need the audit read permission to open the security audit center.':
+      '你需要审计读取权限才能打开安全审计中心。',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} 已拦截 · {{observed}} 观察中',
+    '{{count}} cases': '{{count}} 个案例',
+    '{{count}} events': '{{count}} 个事件',
+    '{{count}} events in the selected period': '所选时段内 {{count}} 个事件',
+    '{{count}} failed': '{{count}} 次失败',
+    '{{count}} failures': '{{count}} 次失败',
+    '{{count}} matching records': '{{count}} 条匹配记录',
+    '{{count}} messages': '{{count}} 条消息',
+    '{{count}} of {{total}} messages match': '{{count}}/{{total}} 条消息匹配',
+    '{{count}} records': '{{count}} 条记录',
+    '{{count}} records deleted': '已删除 {{count}} 条记录',
+    '{{enabled}} of {{total}} instances enabled':
+      '{{total}} 个实例中 {{enabled}} 个已启用',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} 次成功 · {{failure}} 次失败',
+    '{{count}} matches': '{{count}} 处匹配',
+    '{{count}} matches in the raw request': '原始请求中有 {{count}} 处匹配',
+    '{{count}} usage logs were scanned': '已扫描 {{count}} 条使用日志',
+    'Matched category': '匹配类别',
+    'No match in the raw request': '原始请求中没有匹配内容',
+    'Rule instance or plugin': '规则实例或插件',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      '扫描在达到上限时停止，因此计数只覆盖最新的记录。',
+    'Automatic ban': '自动封禁',
+    'Blocked keyword': '拦截关键词',
+    'Flagged after delivery': '投递后标记',
+    'Observed keyword': '观察关键词',
+    'Previously flagged message': '曾标记的消息',
+    'Rejected by review': '审核拒绝',
+    'Review failed': '审核失败',
+    'Reading the original request needs log read permission.':
+      '读取原始请求需要日志读取权限。',
+  },
+  'zh-TW': {
+    'A request processing rule matched this request and was configured to let it through.':
+      '請求處理規則匹配到該請求，並被設定為放行。',
+    'API token': 'API 權杖',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      '所選時段內多次嘗試失敗的帳號或 IP 位址',
+    Actor: '操作者',
+    After: '變更後',
+    'All audit records': '全部審計記錄',
+    'All change types': '全部變更類型',
+    'Allowed range: {{min}}–{{max}} days': '允許範圍：{{min}}–{{max}} 天',
+    'Anchor sequence': '錨點序號',
+    Anomalies: '異常行為',
+    'Audit access required': '需要審計存取權限',
+    'Audit chain': '審計鏈',
+    'Audit event': '審計事件',
+    'Audit log': '審計日誌',
+    'Audit logs moved to the security audit center':
+      '審計日誌已移至安全審計中心',
+    'Audit records': '審計記錄',
+    'Audit records cleared': '審計記錄已清除',
+    'Audit records exported': '審計記錄已匯出',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      '超過此時段的審計記錄會被日誌清理任務刪除。0 表示保留全部記錄。',
+    'Authentication events': '認證事件',
+    Before: '變更前',
+    Blocked: '已攔截',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      '已攔截的請求被請求處理規則拒絕。觀察中的情況匹配到的是設定為放行的規則。',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      '攔截、內容審核和脫敏規則屬於請求處理外掛。此檢視僅顯示其狀態，請到請求處理頁面修改。',
+    CSV: 'CSV',
+    Categories: '分類',
+    'Change audit retention': '修改審計保留期',
+    'Change type': '變更類型',
+    'Changed settings': '變更的設定',
+    'Clear audit records': '清除審計記錄',
+    'Collapse {{name}}': '收合{{name}}',
+    'Confirm your identity before changing how long audit records are kept.':
+      '修改審計記錄保留時長前，請先驗證身分。',
+    'Confirm your identity before deleting every audit record.':
+      '刪除全部審計記錄前，請先驗證身分。',
+    'Confirm your identity before exporting audit records.':
+      '匯出審計記錄前，請先驗證身分。',
+    'Copy message': '複製訊息',
+    'Copy request ID': '複製請求 ID',
+    'Copy setting key': '複製設定項目',
+    'Copy whole request': '複製完整請求',
+    Credential: '憑證',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      '刪除全部審計記錄，並保留一筆清除標記，使本次刪除本身仍可審計。此操作無法復原。',
+    'Event ID': '事件 ID',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      '將刪除全部審計記錄，並保留一筆清除標記。此操作無法復原。',
+    'Expand {{name}}': '展開{{name}}',
+    'Export audit records': '匯出審計記錄',
+    'Export failed': '匯出失敗',
+    'Failed to clear audit records': '清除審計記錄失敗',
+    'Failed to load anomalies': '載入異常行為失敗',
+    'Failed to load audit record': '載入審計記錄失敗',
+    'Failed to load audit settings': '載入審計設定失敗',
+    'Failed to load authentication events': '載入認證事件失敗',
+    'Failed to load interception records': '載入攔截記錄失敗',
+    'Failed to load request processing instances': '載入請求處理實例失敗',
+    'Failed to load sensitive changes': '載入敏感變更失敗',
+    'Failed to load the audit summary': '載入審計摘要失敗',
+    'Failed to load the security overview': '載入安全概覽失敗',
+    'Failed to update audit retention': '更新審計保留期失敗',
+    'Filtered by date range': '已依時間範圍篩選',
+    'First broken sequence': '首個斷裂序號',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      '首個斷裂序號 {{first}}，缺失截至 {{missing}}',
+    'Full details': '完整詳情',
+    Generation: '世代',
+    'High risk': '高風險',
+    'IP recording': 'IP 記錄',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'IP 記錄是由管理員設定的站點策略，無法在此修改。',
+    'Interception category': '攔截分類',
+    'Interception log': '攔截日誌',
+    'JSON lines': 'JSON 行',
+    'Last 24 hours': '最近 24 小時',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      '日誌不記錄呼叫方 IP。這是站點策略，不是使用者個人偏好。',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      '日誌記錄每個請求的呼叫方 IP。這是站點策略，不是使用者個人偏好。',
+    'Managed by the administrator': '由管理員管理',
+    'Missing up to sequence': '缺失截至序號',
+    'No IP activity in this period': '此時段內沒有 IP 活動',
+    'No additional details recorded': '沒有其他已記錄的詳情',
+    'No anomalies detected in the last 30 days': '最近 30 天未偵測到異常',
+    'No audit records': '沒有審計記錄',
+    'No audit records in this period': '此時段內沒有審計記錄',
+    'No authentication events in this period': '此時段內沒有認證事件',
+    'No field matches the search': '沒有欄位符合搜尋',
+    'No high-risk events in this period': '此時段內沒有高風險事件',
+    'No interception records in this period': '此時段內沒有攔截記錄',
+    'No message matches the search': '沒有訊息符合搜尋',
+    'No original request content was retained for this record':
+      '此記錄未保留原始請求內容',
+    'No repeated authentication failures': '沒有重複的認證失敗',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      '未設定用於攔截、內容審核或脫敏的請求處理實例',
+    'No sensitive changes in this period': '此時段內沒有敏感變更',
+    'No setting values were recorded for this change': '此變更未記錄設定值',
+    'Not configured: {{plugins}}': '未設定：{{plugins}}',
+    'Not verified': '未驗證',
+    Observed: '觀察中',
+    'Only a root administrator can change retention.':
+      '只有根管理員可以修改保留期。',
+    'Only a root administrator can change the IP recording policy.':
+      '只有根管理員可以修改 IP 記錄策略。',
+    'Only a root administrator can clear audit records.':
+      '只有根管理員可以清除審計記錄。',
+    'Open request processing': '開啟請求處理',
+    'Open security audit': '開啟安全審計',
+    'Original request': '原始請求',
+    'Payload size': '內容大小',
+    'Raw request': '原始請求',
+    'Recent high-risk events': '最近高風險事件',
+    'Repeated authentication failures': '重複認證失敗',
+    'Request rule and review status': '請求規則與審核狀態',
+    'Retained sequence range': '保留序列範圍',
+    Retention: '保留期',
+    'Retention updated': '保留期已更新',
+    'Risk control': '風險控制',
+    'Role, credential and retention changes recorded in the audit log':
+      '審計日誌中記錄的角色、憑證和保留期變更',
+    'Save retention': '儲存保留期',
+    'Search in request': '在請求中搜尋',
+    'Secret value changed; the value is not recorded':
+      '密鑰值已變更；值不被記錄',
+    'Security audit': '安全審計',
+    'Security audit views': '安全審計檢視',
+    'Sensitive changes': '敏感變更',
+    'Sign-in': '登入',
+    'Stored size': '儲存大小',
+    'Suspect hit': '疑似命中',
+    'The chain is missing rows up to sequence {{missing}}':
+      '審計鏈缺失截至序號 {{missing}} 的記錄',
+    'The chain is not verified for the current records.':
+      '目前記錄未能通過鏈驗證。',
+    'The complete record of this event': '此事件的完整記錄',
+    'The first broken sequence is {{first}}': '首個斷裂序號為 {{first}}',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      '安全審計中心顯示同一批審計記錄，並提供認證、敏感變更、異常行為和保留期檢視。',
+    'The stored request body is no longer available':
+      '已儲存的請求內容不再可用',
+    'This log database cannot verify the audit chain.':
+      '目前日誌資料庫無法驗證審計鏈。',
+    'Top IP addresses': '主要 IP 位址',
+    'Totals start from {{date}}': '總計自 {{date}} 起',
+    'Unknown model': '未知模型',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      '最近 30 天異常的登入、權杖和管理員活動',
+    'Verified rows': '已驗證列數',
+    'You need the audit read permission to open the security audit center.':
+      '你需要審計讀取權限才能開啟安全審計中心。',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} 已攔截 · {{observed}} 觀察中',
+    '{{count}} cases': '{{count}} 個案例',
+    '{{count}} events': '{{count}} 個事件',
+    '{{count}} events in the selected period': '所選時段內 {{count}} 個事件',
+    '{{count}} failed': '{{count}} 次失敗',
+    '{{count}} failures': '{{count}} 次失敗',
+    '{{count}} matching records': '{{count}} 筆符合記錄',
+    '{{count}} messages': '{{count}} 則訊息',
+    '{{count}} of {{total}} messages match': '{{count}}/{{total}} 則訊息符合',
+    '{{count}} records': '{{count}} 筆記錄',
+    '{{count}} records deleted': '已刪除 {{count}} 筆記錄',
+    '{{enabled}} of {{total}} instances enabled':
+      '{{total}} 個實例中 {{enabled}} 個已啟用',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} 次成功 · {{failure}} 次失敗',
+    '{{count}} matches': '{{count}} 處符合',
+    '{{count}} matches in the raw request': '原始請求中有 {{count}} 處符合',
+    '{{count}} usage logs were scanned': '已掃描 {{count}} 筆使用記錄',
+    'Matched category': '符合類別',
+    'No match in the raw request': '原始請求中沒有符合內容',
+    'Rule instance or plugin': '規則實例或外掛',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      '掃描達到上限時停止，因此計數只涵蓋最新的記錄。',
+    'Automatic ban': '自動封禁',
+    'Blocked keyword': '攔截關鍵字',
+    'Flagged after delivery': '投遞後標記',
+    'Observed keyword': '觀察關鍵字',
+    'Previously flagged message': '曾標記的訊息',
+    'Rejected by review': '審核拒絕',
+    'Review failed': '審核失敗',
+    'Reading the original request needs log read permission.':
+      '讀取原始請求需要日誌讀取權限。',
+  },
+  fr: {
+    'A request processing rule matched this request and was configured to let it through.':
+      'Une règle de traitement des requêtes a correspondé à cette requête et est configurée pour la laisser passer.',
+    'API token': 'Jeton API',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      'Comptes ou adresses IP ayant échoué plusieurs fois sur la période sélectionnée',
+    Actor: 'Acteur',
+    After: 'Après',
+    'All audit records': 'Tous les enregistrements d’audit',
+    'All change types': 'Tous les types de modification',
+    'Allowed range: {{min}}–{{max}} days':
+      'Plage autorisée : {{min}}–{{max}} jours',
+    'Anchor sequence': 'Séquence d’ancrage',
+    Anomalies: 'Anomalies',
+    'Audit access required': 'Accès à l’audit requis',
+    'Audit chain': 'Chaîne d’audit',
+    'Audit event': 'Événement d’audit',
+    'Audit log': 'Journal d’audit',
+    'Audit logs moved to the security audit center':
+      'Les journaux d’audit sont désormais dans le centre d’audit de sécurité',
+    'Audit records': 'Enregistrements d’audit',
+    'Audit records cleared': 'Enregistrements d’audit effacés',
+    'Audit records exported': 'Enregistrements d’audit exportés',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      'Les enregistrements d’audit plus anciens que cette fenêtre sont supprimés par la tâche de nettoyage des journaux. 0 conserve tout.',
+    'Authentication events': 'Événements d’authentification',
+    Before: 'Avant',
+    Blocked: 'Bloquées',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      'Les requêtes bloquées ont été rejetées par une règle de traitement. Les cas observés correspondaient à une règle configurée pour les laisser passer.',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      'Les règles de blocage, de modération et de masquage sont les plugins de traitement des requêtes. Cette vue indique leur état ; modifiez-les sur la page Traitement des requêtes.',
+    CSV: 'CSV',
+    Categories: 'Catégories',
+    'Change audit retention': 'Modifier la rétention d’audit',
+    'Change type': 'Type de modification',
+    'Changed settings': 'Paramètres modifiés',
+    'Clear audit records': 'Effacer les enregistrements d’audit',
+    'Collapse {{name}}': 'Réduire {{name}}',
+    'Confirm your identity before changing how long audit records are kept.':
+      'Confirmez votre identité avant de modifier la durée de conservation des enregistrements d’audit.',
+    'Confirm your identity before deleting every audit record.':
+      'Confirmez votre identité avant de supprimer tous les enregistrements d’audit.',
+    'Confirm your identity before exporting audit records.':
+      'Confirmez votre identité avant d’exporter les enregistrements d’audit.',
+    'Copy message': 'Copier le message',
+    'Copy request ID': 'Copier l’ID de requête',
+    'Copy setting key': 'Copier la clé du paramètre',
+    'Copy whole request': 'Copier toute la requête',
+    Credential: 'Identifiant',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      'Supprime tous les enregistrements d’audit et conserve un marqueur d’effacement pour que la suppression reste auditable. Action irréversible.',
+    'Event ID': 'ID d’événement',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      'Tous les enregistrements d’audit sont supprimés et un marqueur d’effacement est conservé. Action irréversible.',
+    'Expand {{name}}': 'Développer {{name}}',
+    'Export audit records': 'Exporter les enregistrements d’audit',
+    'Export failed': 'Échec de l’export',
+    'Failed to clear audit records':
+      'Échec de l’effacement des enregistrements d’audit',
+    'Failed to load anomalies': 'Échec du chargement des anomalies',
+    'Failed to load audit record':
+      'Échec du chargement de l’enregistrement d’audit',
+    'Failed to load audit settings':
+      'Échec du chargement des paramètres d’audit',
+    'Failed to load authentication events':
+      'Échec du chargement des événements d’authentification',
+    'Failed to load interception records': 'Échec du chargement des blocages',
+    'Failed to load request processing instances':
+      'Échec du chargement des instances de traitement',
+    'Failed to load sensitive changes':
+      'Échec du chargement des modifications sensibles',
+    'Failed to load the audit summary': 'Échec du chargement du résumé d’audit',
+    'Failed to load the security overview':
+      'Échec du chargement de la vue de sécurité',
+    'Failed to update audit retention':
+      'Échec de la mise à jour de la rétention d’audit',
+    'Filtered by date range': 'Filtré par période',
+    'First broken sequence': 'Première séquence rompue',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      'Première séquence rompue {{first}}, manquante jusqu’à {{missing}}',
+    'Full details': 'Détails complets',
+    Generation: 'Génération',
+    'High risk': 'Risque élevé',
+    'IP recording': 'Enregistrement IP',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'L’enregistrement IP est une politique du site définie par un administrateur. Elle ne peut pas être modifiée ici.',
+    'Interception category': 'Catégorie d’interception',
+    'Interception log': 'Journal d’interception',
+    'JSON lines': 'Lignes JSON',
+    'Last 24 hours': 'Dernières 24 heures',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      'Les journaux ne conservent pas l’IP de l’appelant. C’est une politique du site, pas une préférence utilisateur.',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      'Les journaux conservent l’IP de l’appelant de chaque requête. C’est une politique du site, pas une préférence utilisateur.',
+    'Managed by the administrator': 'Géré par l’administrateur',
+    'Missing up to sequence': 'Manquant jusqu’à la séquence',
+    'No IP activity in this period': 'Aucune activité IP sur cette période',
+    'No additional details recorded': 'Aucun détail supplémentaire enregistré',
+    'No anomalies detected in the last 30 days':
+      'Aucune anomalie détectée sur 30 jours',
+    'No audit records': 'Aucun enregistrement d’audit',
+    'No audit records in this period':
+      'Aucun enregistrement d’audit sur cette période',
+    'No authentication events in this period':
+      'Aucun événement d’authentification sur cette période',
+    'No field matches the search': 'Aucun champ ne correspond à la recherche',
+    'No high-risk events in this period':
+      'Aucun événement à risque élevé sur cette période',
+    'No interception records in this period':
+      'Aucune interception sur cette période',
+    'No message matches the search':
+      'Aucun message ne correspond à la recherche',
+    'No original request content was retained for this record':
+      'Aucun contenu de requête d’origine n’a été conservé pour cet enregistrement',
+    'No repeated authentication failures':
+      'Aucun échec d’authentification répété',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      'Aucune instance de traitement des requêtes pour le blocage, la modération ou le masquage n’est configurée',
+    'No sensitive changes in this period':
+      'Aucune modification sensible sur cette période',
+    'No setting values were recorded for this change':
+      'Aucune valeur de paramètre n’a été enregistrée pour cette modification',
+    'Not configured: {{plugins}}': 'Non configuré : {{plugins}}',
+    'Not verified': 'Non vérifié',
+    Observed: 'Observé',
+    'Only a root administrator can change retention.':
+      'Seul un administrateur racine peut modifier la rétention.',
+    'Only a root administrator can change the IP recording policy.':
+      'Seul un administrateur racine peut modifier la politique d’enregistrement IP.',
+    'Only a root administrator can clear audit records.':
+      'Seul un administrateur racine peut effacer les enregistrements d’audit.',
+    'Open request processing': 'Ouvrir le traitement des requêtes',
+    'Open security audit': 'Ouvrir l’audit de sécurité',
+    'Original request': 'Requête d’origine',
+    'Payload size': 'Taille du contenu',
+    'Raw request': 'Requête brute',
+    'Recent high-risk events': 'Événements à risque élevé récents',
+    'Repeated authentication failures': 'Échecs d’authentification répétés',
+    'Request rule and review status': 'Règle de requête et état de revue',
+    'Retained sequence range': 'Plage de séquences conservée',
+    Retention: 'Rétention',
+    'Retention updated': 'Rétention mise à jour',
+    'Risk control': 'Contrôle des risques',
+    'Role, credential and retention changes recorded in the audit log':
+      'Modifications de rôle, d’identifiant et de rétention consignées dans le journal d’audit',
+    'Save retention': 'Enregistrer la rétention',
+    'Search in request': 'Rechercher dans la requête',
+    'Secret value changed; the value is not recorded':
+      'Valeur secrète modifiée ; la valeur n’est pas enregistrée',
+    'Security audit': 'Audit de sécurité',
+    'Security audit views': 'Vues de l’audit de sécurité',
+    'Sensitive changes': 'Modifications sensibles',
+    'Sign-in': 'Connexion',
+    'Stored size': 'Taille stockée',
+    'Suspect hit': 'Correspondance suspecte',
+    'The chain is missing rows up to sequence {{missing}}':
+      'La chaîne manque des lignes jusqu’à la séquence {{missing}}',
+    'The chain is not verified for the current records.':
+      'La chaîne n’est pas vérifiée pour les enregistrements actuels.',
+    'The complete record of this event':
+      'L’enregistrement complet de cet événement',
+    'The first broken sequence is {{first}}':
+      'La première séquence rompue est {{first}}',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      'Le centre d’audit de sécurité affiche les mêmes enregistrements, avec des vues d’authentification, de modifications sensibles, d’anomalies et de rétention.',
+    'The stored request body is no longer available':
+      'Le corps de requête stocké n’est plus disponible',
+    'This log database cannot verify the audit chain.':
+      'Cette base de journalisation ne peut pas vérifier la chaîne d’audit.',
+    'Top IP addresses': 'Principales adresses IP',
+    'Totals start from {{date}}': 'Les totaux commencent au {{date}}',
+    'Unknown model': 'Modèle inconnu',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      'Activité inhabituelle de connexion, de jeton et d’administration sur 30 jours',
+    'Verified rows': 'Lignes vérifiées',
+    'You need the audit read permission to open the security audit center.':
+      'Vous avez besoin de l’autorisation de lecture d’audit pour ouvrir le centre d’audit de sécurité.',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} bloqués · {{observed}} observés',
+    '{{count}} cases': '{{count}} cas',
+    '{{count}} events': '{{count}} événements',
+    '{{count}} events in the selected period':
+      '{{count}} événements sur la période sélectionnée',
+    '{{count}} failed': '{{count}} échecs',
+    '{{count}} failures': '{{count}} échecs',
+    '{{count}} matching records': '{{count}} enregistrements correspondants',
+    '{{count}} messages': '{{count}} messages',
+    '{{count}} of {{total}} messages match':
+      '{{count}} sur {{total}} messages correspondent',
+    '{{count}} records': '{{count}} enregistrements',
+    '{{count}} records deleted': '{{count}} enregistrements supprimés',
+    '{{enabled}} of {{total}} instances enabled':
+      '{{enabled}} sur {{total}} instances activées',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} réussis · {{failure}} échoués',
+    '{{count}} matches': '{{count}} correspondances',
+    '{{count}} matches in the raw request':
+      '{{count}} correspondances dans la requête brute',
+    '{{count}} usage logs were scanned':
+      '{{count}} journaux d’utilisation analysés',
+    'Matched category': 'Catégorie correspondante',
+    'No match in the raw request':
+      'Aucune correspondance dans la requête brute',
+    'Rule instance or plugin': 'Instance de règle ou plugin',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      'L’analyse s’est arrêtée à sa limite ; les comptes ne couvrent donc que les enregistrements les plus récents.',
+    'Automatic ban': 'Bannissement automatique',
+    'Blocked keyword': 'Mot-clé bloqué',
+    'Flagged after delivery': 'Signalé après livraison',
+    'Observed keyword': 'Mot-clé observé',
+    'Previously flagged message': 'Message déjà signalé',
+    'Rejected by review': 'Rejeté par la revue',
+    'Review failed': 'Échec de la revue',
+    'Reading the original request needs log read permission.':
+      'La lecture de la requête d’origine nécessite l’autorisation de lecture des journaux.',
+  },
+  ja: {
+    'A request processing rule matched this request and was configured to let it through.':
+      'リクエスト処理ルールがこのリクエストに一致し、通過させる設定になっています。',
+    'API token': 'API トークン',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      '選択期間中に複数回失敗したアカウントまたは IP アドレス',
+    Actor: '実行者',
+    After: '変更後',
+    'All audit records': 'すべての監査記録',
+    'All change types': 'すべての変更種別',
+    'Allowed range: {{min}}–{{max}} days': '許可範囲：{{min}}–{{max}} 日',
+    'Anchor sequence': 'アンカーシーケンス',
+    Anomalies: '異常動作',
+    'Audit access required': '監査の閲覧権限が必要です',
+    'Audit chain': '監査チェーン',
+    'Audit event': '監査イベント',
+    'Audit log': '監査ログ',
+    'Audit logs moved to the security audit center':
+      '監査ログはセキュリティ監査センターに移しました',
+    'Audit records': '監査記録',
+    'Audit records cleared': '監査記録を削除しました',
+    'Audit records exported': '監査記録をエクスポートしました',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      'この期間より古い監査記録はログ整理タスクで削除されます。0 はすべての記録を保持します。',
+    'Authentication events': '認証イベント',
+    Before: '変更前',
+    Blocked: 'ブロック済み',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      'ブロックされたリクエストはリクエスト処理ルールにより拒否されました。観測中は通過させる設定のルールに一致したケースです。',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      'ブロック・モデレーション・マスキングのルールはリクエスト処理プラグインです。このビューは状態のみを表示し、変更はリクエスト処理ページで行います。',
+    CSV: 'CSV',
+    Categories: '分類',
+    'Change audit retention': '監査の保持期間を変更',
+    'Change type': '変更種別',
+    'Changed settings': '変更された設定',
+    'Clear audit records': '監査記録を削除',
+    'Collapse {{name}}': '{{name}} を折りたたむ',
+    'Confirm your identity before changing how long audit records are kept.':
+      '監査記録の保持期間を変更する前に本人確認を行ってください。',
+    'Confirm your identity before deleting every audit record.':
+      'すべての監査記録を削除する前に本人確認を行ってください。',
+    'Confirm your identity before exporting audit records.':
+      '監査記録をエクスポートする前に本人確認を行ってください。',
+    'Copy message': 'メッセージをコピー',
+    'Copy request ID': 'リクエスト ID をコピー',
+    'Copy setting key': '設定キーをコピー',
+    'Copy whole request': 'リクエスト全体をコピー',
+    Credential: '認証情報',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      'すべての監査記録を削除し、削除自体を監査できるよう削除マーカーを 1 件残します。元に戻せません。',
+    'Event ID': 'イベント ID',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      'すべての監査記録を削除し、削除マーカーを 1 件残します。元に戻せません。',
+    'Expand {{name}}': '{{name}} を展開',
+    'Export audit records': '監査記録をエクスポート',
+    'Export failed': 'エクスポートに失敗しました',
+    'Failed to clear audit records': '監査記録の削除に失敗しました',
+    'Failed to load anomalies': '異常動作の読み込みに失敗しました',
+    'Failed to load audit record': '監査記録の読み込みに失敗しました',
+    'Failed to load audit settings': '監査設定の読み込みに失敗しました',
+    'Failed to load authentication events':
+      '認証イベントの読み込みに失敗しました',
+    'Failed to load interception records':
+      'ブロック記録の読み込みに失敗しました',
+    'Failed to load request processing instances':
+      'リクエスト処理インスタンスの読み込みに失敗しました',
+    'Failed to load sensitive changes': '重要な変更の読み込みに失敗しました',
+    'Failed to load the audit summary': '監査サマリーの読み込みに失敗しました',
+    'Failed to load the security overview':
+      'セキュリティ概要の読み込みに失敗しました',
+    'Failed to update audit retention': '監査の保持期間の更新に失敗しました',
+    'Filtered by date range': '期間で絞り込み済み',
+    'First broken sequence': '最初の途切れたシーケンス',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      '最初の途切れたシーケンス {{first}}、{{missing}} まで欠落',
+    'Full details': '詳細全体',
+    Generation: '世代',
+    'High risk': '高リスク',
+    'IP recording': 'IP 記録',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'IP 記録は管理者が設定するサイトポリシーです。ここでは変更できません。',
+    'Interception category': 'ブロック分類',
+    'Interception log': 'ブロックログ',
+    'JSON lines': 'JSON 行',
+    'Last 24 hours': '直近 24 時間',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      'ログは呼び出し元 IP を保存しません。これはサイトポリシーであり、ユーザー設定ではありません。',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      'ログは各リクエストの呼び出し元 IP を保存します。これはサイトポリシーであり、ユーザー設定ではありません。',
+    'Managed by the administrator': '管理者が管理',
+    'Missing up to sequence': '欠落範囲の上限シーケンス',
+    'No IP activity in this period': 'この期間に IP の活動はありません',
+    'No additional details recorded': '追加の詳細は記録されていません',
+    'No anomalies detected in the last 30 days':
+      '直近 30 日で異常は検出されていません',
+    'No audit records': '監査記録はありません',
+    'No audit records in this period': 'この期間に監査記録はありません',
+    'No authentication events in this period':
+      'この期間に認証イベントはありません',
+    'No field matches the search': '検索に一致する項目はありません',
+    'No high-risk events in this period':
+      'この期間に高リスクイベントはありません',
+    'No interception records in this period':
+      'この期間にブロック記録はありません',
+    'No message matches the search': '検索に一致するメッセージはありません',
+    'No original request content was retained for this record':
+      'この記録には元のリクエスト内容が保持されていません',
+    'No repeated authentication failures': '繰り返しの認証失敗はありません',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      'ブロック・モデレーション・マスキング用のリクエスト処理インスタンスが設定されていません',
+    'No sensitive changes in this period': 'この期間に重要な変更はありません',
+    'No setting values were recorded for this change':
+      'この変更には設定値が記録されていません',
+    'Not configured: {{plugins}}': '未設定：{{plugins}}',
+    'Not verified': '未検証',
+    Observed: '観測中',
+    'Only a root administrator can change retention.':
+      '保持期間を変更できるのはルート管理者のみです。',
+    'Only a root administrator can change the IP recording policy.':
+      'IP 記録ポリシーを変更できるのはルート管理者のみです。',
+    'Only a root administrator can clear audit records.':
+      '監査記録を削除できるのはルート管理者のみです。',
+    'Open request processing': 'リクエスト処理を開く',
+    'Open security audit': 'セキュリティ監査を開く',
+    'Original request': '元のリクエスト',
+    'Payload size': '内容サイズ',
+    'Raw request': '生のリクエスト',
+    'Recent high-risk events': '最近の高リスクイベント',
+    'Repeated authentication failures': '繰り返しの認証失敗',
+    'Request rule and review status': 'リクエストルールと審査状況',
+    'Retained sequence range': '保持シーケンス範囲',
+    Retention: '保持期間',
+    'Retention updated': '保持期間を更新しました',
+    'Risk control': 'リスク管理',
+    'Role, credential and retention changes recorded in the audit log':
+      '監査ログに記録されたロール・認証情報・保持期間の変更',
+    'Save retention': '保持期間を保存',
+    'Search in request': 'リクエスト内を検索',
+    'Secret value changed; the value is not recorded':
+      'シークレット値が変更されました。値は記録されません',
+    'Security audit': 'セキュリティ監査',
+    'Security audit views': 'セキュリティ監査ビュー',
+    'Sensitive changes': '重要な変更',
+    'Sign-in': 'サインイン',
+    'Stored size': '保存サイズ',
+    'Suspect hit': '要注意の一致',
+    'The chain is missing rows up to sequence {{missing}}':
+      'チェーンは {{missing}} まで行が欠落しています',
+    'The chain is not verified for the current records.':
+      '現在の記録ではチェーンは検証されていません。',
+    'The complete record of this event': 'このイベントの完全な記録',
+    'The first broken sequence is {{first}}':
+      '最初の途切れたシーケンスは {{first}} です',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      'セキュリティ監査センターは同じ監査記録を表示し、認証・重要な変更・異常動作・保持期間のビューを提供します。',
+    'The stored request body is no longer available':
+      '保存されたリクエスト本文は利用できません',
+    'This log database cannot verify the audit chain.':
+      'このログデータベースは監査チェーンを検証できません。',
+    'Top IP addresses': '上位 IP アドレス',
+    'Totals start from {{date}}': '合計は {{date}} 以降',
+    'Unknown model': '不明なモデル',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      '直近 30 日の不審なサインイン・トークン・管理者操作',
+    'Verified rows': '検証済み行数',
+    'You need the audit read permission to open the security audit center.':
+      'セキュリティ監査センターを開くには監査の閲覧権限が必要です。',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} ブロック · {{observed}} 観測中',
+    '{{count}} cases': '{{count}} 件',
+    '{{count}} events': '{{count}} 件のイベント',
+    '{{count}} events in the selected period':
+      '選択期間中に {{count}} 件のイベント',
+    '{{count}} failed': '{{count}} 件失敗',
+    '{{count}} failures': '{{count}} 件の失敗',
+    '{{count}} matching records': '{{count}} 件の一致する記録',
+    '{{count}} messages': '{{count}} 件のメッセージ',
+    '{{count}} of {{total}} messages match':
+      '{{total}} 件中 {{count}} 件のメッセージが一致',
+    '{{count}} records': '{{count}} 件の記録',
+    '{{count}} records deleted': '{{count}} 件の記録を削除しました',
+    '{{enabled}} of {{total}} instances enabled':
+      '{{total}} 件中 {{enabled}} 件のインスタンスが有効',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} 件成功 · {{failure}} 件失敗',
+    '{{count}} matches': '{{count}} 件一致',
+    '{{count}} matches in the raw request':
+      '生のリクエスト内で {{count}} 件一致',
+    '{{count}} usage logs were scanned': '{{count}} 件の使用ログを走査しました',
+    'Matched category': '一致したカテゴリ',
+    'No match in the raw request': '生のリクエストに一致する内容はありません',
+    'Rule instance or plugin': 'ルールインスタンスまたはプラグイン',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      '走査は上限に達したため停止し、集計は最新の記録のみを対象としています。',
+    'Automatic ban': '自動利用停止',
+    'Blocked keyword': 'ブロックしたキーワード',
+    'Flagged after delivery': '配信後に検出',
+    'Observed keyword': '観察したキーワード',
+    'Previously flagged message': '以前に検出されたメッセージ',
+    'Rejected by review': 'レビューで拒否',
+    'Review failed': 'レビュー失敗',
+    'Reading the original request needs log read permission.':
+      '生のリクエストの閲覧にはログ閲覧権限が必要です。',
+  },
+  ru: {
+    'A request processing rule matched this request and was configured to let it through.':
+      'Правило обработки запросов совпало с этим запросом и настроено на пропуск.',
+    'API token': 'API-токен',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      'Учётные записи или IP-адреса с несколькими неудачными попытками за выбранный период',
+    Actor: 'Исполнитель',
+    After: 'После',
+    'All audit records': 'Все записи аудита',
+    'All change types': 'Все типы изменений',
+    'Allowed range: {{min}}–{{max}} days':
+      'Допустимый диапазон: {{min}}–{{max}} дн.',
+    'Anchor sequence': 'Опорная последовательность',
+    Anomalies: 'Аномалии',
+    'Audit access required': 'Требуется доступ к аудиту',
+    'Audit chain': 'Цепочка аудита',
+    'Audit event': 'Событие аудита',
+    'Audit log': 'Журнал аудита',
+    'Audit logs moved to the security audit center':
+      'Журнал аудита перенесён в центр аудита безопасности',
+    'Audit records': 'Записи аудита',
+    'Audit records cleared': 'Записи аудита очищены',
+    'Audit records exported': 'Записи аудита экспортированы',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      'Записи аудита старше этого окна удаляются задачей очистки журналов. 0 сохраняет все записи.',
+    'Authentication events': 'События аутентификации',
+    Before: 'До',
+    Blocked: 'Заблокировано',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      'Заблокированные запросы отклонены правилом обработки. Наблюдаемые случаи совпали с правилом, настроенным на пропуск.',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      'Правила блокировки, модерации и маскирования — это плагины обработки запросов. Здесь показан только их статус; изменяйте их на странице обработки запросов.',
+    CSV: 'CSV',
+    Categories: 'Категории',
+    'Change audit retention': 'Изменить срок хранения аудита',
+    'Change type': 'Тип изменения',
+    'Changed settings': 'Изменённые настройки',
+    'Clear audit records': 'Очистить записи аудита',
+    'Collapse {{name}}': 'Свернуть {{name}}',
+    'Confirm your identity before changing how long audit records are kept.':
+      'Подтвердите личность перед изменением срока хранения записей аудита.',
+    'Confirm your identity before deleting every audit record.':
+      'Подтвердите личность перед удалением всех записей аудита.',
+    'Confirm your identity before exporting audit records.':
+      'Подтвердите личность перед экспортом записей аудита.',
+    'Copy message': 'Копировать сообщение',
+    'Copy request ID': 'Копировать ID запроса',
+    'Copy setting key': 'Копировать ключ настройки',
+    'Copy whole request': 'Копировать весь запрос',
+    Credential: 'Учётные данные',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      'Удаляет все записи аудита и оставляет один маркер очистки, чтобы само удаление было проверяемым. Отменить нельзя.',
+    'Event ID': 'ID события',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      'Все записи аудита будут удалены, маркер очистки сохранён. Отменить нельзя.',
+    'Expand {{name}}': 'Развернуть {{name}}',
+    'Export audit records': 'Экспортировать записи аудита',
+    'Export failed': 'Не удалось экспортировать',
+    'Failed to clear audit records': 'Не удалось очистить записи аудита',
+    'Failed to load anomalies': 'Не удалось загрузить аномалии',
+    'Failed to load audit record': 'Не удалось загрузить запись аудита',
+    'Failed to load audit settings': 'Не удалось загрузить настройки аудита',
+    'Failed to load authentication events':
+      'Не удалось загрузить события аутентификации',
+    'Failed to load interception records': 'Не удалось загрузить блокировки',
+    'Failed to load request processing instances':
+      'Не удалось загрузить экземпляры обработки запросов',
+    'Failed to load sensitive changes': 'Не удалось загрузить важные изменения',
+    'Failed to load the audit summary': 'Не удалось загрузить сводку аудита',
+    'Failed to load the security overview':
+      'Не удалось загрузить обзор безопасности',
+    'Failed to update audit retention':
+      'Не удалось обновить срок хранения аудита',
+    'Filtered by date range': 'Отфильтровано по периоду',
+    'First broken sequence': 'Первая разорванная последовательность',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      'Первая разорванная последовательность {{first}}, пропуск до {{missing}}',
+    'Full details': 'Полные сведения',
+    Generation: 'Поколение',
+    'High risk': 'Высокий риск',
+    'IP recording': 'Запись IP',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'Запись IP — это политика сайта, заданная администратором. Здесь её изменить нельзя.',
+    'Interception category': 'Категория блокировки',
+    'Interception log': 'Журнал блокировок',
+    'JSON lines': 'Строки JSON',
+    'Last 24 hours': 'Последние 24 часа',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      'Журналы не сохраняют IP вызывающей стороны. Это политика сайта, а не пользовательская настройка.',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      'Журналы сохраняют IP вызывающей стороны каждого запроса. Это политика сайта, а не пользовательская настройка.',
+    'Managed by the administrator': 'Управляется администратором',
+    'Missing up to sequence': 'Пропуск до последовательности',
+    'No IP activity in this period': 'За этот период активности IP нет',
+    'No additional details recorded': 'Дополнительные сведения не записаны',
+    'No anomalies detected in the last 30 days':
+      'За последние 30 дней аномалий не обнаружено',
+    'No audit records': 'Записей аудита нет',
+    'No audit records in this period': 'За этот период записей аудита нет',
+    'No authentication events in this period':
+      'За этот период событий аутентификации нет',
+    'No field matches the search': 'Нет полей, соответствующих поиску',
+    'No high-risk events in this period':
+      'За этот период событий высокого риска нет',
+    'No interception records in this period': 'За этот период блокировок нет',
+    'No message matches the search': 'Нет сообщений, соответствующих поиску',
+    'No original request content was retained for this record':
+      'Для этой записи исходное содержимое запроса не сохранено',
+    'No repeated authentication failures': 'Повторных сбоев аутентификации нет',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      'Не настроен экземпляр обработки запросов для блокировки, модерации или маскирования',
+    'No sensitive changes in this period':
+      'За этот период важных изменений нет',
+    'No setting values were recorded for this change':
+      'Для этого изменения значения настроек не записаны',
+    'Not configured: {{plugins}}': 'Не настроено: {{plugins}}',
+    'Not verified': 'Не проверено',
+    Observed: 'Наблюдается',
+    'Only a root administrator can change retention.':
+      'Только главный администратор может изменить срок хранения.',
+    'Only a root administrator can change the IP recording policy.':
+      'Только главный администратор может изменить политику записи IP.',
+    'Only a root administrator can clear audit records.':
+      'Только главный администратор может очистить записи аудита.',
+    'Open request processing': 'Открыть обработку запросов',
+    'Open security audit': 'Открыть аудит безопасности',
+    'Original request': 'Исходный запрос',
+    'Payload size': 'Размер содержимого',
+    'Raw request': 'Необработанный запрос',
+    'Recent high-risk events': 'Недавние события высокого риска',
+    'Repeated authentication failures': 'Повторные сбои аутентификации',
+    'Request rule and review status': 'Правило запроса и статус проверки',
+    'Retained sequence range': 'Сохранённый диапазон последовательностей',
+    Retention: 'Срок хранения',
+    'Retention updated': 'Срок хранения обновлён',
+    'Risk control': 'Контроль рисков',
+    'Role, credential and retention changes recorded in the audit log':
+      'Изменения роли, учётных данных и срока хранения в журнале аудита',
+    'Save retention': 'Сохранить срок хранения',
+    'Search in request': 'Поиск в запросе',
+    'Secret value changed; the value is not recorded':
+      'Секретное значение изменено; значение не записывается',
+    'Security audit': 'Аудит безопасности',
+    'Security audit views': 'Представления аудита безопасности',
+    'Sensitive changes': 'Важные изменения',
+    'Sign-in': 'Вход',
+    'Stored size': 'Размер хранения',
+    'Suspect hit': 'Подозрительное совпадение',
+    'The chain is missing rows up to sequence {{missing}}':
+      'В цепочке не хватает строк до последовательности {{missing}}',
+    'The chain is not verified for the current records.':
+      'Цепочка не проверена для текущих записей.',
+    'The complete record of this event': 'Полная запись этого события',
+    'The first broken sequence is {{first}}':
+      'Первая разорванная последовательность — {{first}}',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      'Центр аудита безопасности показывает те же записи с представлениями аутентификации, важных изменений, аномалий и срока хранения.',
+    'The stored request body is no longer available':
+      'Сохранённое тело запроса больше недоступно',
+    'This log database cannot verify the audit chain.':
+      'Эта база журналов не может проверить цепочку аудита.',
+    'Top IP addresses': 'Основные IP-адреса',
+    'Totals start from {{date}}': 'Итоги с {{date}}',
+    'Unknown model': 'Неизвестная модель',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      'Необычная активность входа, токенов и администраторов за последние 30 дней',
+    'Verified rows': 'Проверенные строки',
+    'You need the audit read permission to open the security audit center.':
+      'Для открытия центра аудита безопасности нужно право чтения аудита.',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} заблокировано · {{observed}} наблюдается',
+    '{{count}} cases': '{{count}} случаев',
+    '{{count}} events': '{{count}} событий',
+    '{{count}} events in the selected period':
+      '{{count}} событий за выбранный период',
+    '{{count}} failed': '{{count}} сбоев',
+    '{{count}} failures': '{{count}} сбоев',
+    '{{count}} matching records': '{{count}} подходящих записей',
+    '{{count}} messages': '{{count}} сообщений',
+    '{{count}} of {{total}} messages match':
+      '{{count}} из {{total}} сообщений совпадают',
+    '{{count}} records': '{{count}} записей',
+    '{{count}} records deleted': 'Удалено записей: {{count}}',
+    '{{enabled}} of {{total}} instances enabled':
+      'Включено {{enabled}} из {{total}} экземпляров',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} успешно · {{failure}} сбоев',
+    '{{count}} matches': 'Совпадений: {{count}}',
+    '{{count}} matches in the raw request':
+      'Совпадений в исходном запросе: {{count}}',
+    '{{count}} usage logs were scanned': 'Просмотрено журналов: {{count}}',
+    'Matched category': 'Совпавшая категория',
+    'No match in the raw request': 'В исходном запросе совпадений нет',
+    'Rule instance or plugin': 'Экземпляр правила или плагин',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      'Просмотр остановлен на пределе, поэтому счётчики охватывают только самые новые записи.',
+    'Automatic ban': 'Автоматическая блокировка',
+    'Blocked keyword': 'Заблокированное слово',
+    'Flagged after delivery': 'Отмечено после доставки',
+    'Observed keyword': 'Наблюдаемое слово',
+    'Previously flagged message': 'Ранее отмеченное сообщение',
+    'Rejected by review': 'Отклонено проверкой',
+    'Review failed': 'Проверка не удалась',
+    'Reading the original request needs log read permission.':
+      'Для чтения исходного запроса нужно разрешение на чтение журналов.',
+  },
+  vi: {
+    'A request processing rule matched this request and was configured to let it through.':
+      'Một quy tắc xử lý yêu cầu khớp với yêu cầu này và được cấu hình cho đi qua.',
+    'API token': 'Mã thông báo API',
+    'Accounts or IP addresses with several failed attempts in the selected period':
+      'Tài khoản hoặc địa chỉ IP có nhiều lần thử thất bại trong khoảng đã chọn',
+    Actor: 'Người thực hiện',
+    After: 'Sau',
+    'All audit records': 'Tất cả bản ghi kiểm toán',
+    'All change types': 'Mọi loại thay đổi',
+    'Allowed range: {{min}}–{{max}} days':
+      'Phạm vi cho phép: {{min}}–{{max}} ngày',
+    'Anchor sequence': 'Chuỗi neo',
+    Anomalies: 'Bất thường',
+    'Audit access required': 'Cần quyền truy cập kiểm toán',
+    'Audit chain': 'Chuỗi kiểm toán',
+    'Audit event': 'Sự kiện kiểm toán',
+    'Audit log': 'Nhật ký kiểm toán',
+    'Audit logs moved to the security audit center':
+      'Nhật ký kiểm toán đã chuyển sang trung tâm kiểm toán bảo mật',
+    'Audit records': 'Bản ghi kiểm toán',
+    'Audit records cleared': 'Đã xóa bản ghi kiểm toán',
+    'Audit records exported': 'Đã xuất bản ghi kiểm toán',
+    'Audit records older than this window are removed by the log cleanup task. 0 keeps every record.':
+      'Bản ghi kiểm toán cũ hơn khoảng này sẽ bị tác vụ dọn nhật ký xóa. 0 giữ lại toàn bộ.',
+    'Authentication events': 'Sự kiện xác thực',
+    Before: 'Trước',
+    Blocked: 'Đã chặn',
+    'Blocked requests were rejected by a request processing rule. Observed cases matched a rule that was configured to let them through.':
+      'Yêu cầu bị chặn đã bị quy tắc xử lý yêu cầu từ chối. Trường hợp đang quan sát khớp với quy tắc được cấu hình cho đi qua.',
+    'Blocking, moderation and redaction rules are the request processing plugins. This view reports their status; change them on the Request processing page.':
+      'Quy tắc chặn, kiểm duyệt và che dữ liệu là các plugin xử lý yêu cầu. Chế độ xem này chỉ báo trạng thái; hãy sửa chúng ở trang Xử lý yêu cầu.',
+    CSV: 'CSV',
+    Categories: 'Phân loại',
+    'Change audit retention': 'Đổi thời hạn lưu kiểm toán',
+    'Change type': 'Loại thay đổi',
+    'Changed settings': 'Cài đặt đã đổi',
+    'Clear audit records': 'Xóa bản ghi kiểm toán',
+    'Collapse {{name}}': 'Thu gọn {{name}}',
+    'Confirm your identity before changing how long audit records are kept.':
+      'Xác nhận danh tính trước khi đổi thời gian lưu bản ghi kiểm toán.',
+    'Confirm your identity before deleting every audit record.':
+      'Xác nhận danh tính trước khi xóa toàn bộ bản ghi kiểm toán.',
+    'Confirm your identity before exporting audit records.':
+      'Xác nhận danh tính trước khi xuất bản ghi kiểm toán.',
+    'Copy message': 'Sao chép tin nhắn',
+    'Copy request ID': 'Sao chép ID yêu cầu',
+    'Copy setting key': 'Sao chép khóa cài đặt',
+    'Copy whole request': 'Sao chép toàn bộ yêu cầu',
+    Credential: 'Thông tin xác thực',
+    'Deletes every audit record and keeps one clear marker so the deletion itself stays auditable. This cannot be undone.':
+      'Xóa toàn bộ bản ghi kiểm toán và giữ một dấu xóa để chính việc xóa vẫn kiểm toán được. Không thể hoàn tác.',
+    'Event ID': 'ID sự kiện',
+    'Every audit record is deleted and a clear marker is kept. This cannot be undone.':
+      'Toàn bộ bản ghi kiểm toán sẽ bị xóa và giữ một dấu xóa. Không thể hoàn tác.',
+    'Expand {{name}}': 'Mở rộng {{name}}',
+    'Export audit records': 'Xuất bản ghi kiểm toán',
+    'Export failed': 'Xuất thất bại',
+    'Failed to clear audit records': 'Xóa bản ghi kiểm toán thất bại',
+    'Failed to load anomalies': 'Tải bất thường thất bại',
+    'Failed to load audit record': 'Tải bản ghi kiểm toán thất bại',
+    'Failed to load audit settings': 'Tải cài đặt kiểm toán thất bại',
+    'Failed to load authentication events': 'Tải sự kiện xác thực thất bại',
+    'Failed to load interception records': 'Tải bản ghi chặn thất bại',
+    'Failed to load request processing instances':
+      'Tải phiên bản xử lý yêu cầu thất bại',
+    'Failed to load sensitive changes': 'Tải thay đổi nhạy cảm thất bại',
+    'Failed to load the audit summary': 'Tải tóm tắt kiểm toán thất bại',
+    'Failed to load the security overview': 'Tải tổng quan bảo mật thất bại',
+    'Failed to update audit retention':
+      'Cập nhật thời hạn lưu kiểm toán thất bại',
+    'Filtered by date range': 'Đã lọc theo khoảng thời gian',
+    'First broken sequence': 'Chuỗi bị đứt đầu tiên',
+    'First broken sequence {{first}}, missing up to {{missing}}':
+      'Chuỗi bị đứt đầu tiên {{first}}, thiếu đến {{missing}}',
+    'Full details': 'Chi tiết đầy đủ',
+    Generation: 'Thế hệ',
+    'High risk': 'Rủi ro cao',
+    'IP recording': 'Ghi IP',
+    'IP recording is a site policy set by an administrator. It cannot be changed here.':
+      'Ghi IP là chính sách của site do quản trị viên đặt. Không thể đổi tại đây.',
+    'Interception category': 'Phân loại chặn',
+    'Interception log': 'Nhật ký chặn',
+    'JSON lines': 'Dòng JSON',
+    'Last 24 hours': '24 giờ qua',
+    'Logs do not keep the caller IP. This is a site policy, not a user preference.':
+      'Nhật ký không lưu IP của bên gọi. Đây là chính sách của site, không phải tùy chọn người dùng.',
+    'Logs keep the caller IP of each request. This is a site policy, not a user preference.':
+      'Nhật ký lưu IP của bên gọi cho mỗi yêu cầu. Đây là chính sách của site, không phải tùy chọn người dùng.',
+    'Managed by the administrator': 'Do quản trị viên quản lý',
+    'Missing up to sequence': 'Thiếu đến số thứ tự',
+    'No IP activity in this period': 'Không có hoạt động IP trong khoảng này',
+    'No additional details recorded': 'Không có chi tiết bổ sung nào được ghi',
+    'No anomalies detected in the last 30 days':
+      'Không phát hiện bất thường trong 30 ngày',
+    'No audit records': 'Không có bản ghi kiểm toán',
+    'No audit records in this period':
+      'Không có bản ghi kiểm toán trong khoảng này',
+    'No authentication events in this period':
+      'Không có sự kiện xác thực trong khoảng này',
+    'No field matches the search': 'Không có trường nào khớp tìm kiếm',
+    'No high-risk events in this period':
+      'Không có sự kiện rủi ro cao trong khoảng này',
+    'No interception records in this period':
+      'Không có bản ghi chặn trong khoảng này',
+    'No message matches the search': 'Không có tin nhắn nào khớp tìm kiếm',
+    'No original request content was retained for this record':
+      'Bản ghi này không giữ nội dung yêu cầu gốc',
+    'No repeated authentication failures': 'Không có lỗi xác thực lặp lại',
+    'No request processing instance for blocking, moderation or redaction is configured':
+      'Chưa cấu hình phiên bản xử lý yêu cầu cho chặn, kiểm duyệt hoặc che dữ liệu',
+    'No sensitive changes in this period':
+      'Không có thay đổi nhạy cảm trong khoảng này',
+    'No setting values were recorded for this change':
+      'Không có giá trị cài đặt nào được ghi cho thay đổi này',
+    'Not configured: {{plugins}}': 'Chưa cấu hình: {{plugins}}',
+    'Not verified': 'Chưa xác minh',
+    Observed: 'Đang quan sát',
+    'Only a root administrator can change retention.':
+      'Chỉ quản trị viên gốc mới đổi được thời hạn lưu.',
+    'Only a root administrator can change the IP recording policy.':
+      'Chỉ quản trị viên gốc mới đổi được chính sách ghi IP.',
+    'Only a root administrator can clear audit records.':
+      'Chỉ quản trị viên gốc mới xóa được bản ghi kiểm toán.',
+    'Open request processing': 'Mở xử lý yêu cầu',
+    'Open security audit': 'Mở kiểm toán bảo mật',
+    'Original request': 'Yêu cầu gốc',
+    'Payload size': 'Kích thước nội dung',
+    'Raw request': 'Yêu cầu thô',
+    'Recent high-risk events': 'Sự kiện rủi ro cao gần đây',
+    'Repeated authentication failures': 'Lỗi xác thực lặp lại',
+    'Request rule and review status': 'Quy tắc yêu cầu và trạng thái duyệt',
+    'Retained sequence range': 'Phạm vi số thứ tự được giữ',
+    Retention: 'Thời hạn lưu',
+    'Retention updated': 'Đã cập nhật thời hạn lưu',
+    'Risk control': 'Kiểm soát rủi ro',
+    'Role, credential and retention changes recorded in the audit log':
+      'Thay đổi vai trò, thông tin xác thực và thời hạn lưu được ghi trong nhật ký kiểm toán',
+    'Save retention': 'Lưu thời hạn',
+    'Search in request': 'Tìm trong yêu cầu',
+    'Secret value changed; the value is not recorded':
+      'Giá trị bí mật đã đổi; giá trị không được ghi lại',
+    'Security audit': 'Kiểm toán bảo mật',
+    'Security audit views': 'Chế độ xem kiểm toán bảo mật',
+    'Sensitive changes': 'Thay đổi nhạy cảm',
+    'Sign-in': 'Đăng nhập',
+    'Stored size': 'Kích thước lưu',
+    'Suspect hit': 'Khớp đáng ngờ',
+    'The chain is missing rows up to sequence {{missing}}':
+      'Chuỗi thiếu các dòng đến số thứ tự {{missing}}',
+    'The chain is not verified for the current records.':
+      'Chuỗi chưa được xác minh cho các bản ghi hiện tại.',
+    'The complete record of this event': 'Bản ghi đầy đủ của sự kiện này',
+    'The first broken sequence is {{first}}':
+      'Chuỗi bị đứt đầu tiên là {{first}}',
+    'The security audit center shows the same audit records, with authentication, sensitive change, anomaly and retention views.':
+      'Trung tâm kiểm toán bảo mật hiển thị cùng các bản ghi kiểm toán, kèm chế độ xem xác thực, thay đổi nhạy cảm, bất thường và thời hạn lưu.',
+    'The stored request body is no longer available':
+      'Nội dung yêu cầu đã lưu không còn khả dụng',
+    'This log database cannot verify the audit chain.':
+      'Cơ sở dữ liệu nhật ký này không xác minh được chuỗi kiểm toán.',
+    'Top IP addresses': 'Địa chỉ IP hàng đầu',
+    'Totals start from {{date}}': 'Tổng bắt đầu từ {{date}}',
+    'Unknown model': 'Mô hình không rõ',
+    'Unusual sign-in, token and administrator activity in the last 30 days':
+      'Hoạt động đăng nhập, mã thông báo và quản trị bất thường trong 30 ngày',
+    'Verified rows': 'Số dòng đã xác minh',
+    'You need the audit read permission to open the security audit center.':
+      'Bạn cần quyền đọc kiểm toán để mở trung tâm kiểm toán bảo mật.',
+    '{{blocked}} blocked · {{observed}} observed':
+      '{{blocked}} đã chặn · {{observed}} đang quan sát',
+    '{{count}} cases': '{{count}} trường hợp',
+    '{{count}} events': '{{count}} sự kiện',
+    '{{count}} events in the selected period':
+      '{{count}} sự kiện trong khoảng đã chọn',
+    '{{count}} failed': '{{count}} lần thất bại',
+    '{{count}} failures': '{{count}} lần thất bại',
+    '{{count}} matching records': '{{count}} bản ghi khớp',
+    '{{count}} messages': '{{count}} tin nhắn',
+    '{{count}} of {{total}} messages match':
+      '{{count}} trên {{total}} tin nhắn khớp',
+    '{{count}} records': '{{count}} bản ghi',
+    '{{count}} records deleted': 'Đã xóa {{count}} bản ghi',
+    '{{enabled}} of {{total}} instances enabled':
+      '{{enabled}} trên {{total}} phiên bản được bật',
+    '{{success}} succeeded · {{failure}} failed':
+      '{{success}} thành công · {{failure}} thất bại',
+    '{{count}} matches': '{{count}} kết quả khớp',
+    '{{count}} matches in the raw request':
+      '{{count}} kết quả khớp trong yêu cầu thô',
+    '{{count}} usage logs were scanned': 'Đã quét {{count}} nhật ký sử dụng',
+    'Matched category': 'Danh mục khớp',
+    'No match in the raw request': 'Không có kết quả khớp trong yêu cầu thô',
+    'Rule instance or plugin': 'Phiên bản quy tắc hoặc plugin',
+    'The scan stopped at its limit, so the counts cover the newest records only.':
+      'Quá trình quét dừng ở giới hạn nên số liệu chỉ tính các bản ghi mới nhất.',
+    'Automatic ban': 'Tự động khóa',
+    'Blocked keyword': 'Từ khóa bị chặn',
+    'Flagged after delivery': 'Bị đánh dấu sau khi gửi',
+    'Observed keyword': 'Từ khóa được theo dõi',
+    'Previously flagged message': 'Tin nhắn từng bị đánh dấu',
+    'Rejected by review': 'Bị kiểm duyệt từ chối',
+    'Review failed': 'Kiểm duyệt thất bại',
+    'Reading the original request needs log read permission.':
+      'Cần quyền đọc nhật ký để xem yêu cầu gốc.',
+  },
+}
+
+// Reviewed security-center runtime, shared viewer and refresh copy.
+// Keep the tuple order explicit so every supported locale is populated.
+const auditRuntimeCopy = {
+  'Audit retention': [
+    '审计保留期',
+    '稽核保留期',
+    'Conservation des audits',
+    '監査保持期間',
+    'Хранение аудита',
+    'Thời hạn lưu kiểm toán',
+  ],
+  'Automatic ban is off until an operator enables it. Only confirmed violations count toward the threshold; suspicion alone never bans an account.':
+    [
+      '自动封禁由管理员启用后生效。仅已确认的违规计入阈值，疑似行为不会直接封禁账号。',
+      '自動封鎖由管理員啟用後生效。僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。',
+      'Le bannissement automatique reste désactivé avant son activation. Seules les infractions confirmées comptent ; un soupçon ne suffit pas.',
+      '自動停止は管理者が有効にするまで無効です。確認済みの違反だけを数え、疑いだけでアカウントを停止しません。',
+      'Автоблокировка выключена до включения оператором. Учитываются только подтверждённые нарушения; одного подозрения недостаточно.',
+      'Tự động khóa chỉ hoạt động khi quản trị viên bật. Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.',
+    ],
+  'Available once the audited unban endpoint is released': [
+    '审计解封接口上线后可用',
+    '稽核解封介面上線後可用',
+    'Disponible après publication du déblocage audité',
+    '監査付き解除 API の公開後に利用可能',
+    'Доступно после выпуска API разблокировки с аудитом',
+    'Khả dụng khi API mở khóa có kiểm toán được phát hành',
+  ],
+  'Background review runtime': [
+    '后台审核运行状态',
+    '背景審核執行狀態',
+    'État de la revue en arrière-plan',
+    'バックグラウンド審査の稼働状況',
+    'Состояние фоновой проверки',
+    'Trạng thái kiểm duyệt nền',
+  ],
+  'Banned accounts': [
+    '已封禁账号',
+    '已封鎖帳號',
+    'Comptes bannis',
+    '停止済みアカウント',
+    'Заблокированные аккаунты',
+    'Tài khoản bị khóa',
+  ],
+  'CPU below threshold': [
+    'CPU 低于阈值',
+    'CPU 低於門檻',
+    'CPU sous le seuil',
+    'CPU はしきい値未満',
+    'CPU ниже порога',
+    'CPU dưới ngưỡng',
+  ],
+  'CPU {{usage}}% of {{threshold}}%': [
+    'CPU {{usage}}%，阈值 {{threshold}}%',
+    'CPU {{usage}}%，門檻 {{threshold}}%',
+    'CPU {{usage}} %, seuil {{threshold}} %',
+    'CPU {{usage}}%、しきい値 {{threshold}}%',
+    'CPU {{usage}} %, порог {{threshold}} %',
+    'CPU {{usage}}%, ngưỡng {{threshold}}%',
+  ],
+  'Failed to load risk control status': [
+    '加载风控状态失败',
+    '載入風控狀態失敗',
+    'Échec du chargement du contrôle des risques',
+    'リスク管理状態の読み込みに失敗しました',
+    'Не удалось загрузить состояние контроля рисков',
+    'Không tải được trạng thái kiểm soát rủi ro',
+  ],
+  'Hit and non-hit retention belong to the request processing instance. Expiring these records never deletes a signed audit row.':
+    [
+      '命中和未命中记录的保留期由请求处理实例管理。清理这些记录不会删除已签名的审计记录。',
+      '命中與未命中記錄的保留期由請求處理實例管理。清理這些記錄不會刪除已簽署的稽核記錄。',
+      'La conservation des résultats relève de l’instance de traitement. Leur expiration ne supprime aucune ligne d’audit signée.',
+      '一致・不一致記録の保持期間はリクエスト処理インスタンスが管理します。期限切れでも署名済み監査行は削除しません。',
+      'Срок хранения результатов задаётся экземпляром обработки. Их истечение не удаляет подписанные записи аудита.',
+      'Phiên bản xử lý yêu cầu quản lý thời hạn lưu kết quả khớp và không khớp. Hết hạn không xóa bản ghi kiểm toán đã ký.',
+    ],
+  'Hit retention': [
+    '命中记录保留期',
+    '命中記錄保留期',
+    'Conservation des correspondances',
+    '一致記録の保持期間',
+    'Хранение совпадений',
+    'Lưu kết quả khớp',
+  ],
+  'JSON tree': [
+    'JSON 树',
+    'JSON 樹',
+    'Arbre JSON',
+    'JSON ツリー',
+    'Дерево JSON',
+    'Cây JSON',
+  ],
+  'No account has accumulated suspicion in this window.': [
+    '此时段内没有账号累计疑似分数。',
+    '此時段內沒有帳號累積疑似分數。',
+    'Aucun compte n’a accumulé de soupçons sur cette période.',
+    'この期間に疑いスコアが蓄積したアカウントはありません。',
+    'За этот период ни один аккаунт не набрал баллы подозрений.',
+    'Không có tài khoản tích lũy điểm nghi vấn trong khoảng này.',
+  ],
+  'No account is banned by automatic review.': [
+    '没有账号因自动审核被封禁。',
+    '沒有帳號因自動審核被封鎖。',
+    'Aucun compte banni par la revue automatique.',
+    '自動審査で停止されたアカウントはありません。',
+    'Нет аккаунтов, заблокированных автоматической проверкой.',
+    'Không có tài khoản bị kiểm duyệt tự động khóa.',
+  ],
+  'No session turns': [
+    '没有会话轮次',
+    '沒有工作階段輪次',
+    'Aucun tour de session',
+    'セッションのターンがありません',
+    'Нет ходов сессии',
+    'Không có lượt trong phiên',
+  ],
+  'Non-hit retention': [
+    '未命中记录保留期',
+    '未命中記錄保留期',
+    'Conservation sans correspondance',
+    '不一致記録の保持期間',
+    'Хранение без совпадений',
+    'Lưu kết quả không khớp',
+  ],
+  On: ['开启', '開啟', 'Activé', 'オン', 'Вкл.', 'Bật'],
+  'Only confirmed violations count toward the threshold; suspicion alone never bans an account.':
+    [
+      '仅已确认的违规计入阈值，疑似行为不会直接封禁账号。',
+      '僅已確認的違規計入門檻，疑似行為不會直接封鎖帳號。',
+      'Seules les infractions confirmées comptent ; un soupçon ne suffit pas pour bannir un compte.',
+      '確認済みの違反だけを数え、疑いだけでアカウントを停止しません。',
+      'Учитываются только подтверждённые нарушения; одного подозрения недостаточно для блокировки.',
+      'Chỉ vi phạm đã xác nhận được tính; nghi vấn không đủ để khóa tài khoản.',
+    ],
+  'Paused: CPU above threshold': [
+    '已暂停：CPU 高于阈值',
+    '已暫停：CPU 高於門檻',
+    'En pause : CPU au-dessus du seuil',
+    '一時停止：CPU がしきい値超過',
+    'Приостановлено: CPU выше порога',
+    'Tạm dừng: CPU vượt ngưỡng',
+  ],
+  Queue: ['队列', '佇列', 'File d’attente', 'キュー', 'Очередь', 'Hàng đợi'],
+  Raw: ['原文', '原文', 'Brut', '生データ', 'Исходный вид', 'Dạng thô'],
+  'Record non-hits': [
+    '记录未命中请求',
+    '記錄未命中請求',
+    'Enregistrer les non-correspondances',
+    '不一致も記録',
+    'Записывать без совпадений',
+    'Ghi yêu cầu không khớp',
+  ],
+  Reused: [
+    '已复用',
+    '已重用',
+    'Réutilisé',
+    '再利用',
+    'Повторное использование',
+    'Đã tái sử dụng',
+  ],
+  'Review record retention': [
+    '审核记录保留期',
+    '審核記錄保留期',
+    'Conservation des revues',
+    '審査記録の保持期間',
+    'Хранение записей проверки',
+    'Lưu bản ghi kiểm duyệt',
+  ],
+  'Runtime interface is not supported by this server.': [
+    '此服务器不支持运行状态接口。',
+    '此伺服器不支援執行狀態介面。',
+    'Ce serveur ne prend pas en charge l’interface d’exécution.',
+    'このサーバーは稼働状況 API に対応していません。',
+    'Этот сервер не поддерживает API состояния выполнения.',
+    'Máy chủ này không hỗ trợ API trạng thái chạy.',
+  ],
+  'Score {{score}}': [
+    '分数 {{score}}',
+    '分數 {{score}}',
+    'Score {{score}}',
+    'スコア {{score}}',
+    'Баллы {{score}}',
+    'Điểm {{score}}',
+  ],
+  'Suspicion accumulates from flagged turns over the window. It is evidence for review, not a ban decision.':
+    [
+      '疑似分数根据时段内被标记的轮次累计，用作审核依据，不代表封禁决定。',
+      '疑似分數根據時段內被標記的輪次累積，用作審核依據，不代表封鎖決定。',
+      'Les soupçons s’accumulent à partir des tours signalés. Ils servent de preuve à examiner, pas de décision de bannissement.',
+      '疑いスコアは期間内のフラグ付きターンから蓄積します。審査の資料であり、停止の決定ではありません。',
+      'Баллы подозрений накапливаются по отмеченным ходам за период. Это основание для проверки, а не решение о блокировке.',
+      'Điểm nghi vấn tích lũy từ lượt bị đánh dấu trong khoảng này. Đây là bằng chứng để xem xét, không phải quyết định khóa.',
+    ],
+  'Suspicion scores': [
+    '疑似分数',
+    '疑似分數',
+    'Scores de suspicion',
+    '疑いスコア',
+    'Баллы подозрений',
+    'Điểm nghi vấn',
+  ],
+  'The background reviewer pauses while gateway CPU is above its threshold and never delays relay requests.':
+    [
+      '网关 CPU 超过阈值时后台审核会暂停，不会延迟转发请求。',
+      '閘道 CPU 超過門檻時背景審核會暫停，不會延遲轉送請求。',
+      'La revue se suspend lorsque le CPU dépasse le seuil et ne retarde jamais les requêtes relayées.',
+      'ゲートウェイの CPU がしきい値を超えるとバックグラウンド審査を停止し、リレー要求を遅延させません。',
+      'Фоновая проверка приостанавливается при превышении порога CPU и не задерживает запросы шлюза.',
+      'Kiểm duyệt nền tạm dừng khi CPU cổng vượt ngưỡng và không làm chậm yêu cầu chuyển tiếp.',
+    ],
+  Turn: ['轮次', '輪次', 'Tour', 'ターン', 'Ход', 'Lượt'],
+  Unban: [
+    '解封',
+    '解除封鎖',
+    'Débannir',
+    '停止解除',
+    'Разблокировать',
+    'Mở khóa',
+  ],
+  'Unban is a root action and needs re-authentication. It stays disabled until the audited endpoint is available.':
+    [
+      '解封仅限超级管理员且需要重新验证身份。审计接口可用前保持禁用。',
+      '解除封鎖僅限超級管理員且需要重新驗證身分。稽核介面可用前保持停用。',
+      'Le déblocage est réservé à root et exige une réauthentification. Il reste désactivé tant que l’API auditée est indisponible.',
+      '停止解除は root に限定し、再認証が必要です。監査付き API が利用可能になるまで無効です。',
+      'Разблокировка доступна только root и требует повторной аутентификации. Действие выключено до готовности API с аудитом.',
+      'Chỉ root được mở khóa và phải xác thực lại. Chức năng bị tắt cho đến khi API có kiểm toán khả dụng.',
+    ],
+  Workers: [
+    '工作线程',
+    '工作執行緒',
+    'Workers',
+    'ワーカー',
+    'Обработчики',
+    'Luồng xử lý',
+  ],
+  '{{active}} of {{total}}': [
+    '{{active}} / {{total}}',
+    '{{active}} / {{total}}',
+    '{{active}} sur {{total}}',
+    '{{total}} 中 {{active}}',
+    '{{active}} из {{total}}',
+    '{{active}} / {{total}}',
+  ],
+  '{{count}} confirmed': [
+    '已确认 {{count}} 次',
+    '已確認 {{count}} 次',
+    '{{count}} confirmés',
+    '確認済み {{count}} 件',
+    'Подтверждено: {{count}}',
+    '{{count}} đã xác nhận',
+  ],
+  '{{count}} confirmed violations': [
+    '{{count}} 次已确认违规',
+    '{{count}} 次已確認違規',
+    '{{count}} infractions confirmées',
+    '確認済み違反 {{count}} 件',
+    'Подтверждённых нарушений: {{count}}',
+    '{{count}} vi phạm đã xác nhận',
+  ],
+  '{{count}} confirmed violations within {{window}}': [
+    '{{window}}内 {{count}} 次已确认违规',
+    '{{window}}內 {{count}} 次已確認違規',
+    '{{count}} infractions confirmées en {{window}}',
+    '{{window}}で確認済み違反 {{count}} 件',
+    '{{count}} подтверждённых нарушений за {{window}}',
+    '{{count}} vi phạm đã xác nhận trong {{window}}',
+  ],
+  '{{count}} days': [
+    '{{count}} 天',
+    '{{count}} 天',
+    '{{count}} jours',
+    '{{count}} 日',
+    '{{count}} дн.',
+    '{{count}} ngày',
+  ],
+  '{{depth}} of {{capacity}}': [
+    '{{depth}} / {{capacity}}',
+    '{{depth}} / {{capacity}}',
+    '{{depth}} sur {{capacity}}',
+    '{{capacity}} 中 {{depth}}',
+    '{{depth}} из {{capacity}}',
+    '{{depth}} / {{capacity}}',
+  ],
+  'Failed to load session content': [
+    '加载会话内容失败',
+    '載入工作階段內容失敗',
+    'Échec du chargement de la session',
+    'セッション内容の読み込みに失敗しました',
+    'Не удалось загрузить содержимое сессии',
+    'Không tải được nội dung phiên',
+  ],
+}
+for (const [key, values] of Object.entries(auditRuntimeCopy)) {
+  securityAuditTranslations.en[key] = key
+  for (const [index, locale] of [
+    'zh',
+    'zh-TW',
+    'fr',
+    'ja',
+    'ru',
+    'vi',
+  ].entries()) {
+    securityAuditTranslations[locale][key] = values[index]
+  }
+}
+
+for (const [locale, translations] of Object.entries(
+  securityAuditTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys

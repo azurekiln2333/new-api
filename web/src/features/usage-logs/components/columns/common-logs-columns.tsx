@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
 import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupBadge } from '@/components/group-badge'
@@ -83,7 +83,10 @@ import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
-import { RequestPluginLogMarker } from '../request-plugin-record'
+import {
+  countObservedHits,
+  RequestPluginLogMarker,
+} from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
@@ -728,7 +731,14 @@ export function useCommonLogsColumns(
           if (!isDisplayableLogType(log.type)) return null
 
           const modelInfo = formatModelName(log)
-          const requestPlugins = parseLogOther(log.other)?.request_plugins
+          const other = parseLogOther(log.other)
+          const requestPlugins = other?.request_plugins
+          // A rule that observed a hit let the request through. Only the relay
+          // writes `hit_action`, and only under admin_info, so this marker can
+          // never reach a regular user's log payload.
+          const observedHits = isAdmin
+            ? countObservedHits(other?.admin_info?.request_plugins ?? [])
+            : 0
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>
@@ -744,6 +754,27 @@ export function useCommonLogsColumns(
               {requestPlugins?.length ? (
                 <RequestPluginLogMarker items={requestPlugins} />
               ) : null}
+              {observedHits > 0 && (
+                <TooltipProvider delay={300}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={<span className='w-fit' tabIndex={0} />}
+                    >
+                      <StatusBadge
+                        label={t('Suspect hit')}
+                        variant='warning'
+                        size='sm'
+                        copyable={false}
+                      />
+                    </TooltipTrigger>
+                    <TooltipContent side='top' className='max-w-xs break-words'>
+                      {t(
+                        'A request processing rule matched this request and was configured to let it through.'
+                      )}
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              )}
             </div>
           )
         },
@@ -863,11 +894,37 @@ export function useCommonLogsColumns(
       },
 
       {
+        accessorKey: 'ip',
+        header: t('IP'),
+        cell: ({ row }) => {
+          const ip = row.original.ip
+          if (!ip) {
+            return <span className='text-muted-foreground/60 text-xs'>—</span>
+          }
+          return (
+            <span
+              className='block max-w-[150px] truncate font-mono text-xs'
+              title={ip}
+            >
+              {ip}
+            </span>
+          )
+        },
+        meta: { label: t('IP') },
+      },
+
+      {
         accessorKey: 'content',
         header: t('Details'),
         cell: function DetailsCell({ row }) {
           const { t, i18n } = useTranslation()
           const [dialogOpen, setDialogOpen] = useState(false)
+          const { setDetailDialogCount } = useUsageLogsContext()
+          useEffect(() => {
+            if (!dialogOpen) return
+            setDetailDialogCount((count) => count + 1)
+            return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+          }, [dialogOpen, setDetailDialogCount])
           const log = row.original
           const other = parseLogOther(log.other)
 
@@ -969,6 +1026,7 @@ export function useCommonLogsColumns(
       'use_time',
       'quota',
       'channel',
+      'ip',
       'node_name',
     ]) {
       const column = byId.get(id)

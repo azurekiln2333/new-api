@@ -167,6 +167,10 @@ export interface UpdateUserSettingsRequest {
   gotify_token?: string
   gotify_priority?: number
   accept_unset_model_ratio_model?: boolean
+  /**
+   * Legacy field. IP recording is a site policy now, so the console never sends
+   * it; the server still accepts it from older clients.
+   */
   record_ip_log?: boolean
   upstream_model_update_notify_enabled?: boolean
   channel_notify_enabled?: boolean
