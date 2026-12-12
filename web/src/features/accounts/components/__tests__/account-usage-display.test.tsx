@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test } from 'vitest'
 
 import { AccountUsageDisplay } from '../account-usage-display'
+import type { AccountQuotaWireBucket } from '../../quota-types'
 
 import type { AccountQuotaBucket } from '../account-usage-display'
 
@@ -55,5 +56,40 @@ test('a native-unit remaining-only bucket and a zero-total bucket never become f
   ]} />)
   expect(screen.getByText('3 credits')).toBeVisible()
   expect(within(screen.getByRole('group', { name: 'CNB unknown' })).queryByText('0 credits')).not.toBeInTheDocument()
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+})
+
+test('wire bucket states retain known zero, suppress unknown guesses and mark partial and unlimited independently', () => {
+  const quota_buckets: AccountQuotaWireBucket[] = [
+    { id: 'zero', kind: 'credits', label: 'Known credits', unit: 'credits', state: 'known', remaining: 0, used: 100, total: 100 },
+    { id: 'unknown', kind: 'credits', label: 'Unknown credits', unit: 'credits', state: 'unknown', remaining: 0, used: 0, total: 100 },
+    { id: 'partial', kind: 'credits', label: 'Partial credits', unit: 'credits', state: 'partial', remaining: 12.5 },
+    { id: 'unlimited', kind: 'credits', label: 'Enterprise credit balance', unit: 'credits', state: 'unlimited' },
+    { id: 'tool', kind: 'tool_usage', label: 'Tool requests', unit: 'requests', state: 'known', remaining: 0 },
+  ]
+  render(<AccountUsageDisplay provider='workbuddy' snapshot={{ fetched_at: 1900000000, quota_buckets }} />)
+  expect(within(screen.getByRole('group', { name: 'Known credits' })).getByText('0 credits')).toBeVisible()
+  expect(within(screen.getByRole('group', { name: 'Unknown credits' })).queryByText('0 credits')).not.toBeInTheDocument()
+  expect(within(screen.getByRole('group', { name: 'Unknown credits' })).getByText('Quota is unknown')).toBeVisible()
+  const partial = screen.getByRole('group', { name: 'Partial credits' })
+  expect(within(partial).getByText('12.5 credits')).toBeVisible()
+  expect(within(partial).getByText('Partial quota data')).toBeVisible()
+  const unlimited = screen.getByRole('group', { name: 'Enterprise credit balance' })
+  expect(within(unlimited).getByText('Unlimited')).toBeVisible()
+  expect(within(unlimited).queryByRole('progressbar')).not.toBeInTheDocument()
+  expect(within(screen.getByRole('group', { name: 'Tool requests' })).getByText('0 Requests')).toBeVisible()
+})
+
+test('wire percentages coexist with legacy windows without duplicate rendering and errors remain failures, not zero', () => {
+  const view = render(<AccountUsageDisplay provider='anthropic' snapshot={{
+    fetched_at: 1900000000,
+    five_hour: { utilization: 0 },
+    quota_buckets: [{ id: 'model', kind: 'rolling_percent', label: 'Model window', unit: 'percent', state: 'known', utilization: 77, reset_at: 1900000000 }],
+  }} />)
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute('aria-valuenow', '0')
+  expect(screen.getByRole('progressbar', { name: 'Model window' })).toHaveAttribute('aria-valuenow', '77')
+  view.rerender(<AccountUsageDisplay provider='workbuddy' snapshot={{ fetched_at: 1900000001, error_class: 'auth', message: 'Access token expired' }} />)
+  expect(screen.getByRole('alert')).toHaveTextContent('Access token expired')
+  expect(screen.queryByText('0 credits')).not.toBeInTheDocument()
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
 })
