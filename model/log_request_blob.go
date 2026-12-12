@@ -1232,10 +1232,12 @@ var requestRawWriter = struct {
 	queue    chan requestRawWrite
 	bytes    int64
 	active   int
+	pending  int
+	changed  chan struct{}
 	closing  bool
 	done     chan struct{}
 	dropDone chan struct{}
-}{queue: make(chan requestRawWrite, 32), done: make(chan struct{}), dropDone: make(chan struct{})}
+}{queue: make(chan requestRawWrite, 32), changed: make(chan struct{}), done: make(chan struct{}), dropDone: make(chan struct{})}
 
 var requestRawDropQueue = make(chan common.RequestContentRaw, 256)
 var requestRawDropOverflow atomic.Uint64
@@ -1268,6 +1270,7 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 		select {
 		case requestRawWriter.queue <- requestRawWrite{raw: raw, body: body, bytes: charge}:
 			requestRawWriter.bytes += charge
+			requestRawWriter.pending++
 		default:
 			accepted = false
 		}
@@ -1301,6 +1304,7 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 	}
 	select {
 	case requestRawDropQueue <- raw:
+		requestRawWriter.pending++
 	default:
 		requestRawDropBytes.Add(-dropBytes)
 		requestRawDropOverflow.Add(1)
@@ -1405,9 +1409,33 @@ func runRequestRawWriter() {
 		writeRequestRawJob(job)
 		requestRawWriter.Lock()
 		requestRawWriter.active--
+		requestRawWriter.pending--
+		if requestRawWriter.pending == 0 {
+			close(requestRawWriter.changed)
+			requestRawWriter.changed = make(chan struct{})
+		}
 		requestRawWriter.Unlock()
 	}
 	close(requestRawWriter.done)
+}
+
+// FlushLogRequestRawWriter waits for accepted raw writes and dropped markers,
+// including their lease closes and final SQL, without stopping either worker.
+// Callers that replace database handles must first stop issuing requests.
+func FlushLogRequestRawWriter(ctx context.Context) error {
+	for {
+		requestRawWriter.Lock()
+		pending, changed := requestRawWriter.pending, requestRawWriter.changed
+		requestRawWriter.Unlock()
+		if pending == 0 {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // ShutdownLogRequestRawWriter drains accepted leases before database handles
@@ -1441,6 +1469,13 @@ func runRequestRawDropWriter() {
 		ctx, cancel := context.WithTimeout(context.Background(), requestContentWriteTimeout)
 		markRequestRawDropped(ctx, &raw)
 		cancel()
+		requestRawWriter.Lock()
+		requestRawWriter.pending--
+		if requestRawWriter.pending == 0 {
+			close(requestRawWriter.changed)
+			requestRawWriter.changed = make(chan struct{})
+		}
+		requestRawWriter.Unlock()
 	}
 }
 
