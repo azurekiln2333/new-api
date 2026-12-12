@@ -244,14 +244,12 @@ func TestProfileSamplersEnforceOutputLimitDuringWrite(t *testing.T) {
 				result.copied, result.copyErr = io.CopyN(writer, profileZeroReader{}, MaxProfileFileBytes-1)
 				result.overflowN, result.overflowErr = writer.Write([]byte{1, 2})
 				result.retryN, result.retryErr = writer.Write([]byte{3})
-				entries, err := os.ReadDir(filepath.Join(dir, profileStoreSubdir))
+				// Query the open file handle: Windows directory-entry metadata
+				// can retain its pre-write size until the writer is closed.
+				info, err := writer.(*profileFileWriter).writer.(*os.File).Stat()
 				result.statErr = err
-				if err == nil && len(entries) == 1 {
-					info, err := entries[0].Info()
-					result.statErr = err
-					if err == nil {
-						result.size = info.Size()
-					}
+				if err == nil {
+					result.size = info.Size()
 				}
 				results <- result
 				// CPU sampling ignores writer errors; the manager must retain them.

@@ -86,6 +86,13 @@ func setupProfileRouteAuditTest(t *testing.T) (*gorm.DB, profileRouteTestTokens)
 	common.SessionSecret = "profile-route-test-secret"
 	t.Cleanup(func() {
 		common.ResetProfileManagerForTest()
+		if model.DB != nil && model.DB != previousDB {
+			sqlDB, err := model.DB.DB()
+			assert.NoError(t, err)
+			if err == nil {
+				assert.NoError(t, sqlDB.Close())
+			}
+		}
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetMainDatabaseType(previousType)
 		common.RedisEnabled = previousRedis
