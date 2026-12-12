@@ -27,6 +27,22 @@ type Option struct {
 	Value string `json:"value"`
 }
 
+// IsAuditRetentionOptionKey recognizes the protected option key independently
+// of backend collation. MySQL-equivalent spellings receive a second check at the
+// storage boundary, where the actual options.key collation is authoritative.
+func IsAuditRetentionOptionKey(key string) bool {
+	return strings.EqualFold(key, operation_setting.AuditRetentionDaysOptionKey)
+}
+
+// ValidateOrdinaryOptionKey prevents generic settings APIs from bypassing
+// options that require a dedicated authorization flow.
+func ValidateOrdinaryOptionKey(key string) error {
+	if IsAuditRetentionOptionKey(key) {
+		return common.NewMessage("This setting must be saved through its dedicated settings API")
+	}
+	return nil
+}
+
 // announcementPublicationMutex orders announcement readback and publication
 // with full reloads. Other option writers retain their existing publication
 // semantics. A delayed announcement publisher reads the latest committed value
@@ -428,6 +444,9 @@ func validateThemeSettings(value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if err := ValidateOrdinaryOptionKey(key); err != nil {
+		return err
+	}
 	if key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "AffiliateCardEnabled" || key == "LoginVerificationRequiredEnabled" {
 		if value != "true" && value != "false" {
 			return common.NewMessage("Invalid parameters")
@@ -489,6 +508,11 @@ func UpdateOption(key string, value string) error {
 func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
+	}
+	for key := range values {
+		if err := ValidateOrdinaryOptionKey(key); err != nil {
+			return err
+		}
 	}
 	for key := range values {
 		if IsPasskeyDomainOption(key) {
@@ -569,11 +593,29 @@ func (e *OptionUpdateError) Unwrap() error { return e.Err }
 // its one secret-free audit event in the same transaction. Specialized settings
 // must use their existing APIs, even when called outside the HTTP controller.
 func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit AuditEventDraft) error {
+	return updateOptionsBatch(ctx, options, audit, false)
+}
+
+// UpdateAuditRetentionOptions is the only ordinary-option transaction allowed
+// to write the proof-protected audit retention key. The controller consumes
+// the exact retention proof before calling this entry point.
+func UpdateAuditRetentionOptions(ctx context.Context, options []Option, audit AuditEventDraft) error {
+	if len(options) != 1 || options[0].Key != operation_setting.AuditRetentionDaysOptionKey {
+		return &OptionUpdateError{Key: operation_setting.AuditRetentionDaysOptionKey, Err: common.NewMessage("Invalid parameters")}
+	}
+	return updateOptionsBatch(ctx, options, audit, true)
+}
+
+func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventDraft, allowAuditRetention bool) error {
 	if len(options) == 0 {
 		return nil
 	}
 	values := make(map[string]string, len(options))
 	for _, option := range options {
+		if err := ValidateOrdinaryOptionKey(option.Key); err != nil &&
+			!(allowAuditRetention && option.Key == operation_setting.AuditRetentionDaysOptionKey) {
+			return &OptionUpdateError{Key: option.Key, Err: err}
+		}
 		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) {
 			return &OptionUpdateError{Key: option.Key, Err: common.NewMessage("Invalid parameters")}
 		}
@@ -594,7 +636,13 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 	// may expose their bound values.
 	if err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for _, option := range options {
-			if err := writeNonCPAOption(tx, option.Key, option.Value); err != nil {
+			var err error
+			if allowAuditRetention {
+				err = writeAuditRetentionOption(tx, option.Key, option.Value)
+			} else {
+				err = writeNonCPAOption(tx, option.Key, option.Value)
+			}
+			if err != nil {
 				return &OptionUpdateError{Key: option.Key, Err: err}
 			}
 		}
