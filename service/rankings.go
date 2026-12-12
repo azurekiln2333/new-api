@@ -122,6 +122,8 @@ type rankingPeriodConfig struct {
 	bucketSize  int64
 	labelLayout string
 	hasPrevious bool
+	calendar    bool
+	location    *time.Location
 }
 
 type rankingCacheItem struct {
@@ -163,9 +165,18 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 	if err != nil {
 		return nil, err
 	}
-	cacheKey := config.id + ":" + lineage.LineageDigest
-
 	now := time.Now()
+	startTime, _ := rankingTimeRange(config, now)
+	location := config.location
+	if location == nil {
+		location = time.Local
+	}
+	cacheRange := ""
+	if config.calendar {
+		cacheRange = fmt.Sprintf(":%d", startTime)
+	}
+	cacheKey := fmt.Sprintf("%s:%s%s:%s", config.id, location.String(), cacheRange, lineage.LineageDigest)
+
 	rankingCacheMu.Lock()
 	if item, ok := rankingCache[cacheKey]; ok && now.Before(item.expiresAt) {
 		rankingCacheMu.Unlock()
@@ -210,15 +221,26 @@ func RankingPeriodRange(period string) RankingTimeRange {
 }
 
 func rankingConfig(period string) (rankingPeriodConfig, error) {
+	location := time.Local
 	switch period {
-	case "", "week":
-		return rankingPeriodConfig{id: "week", duration: 7 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
-	case "today":
-		return rankingPeriodConfig{id: "today", duration: 24 * time.Hour, bucketSize: 3600, labelLayout: "15:04", hasPrevious: true}, nil
-	case "month":
-		return rankingPeriodConfig{id: "month", duration: 30 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
-	case "year":
-		return rankingPeriodConfig{id: "year", duration: 365 * 24 * time.Hour, bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
+	case "", "rolling_7d", "week":
+		return rankingPeriodConfig{id: "rolling_7d", duration: 7 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "rolling_24h", "today":
+		return rankingPeriodConfig{id: "rolling_24h", duration: 24 * time.Hour, bucketSize: 3600, labelLayout: "15:04", hasPrevious: true, location: location}, nil
+	case "rolling_30d", "month":
+		return rankingPeriodConfig{id: "rolling_30d", duration: 30 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "rolling_365d", "year":
+		return rankingPeriodConfig{id: "rolling_365d", duration: 365 * 24 * time.Hour, bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "calendar_today":
+		return rankingPeriodConfig{id: "calendar_today", bucketSize: 3600, labelLayout: "15:04", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_week":
+		return rankingPeriodConfig{id: "calendar_week", bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_month":
+		return rankingPeriodConfig{id: "calendar_month", bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_year":
+		return rankingPeriodConfig{id: "calendar_year", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "all":
+		return rankingPeriodConfig{id: "all", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: false, location: location}, nil
 	default:
 		return rankingPeriodConfig{}, fmt.Errorf("invalid ranking period: %s", period)
 	}
@@ -240,11 +262,12 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 	}
 
 	var previousTotals []model.RankingQuotaTotal
-	previousCoverage := model.UsageStatisticsCoverageView{
-		Coverage: model.UsageCoveragePartial, HistoricalCoverage: model.UsageCoverageUnknown,
-		LiveCoverage: model.UsageCoveragePartial,
-	}
+	var previousCoverage model.UsageStatisticsCoverageView
 	if config.hasPrevious {
+		previousCoverage = model.UsageStatisticsCoverageView{
+			Coverage: model.UsageCoveragePartial, HistoricalCoverage: model.UsageCoverageUnknown,
+			LiveCoverage: model.UsageCoveragePartial,
+		}
 		previousStart, previousEnd := previousRankingTimeRange(config, startTime)
 		previousCoverage, err = model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, previousStart, previousEnd)
 		if err != nil {
@@ -283,6 +306,27 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 
 func rankingTimeRange(config rankingPeriodConfig, now time.Time) (int64, int64) {
 	endTime := now.Unix()
+	if config.calendar {
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		localNow := now.In(location)
+		var start time.Time
+		switch config.id {
+		case "calendar_today":
+			start = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, location)
+		case "calendar_week":
+			start = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, location)
+			daysSinceMonday := (int(start.Weekday()) + 6) % 7
+			start = start.AddDate(0, 0, -daysSinceMonday)
+		case "calendar_month":
+			start = time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
+		case "calendar_year":
+			start = time.Date(localNow.Year(), time.January, 1, 0, 0, 0, 0, location)
+		}
+		return start.Unix(), endTime
+	}
 	if config.duration <= 0 {
 		return 0, endTime
 	}
@@ -290,6 +334,32 @@ func rankingTimeRange(config rankingPeriodConfig, now time.Time) (int64, int64) 
 }
 
 func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (int64, int64) {
+	if config.calendar {
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		current := time.Unix(currentStart, 0).In(location)
+		var previous time.Time
+		switch config.id {
+		case "calendar_today":
+			previous = current.AddDate(0, 0, -1)
+		case "calendar_week":
+			previous = current.AddDate(0, 0, -7)
+		case "calendar_month":
+			previous = current.AddDate(0, -1, 0)
+		case "calendar_year":
+			previous = current.AddDate(-1, 0, 0)
+		}
+		previousStart := time.Date(previous.Year(), previous.Month(), previous.Day(), 0, 0, 0, 0, location)
+		if config.id == "calendar_month" {
+			previousStart = time.Date(previous.Year(), previous.Month(), 1, 0, 0, 0, 0, location)
+		}
+		if config.id == "calendar_year" {
+			previousStart = time.Date(previous.Year(), time.January, 1, 0, 0, 0, 0, location)
+		}
+		return previousStart.Unix(), currentStart - 1
+	}
 	previousEnd := currentStart - 1
 	previousStart := time.Unix(currentStart, 0).Add(-config.duration).Unix()
 	return previousStart, previousEnd
@@ -593,7 +663,11 @@ func rankingBucketTs(bucket int64) string {
 }
 
 func rankingBucketLabel(bucket int64, config rankingPeriodConfig) string {
-	return time.Unix(bucket, 0).Format(config.labelLayout)
+	location := config.location
+	if location == nil {
+		location = time.Local
+	}
+	return time.Unix(bucket, 0).In(location).Format(config.labelLayout)
 }
 
 func rankingRankMap(totals []model.RankingQuotaTotal) map[string]int {

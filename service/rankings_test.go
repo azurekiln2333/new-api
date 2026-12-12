@@ -85,9 +85,9 @@ func TestRankingPeriodsResolveCalendarAndRollingWindows(t *testing.T) {
 func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
 	now := time.Date(2026, time.December, 12, 12, 34, 56, 0, time.UTC)
 	for _, test := range []struct {
-		legacy   string
+		legacy    string
 		canonical string
-		duration time.Duration
+		duration  time.Duration
 	}{
 		{legacy: "today", canonical: "rolling_24h", duration: 24 * time.Hour},
 		{legacy: "week", canonical: "rolling_7d", duration: 7 * 24 * time.Hour},
@@ -102,6 +102,8 @@ func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
 			assert.Equal(t, test.canonical, legacy.id)
 			assert.Equal(t, test.duration, canonical.duration)
 			canonicalStart, canonicalEnd := rankingTimeRange(canonical, now)
+			assert.Equal(t, now.Add(-test.duration).Unix(), canonicalStart)
+			assert.Equal(t, now.Unix(), canonicalEnd)
 			legacyStart, legacyEnd := rankingTimeRange(legacy, now)
 			assert.Equal(t, canonicalStart, legacyStart)
 			assert.Equal(t, canonicalEnd, legacyEnd)
@@ -309,6 +311,85 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, rows, after)
 				})
 			}
+			t.Run("calendar and rolling totals", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
+				model.InvalidatePricingCache()
+				t.Cleanup(model.InvalidatePricingCache)
+				location, err := time.LoadLocation("America/New_York")
+				require.NoError(t, err)
+				oldLocal := time.Local
+				time.Local = location
+				t.Cleanup(func() { time.Local = oldLocal })
+				now := time.Date(2025, time.March, 9, 12, 0, 0, 0, location)
+				const modelName = "ranking-period-windows"
+				// Each power of two identifies a specific inclusion boundary. All
+				// source times are UTC-hour aligned, as are the existing projections.
+				for _, fact := range []struct {
+					at     string
+					tokens int64
+				}{
+					{"2025-03-09T06:00:00Z", 1},
+					{"2025-03-08T18:00:00Z", 2},
+					{"2025-03-03T06:00:00Z", 4},
+					{"2025-03-02T18:00:00Z", 8},
+					{"2025-03-01T06:00:00Z", 16},
+					{"2025-02-10T18:00:00Z", 32},
+					{"2025-01-15T18:00:00Z", 64},
+					{"2024-12-15T18:00:00Z", 128},
+					{"2024-01-15T18:00:00Z", 256},
+				} {
+					at, err := time.Parse(time.RFC3339, fact.at)
+					require.NoError(t, err)
+					report, err := model.NewUsageSourceReport(ctx, model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
+						KnownMask: model.UsageEventKnownModelName | model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens |
+							model.UsageEventKnownQuota | model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic,
+						OccurredAt: at.Unix(), ModelName: modelName, PromptTokens: fact.tokens, UsageSemantic: model.UsageSemanticOpenAI,
+					})
+					require.NoError(t, err)
+					require.NoError(t, model.PrepareUsageSourceReport(ctx, report))
+					require.NoError(t, model.ConfirmUsageSourceReport(ctx, report, model.UsageEventSourceReady, "ranking-period-fixture"))
+				}
+				t.Cleanup(func() {
+					assert.NoError(t, db.Where("model_name = ?", modelName).Delete(&model.UsageEvent{}).Error)
+					assert.NoError(t, db.Where("model_name = ?", modelName).Delete(&model.UsageHour{}).Error)
+				})
+				for _, test := range []struct {
+					period string
+					tokens int64
+				}{
+					{"calendar_today", 1}, {"rolling_24h", 3},
+					{"calendar_week", 7}, {"rolling_7d", 15},
+					{"calendar_month", 31}, {"rolling_30d", 63},
+					{"calendar_year", 127}, {"rolling_365d", 255}, {"all", 511},
+				} {
+					t.Run(test.period, func(t *testing.T) {
+						config, err := rankingConfig(test.period)
+						require.NoError(t, err)
+						snapshot, err := buildRankingsSnapshot(ctx, config, now)
+						require.NoError(t, err)
+						require.Len(t, snapshot.Models, 1)
+						assert.Equal(t, modelName, snapshot.Models[0].ModelName)
+						assert.Equal(t, test.tokens, snapshot.Models[0].TotalTokens)
+						assert.Equal(t, test.tokens, snapshot.Totals.TotalTokens)
+						var historyTotal int64
+						for _, point := range snapshot.ModelsHistory.Points {
+							historyTotal += point.Tokens
+						}
+						assert.Equal(t, test.tokens, historyTotal)
+						start, end := rankingTimeRange(config, now)
+						usage, err := model.GetModelUsageTotals(ctx, modelName, start, end)
+						require.NoError(t, err)
+						assert.Equal(t, test.tokens, usage.Tokens, "model drawer and ranking totals select the same facts")
+						if test.period == "all" {
+							assert.Equal(t, model.UsageStatisticsCoverageView{}, snapshot.PreviousCoverage)
+							assert.Nil(t, snapshot.Models[0].PreviousRank)
+							assert.Zero(t, snapshot.Models[0].GrowthPct)
+							assert.Empty(t, snapshot.TopMovers)
+							assert.Empty(t, snapshot.TopDroppers)
+						}
+					})
+				}
+			})
 			t.Run("all-model totals", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
 				model.InvalidatePricingCache()

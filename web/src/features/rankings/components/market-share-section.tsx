@@ -26,16 +26,14 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 import { formatRankingTokens, formatShare } from '../lib/format'
-import type { RankingPeriod, VendorRanking, VendorShareSeries } from '../types'
+import {
+  getRankingPeriodLabel,
+  type RankingPeriod,
+  type VendorRanking,
+  type VendorShareSeries,
+} from '../types'
 import { CacheTokenDetails } from './cache-token-details'
 import { VendorLink } from './entity-links'
-
-const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
-  today: 'Token share by model author across the last 24 hours',
-  week: 'Token share by model author across the past few weeks',
-  month: 'Token share by model author across the past month',
-  year: 'Token share by model author across the past year',
-}
 
 /** Stable colour palette for vendors, used in both the share chart and the
  * legend dots. Falls back to a neutral palette for unknown vendors so that
@@ -223,7 +221,9 @@ export function MarketShareSection(props: MarketShareSectionProps) {
           {t('Market Share')}
         </h2>
         <p className='text-muted-foreground mt-1 text-sm'>
-          {t(PERIOD_DESCRIPTIONS[props.period])}
+          {t('Token share by model author · {{period}}', {
+            period: getRankingPeriodLabel(props.period, t),
+          })}
         </p>
       </header>
 

@@ -67,7 +67,11 @@ const periods = [
 const snapshot: RankingsResponse = {
   success: true,
   data: {
-    totals: { total_tokens: 8000, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    totals: {
+      total_tokens: 8000,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+    },
     models: [
       {
         rank: 1,
@@ -109,6 +113,7 @@ async function renderPage(initialEntry = '/rankings') {
   await i18n.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',
+    nsSeparator: false,
     resources: { en, fr, ja, ru, vi: viLocale, zhCN: zh, zhTW },
   })
   const root = createRootRoute()
@@ -145,14 +150,23 @@ describe('ranking period contract', () => {
     async (period, label) => {
       const request = mockRankings()
       await renderPage(`/rankings?period=${period}`)
-      expect(await screen.findByRole('button', { name: 'period-fixture' })).toBeVisible()
-      expect(screen.getByRole('combobox', { name: 'Period', exact: true })).toHaveTextContent(label)
+      expect(
+        await screen.findByRole('button', { name: 'period-fixture' })
+      ).toBeVisible()
+      expect(
+        screen.getByRole('combobox', { name: 'Period' })
+      ).toHaveTextContent(label)
       expect(request).toHaveBeenCalledWith(
         '/api/rankings',
-        expect.objectContaining({ params: { period }, signal: expect.any(AbortSignal) })
+        expect.objectContaining({
+          params: { period },
+          signal: expect.any(AbortSignal),
+        })
       )
       expect(screen.getByText(`Token usage by model · ${label}`)).toBeVisible()
-      expect(screen.getByText(`Token share by model author · ${label}`)).toBeVisible()
+      expect(
+        screen.getByText(`Token share by model author · ${label}`)
+      ).toBeVisible()
     }
   )
 
@@ -163,24 +177,36 @@ describe('ranking period contract', () => {
     ['?period=week', 'rolling_7d', 'Last 7 days'],
     ['?period=month', 'rolling_30d', 'Last 30 days'],
     ['?period=year', 'rolling_365d', 'Last 365 days'],
-  ])('preserves the old rolling meaning for %s', async (search, period, label) => {
-    const request = mockRankings()
-    await renderPage(`/rankings${search}`)
-    expect(await screen.findByRole('button', { name: 'period-fixture' })).toBeVisible()
-    expect(screen.getByRole('combobox', { name: 'Period', exact: true })).toHaveTextContent(label)
-    expect(request).toHaveBeenCalledWith('/api/rankings', expect.objectContaining({ params: { period } }))
-  })
+  ])(
+    'preserves the old rolling meaning for %s',
+    async (search, period, label) => {
+      const request = mockRankings()
+      await renderPage(`/rankings${search}`)
+      expect(
+        await screen.findByRole('button', { name: 'period-fixture' })
+      ).toBeVisible()
+      expect(
+        screen.getByRole('combobox', { name: 'Period' })
+      ).toHaveTextContent(label)
+      expect(request).toHaveBeenCalledWith(
+        '/api/rankings',
+        expect.objectContaining({ params: { period } })
+      )
+    }
+  )
 
   it('offers all nine windows and preserves explicit selection in URL history', async () => {
     mockRankings()
     const user = userEvent.setup()
     const { router, history } = await renderPage()
-    const selector = await screen.findByRole('combobox', { name: 'Period', exact: true })
+    const selector = await screen.findByRole('combobox', { name: 'Period' })
     for (const [period, label] of periods) {
       await user.click(selector)
       expect(screen.getAllByRole('option')).toHaveLength(9)
-      await user.click(screen.getByRole('option', { name: label, exact: true }))
-      await waitFor(() => expect(router.state.location.search.period).toBe(period))
+      await user.click(screen.getByRole('option', { name: label }))
+      await waitFor(() =>
+        expect(router.state.location.search.period).toBe(period)
+      )
       expect(selector).toHaveTextContent(label)
     }
     await act(async () => history.back())
@@ -192,38 +218,67 @@ describe('ranking period contract', () => {
   })
 
   it('opens a model with the exact selected calendar period instead of the rolling default', async () => {
-    const request = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-      if (url === '/api/rankings') return { data: snapshot }
-      if (url === '/api/notice') return { data: { success: true, data: '' } }
-      if (url !== '/api/rankings/model-usage') throw new Error(`Unexpected rankings request: ${url}`)
-      return {
-        data: {
-          success: true,
+    const request = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async (url, config) => {
+        if (url === '/api/rankings') return { data: snapshot }
+        if (url === '/api/notice') return { data: { success: true, data: '' } }
+        if (url !== '/api/rankings/model-usage') {
+          throw new Error(`Unexpected rankings request: ${url}`)
+        }
+        const params = config?.params
+        if (
+          typeof params !== 'object' ||
+          params === null ||
+          !('period' in params) ||
+          typeof params.period !== 'string'
+        ) {
+          throw new Error('Model usage reads must include a ranking period')
+        }
+        return {
           data: {
-            model_name: 'period-fixture',
-            period: config?.params.period,
-            start_time: 0,
-            end_time: 10,
-            totals: { requests: 1, tokens: 8000, quota: 0 },
-            users: [{ rank: 1, masked: true, display_name: 'period-reader', requests: 1, tokens: 8000, quota: 0 }],
+            success: true,
+            data: {
+              model_name: 'period-fixture',
+              period: params.period,
+              start_time: 0,
+              end_time: 10,
+              totals: { requests: 1, tokens: 8000, quota: 0 },
+              users: [
+                {
+                  rank: 1,
+                  masked: true,
+                  display_name: 'period-reader',
+                  requests: 1,
+                  tokens: 8000,
+                  quota: 0,
+                },
+              ],
+            },
           },
-        },
-      }
-    })
+        }
+      })
     const user = userEvent.setup()
     await renderPage('/rankings?period=calendar_month')
-    await user.click(await screen.findByRole('button', { name: 'period-fixture' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    )
     expect(await screen.findByText('period-reader')).toBeVisible()
     expect(request).toHaveBeenCalledWith(
       '/api/rankings/model-usage',
-      expect.objectContaining({ params: { model: 'period-fixture', period: 'calendar_month' }, signal: expect.any(AbortSignal) })
+      expect.objectContaining({
+        params: { model: 'period-fixture', period: 'calendar_month' },
+        signal: expect.any(AbortSignal),
+      })
     )
   })
 
   it('keeps all-time totals without inventing a previous-period comparison', async () => {
     mockRankings()
     await renderPage('/rankings?period=all')
-    expect(await screen.findByRole('button', { name: 'period-fixture' })).toBeVisible()
+    expect(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    ).toBeVisible()
     expect(screen.queryByText('Trending up')).not.toBeInTheDocument()
     expect(screen.queryByText('Trending down')).not.toBeInTheDocument()
     expect(screen.queryByText('↑25.0%')).not.toBeInTheDocument()
@@ -237,55 +292,96 @@ describe('ranking period contract', () => {
       resolve: (response: { data: RankingsResponse }) => void
     }[] = []
     vi.spyOn(api, 'get').mockImplementation((url, config) => {
-      if (url === '/api/notice') return Promise.resolve({ data: { success: true, data: '' } })
-      if (url !== '/api/rankings') throw new Error(`Unexpected rankings request: ${url}`)
+      if (url === '/api/notice') {
+        return Promise.resolve({ data: { success: true, data: '' } })
+      }
+      if (url !== '/api/rankings') {
+        throw new Error(`Unexpected rankings request: ${url}`)
+      }
+      const params = config?.params
+      if (
+        typeof params !== 'object' ||
+        params === null ||
+        !('period' in params) ||
+        typeof params.period !== 'string'
+      ) {
+        throw new Error('Ranking reads must include a period')
+      }
+      const period = params.period
       return new Promise((resolve) => {
-        if (!(config?.signal instanceof AbortSignal)) throw new Error('Ranking reads must be cancellable')
-        requests.push({ period: config.params.period, signal: config.signal, resolve })
+        if (!(config?.signal instanceof AbortSignal)) {
+          throw new Error('Ranking reads must be cancellable')
+        }
+        requests.push({ period, signal: config.signal, resolve })
       })
     })
     const user = userEvent.setup()
     await renderPage()
     await waitFor(() => expect(requests).toHaveLength(1))
-    await user.click(screen.getByRole('combobox', { name: 'Period', exact: true }))
-    await user.click(screen.getByRole('option', { name: 'Today', exact: true }))
+    await user.click(screen.getByRole('combobox', { name: 'Period' }))
+    await user.click(screen.getByRole('option', { name: 'Today' }))
     await waitFor(() => expect(requests).toHaveLength(2))
     expect(requests[0].period).toBe('rolling_7d')
     expect(requests[0].signal.aborted).toBe(true)
     expect(requests[1].period).toBe('calendar_today')
     await act(async () => requests[1].resolve({ data: snapshot }))
-    expect(await screen.findByRole('button', { name: 'period-fixture' })).toBeVisible()
-    await act(async () => requests[0].resolve({
-      data: {
-        ...snapshot,
-        data: { ...snapshot.data, models: [{ ...snapshot.data.models[0], model_name: 'obsolete-week' }] },
-      },
-    }))
-    expect(screen.queryByRole('button', { name: 'obsolete-week' })).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    ).toBeVisible()
+    await act(async () =>
+      requests[0].resolve({
+        data: {
+          ...snapshot,
+          data: {
+            ...snapshot.data,
+            models: [
+              { ...snapshot.data.models[0], model_name: 'obsolete-week' },
+            ],
+          },
+        },
+      })
+    )
+    expect(
+      screen.queryByRole('button', { name: 'obsolete-week' })
+    ).not.toBeInTheDocument()
     expect(screen.getByText('Token usage by model · Today')).toBeVisible()
   })
 
   it('recovers a failed rolling read by selecting a calendar window', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === '/api/notice') return { data: { success: true, data: '' } }
-      if (url !== '/api/rankings') throw new Error(`Unexpected rankings request: ${url}`)
-      if (config?.params.period === 'rolling_7d') throw new Error('Ranking service unavailable')
+      if (url !== '/api/rankings') {
+        throw new Error(`Unexpected rankings request: ${url}`)
+      }
+      const params = config?.params
+      if (
+        typeof params === 'object' &&
+        params !== null &&
+        'period' in params &&
+        params.period === 'rolling_7d'
+      ) {
+        throw new Error('Ranking service unavailable')
+      }
       return { data: snapshot }
     })
     const user = userEvent.setup()
     await renderPage()
     expect(await screen.findByText('Unable to load rankings')).toBeVisible()
-    await user.click(screen.getByRole('combobox', { name: 'Period', exact: true }))
-    await user.click(screen.getByRole('option', { name: 'Today', exact: true }))
-    expect(await screen.findByRole('button', { name: 'period-fixture' })).toBeVisible()
-    expect(screen.queryByText('Unable to load rankings')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('combobox', { name: 'Period' }))
+    await user.click(screen.getByRole('option', { name: 'Today' }))
+    expect(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    ).toBeVisible()
+    expect(
+      screen.queryByText('Unable to load rankings')
+    ).not.toBeInTheDocument()
   })
 
   it('translates rolling and calendar selections in all seven languages without changing the period', async () => {
     mockRankings()
     const user = userEvent.setup()
     const { i18n, router, history } = await renderPage()
-    const selector = await screen.findByRole('combobox', { name: 'Period', exact: true })
+    const selector = await screen.findByRole('combobox', { name: 'Period' })
     for (const [language, rolling, month] of [
       ['en', 'Last 7 days', 'This month'],
       ['zhCN', '7 天内', '本月'],
@@ -298,10 +394,13 @@ describe('ranking period contract', () => {
       await act(async () => i18n.changeLanguage(language))
       expect(selector).toHaveTextContent(rolling)
       await user.click(selector)
-      await user.click(screen.getByRole('option', { name: month, exact: true }))
-      await waitFor(() => expect(router.state.location.search.period).toBe('calendar_month'))
+      await user.click(screen.getByRole('option', { name: month }))
+      await waitFor(() =>
+        expect(router.state.location.search.period).toBe('calendar_month')
+      )
       expect(selector).toHaveTextContent(month)
       await act(async () => history.push('/rankings?period=rolling_7d'))
+      await waitFor(() => expect(selector).toHaveTextContent(rolling))
     }
   })
 })
