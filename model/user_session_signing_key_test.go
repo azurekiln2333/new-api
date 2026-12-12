@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -515,6 +516,69 @@ func TestSigningKeyFenceReadFailureDoesNotTrustCache(t *testing.T) {
 	_, err := GetUserSessionCached(session.SID)
 	assert.Error(t, err, "an unavailable authority store must not authenticate from cache")
 	assert.Error(t, CreateUserSession(newTestUserSession("d8-fence-rejected-issue", 2207, now)))
+}
+
+func TestSigningKeyHeartbeatKeepsValidSessionCacheDatabaseFree(t *testing.T) {
+	setupSigningKeyTest(t)
+	useUserCacheMiniRedis(t)
+	session := newTestUserSession("d8-hot-heartbeat", 2208, common.GetTimestamp())
+	require.NoError(t, CreateUserSession(session))
+	_, err := RevokeStaleUserSessions(common.GetTimestamp())
+	require.NoError(t, err)
+
+	const callback = "test:d8-authority-storage-failure"
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		tx.AddError(errors.New("authority storage unavailable"))
+	}))
+	t.Cleanup(func() { assert.NoError(t, DB.Callback().Query().Remove(callback)) })
+	_, err = GetUserSessionCached(session.SID)
+	require.NoError(t, err, "a live heartbeat and signed session cache require no SQL")
+
+	// A failed authority refresh invalidates the earlier success immediately.
+	_, err = RevokeStaleUserSessions(common.GetTimestamp())
+	require.Error(t, err)
+	_, err = GetUserSessionCached(session.SID)
+	assert.Error(t, err, "refresh failure cannot leave an earlier allow cached")
+	require.NoError(t, DB.Callback().Query().Remove(callback))
+	_, err = RevokeStaleUserSessions(common.GetTimestamp())
+	require.NoError(t, err)
+	_, err = GetUserSessionCached(session.SID)
+	require.NoError(t, err, "a verified heartbeat restores the normal path")
+}
+
+func TestSigningKeyHeartbeatExpiresBeforeItsReporterCanBeStale(t *testing.T) {
+	setupSigningKeyTest(t)
+	useUserCacheMiniRedis(t)
+	now := common.GetTimestamp()
+	session := newTestUserSession("d8-expired-heartbeat", 2209, now)
+	require.NoError(t, CreateUserSession(session))
+	_, err := RevokeStaleUserSessions(now - SystemInstanceStaleAfterSeconds - 1)
+	require.NoError(t, err)
+	require.NoError(t, DB.Migrator().DropTable(&SessionSigningKeyEpoch{}))
+	_, err = GetUserSessionCached(session.SID)
+	assert.Error(t, err, "an old heartbeat cannot authorize a hot session without the authority store")
+}
+
+func TestSigningKeyHeartbeatCannotAuthorizeAnotherProcessKey(t *testing.T) {
+	setupSigningKeyTest(t)
+	useUserCacheMiniRedis(t)
+	now := common.GetTimestamp()
+	var oldSession *UserSession
+	withSessionSecret(t, "d8-cached-process-old", func() {
+		oldSession = newTestUserSession("d8-process-old", 2210, now)
+		require.NoError(t, CreateUserSession(oldSession))
+		_, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+	})
+	withSessionSecret(t, "d8-cached-process-new", func() {
+		_, err := RevokeStaleUserSessions(now)
+		require.NoError(t, err)
+	})
+	withSessionSecret(t, "d8-cached-process-old", func() {
+		_, err := GetUserSessionCached(oldSession.SID)
+		assert.ErrorIs(t, err, ErrUserSessionInactive, "new-key heartbeat never authorizes an old cache namespace")
+		assert.ErrorIs(t, CreateUserSession(newTestUserSession("d8-process-old-reissue", 2210, now)), ErrUserSessionInactive)
+	})
 }
 
 // legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
