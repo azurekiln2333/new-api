@@ -356,6 +356,8 @@ func (p *scanner) stringValue(limit int) (string, error) {
 type messageRole struct {
 	role, kind         string
 	roleString, isType bool
+	canonicalObject    bool
+	canonicalFields    uint8
 }
 
 func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) error {
@@ -374,10 +376,12 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		if role != nil || candidates != nil {
 			keyLimit = 40
 		}
+		keyStart := p.offset()
 		key, err := p.stringValue(keyLimit)
 		if err != nil {
 			return err
 		}
+		literalKey := p.offset()-keyStart == int64(len(key)+2)
 		if err := p.space(); err != nil {
 			return err
 		}
@@ -386,6 +390,21 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		}
 		if err := p.space(); err != nil {
 			return err
+		}
+		if role != nil {
+			var field uint8
+			switch key {
+			case "role":
+				field = 1
+			case "content":
+				field = 2
+			}
+			// Only two unique literal keys with string values can use the
+			// typed codec. Everything else keeps exact map/UseNumber semantics.
+			if field == 0 || role.canonicalFields&field != 0 || !literalKey || p.peek() != '"' {
+				role.canonicalObject = false
+			}
+			role.canonicalFields |= field
 		}
 		index := -1
 		if candidates != nil {
@@ -514,7 +533,7 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		p.digest.Reset()
 	}
 	p.canonical = p.canonical[:0]
-	var role messageRole
+	role := messageRole{canonicalObject: kind == '{'}
 	if err := p.value(depth, &role); err != nil {
 		return Segment{}, err
 	}
@@ -539,15 +558,25 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 			p.canonicalDecoder.UseNumber()
 		}
 		var value any
-		if err := p.canonicalDecoder.Decode(&value); err != nil {
+		var target any = &value
+		if role.canonicalObject && role.canonicalFields == 3 {
+			// Field order matches std Marshal's sorted map keys. Decode both
+			// full strings; the bounded role above is metadata, not canonical data.
+			value = &struct {
+				Content string `json:"content"`
+				Role    string `json:"role"`
+			}{}
+			target = value
+		}
+		if err := p.canonicalDecoder.Decode(target); err != nil {
 			return Segment{}, err
 		}
 		var suffix [1]byte
 		if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
 			return Segment{}, errors.New("canonical message contains trailing bytes")
 		}
-		// Keep the existing codec and Number lexemes: only the decoder's input
-		// allocation is reused, never decoded maps, slices or canonical hashes.
+		// Keep the existing codec and Number lexemes. Only the decoder's input
+		// allocation is reused, never decoded values or canonical hashes.
 		canonical, err := json.Marshal(value)
 		if err != nil {
 			return Segment{}, err
