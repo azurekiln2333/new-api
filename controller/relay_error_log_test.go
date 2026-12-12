@@ -11,14 +11,21 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -27,6 +34,240 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestTaskErrorResponseSanitizesOnlyUpstreamCopies(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	savedRetryCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	t.Cleanup(func() { require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(savedRetryCodes)) })
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400,403"))
+	const privateDetail = "Provider credits exhausted; visit https://private.example/upgrade sk-task-secret"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		code     string
+		category model.UpstreamErrorCategory
+		cause    error
+	}{
+		{name: "rejected", status: http.StatusBadRequest, code: "provider_code", category: model.UpstreamErrorRejected},
+		{name: "forbidden without cause", status: http.StatusForbidden, code: "provider_code", category: model.UpstreamErrorRejected},
+		{name: "rate limited", status: http.StatusTooManyRequests, code: "provider_code", category: model.UpstreamErrorRateLimit, cause: errors.New(privateDetail)},
+		{name: "unavailable", status: http.StatusBadGateway, code: "provider_code", category: model.UpstreamErrorUnavailable, cause: errors.New(privateDetail)},
+		{name: "provider code is not trusted", status: http.StatusForbidden, code: privateDetail, category: model.UpstreamErrorRejected},
+		{name: "provider pricing code is not trusted", status: http.StatusBadRequest, code: "model_price_error", category: model.UpstreamErrorRejected},
+		{name: "provider cannot inherit another error's response provenance", status: http.StatusForbidden, code: "provider_code", category: model.UpstreamErrorRejected,
+			cause: service.TaskErrorFromAPIError(types.NewErrorWithStatusCode(errors.New(privateDetail), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden)).Error},
+		{name: "provider local-looking cause is not trusted", status: http.StatusForbidden, code: string(types.ErrorCodeChannelCapacitySaturated), category: model.UpstreamErrorRejected,
+			cause: types.NewErrorWithStatusCode(errors.New(privateDetail), types.ErrorCodeChannelCapacitySaturated, http.StatusTooManyRequests)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "task-safe-response")
+			original := &taskdto.TaskError{Code: tc.code, Message: privateDetail, Data: map[string]any{"detail": privateDetail}, StatusCode: tc.status, Error: tc.cause}
+			before := *original
+			beforeData, err := common.Marshal(original.Data)
+			require.NoError(t, err)
+			respondTaskError(c, original)
+			assert.Equal(t, tc.status, response.Code)
+			var wire taskdto.TaskError
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, string(tc.category), wire.Code)
+			assert.Equal(t, model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn)+" (request id: task-safe-response)", wire.Message)
+			assert.Nil(t, wire.Data)
+			assert.NotContains(t, response.Body.String(), "private.example")
+			assert.NotContains(t, response.Body.String(), "sk-task-secret")
+			assert.Equal(t, before, *original, "retry, logs and accounting must retain the original error")
+			afterData, err := common.Marshal(original.Data)
+			require.NoError(t, err)
+			assert.Equal(t, beforeData, afterData)
+		})
+	}
+	for _, tc := range []struct {
+		code, message string
+		status        int
+		fromAPIError  bool
+	}{
+		{code: "invalid_request", message: "A reference image is required", status: http.StatusBadRequest},
+		{code: string(types.ErrorCodeRequestRejected), message: "Configured request-plugin rejection", status: http.StatusBadRequest},
+		{code: string(types.ErrorCodeRequestPluginFailed), message: "Configured request-plugin failure", status: http.StatusInternalServerError},
+		{code: string(types.ErrorCodeChannelCapacitySaturated), message: "Local channel capacity reached", status: http.StatusTooManyRequests},
+		{code: string(types.ErrorCodeInsufficientUserQuota), message: "Insufficient local quota", status: http.StatusForbidden, fromAPIError: true},
+		{code: string(types.ErrorCodeRequestRejected), message: "Configured egress rejection", status: http.StatusBadRequest, fromAPIError: true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			original := &taskdto.TaskError{Code: tc.code, Message: tc.message, Data: "validation details", LocalError: true, StatusCode: tc.status}
+			if tc.fromAPIError {
+				cause := errors.New(tc.message)
+				original = service.TaskErrorFromAPIError(types.NewErrorWithStatusCode(cause, types.ErrorCode(tc.code), tc.status))
+				assert.False(t, original.LocalError, "response provenance must preserve existing retry and health behavior")
+				assert.ErrorIs(t, original.Error, cause)
+				if tc.code == string(types.ErrorCodeInsufficientUserQuota) {
+					c.Set("channel_id", 908)
+					assert.Equal(t, service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}, decideTaskRetry(c, original, 1))
+					assert.Equal(t, []int{908}, service.RequestPolicy(c).FailedChannelIDs)
+				}
+			}
+			before := *original
+			respondTaskError(c, original)
+			assert.Equal(t, tc.status, response.Code)
+			expected, err := common.Marshal(before)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(expected), response.Body.String())
+			assert.Equal(t, before, *original)
+		})
+	}
+}
+
+func TestTaskPricingErrorsPreserveLocalResponses(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	savedConfig := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		savedConfig[key] = value
+		return nil
+	}))
+	savedRatios, savedPrices := ratio_setting.ModelRatio2JSONString(), ratio_setting.ModelPrice2JSONString()
+	savedSelfUse := operation_setting.SelfUseModeEnabled
+	savedRetryCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	operation_setting.SelfUseModeEnabled = false
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfig))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+		operation_setting.SelfUseModeEnabled = savedSelfUse
+		require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(savedRetryCodes))
+	})
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400"))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{}`))
+	const modelName = "local-price-model"
+	const source = `
+export const meta = {apiVersion:1,key:"local-price",name:"Local Price",version:"1.0.0",author:{name:"Test"},models:["local-price-model"],fetchMode:"per_task",usageSchema:{seconds:{type:"number",unit:"second",description:"Video generation unit price"}}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",method:"POST",body:{model:ctx.model},action:"text_to_video"};}
+export function parseSubmitResponse(){return {taskId:"1"};}
+export function buildQueryRequest(){return {url:"https://provider.example/query"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}
+export function extractUsage(){return {seconds:2};}
+`
+	for _, tc := range []struct {
+		name, expression, message string
+		legacy, shared            bool
+	}{
+		{name: "ordinary chat expression", expression: `tier("chat", p * 2)`},
+		{name: "fixed task expression", expression: `tier("fixed", fixed(1))`, message: "fixed pricing is not supported for task usage expressions"},
+		{name: "missing task expression", message: "task model local-price-model has no usage expression or meter"},
+		{name: "incompatible shared schema", expression: `tier("shared", u("credits"))`, shared: true, message: "task model local-price-model pricing is not configured for plugin local-price"},
+		{name: "negative task expression", expression: `tier("negative", -1)`, message: "negative task expression result"},
+		{name: "missing legacy price", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := billing_setting.BillingModeTieredExpr
+			if tc.legacy {
+				mode = billing_setting.BillingModeRatio
+			}
+			modes, err := common.Marshal(map[string]string{modelName: mode})
+			require.NoError(t, err)
+			expressions := map[string]string{}
+			if tc.expression != "" {
+				expressions[modelName] = tc.expression
+			}
+			rawExpressions, err := common.Marshal(expressions)
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_mode": string(modes), "billing_setting.billing_expr": string(rawExpressions),
+				billing_setting.PluginBillingExprOption: `{}`, "group_ratio_setting.group_ratio": `{"default":1}`,
+			}))
+			registry := pluginruntime.NewRegistry()
+			plugin, err := registry.Register(source, pluginruntime.Options{})
+			require.NoError(t, err)
+			if tc.shared {
+				_, err = registry.Register(strings.Replace(source, `key:"local-price"`, `key:"other-price"`, 1), pluginruntime.Options{})
+				require.NoError(t, err)
+			}
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://provider.example")
+			c.Set("task_request", map[string]any{"prompt": "A test video"})
+			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+			info := &relaycommon.RelayInfo{OriginModelName: modelName, UserGroup: "default", UsingGroup: "default", TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_local_price"}}
+			result, taskErr := relay.RelayTaskSubmit(c, info)
+			require.Nil(t, result)
+			require.NotNil(t, taskErr)
+			require.Equal(t, "model_price_error", taskErr.Code)
+			assert.False(t, taskErr.LocalError, "outbound provenance must not change retry or channel-health classification")
+			assert.Nil(t, info.Billing, "pricing rejection must precede reservation and upstream submission")
+			wantMessage := tc.message
+			if tc.name == "ordinary chat expression" {
+				wantMessage = i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": "local-price"})
+			} else if tc.legacy {
+				wantMessage = i18n.T(c, i18n.MsgRelayModelPriceNotConfigured, map[string]any{"Model": modelName})
+			}
+			assert.Equal(t, wantMessage, taskErr.Message)
+			c.Set("channel_id", 907)
+			assert.Equal(t, service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}, decideTaskRetry(c, taskErr, 1), "configured HTTP 400 retries retain their prior behavior")
+			assert.Equal(t, []int{907}, service.RequestPolicy(c).FailedChannelIDs, "channel failure tracking retains the original classification")
+			before := *taskErr
+			respondTaskError(c, taskErr)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			var wire taskdto.TaskError
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, "model_price_error", wire.Code)
+			assert.Equal(t, wantMessage, wire.Message)
+			assert.Equal(t, before, *taskErr)
+		})
+	}
+}
+
+func TestMidjourneyReturnedErrorSanitizesProviderProse(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	originalPrice := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":0}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(originalPrice)) })
+	user := &model.User{Username: "mj-safe-owner", AffCode: "mj-safe-owner", Group: "default", Status: common.UserStatusEnabled, Quota: 100}
+	require.NoError(t, db.Create(user).Error)
+	const privateDetail = "Buy credits at https://private.example/upgrade sk-mj-secret"
+	const callback = "test:mj-returned-error"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" {
+			tx.AddError(errors.New(privateDetail))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"a small test image"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Accept-Language", i18n.LangEn)
+	c.Set(common.RequestIdKey, "mj-safe-response")
+	c.Set("id", user.Id)
+	common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mj_imagine")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	RelayMidjourney(c)
+	assert.Equal(t, http.StatusBadRequest, response.Code, "preserve the returned Midjourney error's existing HTTP mapping")
+	assert.NotContains(t, response.Body.String(), "private.example")
+	assert.NotContains(t, response.Body.String(), "sk-mj-secret")
+	assert.Contains(t, response.Body.String(), "mj-safe-response")
+	var wire map[string]any
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+	assert.Equal(t, map[string]any{
+		"description": model.CurrentRequestPolicy().UpstreamErrorMessage(model.UpstreamErrorRejected, i18n.LangEn) + " (request id: mj-safe-response)",
+		"type":        "upstream_error",
+		"code":        float64(4),
+	}, wire)
+}
 
 func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
 	require.NoError(t, i18n.Init())
