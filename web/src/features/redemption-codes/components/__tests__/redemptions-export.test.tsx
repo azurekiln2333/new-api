@@ -411,9 +411,14 @@ test.each([false, true])(
 test.each([false, true])(
   'used redemption codes keep visible disabled edit and status actions (mobile=%s)',
   async (mobile) => {
-    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
-    const row = await renderRedemptionsPage(mobile, { ...detailCode, status: 3 })
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      status: 3,
+    })
     const edit = within(row).getByRole('button', { name: 'Edit' })
     const enable = within(row).getByRole('button', { name: 'Enable' })
     expect(edit).toBeDisabled()
@@ -423,10 +428,17 @@ test.each([false, true])(
     expect(put).not.toHaveBeenCalled()
     await user.click(within(row).getByRole('button', { name: 'Open menu' }))
     const menu = await screen.findByRole('menu')
-    expect(within(menu).getAllByRole('menuitem').map((action) => action.textContent))
-      .toEqual(['Edit', 'Enable', 'Download', 'Delete'])
-    expect(within(menu).getByRole('menuitem', { name: 'Edit' })).toHaveAttribute('aria-disabled', 'true')
-    expect(within(menu).getByRole('menuitem', { name: 'Enable' })).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((action) => action.textContent)
+    ).toEqual(['Edit', 'Enable', 'Download', 'Delete'])
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Edit' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Enable' })
+    ).toHaveAttribute('aria-disabled', 'true')
   }
 )
 
@@ -435,34 +447,62 @@ test.each([false, true])(
   async (mobile) => {
     const now = 1_900_000_000
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
-    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
-    let row = await renderRedemptionsPage(mobile, { ...detailCode, expired_time: now - 1 })
+    let row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      expired_time: now - 1,
+    })
     expect(within(row).getByTitle('Expired')).toBeVisible()
     expect(row).toHaveClass('[background-color:var(--table-disabled)]')
     expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
     await user.click(within(row).getByRole('button', { name: 'Disable' }))
-    await waitFor(() => expect(put).toHaveBeenCalledWith(
-      '/api/redemption/?status_only=true', { id: detailCode.id, status: 2 }
-    ))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/redemption/?status_only=true', {
+        id: detailCode.id,
+        status: 2,
+      })
+    )
     row = await screen.findByRole(mobile ? 'group' : 'row', {
       name: 'Details #' + detailCode.id + ': ' + detailCode.name,
     })
-    await waitFor(() => expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled())
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    )
     await user.click(within(row).getByRole('button', { name: 'Open menu' }))
     const menu = await screen.findByRole('menu')
-    expect(within(menu).getByRole('menuitem', { name: 'Disable' })).not.toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Disable' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(within(menu).getByRole('menuitem', { name: 'Edit' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Update Redemption Code' })
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled())
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Update Redemption Code',
+    })
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('button', { name: 'Save changes' })
+      ).toBeEnabled()
+    )
     await user.click(within(dialog).getByRole('button', { name: 'Never' }))
-    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-    await waitFor(() => expect(put).toHaveBeenCalledWith(
-      '/api/redemption/', expect.objectContaining({
-        id: detailCode.id, name: detailCode.name, quota: detailCode.quota, expired_time: 0,
-      })
-    ))
-    expect(screen.queryByRole('dialog', { name: 'Redemption code details' })).not.toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Save changes' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/redemption/',
+        expect.objectContaining({
+          id: detailCode.id,
+          name: detailCode.name,
+          quota: detailCode.quota,
+          expired_time: 0,
+        })
+      )
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
   }
 )
 

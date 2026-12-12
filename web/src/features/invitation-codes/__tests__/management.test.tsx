@@ -1157,27 +1157,50 @@ it.each([false, true])(
   async (mobile) => {
     const now = 1_900_000_000
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
-    const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
     const user = userEvent.setup()
     await renderManager([{ ...item, expired_time: now - 1 }], false, mobile)
-    const row = await screen.findByRole(mobile ? 'group' : 'row', { name: 'Details #7: ' + item.name })
+    const row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: 'Details #7: ' + item.name,
+    })
     expect(within(row).getByTitle('Expired')).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
     await user.click(within(row).getByRole('button', { name: 'Disable' }))
-    await waitFor(() => expect(put).toHaveBeenCalledWith('/api/invitation/', { id: item.id, status: 2 }))
-    await waitFor(() => expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled())
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/invitation/', {
+        id: item.id,
+        status: 2,
+      })
+    )
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    )
     await user.click(within(row).getByRole('button', { name: 'Open menu' }))
     const menu = await screen.findByRole('menu')
-    const toggle = within(menu).queryByRole('menuitem', { name: 'Enable' }) ?? within(menu).getByRole('menuitem', { name: 'Disable' })
+    const toggle =
+      within(menu).queryByRole('menuitem', { name: 'Enable' }) ??
+      within(menu).getByRole('menuitem', { name: 'Disable' })
     expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(within(menu).getByRole('menuitem', { name: 'Edit' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Edit invitation code' })
-    fireEvent.change(within(dialog).getByLabelText('Expiration time'), { target: { value: '' } })
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edit invitation code',
+    })
+    fireEvent.change(within(dialog).getByLabelText('Expiration time'), {
+      target: { value: '' },
+    })
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(put).toHaveBeenCalledWith('/api/invitation/', {
-      id: item.id, name: item.name, expired_time: 0,
-    }))
-    expect(screen.queryByRole('dialog', { name: 'Invitation code details' })).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/invitation/', {
+        id: item.id,
+        name: item.name,
+        expired_time: 0,
+      })
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Invitation code details' })
+    ).not.toBeInTheDocument()
   }
 )
 
