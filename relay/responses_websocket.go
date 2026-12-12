@@ -603,6 +603,7 @@ retryEncrypted:
 		// reply check reads the rest of the text first, and a response it
 		// stopped ends with the error instead.
 		var responseID string
+		responseBound := false
 		terminalOf := func(incoming responsesWSMessage) *responsesWSMessage {
 			if socket != nil && stopErr == nil && incoming.kind == websocket.TextMessage {
 				if body := socket.Terminal(incoming.body); body != nil {
@@ -771,6 +772,10 @@ retryEncrypted:
 						accepted = true
 						if event.Response != nil && event.Response.ID != "" {
 							responseID = event.Response.ID
+							if !responseBound {
+								responseBound = true
+								service.RecordResponsesRequestID(c, info, responseID)
+							}
 						}
 					}
 					if event.Type == "response.failed" && !committed && !sawWork && pendingControl == nil && sentControl == nil && stopErr == nil && event.Response != nil {

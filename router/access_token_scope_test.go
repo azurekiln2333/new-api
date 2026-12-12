@@ -386,10 +386,14 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	previousOptions := common.OptionMap
 	common.OptionMap = make(map[string]string)
 	common.OptionMapRWMutex.Unlock()
-	// One cleanup restores the globals first and only then closes the temp
-	// handle, so no later test can observe a closed database.
+	// Drain asynchronous raw writes before restoring globals or closing the
+	// temp handle, so their final SQL cannot escape into the next fixture.
 	var tempDB *gorm.DB
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		err := model.FlushLogRequestRawWriter(ctx)
+		cancel()
+		require.NoError(t, err, "raw request writers must finish before database restoration")
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetMainDatabaseType(previousMainType)
 		common.SetLogDatabaseType(previousLogType)

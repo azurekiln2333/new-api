@@ -8,6 +8,7 @@ on:
       - 'service/**'
       - 'relay/**'
       - 'model/log_request*'
+      - 'model/long_context_benchmark_test.go'
       - 'msgscan/**'
       - 'plugins/tasks/request-filter/**'
       - 'tokenkit/**'

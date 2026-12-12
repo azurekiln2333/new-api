@@ -2,7 +2,10 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +17,9 @@ import (
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/msgscan"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/alicebob/miniredis/v2"
@@ -746,6 +751,7 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 
 	router := gin.New()
 	router.GET("/api/log/request/:ref", middleware.DisableCache(), middleware.AdminAuth(), GetLogRequestContent)
+	router.GET("/api/log/request-id/:request_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestByID)
 	snapshot := &common.RequestContentSnapshot{
 		Ref: common.GetUUID(), RequestID: common.NewRequestId(), UserID: user.Id, SubmitNodeName: "hk01",
 		CreatedAt: common.GetTimestamp(), Status: common.RequestContentStatusRecorded,
@@ -765,6 +771,12 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 		return db.Create(&linked).Error
 	}))
 	path := "/api/log/request/" + snapshot.Ref
+	requestIDPath := "/api/log/request-id/" + snapshot.RequestID
+	requestIDResponse := accessTokenRequest(router, http.MethodGet, requestIDPath, adminJWT, "", "")
+	require.Equal(t, http.StatusOK, requestIDResponse.Code)
+	assert.Contains(t, requestIDResponse.Body.String(), snapshot.Ref)
+	exactIDMismatch := accessTokenRequest(router, http.MethodGet, "/api/log/request-id/"+strings.ToUpper(snapshot.RequestID), adminJWT, "", "")
+	assert.Equal(t, http.StatusNotFound, exactIDMismatch.Code, "request id matching remains exact under case-insensitive collations")
 	for _, tc := range []struct {
 		name, credential string
 		status           int
@@ -811,6 +823,145 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 		resp := accessTokenRequest(router, http.MethodGet, "/api/log/request/"+ref, adminJWT, "", "")
 		assert.Equal(t, http.StatusNotFound, resp.Code, "no exact live link or valid ref")
 		assert.Empty(t, resp.Body.String())
+	}
+}
+
+func TestLogRequestSessionRoutesAuthorizationAndRaw(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	admin, _ := setupAccessTokenAudit(t)
+	// This fixture uses SQLite :memory: for both stores. Separate pooled
+	// connections each get a distinct database, so the asynchronous raw writer
+	// can otherwise see a different schema from the request that queued it.
+	sqlDB, err := model.LOG_DB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	user := model.User{Username: "session-read-user", Password: "placeholder", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "session-read-user"}
+	require.NoError(t, model.DB.Create(&user).Error)
+	require.NoError(t, model.MigrateLogRequestDetails())
+	_, adminJWT := createAccessTokenTestSession(t, admin.Id, "session-read-admin")
+	_, userJWT := createAccessTokenTestSession(t, user.Id, "session-read-user")
+	logPAT, _ := createScopedAccessToken(t, admin.Id, time.Now().Add(time.Hour).Unix(), "log:read")
+	noLogPAT, _ := createScopedAccessToken(t, admin.Id, time.Now().Add(time.Hour).Unix(), "usage:read")
+
+	body := []byte(`{"messages":[{"role":"user","content":"private raw prompt"}]}`)
+	scan, err := msgscan.ScanMessages(body)
+	require.NoError(t, err)
+	segments := make([]common.RequestContentSegment, 0, len(scan.Segments))
+	for _, segment := range scan.Segments {
+		segments = append(segments, common.RequestContentSegment{
+			Index: segment.Index, Start: segment.Start, End: segment.End, Role: segment.Role,
+			RawSHA256: hex.EncodeToString(segment.RawSHA256[:]), CanonSHA256: hex.EncodeToString(segment.CanonSHA256[:]), Canonical: segment.Canonical,
+		})
+	}
+	digest := sha256.Sum256(body)
+	snapshot := &common.RequestContentSnapshot{
+		Ref: common.GetUUID(), RequestID: common.NewRequestId(), UserID: user.Id, TokenID: 0,
+		CreatedAt: common.GetTimestamp(), Status: common.RequestContentStatusRecorded,
+		Payload: common.RawMessage(body), CapturedBytes: len(body),
+		Raw: &common.RequestContentRaw{
+			Ref: "", RequestID: "", UserID: user.Id, TokenID: 0, CreatedAt: common.GetTimestamp(),
+			TotalBytes: int64(len(body)), SHA256: hex.EncodeToString(digest[:]), Container: scan.Container,
+			Kind: uint8(scan.ContainerKind), Segments: segments, ExplicitSessionKey: "controller-session",
+			Source: &common.RequestContentRawSource{Size: int64(len(body)), Reader: io.NopCloser(strings.NewReader(string(body)))},
+		},
+	}
+	snapshot.Raw.Ref, snapshot.Raw.RequestID = snapshot.Ref, snapshot.RequestID
+	requestCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	requestCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.RestoreRequestContent(requestCtx, snapshot)
+	finishContentWrites := model.TrackRequestContentWrites(requestCtx)
+	require.NoError(t, model.WithLogRequestDetail(requestCtx.Request.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+		if detailErr != nil {
+			return detailErr
+		}
+		other := model.NewLogOther()
+		other.SetAdmin("request_content", common.RequestContentMetadata{Ref: snapshot.Ref, Status: snapshot.Status})
+		return logDB.Create(&model.Log{UserId: user.Id, TokenId: 0, Username: user.Username, RequestId: snapshot.RequestID,
+			CreatedAt: snapshot.CreatedAt, Type: model.LogTypeConsume, Other: other.JSONString()}).Error
+	}))
+	finishContentWrites()
+	require.Eventually(t, func() bool {
+		detail, err := model.GetLogRequestDetail(t.Context(), snapshot.Ref)
+		return err == nil && detail.StorageVersion == 2
+	}, 10*time.Second, 20*time.Millisecond, "raw writer should finish before endpoint assertions")
+
+	router := gin.New()
+	router.GET("/api/log/request/:ref/raw", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestRaw)
+	router.GET("/api/log/request-id/:request_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestByID)
+	router.GET("/api/log/session/:session_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestSession)
+	router.GET("/api/log/session/:session_id/turn/:turn", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), GetLogRequestSessionTurn)
+	// Session IDs are store-generated and are not the caller's explicit key.
+	storedDetail, err := model.GetLogRequestDetail(t.Context(), snapshot.Ref)
+	require.NoError(t, err)
+	require.NotEmpty(t, storedDetail.SessionID)
+	base := "/api/log/session/" + storedDetail.SessionID
+	rawPath := "/api/log/request/" + snapshot.Ref + "/raw"
+	requestIDPath := "/api/log/request-id/" + snapshot.RequestID
+	turnPath := base + "/turn/1"
+
+	for _, tc := range []struct {
+		name, credential string
+		status           int
+	}{
+		{"anonymous", "", http.StatusUnauthorized},
+		{"ordinary user", userJWT, http.StatusForbidden},
+		{"PAT without log scope", noLogPAT, http.StatusForbidden},
+		{"scoped admin PAT", logPAT, http.StatusOK},
+		{"admin session", adminJWT, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := accessTokenRequest(router, http.MethodGet, rawPath, tc.credential, "", "")
+			require.Equal(t, tc.status, resp.Code)
+			assert.Contains(t, resp.Header().Get("Cache-Control"), "no-store")
+			if tc.status == http.StatusOK {
+				assert.Equal(t, body, resp.Body.Bytes(), "raw route returns the exact request bytes")
+				assert.Equal(t, hex.EncodeToString(digest[:]), resp.Header().Get("X-Content-SHA256"))
+			}
+		})
+	}
+	requestIDResponse := accessTokenRequest(router, http.MethodGet, requestIDPath, adminJWT, "", "")
+	require.Equal(t, http.StatusOK, requestIDResponse.Code)
+	assert.Contains(t, requestIDResponse.Header().Get("Cache-Control"), "no-store")
+	assert.Contains(t, requestIDResponse.Body.String(), snapshot.Ref)
+
+	for _, path := range []string{base + "?direction=forward&context=8", turnPath} {
+		resp := accessTokenRequest(router, http.MethodGet, path, adminJWT, "", "")
+		require.Equal(t, http.StatusOK, resp.Code)
+		assert.Contains(t, resp.Header().Get("Cache-Control"), "no-store")
+		assert.NotContains(t, resp.Body.String(), "private raw prompt", "session endpoints expose metadata only")
+		assert.Contains(t, resp.Body.String(), snapshot.Ref)
+	}
+	for _, path := range []string{
+		rawPath + "?user_id=" + fmt.Sprint(user.Id),
+		rawPath + "?scope_user_id=" + fmt.Sprint(user.Id),
+		rawPath + "?user_id=",
+		rawPath + "?token_id=",
+		requestIDPath + "?user_id=" + fmt.Sprint(user.Id),
+		requestIDPath + "?scope_user_id=",
+		base + "?token_id=0",
+		base + "?scope_user_id=" + fmt.Sprint(user.Id),
+	} {
+		resp := accessTokenRequest(router, http.MethodGet, path, adminJWT, "", "")
+		assert.Equal(t, http.StatusNotFound, resp.Code, "caller-supplied scope is rejected")
+	}
+	for _, query := range []string{"?user_scope=self", "?user_scope=others"} {
+		resp := accessTokenRequest(router, http.MethodGet, base+query, adminJWT, "", "")
+		if query == "?user_scope=self" {
+			assert.Equal(t, http.StatusNotFound, resp.Code, "self scope does not expose another user's session")
+		} else {
+			assert.Equal(t, http.StatusOK, resp.Code, "authorized others scope uses the session's stored owner")
+		}
+	}
+	for _, path := range []string{rawPath, requestIDPath, base, turnPath} {
+		resp := accessTokenRequest(router, http.MethodGet, path, noLogPAT, "", "")
+		assert.Equal(t, http.StatusForbidden, resp.Code)
+	}
+	require.NoError(t, authz.SetUserPermissions(admin.Id, authz.PermissionsMap{authz.ResourceLog: {authz.ActionRead: false}}))
+	t.Cleanup(func() { require.NoError(t, authz.ClearUserPermissions(admin.Id)) })
+	for _, path := range []string{rawPath, requestIDPath, base, turnPath} {
+		resp := accessTokenRequest(router, http.MethodGet, path, adminJWT, "", "")
+		assert.Equal(t, http.StatusForbidden, resp.Code, "each route enforces LogRead after authentication")
 	}
 }
 

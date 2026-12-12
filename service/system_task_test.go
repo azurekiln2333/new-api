@@ -207,16 +207,66 @@ func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {
 	refs = nil
 	require.NoError(t, db.Model(&model.LogRequestDetail{}).Order("ref").Pluck("ref", &refs).Error)
 	assert.Equal(t, []string{"00000000000000000000000000000002"}, refs, "capacity runs even when day retention is zero")
+	sharedHash, orphanHash := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, blob := range []model.LogRequestBlob{
+		{Hash: sharedHash, Codec: "raw", RawBytes: 4, StoredBytes: 4, CreatedAt: now - 172800,
+			LastSeenAt: now - 86400 - 60, Payload: "data"},
+		{Hash: orphanHash, Codec: "raw", RawBytes: 4, StoredBytes: 4, CreatedAt: now - 172800,
+			LastSeenAt: now - 86400 - 60, Payload: "gone"},
+	} {
+		require.NoError(t, db.Create(&blob).Error)
+	}
+	oldRef := "00000000000000000000000000000002"
+	newRef := "00000000000000000000000000000003"
+	for index, ref := range []string{oldRef, newRef} {
+		createdAt := now - 172800
+		if index == 1 {
+			createdAt = now
+		}
+		requestID := "chunk-session-" + ref
+		if index == 0 {
+			requestID = "capacity-" + ref
+		}
+		manifest := model.LogRequestManifest{Ref: ref, RequestID: requestID, UserID: 1, TokenID: 0,
+			SessionID: "session-gc", Turn: index + 1, TurnSeq: int64(index + 1), BodySHA256: sharedHash,
+			TotalBytes: 4, StoredBytes: 1, Status: common.RequestContentStatusRecorded, CreatedAt: createdAt}
+		require.NoError(t, db.Create(&manifest).Error)
+		require.NoError(t, db.Create(&model.LogRequestChunkRef{Ref: ref, Hash: sharedHash, Seq: 0}).Error)
+		if index == 1 {
+			require.NoError(t, db.Create(&model.LogRequestDetail{Ref: ref, RequestID: requestID, UserID: 1,
+				TokenID: 0, SessionID: manifest.SessionID, Turn: manifest.Turn, CreatedAt: createdAt,
+				Status: common.RequestContentStatusRecorded, StorageVersion: 2, CapturedBytes: 4}).Error)
+			require.NoError(t, db.Create(&model.LogRequestContentProtection{Ref: ref, RequestID: requestID, UserID: 1,
+				CreatedAt: createdAt, Phase: "ready"}).Error)
+			other := model.NewLogOther()
+			other.SetAdmin("request_content", common.RequestContentMetadata{Ref: ref, Status: common.RequestContentStatusRecorded})
+			require.NoError(t, db.Create(&model.Log{UserId: 1, TokenId: 0, RequestId: requestID, Type: model.LogTypeError,
+				CreatedAt: now, Other: other.JSONString()}).Error)
+		}
+	}
 	common.OptionMapRWMutex.Lock()
 	settings.RequestContentRetentionDays = 1
 	common.OptionMapRWMutex.Unlock()
 	require.NoError(t, model.UpdateOption(operation_setting.RequestContentCapacityBytesOptionKey, "0"))
 	cleanupLogRequestContent()
+	var chunks int64
+	require.NoError(t, db.Model(&model.LogRequestBlob{}).Count(&chunks).Error)
+	assert.EqualValues(t, 1, chunks, "cleanup reclaims unreferenced blobs but keeps chunks used by another turn")
+	var manifests int64
+	require.NoError(t, db.Model(&model.LogRequestManifest{}).Where("ref = ?", newRef).Count(&manifests).Error)
+	assert.EqualValues(t, 1, manifests)
+	require.NoError(t, db.Model(&model.LogRequestContentProtection{}).Where("ref = ?", newRef).
+		Update("created_at", now-172800).Error)
+	cleanupLogRequestContent()
+	require.NoError(t, db.Model(&model.LogRequestBlob{}).Count(&chunks).Error)
+	assert.Zero(t, chunks, "the final surviving turn releases its shared chunk through cleanup")
+	require.NoError(t, db.Model(&model.LogRequestManifest{}).Where("ref = ?", newRef).Count(&manifests).Error)
+	assert.Zero(t, manifests)
 	var contents, logs int64
 	require.NoError(t, db.Model(&model.LogRequestDetail{}).Count(&contents).Error)
 	require.NoError(t, db.Model(&model.Log{}).Count(&logs).Error)
 	assert.Zero(t, contents, "day retention still runs after disabling capacity")
-	assert.EqualValues(t, 2, logs, "both retention triggers preserve the diagnostic log rows")
+	assert.EqualValues(t, 3, logs, "both retention triggers preserve the two diagnostic rows and the new-turn log")
 }
 
 func TestSystemTaskLogRetentionStopsWhenUsageStatisticsAreNotReady(t *testing.T) {
