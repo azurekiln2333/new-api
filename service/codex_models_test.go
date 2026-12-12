@@ -20,6 +20,66 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestCodexCredentialExchangeIsIndependentAndPreservesSource(t *testing.T) {
+	previousClient, previousDB := httpClient, model.DB
+	t.Cleanup(func() { httpClient, model.DB = previousClient, previousDB })
+	model.DB = nil // Exchanging a credential must never load or mutate a channel.
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "rotated credential", status: http.StatusOK, body: `{"access_token":"synthetic-rotated-access","refresh_token":"synthetic-rotated-refresh","expires_in":7200}`},
+		{name: "rejected refresh leaves source intact", status: http.StatusUnauthorized, body: `{"error":"invalid_grant"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &CodexOAuthKey{AccessToken: "synthetic-source-access", RefreshToken: " synthetic-source-refresh ", IDToken: "synthetic-id", AccountID: "synthetic-account", Email: "synthetic@example.invalid"}
+			before := *source
+			var calls int
+			httpClient = &http.Client{Transport: firstByteTestTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				assert.Equal(t, "https://auth.openai.com/oauth/token", req.URL.String())
+				assert.Equal(t, http.MethodPost, req.Method)
+				assert.Equal(t, "application/x-www-form-urlencoded", req.Header.Get("Content-Type"))
+				assert.Equal(t, "application/json", req.Header.Get("Accept"))
+				assert.Empty(t, req.Header.Get("Authorization"))
+				assert.Empty(t, req.Header.Get("ChatGPT-Account-Id"))
+				if err := req.ParseForm(); err != nil {
+					return nil, err
+				}
+				assert.Equal(t, "refresh_token", req.PostForm.Get("grant_type"))
+				assert.Equal(t, "synthetic-source-refresh", req.PostForm.Get("refresh_token"))
+				assert.Equal(t, "app_EMoamEEZ73f0CkXaXp7hrann", req.PostForm.Get("client_id"))
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			started := time.Now().Truncate(time.Second)
+			refreshed, err := RefreshCodexCredential(t.Context(), source, "")
+			assert.Equal(t, before, *source, "the caller retains the exact source for a later CAS")
+			assert.Equal(t, 1, calls)
+			if tc.status != http.StatusOK {
+				require.Error(t, err)
+				assert.Nil(t, refreshed)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, refreshed)
+			assert.NotSame(t, source, refreshed)
+			assert.Equal(t, "synthetic-rotated-access", refreshed.AccessToken)
+			assert.Equal(t, "synthetic-rotated-refresh", refreshed.RefreshToken)
+			assert.Equal(t, source.IDToken, refreshed.IDToken)
+			assert.Equal(t, source.AccountID, refreshed.AccountID)
+			assert.Equal(t, source.Email, refreshed.Email)
+			assert.Equal(t, "codex", refreshed.Type)
+			expires, err := time.Parse(time.RFC3339, refreshed.Expired)
+			require.NoError(t, err)
+			assert.False(t, expires.Before(started.Add(2*time.Hour)))
+			lastRefresh, err := time.Parse(time.RFC3339, refreshed.LastRefresh)
+			require.NoError(t, err)
+			assert.False(t, lastRefresh.Before(started))
+		})
+	}
+}
+
 func TestCodexChannelManagementReloadsAndClosesBeforeRetry(t *testing.T) {
 	previousClient := httpClient
 	t.Cleanup(func() { httpClient = previousClient })

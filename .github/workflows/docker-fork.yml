@@ -7,12 +7,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # A running release always finishes. A newer push waits behind it; GitHub
 # keeps only the newest waiting run, so the latest main is released next.
 concurrency:
   group: fork-image-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 env:
   IMAGE: ghcr.io/azurekiln2333/new-api

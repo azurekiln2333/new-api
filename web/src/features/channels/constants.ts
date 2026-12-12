@@ -311,7 +311,6 @@ export const MULTI_KEY_MODES = [
 
 export const ADD_MODE_OPTIONS = [
   { value: 'single', label: 'Single Key' },
-  { value: 'batch', label: 'Batch Add (one key per line)' },
   {
     value: 'multi_to_single',
     label: 'Multi-Key Mode (multiple keys, one channel)',

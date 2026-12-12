@@ -453,7 +453,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			sqlDB.SetMaxOpenConns(1)
 			previousDB, previousType, previousMemory := DB, common.MainDatabaseType(), common.MemoryCacheEnabled
 			previousGroups := ratio_setting.GroupRatio2JSONString()
-			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"old-group":1,"new-group":1}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"old-group":1,"new-group":1,"visible-group":1,"hidden-group":1,"legacy-group":1}`))
 			DB = db
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			common.MemoryCacheEnabled = false
