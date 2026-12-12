@@ -19,10 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
-import { MaskedValueDisplay } from '@/components/masked-value-display'
+import { CodeDisplay } from '@/components/code-management/code-display'
+import {
+  CodeSelectAll,
+  CodeSelectRow,
+} from '@/components/code-management/code-selection'
+import { CodeStatusBadge } from '@/components/code-management/code-status-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Tooltip,
   TooltipContent,
@@ -30,7 +34,7 @@ import {
 } from '@/components/ui/tooltip'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
 
-import { REDEMPTION_FILTER_EXPIRED, REDEMPTION_STATUSES } from '../constants'
+import { REDEMPTION_FILTER_EXPIRED } from '../constants'
 import { isRedemptionExpired, isTimestampExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -40,23 +44,8 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
   return [
     {
       id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          checked={table.getIsAllPageRowsSelected()}
-          indeterminate={table.getIsSomePageRowsSelected()}
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label={t('Select all')}
-          className='translate-y-[2px]'
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label={t('Select row')}
-          className='translate-y-[2px]'
-        />
-      ),
+      header: CodeSelectAll,
+      cell: CodeSelectRow,
       enableSorting: false,
       enableHiding: false,
       size: 40,
@@ -85,37 +74,9 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
       accessorKey: 'status',
       header: t('Status'),
       meta: { mobileBadge: true },
-      cell: ({ row }) => {
-        const redemption = row.original
-        const statusValue = row.getValue('status') as number
-
-        // Check if expired
-        if (isRedemptionExpired(redemption.expired_time, statusValue)) {
-          return (
-            <StatusBadge
-              label={t('Expired')}
-              variant='warning'
-              copyable={false}
-              className='-ml-1.5'
-            />
-          )
-        }
-
-        const statusConfig = REDEMPTION_STATUSES[statusValue]
-
-        if (!statusConfig) {
-          return null
-        }
-
-        return (
-          <StatusBadge
-            label={t(statusConfig.labelKey)}
-            variant={statusConfig.variant}
-            copyable={false}
-            className='-ml-1.5'
-          />
-        )
-      },
+      cell: ({ row }) => (
+        <CodeStatusBadge code={row.original} className='-ml-1.5' />
+      ),
       filterFn: (row, id, value) => {
         const redemption = row.original
         const statusValue = row.getValue(id) as number
@@ -136,21 +97,14 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
       id: 'code',
       accessorKey: 'key',
       header: t('Redemption Code'),
-      cell: function CodeCell({ row }) {
-        const redemption = row.original
-        const key = redemption.key
-        const maskedKey = `${key.slice(0, 8)}${'*'.repeat(16)}${key.slice(-8)}`
-
-        return (
-          <MaskedValueDisplay
-            label={t('Full Code')}
-            fullValue={key}
-            maskedValue={maskedKey}
-            copyTooltip={t('Copy code')}
-            copyAriaLabel={t('Copy redemption code')}
-          />
-        )
-      },
+      cell: ({ row }) => (
+        <CodeDisplay
+          code={row.original.key}
+          label={t('Full Code')}
+          copyTooltip={t('Copy code')}
+          copyAriaLabel={t('Copy redemption code')}
+        />
+      ),
       enableSorting: false,
       size: 320,
     },
