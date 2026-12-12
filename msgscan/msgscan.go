@@ -358,6 +358,8 @@ type messageRole struct {
 	roleString, isType bool
 	canonicalObject    bool
 	canonicalFields    uint8
+	roleSpan           [2]int
+	contentSpan        [2]int
 }
 
 func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) error {
@@ -391,8 +393,8 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		if err := p.space(); err != nil {
 			return err
 		}
+		var field uint8
 		if role != nil {
-			var field uint8
 			switch key {
 			case "role":
 				field = 1
@@ -406,6 +408,7 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 			}
 			role.canonicalFields |= field
 		}
+		valueStart := int(p.offset())
 		index := -1
 		if candidates != nil {
 			switch key {
@@ -445,6 +448,16 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		default:
 			if err := p.value(depth+1, nil); err != nil {
 				return err
+			}
+		}
+		if role != nil && role.canonicalObject {
+			// Keep offsets, not views of the input window, which can be
+			// overwritten before a long string or this object finishes.
+			span := [2]int{valueStart + 1, int(p.offset()) - 1}
+			if field == 1 {
+				role.roleSpan = span
+			} else {
+				role.contentSpan = span
 			}
 		}
 		if err := p.space(); err != nil {
@@ -548,32 +561,39 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		segment.Role = role.kind
 	}
 	if !p.tooLarge && (kind == '{' || kind == '[') {
-		// Reuse the decoder's bounded input buffer within this scan. Each
-		// parser-proven object/array span is exactly one JSON value: no suffix
-		// can be buffered across the reader reset. Do not Decode again to test
-		// EOF, because that would leave the decoder with a sticky EOF error.
-		p.canonicalReader.Reset(p.canonical)
-		if p.canonicalDecoder == nil {
-			p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
-			p.canonicalDecoder.UseNumber()
-		}
 		var value any
-		var target any = &value
 		if role.canonicalObject && role.canonicalFields == 3 {
-			// Field order matches std Marshal's sorted map keys. Decode both
-			// full strings; the bounded role above is metadata, not canonical data.
-			value = &struct {
-				Content string `json:"content"`
-				Role    string `json:"role"`
-			}{}
-			target = value
+			content := p.canonical[role.contentSpan[0]-segment.Start : role.contentSpan[1]-segment.Start]
+			fullRole := p.canonical[role.roleSpan[0]-segment.Start : role.roleSpan[1]-segment.Start]
+			// The parser already validated these complete string spans. Only
+			// unescaped valid UTF-8 equals its decoded bytes; all other values
+			// keep the standard decoder's exact replacement/map/Number rules.
+			if bytes.IndexByte(content, '\\') < 0 && bytes.IndexByte(fullRole, '\\') < 0 && utf8.Valid(content) && utf8.Valid(fullRole) {
+				// Content precedes Role just as in std Marshal's sorted map.
+				// Both strings are owned and full length, not role metadata.
+				value = &struct {
+					Content string `json:"content"`
+					Role    string `json:"role"`
+				}{Content: string(content), Role: string(fullRole)}
+			}
 		}
-		if err := p.canonicalDecoder.Decode(target); err != nil {
-			return Segment{}, err
-		}
-		var suffix [1]byte
-		if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
-			return Segment{}, errors.New("canonical message contains trailing bytes")
+		if value == nil {
+			// Reuse the decoder's bounded input buffer within this scan. Each
+			// parser-proven object/array span is exactly one JSON value: no suffix
+			// can be buffered across the reader reset. Do not Decode again to test
+			// EOF, because that would leave the decoder with a sticky EOF error.
+			p.canonicalReader.Reset(p.canonical)
+			if p.canonicalDecoder == nil {
+				p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
+				p.canonicalDecoder.UseNumber()
+			}
+			if err := p.canonicalDecoder.Decode(&value); err != nil {
+				return Segment{}, err
+			}
+			var suffix [1]byte
+			if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
+				return Segment{}, errors.New("canonical message contains trailing bytes")
+			}
 		}
 		// Keep the existing codec and Number lexemes. Only the decoder's input
 		// allocation is reused, never decoded values or canonical hashes.
