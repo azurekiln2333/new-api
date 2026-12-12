@@ -4303,7 +4303,11 @@ test('shared Account outside load preserves U3 L3 R2 without inventing a full st
   expect(reading).not.toHaveClass('text-destructive', 'text-warning')
   expect(summary.querySelector('[role="progressbar"], meter')).toBeNull()
   expect(within(summary).queryByText(/Full|Saturated/)).not.toBeInTheDocument()
-  act(() => reading.focus())
+  act(() =>
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' }).focus()
+  )
+  await user.tab()
+  expect(reading).toHaveFocus()
   const tooltip = await screen.findByRole('tooltip')
   expect(tooltip).toHaveTextContent('Remaining concurrency: 2')
   expect(tooltip).toHaveTextContent('Shared serving-pool occupancy, including other models')
@@ -4342,6 +4346,7 @@ test.each([
 })
 
 test('counting-only keeps configured U/L and shows effective infinity without turning an empty graph into unlimited', async () => {
+  const user = userEvent.setup()
   const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
     effective_limit: { kind: 'unlimited' }, effective_remaining: { kind: 'unlimited' },
   })])
@@ -4350,9 +4355,13 @@ test('counting-only keeps configured U/L and shows effective infinity without tu
   const summary = await screen.findByRole('group', { name: 'Model concurrency for model-alpha' })
   expect(await within(summary).findByText('3/3')).toBeVisible()
   expect(within(summary).getByText('Counting only')).toBeVisible()
-  act(() => within(summary).getByLabelText('Concurrency: 3/3').focus())
+  act(() =>
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' }).focus()
+  )
+  await user.tab()
+  expect(within(summary).getByLabelText('Concurrency: 3/3')).toHaveFocus()
   expect(await screen.findByRole('tooltip')).toHaveTextContent('Effective concurrency limit: ∞')
-  fireEvent.blur(within(summary).getByLabelText('Concurrency: 3/3'))
+  await user.tab()
   const empty = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
     current: 0, configured_limit: { kind: 'finite', value: 0 }, configured_remaining: { kind: 'finite', value: 0 },
     effective_limit: { kind: 'finite', value: 0 }, effective_remaining: { kind: 'finite', value: 0 }, resource_ids: [], membership_ids: [],
@@ -4461,6 +4470,9 @@ test.each(['identity', 'session', 'read permission', 'forbidden response'] as co
       if (change === 'forbidden response') {
         fixture.capacityRead.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { response: { status: 403 } }))
         await act(async () => { await fixture.client.cancelQueries({ queryKey: ['models', 'key-route'] }); await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route'] }) })
+        // Query completion precedes its batched observer notification. Wait for
+        // the actual denied render before asserting that retained data is masked.
+        expect(await screen.findByText('Forbidden')).toBeVisible()
       } else {
         await act(async () => {
           if (change === 'session') {
@@ -4795,6 +4807,7 @@ test('a new group waits for its own header observer before sampling a same-name 
 })
 
 test.each([200, 201])('%s visible model scopes use bounded scope batches and keep each sample timestamp', async (count) => {
+  const user = userEvent.setup()
   const models = Array.from({ length: count }, (_, index) => ({ ...catalog[1], model: `capacity-model-${String(index + 1).padStart(3, '0')}` }))
   const fixture = renderModelsPage({ models })
   await screen.findByRole('group', { name: `Model concurrency for ${models.at(-1)?.model}` })
@@ -4807,10 +4820,17 @@ test.each([200, 201])('%s visible model scopes use bounded scope batches and kee
   if (count === 201) {
     const first = screen.getByRole('group', { name: `Model concurrency for ${models[0].model}` })
     const last = screen.getByRole('group', { name: `Model concurrency for ${models[200].model}` })
-    fireEvent.focus(within(first).getByLabelText('Concurrency: 3/3'))
+    act(() =>
+      screen.getByRole('button', { name: 'Expand Keys for ' + models[0].model }).focus()
+    )
+    await user.tab()
+    expect(within(first).getByLabelText('Concurrency: 3/3')).toHaveFocus()
     expect(await screen.findByRole('tooltip')).toHaveTextContent('2024-01-01')
-    fireEvent.blur(within(first).getByLabelText('Concurrency: 3/3'))
-    fireEvent.focus(within(last).getByLabelText('Concurrency: 3/3'))
+    act(() =>
+      screen.getByRole('button', { name: 'Expand Keys for ' + models[200].model }).focus()
+    )
+    await user.tab()
+    expect(within(last).getByLabelText('Concurrency: 3/3')).toHaveFocus()
     await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('2024-01-02'))
   }
   expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
@@ -4818,6 +4838,7 @@ test.each([200, 201])('%s visible model scopes use bounded scope batches and kee
 }, 60_000)
 
 test('an exact pool identity larger than two to the power of 53 remains a string in the constraint view', async () => {
+  const user = userEvent.setup()
   const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
   const id = 'channel:1:pool:9007199254740993'
   data.resources[0] = { ...data.resources[0], id, pool_id: '9007199254740993' }
@@ -4825,7 +4846,11 @@ test('an exact pool identity larger than two to the power of 53 remains a string
   data.memberships[0].channel_pool_id = id
   renderModelsPage({ models: [catalog[0]], capacityData: data })
   const reading = await screen.findByLabelText('Concurrency: 3/3')
-  fireEvent.focus(reading)
+  act(() =>
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' }).focus()
+  )
+  await user.tab()
+  expect(reading).toHaveFocus()
   const tooltip = await screen.findByRole('tooltip')
   expect(tooltip).toHaveTextContent(id)
   expect(tooltip).not.toHaveTextContent('9007199254740992')
