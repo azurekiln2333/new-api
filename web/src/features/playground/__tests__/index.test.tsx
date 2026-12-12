@@ -185,7 +185,9 @@ describe('Playground conversation switching', () => {
     await user.click(screen.getByRole('button', { name: 'New chat' }))
 
     expect(chatState.createConversation).toHaveBeenCalledExactlyOnceWith(null)
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Composer' })).toHaveFocus())
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Composer' })).toHaveFocus()
+    )
   })
 
   test.each([
@@ -204,7 +206,9 @@ describe('Playground conversation switching', () => {
       let panel = within(document.body)
       if (host === 'mobile') {
         await user.click(screen.getByRole('button', { name: 'Open chat list' }))
-        panel = within(await screen.findByRole('dialog', { name: 'Chat history' }))
+        panel = within(
+          await screen.findByRole('dialog', { name: 'Chat history' })
+        )
       }
       const header = panel.getByRole('button', { name: 'Research0' })
       header.focus()
@@ -215,12 +219,16 @@ describe('Playground conversation switching', () => {
       // separate zero-argument action with the same accessible name.
       const project = header.closest('[data-slot="collapsible"]')
       if (!project) throw new Error('Project group is missing')
-      expect(within(project as HTMLElement).getByRole('button', { name: 'New chat' }))
-        .toHaveFocus()
+      expect(
+        within(project as HTMLElement).getByRole('button', { name: 'New chat' })
+      ).toHaveFocus()
       if (action === 'menu') {
         await user.tab()
-        expect(within(project as HTMLElement).getByRole('button', { name: 'More options' }))
-          .toHaveFocus()
+        expect(
+          within(project as HTMLElement).getByRole('button', {
+            name: 'More options',
+          })
+        ).toHaveFocus()
         await user.keyboard('{Enter}')
         const create = await screen.findByRole('menuitem', { name: 'New chat' })
         create.focus()
@@ -229,11 +237,17 @@ describe('Playground conversation switching', () => {
       } else {
         await user.keyboard('{Enter}')
       }
-      expect(chatState.createConversation).toHaveBeenCalledExactlyOnceWith('research')
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Chat history' }))
-        .toBeNull())
-      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Composer' }))
-        .toHaveFocus())
+      expect(chatState.createConversation).toHaveBeenCalledExactlyOnceWith(
+        'research'
+      )
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: 'Chat history' })
+        ).toBeNull()
+      )
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: 'Composer' })).toHaveFocus()
+      )
     }
   )
 })

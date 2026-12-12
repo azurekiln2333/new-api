@@ -203,7 +203,13 @@ describe('ConversationPanel', () => {
         `${STORAGE_KEYS.CONVERSATION_MESSAGES}:${existing.id}:1`,
         JSON.stringify({
           version: 1,
-          data: [{ key: 'saved', from: 'user', versions: [{ id: 'saved-v', content: 'Saved history' }] }],
+          data: [
+            {
+              key: 'saved',
+              from: 'user',
+              versions: [{ id: 'saved-v', content: 'Saved history' }],
+            },
+          ],
         })
       )
       const user = userEvent.setup()
@@ -216,13 +222,18 @@ describe('ConversationPanel', () => {
       const stored = loadConversationIndex()
       expect(stored.conversations).toHaveLength(2)
       expect(stored.activeId).not.toBe(existing.id)
-      expect(stored.conversations.find((item) => item.id === stored.activeId))
-        .not.toHaveProperty('projectId')
+      expect(
+        stored.conversations.find((item) => item.id === stored.activeId)
+      ).not.toHaveProperty('projectId')
       view.unmount()
       renderPanel(host)
-      expect(await screen.findByRole('button', { name: /Saved chat/ })).toBeVisible()
+      expect(
+        await screen.findByRole('button', { name: /Saved chat/ })
+      ).toBeVisible()
       expect(loadConversationIndex().activeId).toBe(stored.activeId)
-      expect(loadConversationIndex().conversations).toEqual(stored.conversations)
+      expect(loadConversationIndex().conversations).toEqual(
+        stored.conversations
+      )
     }
   )
 
