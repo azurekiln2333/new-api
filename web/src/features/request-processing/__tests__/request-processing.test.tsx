@@ -864,7 +864,7 @@ test('review credential save uses the server-bound verification and keeps creden
     )
   ).not.toContain(credential)
   await user.type(
-    within(verify).getByLabelText('Password', { exact: true }),
+    within(verify).getByLabelText('Password', { selector: 'input' }),
     'Fixture password only'
   )
   await user.click(

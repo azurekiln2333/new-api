@@ -2153,6 +2153,15 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 }
 
 func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
+	type saveResponse struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Instances []struct {
+				Config     map[string]any `json:"config"`
+				Configured bool           `json:"review_key_configured"`
+			} `json:"instances"`
+		} `json:"data"`
+	}
 	_, identity, _ := setupAdminUserTest(t)
 	t.Setenv("CRYPTO_SECRET", "site-review-fixture-stable-secret")
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}))
@@ -2183,15 +2192,7 @@ func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
 	require.NoError(t, err)
 	response := save(body, proof)
 	require.Equal(t, http.StatusOK, response.Code)
-	var saved struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Instances []struct {
-				Config     map[string]any `json:"config"`
-				Configured bool           `json:"review_key_configured"`
-			} `json:"instances"`
-		} `json:"data"`
-	}
+	var saved saveResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
 	require.True(t, saved.Success)
 	require.Len(t, saved.Data.Instances, 1)
@@ -2232,6 +2233,7 @@ func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
 	clearProof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
 	response = save(clearBody, clearProof)
 	require.Equal(t, http.StatusOK, response.Code)
+	saved = saveResponse{}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
 	require.True(t, saved.Success)
 	assert.False(t, saved.Data.Instances[0].Configured)
