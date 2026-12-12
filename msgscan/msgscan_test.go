@@ -134,6 +134,62 @@ func TestScanMessagesCanonicalIdentity(t *testing.T) {
 	}
 }
 
+func TestScanMessagesCanonicalSequence(t *testing.T) {
+	longText := strings.Repeat("window text / ", 3000)
+	oversized := `{"role":"user","content":"` + strings.Repeat("x", MaxCanonicalBytes) + `"}`
+	items := []struct {
+		raw, canonical, role string
+	}{
+		{raw: `{ "role":"user", "content":"` + longText + `" }`, canonical: `{"content":"` + longText + `","role":"user"}`, role: "user"},
+		{raw: `{}`, canonical: `{}`},
+		{raw: `[{"z":18446744073709551615,"a":9007199254740993},1e+03,-0,0.000]`, canonical: `[{"a":9007199254740993,"z":18446744073709551615},1e+03,-0,0.000]`},
+		{raw: `{"role":"assistant","content":"\u4f60好\/file\\path\n\ud83d\ude00","n":1e-003}`, canonical: `{"content":"你好/file\\path\n😀","n":1e-003,"role":"assistant"}`, role: "assistant"},
+		{raw: `"a scalar between canonical values"`},
+		{raw: oversized, role: "user"},
+		{raw: `[]`, canonical: `[]`},
+		{raw: `{"z":{"b":true,"a":null},"role":"user","role":"assistant","content":"last"}`, canonical: `{"content":"last","role":"assistant","z":{"a":null,"b":true}}`, role: "assistant"},
+	}
+	var body bytes.Buffer
+	body.WriteString(`{"messages":[`)
+	for index, item := range items {
+		if index > 0 {
+			body.WriteString(", \n\t")
+		}
+		body.WriteString(item.raw)
+	}
+	body.WriteString(`],"outside":{"unchanged":true}}`)
+	payload := body.Bytes()
+	for _, source := range []string{"memory", "reader"} {
+		t.Run(source, func(t *testing.T) {
+			var scan Scan
+			var err error
+			if source == "memory" {
+				scan, err = ScanMessages(payload)
+			} else {
+				reader := &sequentialReaderAt{body: payload}
+				scan, err = ScanMessagesReaderAt(reader, int64(len(payload)))
+				assert.Equal(t, int64(len(payload)), reader.next)
+			}
+			require.NoError(t, err)
+			require.Len(t, scan.Segments, len(items))
+			assert.True(t, scan.BodyComplete)
+			assert.Equal(t, sha256.Sum256(payload), scan.BodySHA256)
+			for index, item := range items {
+				segment := scan.Segments[index]
+				assert.Equal(t, item.raw, string(segment.Bytes(payload)), "message %d", index)
+				assert.Equal(t, sha256.Sum256([]byte(item.raw)), segment.RawSHA256, "message %d", index)
+				assert.Equal(t, item.role, segment.Role, "message %d", index)
+				assert.Equal(t, item.canonical != "", segment.Canonical, "message %d", index)
+				wantCanonical := segment.RawSHA256
+				if item.canonical != "" {
+					wantCanonical = sha256.Sum256([]byte(item.canonical))
+				}
+				assert.Equal(t, wantCanonical, segment.CanonSHA256, "message %d must not reuse the preceding value or round numeric lexemes", index)
+			}
+		})
+	}
+}
+
 func TestScanMessagesInvalidJSONFallsBack(t *testing.T) {
 	for _, body := range []string{
 		``, ` `, `{"messages":[`, `{"messages":[1,]}`, `{"messages":[01]}`,
@@ -142,6 +198,8 @@ func TestScanMessagesInvalidJSONFallsBack(t *testing.T) {
 		"{\"messages\":[\"raw\nnewline\"]}",
 		`{"messages":[],"outside":}`, `{"messages":[]} trailing`,
 		`{"messages":[],}`, `{"messages":[{}],"outside":[1,]}`,
+		`{"messages":[{"n":9007199254740993},[1e+03],{"n":1e}]}`,
+		`{"messages":[{"n":9007199254740993},[],{"content":"last"}]} trailing`,
 	} {
 		t.Run(body, func(t *testing.T) {
 			scan, err := ScanMessages([]byte(body))
@@ -235,6 +293,7 @@ func TestScanMessagesWindowBoundaries(t *testing.T) {
 
 func TestScanMessagesInvalidDigestDrainsOnce(t *testing.T) {
 	for _, body := range []string{
+		`{"messages":[{"content":"` + strings.Repeat("x", 32<<10) + `"},{"content":"\x"}]}`,
 		`!` + strings.Repeat("unparsed suffix ", 8000),
 		`{"messages":[]} trailing ` + strings.Repeat("unparsed suffix ", 8000),
 		`{"messages":["` + strings.Repeat("x", 32<<10) + `\x` + strings.Repeat("unparsed suffix ", 8000),
