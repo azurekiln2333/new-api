@@ -1,12 +1,15 @@
 package controller
 
 import (
+	"context"
+	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -25,9 +29,11 @@ import (
 // newSecurityAuditRouter mounts the security audit endpoints on the production
 // paths and auth stack, so authorization and proof contracts are exercised the
 // way the console reaches them.
-func newSecurityAuditRouter() *gin.Engine {
+func newSecurityAuditRouter(extraMiddleware ...gin.HandlerFunc) *gin.Engine {
 	router := gin.New()
-	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
+	middlewareStack := []gin.HandlerFunc{middleware.RequestId(), middleware.AccessTokenAudit()}
+	middlewareStack = append(middlewareStack, extraMiddleware...)
+	router.Use(middlewareStack...)
 	router.POST("/api/verify", middleware.UserAuth(), UniversalVerify)
 	api := router.Group("/api/security-audit", middleware.DisableCache(), middleware.AdminAuth())
 	api.GET("/logs", middleware.RequirePermission(authz.AuditRead), ListSecurityAuditLogs)
@@ -42,7 +48,11 @@ func newSecurityAuditRouter() *gin.Engine {
 }
 
 func securityAuditCall(router http.Handler, method, path, credential, proof, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	return securityAuditCallWithContext(context.Background(), router, method, path, credential, proof, body)
+}
+
+func securityAuditCallWithContext(ctx context.Context, router http.Handler, method, path, credential, proof, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+credential)
 	request.Header.Set("Content-Type", "application/json")
 	if proof != "" {
@@ -471,8 +481,45 @@ func TestSecurityAuditCSVExportNeutralizesFormulaCells(t *testing.T) {
 	assert.NotZero(t, exportedAudit.UserId)
 }
 
+// Wrap the real SQL pool, following the existing commit-outcome fixtures. Only
+// the transaction containing the successful export outbox INSERT is armed; proof
+// consumption and unrelated transactions still commit normally.
+type securityAuditCommitFailurePool struct {
+	*sql.DB
+	armed          atomic.Bool
+	commitFailures atomic.Int32
+	failure        error
+}
+
+type securityAuditCommitFailureTx struct {
+	*sql.Tx
+	pool *securityAuditCommitFailurePool
+}
+
+func (pool *securityAuditCommitFailurePool) BeginTx(ctx context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := pool.DB.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &securityAuditCommitFailureTx{Tx: tx, pool: pool}, nil
+}
+
+func (tx *securityAuditCommitFailureTx) Commit() error {
+	if !tx.pool.armed.CompareAndSwap(true, false) {
+		return tx.Tx.Commit()
+	}
+	// Reject at the actual TxCommitter boundary, rolling back the real INSERT
+	// before returning the database error. A create callback error alone would
+	// make GORM skip Commit entirely and would not cover this path.
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	tx.pool.commitFailures.Add(1)
+	return tx.pool.failure
+}
+
 func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
-	for _, failure := range []string{"none", "log sink", "outbox", "outbox commit"} {
+	for _, failure := range []string{"none", "log sink", "outbox insert", "outbox after insert", "outbox commit"} {
 		t.Run(failure, func(t *testing.T) {
 			browserJWT, identity := setupSecurityAuditController(t)
 			seedSecurityAuditRows(t)
@@ -480,32 +527,62 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 			proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
 			const callback = "security-audit:export-storage-failure"
 			privateFailure := errors.New("private export database failure with secret-storage-value")
+			var failureHits atomic.Int32
+			var commitPool *securityAuditCommitFailurePool
+			originalDB := model.DB
 			switch failure {
 			case "log sink":
 				require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
 					if tx.Statement.Table == "audit_logs" {
+						failureHits.Add(1)
 						tx.AddError(privateFailure)
 					}
 				}))
 				t.Cleanup(func() { require.NoError(t, model.LOG_DB.Callback().Create().Remove(callback)) })
-			case "outbox":
-				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == "audit_event_outbox" {
+			case "outbox insert":
+				require.NoError(t, originalDB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if event, ok := tx.Statement.Dest.(*model.AuditEventOutbox); ok && event.Action == model.SecurityAuditActionExport {
+						failureHits.Add(1)
 						tx.AddError(privateFailure)
 					}
 				}))
-				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
-			case "outbox commit":
-				require.NoError(t, model.DB.Callback().Create().Before("gorm:commit_or_rollback_transaction").Register(callback, func(tx *gorm.DB) {
-					if tx.Statement.Table == "audit_event_outbox" {
-						tx.AddError(privateFailure)
+				t.Cleanup(func() { require.NoError(t, originalDB.Callback().Create().Remove(callback)) })
+			case "outbox after insert", "outbox commit":
+				if failure == "outbox commit" {
+					pool, err := originalDB.DB()
+					require.NoError(t, err)
+					commitPool = &securityAuditCommitFailurePool{DB: pool, failure: privateFailure}
+					wrapped := originalDB.Session(&gorm.Session{NewDB: true, Initialized: true})
+					wrapped.ConnPool, wrapped.Statement.ConnPool = commitPool, commitPool
+					model.DB = wrapped.Session(&gorm.Session{NewDB: true})
+					t.Cleanup(func() { model.DB = originalDB })
+				}
+				require.NoError(t, originalDB.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+					event, ok := tx.Statement.Dest.(*model.AuditEventOutbox)
+					if !ok || event.Action != model.SecurityAuditActionExport {
+						return
 					}
+					require.NoError(t, tx.Error)
+					require.EqualValues(t, 1, tx.RowsAffected, "the actual outbox INSERT must succeed before the injected failure")
+					failureHits.Add(1)
+					if commitPool != nil {
+						commitPool.armed.Store(true)
+						return
+					}
+					// This error makes the enclosing transaction roll back after
+					// INSERT. It is deliberately not called a commit failure.
+					tx.AddError(privateFailure)
 				}))
-				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+				t.Cleanup(func() { require.NoError(t, originalDB.Callback().Create().Remove(callback)) })
 			}
 
 			response := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
 			if strings.HasPrefix(failure, "outbox") {
+				require.EqualValues(t, 1, failureHits.Load(), "the export must reach its intended outbox failure boundary")
+				if commitPool != nil {
+					require.EqualValues(t, 1, commitPool.commitFailures.Load(), "the underlying transaction Commit must return the injected error")
+					assert.False(t, commitPool.armed.Load(), "Commit consumed the armed failure")
+				}
 				assert.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
 				assert.False(t, decodeSecurityAuditEnvelope(t, response).Success)
 				assert.Empty(t, response.Header().Get("Content-Disposition"))
@@ -513,8 +590,12 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 					assert.NotContains(t, response.Body.String(), forbidden)
 				}
 				var eventCount int64
-				require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", model.SecurityAuditActionExport).Count(&eventCount).Error)
-				assert.Zero(t, eventCount, "a failed commit leaves no accepted export")
+				require.NoError(t, originalDB.Model(&model.AuditEventOutbox{}).Where("action = ?", model.SecurityAuditActionExport).Count(&eventCount).Error)
+				assert.Zero(t, eventCount, "a rejected outbox transaction leaves no accepted export")
+				replay := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
+				assert.Equal(t, http.StatusForbidden, replay.Code)
+				assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, replay), "a storage failure never restores the consumed proof")
+				assert.NotContains(t, replay.Body.String(), "api-evt-")
 				return
 			}
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -538,9 +619,123 @@ func TestSecurityAuditExportRequiresDurableActorEvidence(t *testing.T) {
 			for _, secret := range []string{browserJWT, proof, securityAuditProofPassword} {
 				assert.NotContains(t, string(encoded), secret)
 			}
+			if failure == "log sink" {
+				drainControllerAuditOutbox(t)
+				require.Positive(t, failureHits.Load(), "the real outbox drain must encounter the unavailable log sink")
+				require.NoError(t, model.DB.First(&event, event.Id).Error)
+				assert.Zero(t, event.DeliveredAt, "the durable export evidence remains pending for retry")
+				assert.Positive(t, event.Attempts)
+				assert.Equal(t, "delivery_failed", event.LastError)
+			}
+			if failure == "none" {
+				replay := securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
+				assert.Equal(t, http.StatusForbidden, replay.Code)
+				assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, replay))
+				assert.NotContains(t, replay.Body.String(), "api-evt-", "replay returns no exported rows")
+				var replayEvents int64
+				require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).
+					Where("action = ?", model.SecurityAuditActionExport).Count(&replayEvents).Error)
+				assert.EqualValues(t, 1, replayEvents, "replay creates no second export audit")
+			}
 		})
 	}
 }
+
+type securityAuditWriteFailure struct {
+	gin.ResponseWriter
+}
+
+func (writer *securityAuditWriteFailure) Write([]byte) (int, error) {
+	writer.ResponseWriter.WriteHeaderNow()
+	return 0, errors.New("private simulated client disconnect")
+}
+
+func TestSecurityAuditExportRecordsSourceCancelAndDeliveryFailures(t *testing.T) {
+	for _, failure := range []string{"source", "cancelled", "delivery"} {
+		t.Run(failure, func(t *testing.T) {
+			browserJWT, identity := setupSecurityAuditController(t)
+			seedSecurityAuditRows(t)
+			var router *gin.Engine
+			if failure == "delivery" {
+				router = newSecurityAuditRouter(func(c *gin.Context) {
+					if c.Request.URL.Path == "/api/security-audit/export" {
+						c.Writer = &securityAuditWriteFailure{ResponseWriter: c.Writer}
+					}
+					c.Next()
+				})
+			} else {
+				router = newSecurityAuditRouter()
+			}
+			proof := securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditExport})
+			const callback = "security-audit:export-source-failure"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var sourceHits, cancelHits atomic.Int32
+			if failure == "source" || failure == "cancelled" {
+				if failure == "cancelled" {
+					ctx = context.WithValue(ctx, securityAuditCancelExportKey{}, cancel)
+				}
+				// GORM v1.25.12 parses Model(&AuditLog{}) before Row callbacks;
+				// Rows() uses this processor, not the Query processor.
+				require.NoError(t, model.LOG_DB.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "audit_logs" {
+						return
+					}
+					require.NoError(t, tx.Error)
+					sourceHits.Add(1)
+					if failure == "source" {
+						tx.AddError(errors.New("private simulated source query failure"))
+						return
+					}
+					cancelExport, ok := tx.Statement.Context.Value(securityAuditCancelExportKey{}).(context.CancelFunc)
+					require.True(t, ok, "the export row query must retain its cancellation injection")
+					cancelHits.Add(1)
+					cancelExport()
+				}))
+				t.Cleanup(func() { require.NoError(t, model.LOG_DB.Callback().Row().Remove(callback)) })
+			}
+			response := securityAuditCallWithContext(ctx, router, http.MethodPost, "/api/security-audit/export", browserJWT, proof, `{"format":"json"}`)
+			switch failure {
+			case "source":
+				require.EqualValues(t, 1, sourceHits.Load(), "the export source query must actually receive the injected database error")
+				assert.Zero(t, cancelHits.Load())
+				assert.NoError(t, ctx.Err(), "source failure is not request cancellation")
+			case "cancelled":
+				require.EqualValues(t, 1, sourceHits.Load(), "cancellation must occur at the export source query, after authorization")
+				require.EqualValues(t, 1, cancelHits.Load(), "the intended request cancel function must actually run")
+				assert.ErrorIs(t, ctx.Err(), context.Canceled)
+			}
+			assert.NotContains(t, response.Body.String(), "private simulated")
+			var events []model.AuditEventOutbox
+			require.NoError(t, model.DB.Where("action = ?", model.SecurityAuditActionExport).Order("id").Find(&events).Error)
+			if failure == "delivery" {
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				assert.Equal(t, `attachment; filename="security-audit.ndjson"`, response.Header().Get("Content-Disposition"))
+				require.Len(t, events, 2, "preparation and failed delivery each have durable actor evidence")
+				assert.Contains(t, events[0].ParamsJson, `"outcome":"prepared"`)
+				assert.Contains(t, events[1].ParamsJson, `"outcome":"delivery_failed"`)
+				assert.True(t, events[0].Success)
+				assert.False(t, events[1].Success)
+			} else {
+				require.Equal(t, http.StatusInternalServerError, response.Code, response.Body.String())
+				assert.Empty(t, response.Header().Get("Content-Disposition"))
+				assert.NotContains(t, response.Body.String(), "api-evt-")
+				require.Len(t, events, 1, "an incomplete source scan records failure but exposes no partial export")
+				assert.Contains(t, events[0].ParamsJson, `"outcome":"preparation_failed"`)
+				assert.False(t, events[0].Success)
+			}
+			for _, event := range events {
+				assert.Equal(t, identity.UserID, event.ActorUserId)
+				assert.Equal(t, common.RoleRootUser, event.ActorRole)
+				assert.Equal(t, "session", event.AuthMethod)
+				assert.NotEmpty(t, event.RequestId)
+				assert.NotContains(t, event.ParamsJson+event.Content, "private simulated")
+			}
+		})
+	}
+}
+
+type securityAuditCancelExportKey struct{}
 
 func TestSecurityAuditProtectedActionsRejectInvalidProofs(t *testing.T) {
 	for _, action := range []struct {
@@ -651,7 +846,9 @@ func TestSecurityAuditRetentionCannotBypassProofThroughOptions(t *testing.T) {
 		body string
 	}{
 		{"/api/option/", `{"key":"log_setting.audit_retention_days","value":"30"}`},
+		{"/api/option/", `{"key":"LOG_SETTING.AUDIT_RETENTION_DAYS","value":"30"}`},
 		{"/api/option/batch", `{"options":[{"key":"AuditRetentionBypassSentinel","value":"unchanged"},{"key":"log_setting.audit_retention_days","value":"30"}]}`},
+		{"/api/option/batch", `{"options":[{"key":"AuditRetentionBypassSentinel","value":"unchanged"},{"key":"LOG_SETTING.AUDIT_RETENTION_DAYS","value":"30"}]}`},
 	} {
 		for _, credential := range []string{browserJWT, optionPAT} {
 			response := securityAuditCall(router, http.MethodPut, route.path, credential, "", route.body)
@@ -671,35 +868,75 @@ func TestSecurityAuditRetentionCannotBypassProofThroughOptions(t *testing.T) {
 }
 
 func TestAuditChangedSettingsKeepsOrdinaryChangesWithAnnouncement(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+	const announcementKey = "console_setting.announcements"
+	const ordinaryKey = "AuditAnnouncementSiblingSetting"
+	const oldAnnouncement = `[{"content":"private old announcement","publishDate":"2026-12-12T00:00:00Z","type":"default"}]`
+	const newAnnouncement = `[{"content":"private new announcement","publishDate":"2026-12-12T00:00:00Z","type":"default"}]`
+	const oldOrdinary = "old setting"
+	const newOrdinary = "new setting"
+	require.NoError(t, db.Create(&[]model.Option{
+		{Key: announcementKey, Value: oldAnnouncement},
+		{Key: ordinaryKey, Value: oldOrdinary},
+	}).Error)
+	previousMap := common.OptionMap
+	settings := console_setting.GetConsoleSetting()
+	previousAnnouncements := settings.Announcements
 	common.OptionMapRWMutex.Lock()
-	previous := common.OptionMap
-	common.OptionMap = map[string]string{
-		"console_setting.announcements": "old announcement",
-		"ServerAddress":                 "https://old.example.test",
-	}
+	common.OptionMap = map[string]string{announcementKey: oldAnnouncement, ordinaryKey: oldOrdinary}
+	settings.Announcements = oldAnnouncement
 	common.OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
-		common.OptionMap = previous
+		common.OptionMap = previousMap
+		settings.Announcements = previousAnnouncements
 		common.OptionMapRWMutex.Unlock()
 	})
-
-	changes := auditChangedSettings(map[string]string{
-		"console_setting.announcements": "new announcement",
-		"ServerAddress":                 "https://new.example.test",
-	})
-	require.Len(t, changes, 2)
-	byKey := make(map[string]model.SecurityAuditSettingChange, len(changes))
-	for _, change := range changes {
+	updates := []OptionUpdateRequest{
+		{Key: announcementKey, Value: newAnnouncement},
+		{Key: ordinaryKey, Value: newOrdinary},
+	}
+	body, err := common.Marshal(struct {
+		Options []OptionUpdateRequest `json:"options"`
+	}{Options: updates})
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/option/batch", strings.NewReader(string(body)))
+	c.Set("id", user.Id)
+	c.Set("username", user.Username)
+	c.Set("role", common.RoleRootUser)
+	c.Set(common.RequestIdKey, "announcement-batch")
+	UpdateOptionsBatch(c)
+	assert.JSONEq(t, `{"success":true,"message":"","data":null}`, response.Body.String())
+	var event model.AuditEventOutbox
+	require.NoError(t, db.Where("action = ?", "option.update").Take(&event).Error)
+	assert.Equal(t, user.Id, event.ActorUserId)
+	assert.Equal(t, "announcement-batch", event.RequestId)
+	var audited struct {
+		ChangedSettings []model.SecurityAuditSettingChange `json:"changed_settings"`
+	}
+	require.NoError(t, common.Unmarshal([]byte(event.ParamsJson), &audited))
+	require.Len(t, audited.ChangedSettings, 2)
+	byKey := make(map[string]model.SecurityAuditSettingChange, len(audited.ChangedSettings))
+	for _, change := range audited.ChangedSettings {
 		byKey[change.Key] = change
 	}
-	require.Contains(t, byKey, "console_setting.announcements")
-	assert.True(t, byKey["console_setting.announcements"].Secret)
-	require.Contains(t, byKey, "ServerAddress")
-	require.NotNil(t, byKey["ServerAddress"].Before)
-	require.NotNil(t, byKey["ServerAddress"].After)
-	assert.Equal(t, "https://old.example.test", *byKey["ServerAddress"].Before)
-	assert.Equal(t, "https://new.example.test", *byKey["ServerAddress"].After)
+	announcement := byKey[announcementKey]
+	assert.True(t, announcement.Secret)
+	assert.Nil(t, announcement.Before)
+	assert.Nil(t, announcement.After)
+	ordinary := byKey[ordinaryKey]
+	require.NotNil(t, ordinary.Before)
+	require.NotNil(t, ordinary.After)
+	assert.Equal(t, oldOrdinary, *ordinary.Before)
+	assert.Equal(t, newOrdinary, *ordinary.After)
+	serialized, err := common.Marshal(event)
+	require.NoError(t, err)
+	assert.NotContains(t, string(serialized), "private old announcement")
+	assert.NotContains(t, string(serialized), "private new announcement")
 }
 
 func TestSecurityAuditSettingsAreReadableWithoutProof(t *testing.T) {

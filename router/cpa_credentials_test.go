@@ -1809,36 +1809,84 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
 }
 
-func TestOrdinaryOptionsRejectDatabaseEquivalentAuditRetentionKey(t *testing.T) {
+func TestCPADatabaseEquivalentAuditRetentionKeyCannotBypassProof(t *testing.T) {
 	fixture := newCPAFixture(t)
-	if fixture.database.Dialector.Name() != "mysql" {
-		t.Skip("the retention alias regression targets the supported MySQL options.key collation")
-	}
 	const canonical = operation_setting.AuditRetentionDaysOptionKey
-	alias := strings.ToUpper(canonical)
-	var collation string
-	require.NoError(t, fixture.database.Raw("SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'options' AND COLUMN_NAME = 'key'").Scan(&collation).Error)
-	require.Equal(t, "utf8mb4_unicode_ci", collation)
-	var equivalent bool
-	require.NoError(t, fixture.database.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", alias, canonical).Scan(&equivalent).Error)
-	require.True(t, equivalent, "the alias must compare equal under the deployed options.key collation")
-	require.NoError(t, model.UpdateOption(canonical, "30"))
-	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
-	for _, tc := range []struct {
-		path string
-		body any
-	}{
-		{path: "/api/option/", body: controller.OptionUpdateRequest{Key: alias, Value: "60"}},
-		{path: "/api/option/batch", body: map[string]any{"options": []controller.OptionUpdateRequest{{Key: "AuditRetentionAliasSentinel", Value: "must-not-commit"}, {Key: alias, Value: "60"}}}},
-	} {
-		response := fixture.request(t, http.MethodPut, tc.path, pat, "", tc.body)
-		assert.Contains(t, response.Body.String(), "\"success\":false", tc.path)
-		var stored model.Option
-		require.NoError(t, fixture.database.Where("key = ?", canonical).Take(&stored).Error)
-		assert.Equal(t, canonical, stored.Key)
-		assert.Equal(t, "30", stored.Value)
-		var sentinel int64
-		require.NoError(t, fixture.database.Model(&model.Option{}).Where("key = ?", "AuditRetentionAliasSentinel").Count(&sentinel).Error)
-		assert.Zero(t, sentinel)
+	aliases := []string{"LOG_SETTING.AUDIT_RETENTION_DAYS"}
+	if fixture.database.Dialector.Name() == "mysql" {
+		var collation string
+		require.NoError(t, fixture.database.Raw("SELECT COLLATION_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'options' AND COLUMN_NAME = 'key'").Scan(&collation).Error)
+		require.Equal(t, "utf8mb4_unicode_ci", collation)
+		accentAlias := strings.Replace(canonical, "setting", "s\u00e9tting", 1)
+		require.False(t, strings.EqualFold(accentAlias, canonical), "the accent alias must exercise more than Go's case-folding guard")
+		var equivalent bool
+		require.NoError(t, fixture.peer.Raw("SELECT CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci", accentAlias, canonical).Scan(&equivalent).Error)
+		require.True(t, equivalent, "the actual options.key collation must equate the non-EqualFold accent alias")
+		aliases = append(aliases, accentAlias)
+		t.Logf("audit retention alias=%q EqualFold=false collation=%s equivalent=%t", accentAlias, collation, equivalent)
 	}
+	// Seed storage directly; the generic write path is what this test exercises.
+	require.NoError(t, fixture.database.Create(&model.Option{Key: canonical, Value: "30"}).Error)
+	runtimeSettings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.Lock()
+	previousDays := runtimeSettings.AuditRetentionDays
+	runtimeSettings.AuditRetentionDays = 30
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		runtimeSettings.AuditRetentionDays = previousDays
+		common.OptionMapRWMutex.Unlock()
+	})
+	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+	for _, alias := range aliases {
+		if fixture.database.Dialector.Name() == "mysql" {
+			var matched []model.Option
+			require.NoError(t, fixture.peer.Select("key").Where(&model.Option{Key: alias}).Find(&matched).Error)
+			require.Equal(t, []model.Option{{Key: canonical}}, matched, "the real options.key lookup must address the canonical row for %q", alias)
+		}
+		for _, tc := range []struct {
+			path string
+			body any
+		}{
+			{path: "/api/option/", body: controller.OptionUpdateRequest{Key: alias, Value: "60"}},
+			{path: "/api/option/batch", body: map[string]any{"options": []controller.OptionUpdateRequest{{Key: "AuditRetentionAliasSentinel", Value: "must-not-commit"}, {Key: alias, Value: "60"}}}},
+		} {
+			response := fixture.request(t, http.MethodPut, tc.path, pat, "", tc.body)
+			assert.Contains(t, response.Body.String(), `"success":false`, tc.path+" "+alias)
+			var stored model.Option
+			require.NoError(t, fixture.peer.Where(&model.Option{Key: canonical}).Take(&stored).Error)
+			assert.Equal(t, canonical, stored.Key)
+			assert.Equal(t, "30", stored.Value)
+			var sentinel int64
+			require.NoError(t, fixture.peer.Model(&model.Option{}).Where(&model.Option{Key: "AuditRetentionAliasSentinel"}).Count(&sentinel).Error)
+			assert.Zero(t, sentinel)
+			assert.Equal(t, 30, operation_setting.AuditRetentionDays())
+		}
+		assert.Error(t, model.UpdateOption(alias, "60"), alias)
+		assert.Error(t, model.UpdateOptionsBulk(map[string]string{alias: "60", "AuditRetentionAliasSentinel": "must-not-commit"}), alias)
+		assert.Error(t, model.UpdateOrdinaryOptionsBatch(t.Context(), []model.Option{
+			{Key: "AuditRetentionAliasSentinel", Value: "must-not-commit"}, {Key: alias, Value: "60"},
+		}, model.AuditEventDraft{EventId: common.NewRequestId(), Action: "option.update"}), alias)
+		var stored model.Option
+		require.NoError(t, fixture.peer.Where(&model.Option{Key: canonical}).Take(&stored).Error)
+		assert.Equal(t, canonical, stored.Key)
+		assert.Equal(t, "30", stored.Value, "model writers cannot change the protected row through %q", alias)
+		var sentinel int64
+		require.NoError(t, fixture.peer.Model(&model.Option{}).Where(&model.Option{Key: "AuditRetentionAliasSentinel"}).Count(&sentinel).Error)
+		assert.Zero(t, sentinel, "rejected model batches roll back their ordinary sibling")
+		assert.Equal(t, 30, operation_setting.AuditRetentionDays())
+	}
+	proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeAuditRetention, Context: []byte(`{"retention_days":60}`)})
+	response := fixture.request(t, http.MethodPut, "/api/security-audit/settings/retention", fixture.browser, proof,
+		map[string]any{"retention_days": 60})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result cpaHTTPResult[service.AuditRetentionContext]
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	assert.Equal(t, 60, result.Data.RetentionDays)
+	var stored model.Option
+	require.NoError(t, fixture.peer.Where(&model.Option{Key: canonical}).Take(&stored).Error)
+	assert.Equal(t, canonical, stored.Key)
+	assert.Equal(t, "60", stored.Value)
+	assert.Equal(t, 60, operation_setting.AuditRetentionDays())
 }
