@@ -111,7 +111,7 @@ func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
 	previousOptions := common.OptionMap
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = map[string]string{
-		"log_setting.request_content_enabled":  "true",
+		"log_setting.request_content_enabled":   "true",
 		"log_setting.request_content_max_bytes": "262144",
 	}
 	common.OptionMapRWMutex.Unlock()
@@ -126,6 +126,7 @@ func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
 	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
 	t.Setenv("LOG_SQL_DSN", "")
 	require.NoError(t, model.MigrateLogRequestDetails())
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}), "the shared SQLite fixture must include the log row linked to raw content")
 
 	original := []byte(fmt.Sprintf(`{"model":"key-route-model","group":"default","channel_id":%d,"messages":[{"role":"user","content":"playground raw identity"}]}`, channel.Id))
 	var captured common.RequestContentSnapshot

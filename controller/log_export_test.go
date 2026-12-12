@@ -829,6 +829,12 @@ func TestLogRequestContentAuthorizationAndLinks(t *testing.T) {
 func TestLogRequestSessionRoutesAuthorizationAndRaw(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	admin, _ := setupAccessTokenAudit(t)
+	// This fixture uses SQLite :memory: for both stores. Separate pooled
+	// connections each get a distinct database, so the asynchronous raw writer
+	// can otherwise see a different schema from the request that queued it.
+	sqlDB, err := model.LOG_DB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	user := model.User{Username: "session-read-user", Password: "placeholder", Role: common.RoleCommonUser,
 		Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "session-read-user"}
 	require.NoError(t, model.DB.Create(&user).Error)
