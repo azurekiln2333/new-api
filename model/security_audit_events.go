@@ -28,7 +28,7 @@ const (
 
 	SecurityAuditAnomalyWindowSeconds  int64 = 30 * 24 * 60 * 60
 	SecurityAuditOverviewWindowSeconds int64 = 7 * 24 * 60 * 60
-	SecurityAuditMaxPageSize                 = 100
+	SecurityAuditEventMaxPageSize            = 100
 
 	securityAuditEventScanLimit = 5000
 	securityAuditBurstMinimum   = 3
@@ -131,8 +131,8 @@ func (query SecurityAuditEventQuery) normalized() (SecurityAuditEventQuery, erro
 	if query.PageSize == 0 {
 		query.PageSize = 20
 	}
-	if query.PageSize > SecurityAuditMaxPageSize {
-		query.PageSize = SecurityAuditMaxPageSize
+	if query.PageSize > SecurityAuditEventMaxPageSize {
+		query.PageSize = SecurityAuditEventMaxPageSize
 	}
 	return query, nil
 }
@@ -455,8 +455,8 @@ func GetSecurityAuditAuthentication(ctx context.Context, now int64, filter Secur
 	if filter.PageSize == 0 {
 		filter.PageSize = 20
 	}
-	if filter.PageSize > SecurityAuditMaxPageSize {
-		filter.PageSize = SecurityAuditMaxPageSize
+	if filter.PageSize > SecurityAuditEventMaxPageSize {
+		filter.PageSize = SecurityAuditEventMaxPageSize
 	}
 	start, end := now-seconds, now
 	result.Page, result.PageSize = filter.Page, filter.PageSize
@@ -803,8 +803,8 @@ func GetSecurityAuditSensitiveChanges(ctx context.Context, filter SecurityAuditS
 	if filter.PageSize == 0 {
 		filter.PageSize = 20
 	}
-	if filter.PageSize > SecurityAuditMaxPageSize {
-		filter.PageSize = SecurityAuditMaxPageSize
+	if filter.PageSize > SecurityAuditEventMaxPageSize {
+		filter.PageSize = SecurityAuditEventMaxPageSize
 	}
 	result.Page, result.PageSize = filter.Page, filter.PageSize
 	query := securityAuditBusinessQuery(ctx, filter.ViewerRole).
