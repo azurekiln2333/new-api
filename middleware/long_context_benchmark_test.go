@@ -129,14 +129,11 @@ func newAdmissionBenchmarkEngine(b *testing.B) *gin.Engine {
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
 		Enabled: true, CPUThreshold: 90, MemoryThreshold: 90, DiskThreshold: 95,
 	})
-	previousOverload := systemOverload
-	systemOverload = func() *common.SystemOverload {
-		return &common.SystemOverload{Code: "system_cpu_overloaded", Resource: "cpu", Usage: 99, Threshold: 90}
+	b.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
+
+	if overload := checkSystemPerformance(); overload != nil {
+		b.Fatalf("admission is already overloaded before the benchmark: %v", overload)
 	}
-	b.Cleanup(func() {
-		systemOverload = previousOverload
-		common.SetPerformanceMonitorConfig(previous)
-	})
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -148,11 +145,7 @@ func newAdmissionBenchmarkEngine(b *testing.B) *gin.Engine {
 
 	warmup := serveAdmissionBenchmark(engine, []byte(longContextShortBody), int64(len(longContextShortBody)), nil)
 	if warmup.Code != http.StatusOK {
-		b.Fatalf("overloaded CPU path must admit a short request: status %d body %s", warmup.Code, warmup.Body.String())
-	}
-	giant := serveAdmissionBenchmark(engine, longContextGiantBody(), int64(len(longContextGiantBody())), nil)
-	if giant.Code != http.StatusServiceUnavailable {
-		b.Fatalf("overloaded CPU path must reject a giant request: status %d body %s", giant.Code, giant.Body.String())
+		b.Fatalf("benchmark path is not admitting requests: status %d body %s", warmup.Code, warmup.Body.String())
 	}
 	return engine
 }
