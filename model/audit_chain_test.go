@@ -180,7 +180,24 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 			require.NoError(t, MigrateAuditLogs())
 			require.NoError(t, MigrateAuditLogs())
 			assertAuditChainColumns(t, db)
+			assert.True(t, db.Migrator().HasIndex(&AuditLog{}, "ActorEmail"))
 			assert.Zero(t, auditChainCheckpointCount(t, db), "migration alone must not invent a checkpoint row")
+			email := strings.Repeat("😀", 243) + "@example.org"
+			require.NoError(t, WriteAuditLogEntry(t.Context(), AuditLog{
+				EventId: "fresh-long-email", ActorEmail: email, Category: AuditCategoryOperation,
+			}))
+			var fresh AuditLog
+			require.NoError(t, db.Where("event_id = ?", "fresh-long-email").Take(&fresh).Error)
+			assert.Equal(t, email, fresh.ActorEmail, "the index must not truncate the 255-character display snapshot")
+			for range 2 {
+				require.NoError(t, MigrateAuditLogs())
+			}
+			var restarted AuditLog
+			require.NoError(t, db.Where("event_id = ?", fresh.EventId).Take(&restarted).Error)
+			assert.Equal(t, fresh, restarted, "repeated startup must preserve the signed row and its full email")
+			verification, err := VerifyAuditChain(t.Context())
+			require.NoError(t, err)
+			assert.True(t, verification.Verifiable, verification.Reason)
 
 			// Upgrade: create the released shape, seed a legacy row, migrate
 			// twice and keep that row outside the chain. The store is
@@ -201,7 +218,7 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 
 			// The first chained write bootstraps the checkpoint lazily and
 			// starts generation 1 at sequence 1 with an empty previous hash.
-			first := AuditLog{EventId: "chain-first", CreatedAt: 100, UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "first",
+			first := AuditLog{EventId: "chain-first", CreatedAt: 100, UserId: 1, ActorRole: common.RoleAdminUser, ActorEmail: email, Category: AuditCategoryOperation, Content: "first",
 				Other: AuditOther{Op: &AuditOperation{Action: "change", Params: AuditFields{
 					"decimal": json.RawMessage(`5.0`), "exponent": json.RawMessage(`5e0`),
 					"negative_zero": json.RawMessage(`-0.0`), "large_integral": json.RawMessage(`9007199254740993.0`),
@@ -214,6 +231,13 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 1, storedFirst.ChainSeq)
 			assert.Empty(t, storedFirst.ChainPrev)
 			assert.NotEmpty(t, storedFirst.ChainHash)
+			assert.Equal(t, email, storedFirst.ActorEmail)
+			for range 2 {
+				require.NoError(t, MigrateAuditLogs())
+			}
+			restarted = AuditLog{}
+			require.NoError(t, db.Where("event_id = ?", first.EventId).Take(&restarted).Error)
+			assert.Equal(t, storedFirst, restarted, "upgrade restarts must preserve the email, chain and metadata")
 
 			// Multi-instance append: concurrent writers on separate pool
 			// connections must still produce one gapless order, because every
@@ -244,7 +268,7 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, previousHash, row.ChainPrev, "each row links to the previous hash")
 				previousHash = row.ChainHash
 			}
-			verification, err := VerifyAuditChain(context.Background())
+			verification, err = VerifyAuditChain(context.Background())
 			require.NoError(t, err)
 			require.True(t, verification.Supported)
 			assert.True(t, verification.Verifiable, verification.Reason)
@@ -316,10 +340,11 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, previousGeneration+1, sealed.ChainGeneration)
 			assert.EqualValues(t, 1, sealed.ChainSeq)
 			assert.Empty(t, sealed.ChainPrev)
-			require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Take(&sealed).Error)
-			require.NotNil(t, sealed.Other.Chain)
-			assert.Equal(t, "clear", sealed.Other.Chain.Reason)
-			assert.NotEmpty(t, sealed.Other.Chain.PriorHash, "the sealed generation must retain the prior head as evidence")
+			var checkpoint AuditLog
+			require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Take(&checkpoint).Error)
+			require.NotNil(t, checkpoint.Other.Chain)
+			assert.Equal(t, "clear", checkpoint.Other.Chain.Reason)
+			assert.NotEmpty(t, checkpoint.Other.Chain.PriorHash, "the sealed generation must retain the prior head as evidence")
 
 			// The internal checkpoint is never a business audit row.
 			logs, _, err := GetAuditLogs(AuditLogFilter{}, 0, 100, common.RoleRootUser)
@@ -333,8 +358,9 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 
 // TestAuditChainConcurrentFirstWrite proves several processes appending to an
 // empty chain bootstrap exactly one checkpoint row and still produce a gapless
-// sequence. PostgreSQL aborts a transaction after a failed statement, so this
-// also proves the savepoint-based bootstrap keeps the losing transaction usable.
+// sequence. Each relational writer first observes the empty table in its own
+// transaction, then the barrier releases all first appends together. A read after
+// the append proves a losing bootstrap did not leave that transaction aborted.
 func TestAuditChainConcurrentFirstWrite(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -346,18 +372,74 @@ func TestAuditChainConcurrentFirstWrite(t *testing.T) {
 			assert.Zero(t, auditChainCheckpointCount(t, db), "an empty chain has no checkpoint yet")
 
 			const writers = 6
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			ready := make(chan struct{}, writers)
+			start := make(chan struct{})
 			errs := make([]error, writers)
 			var wg sync.WaitGroup
 			for i := range writers {
-				wg.Add(1)
-				go func(i int) {
-					defer wg.Done()
-					errs[i] = WriteAuditLogEntry(context.Background(), AuditLog{
-						EventId: fmt.Sprintf("chain-bootstrap-%d", i), CreatedAt: 300 + int64(i),
-						UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "bootstrap",
+				wg.Go(func() {
+					// SQLite immediate transactions already serialize at BEGIN,
+					// so its barrier is before the transaction, not inside it.
+					if dialect == "sqlite" {
+						ready <- struct{}{}
+						select {
+						case <-start:
+						case <-ctx.Done():
+							errs[i] = ctx.Err()
+							return
+						}
+					}
+					errs[i] = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+						if dialect != "sqlite" {
+							var before int64
+							readErr := tx.Model(&AuditLog{}).Count(&before).Error
+							ready <- struct{}{}
+							if readErr != nil {
+								return readErr
+							}
+							if before != 0 {
+								return fmt.Errorf("first writer observed %d rows before release", before)
+							}
+							select {
+							case <-start:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
+						entry := AuditLog{
+							EventId: fmt.Sprintf("chain-bootstrap-%d", i), CreatedAt: 300 + int64(i),
+							UserId: 1, ActorRole: common.RoleAdminUser, Category: AuditCategoryOperation, Content: "bootstrap",
+						}
+						inserted, err := AppendAuditChainEntry(tx, &entry)
+						if err != nil {
+							return err
+						}
+						if !inserted {
+							return fmt.Errorf("first delivery was not inserted")
+						}
+						var persisted AuditLog
+						if err := tx.Where("event_id = ?", entry.EventId).Take(&persisted).Error; err != nil {
+							return err
+						}
+						if persisted.ChainSeq != entry.ChainSeq || persisted.ChainHash != entry.ChainHash {
+							return fmt.Errorf("transaction did not retain its appended row")
+						}
+						return nil
 					})
-				}(i)
+				})
 			}
+			for range writers {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					cancel()
+					wg.Wait()
+					t.Fatal(ctx.Err())
+				}
+			}
+			close(start)
 			wg.Wait()
 			for i, err := range errs {
 				require.NoErrorf(t, err, "concurrent first write %d", i)
@@ -376,6 +458,57 @@ func TestAuditChainConcurrentFirstWrite(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, verification.Verifiable, verification.Reason)
 			assert.EqualValues(t, writers, verification.VerifiedRows)
+			previousHash := ""
+			for _, row := range chained {
+				assert.Equal(t, previousHash, row.ChainPrev)
+				previousHash = row.ChainHash
+			}
+			for i := range writers {
+				require.NoError(t, WriteAuditLogEntry(t.Context(), AuditLog{
+					EventId: fmt.Sprintf("chain-bootstrap-%d", i), Category: AuditCategoryOperation,
+				}))
+			}
+			verification, err = VerifyAuditChain(t.Context())
+			require.NoError(t, err)
+			assert.True(t, verification.Verifiable, verification.Reason)
+			assert.EqualValues(t, writers, verification.VerifiedRows, "replays cannot advance the bootstrap head")
+		})
+	}
+}
+
+func TestAuditChainBootstrapRollbackAndMissingAnchor(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			if dialect != "sqlite" && auditChainDSN(t, dialect) == "" {
+				t.Skipf("no %s audit database configured", dialect)
+			}
+			db := useAuditChainStore(t, dialect)
+			require.NoError(t, MigrateAuditLogs())
+			rollback := errors.New("rollback first audit append")
+			err := db.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+				inserted, err := AppendAuditChainEntry(tx, &AuditLog{EventId: "bootstrap-rolled-back", Category: AuditCategoryOperation})
+				if err != nil {
+					return err
+				}
+				assert.True(t, inserted)
+				return rollback
+			})
+			require.ErrorIs(t, err, rollback)
+			var rows int64
+			require.NoError(t, db.Model(&AuditLog{}).Count(&rows).Error)
+			assert.Zero(t, rows, "the checkpoint and business row roll back together")
+			require.NoError(t, WriteAuditLogEntry(t.Context(), AuditLog{EventId: "bootstrap-committed", Category: AuditCategoryOperation}))
+			assert.EqualValues(t, 1, chainSeqOf(t, db, "bootstrap-committed"))
+			require.NoError(t, db.Where("event_id = ?", AuditChainCheckpointEventId).Delete(&AuditLog{}).Error)
+			err = WriteAuditLogEntry(t.Context(), AuditLog{EventId: "after-missing-anchor", Category: AuditCategoryOperation})
+			require.ErrorIs(t, err, ErrAuditChainAnchorMissing)
+			assert.Zero(t, auditChainCheckpointCount(t, db), "a missing anchor must not be silently replaced")
+			require.NoError(t, db.Model(&AuditLog{}).Count(&rows).Error)
+			assert.EqualValues(t, 1, rows, "the signed evidence is preserved without an extra event")
+			verification, err := VerifyAuditChain(t.Context())
+			require.NoError(t, err)
+			assert.False(t, verification.Verifiable)
+			assert.Equal(t, AuditChainStatusMissingAnchor, verification.Reason)
 		})
 	}
 }
@@ -508,7 +641,7 @@ func TestAuditChainCheckpointAndVerificationCounts(t *testing.T) {
 			db := useAuditChainStore(t, "sqlite")
 			require.NoError(t, MigrateAuditLogs())
 			for i := range 3 {
-				require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: fmt.Sprintf("verified-%d", i), CreatedAt: int64(i+1), Category: AuditCategoryOperation, Content: "original"}))
+				require.NoError(t, WriteAuditLogEntry(context.Background(), AuditLog{EventId: fmt.Sprintf("verified-%d", i), CreatedAt: int64(i + 1), Category: AuditCategoryOperation, Content: "original"}))
 			}
 			switch scenario {
 			case "missing":
@@ -579,10 +712,19 @@ func TestAuditChainVerificationUsesOneSnapshot(t *testing.T) {
 		if _, ok := tx.Statement.Dest.(*AuditLog); !ok {
 			return
 		}
-		once.Do(func() { close(entered); select { case <-release: case <-ctx.Done(): } })
+		once.Do(func() {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
 	}))
 	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
-	type outcome struct { value AuditChainVerification; err error }
+	type outcome struct {
+		value AuditChainVerification
+		err   error
+	}
 	verified := make(chan outcome, 1)
 	go func() { value, err := VerifyAuditChain(ctx); verified <- outcome{value, err} }()
 	select {
@@ -593,7 +735,9 @@ func TestAuditChainVerificationUsesOneSnapshot(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	appended := make(chan error, 1)
-	go func() { appended <- WriteAuditLogEntry(ctx, AuditLog{EventId: "snapshot-second", Category: AuditCategoryOperation, Content: "second"}) }()
+	go func() {
+		appended <- WriteAuditLogEntry(ctx, AuditLog{EventId: "snapshot-second", Category: AuditCategoryOperation, Content: "second"})
+	}()
 	close(release)
 	result := <-verified
 	require.NoError(t, result.err)
@@ -706,6 +850,70 @@ func TestAuditSecretMaskingInline(t *testing.T) {
 	assert.Equal(t, "***", entry.Other.Op.Params["credential"])
 	assert.Equal(t, map[string]string{"api_key": "***", "kept": "plain"}, entry.Other.Op.Params["typed_map"])
 	assert.Equal(t, []any{"***", "plain"}, entry.Other.Op.Params["typed_slice"])
+}
+
+func TestAuditSecretMaskingPreservesReferencesAndRoutes(t *testing.T) {
+	const secret = "ordinary-looking-live-credential"
+	const rawToken = "pat_live_abcdefghijklmnopqrstuvwxyz0123456789"
+	const errorCode = "SECURITY_PROOF_REQUIRED"
+	for _, test := range []struct {
+		name, ref, wantRef, route string
+	}{
+		{"fingerprint", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id"},
+		{"rotation route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/token/:id/key/rotate"},
+		{"plugin route", AccessTokenFingerprint(rawToken), AccessTokenFingerprint(rawToken), "/api/task-plugins/:key/versions/:version"},
+		{"usable reference", rawToken, auditSecretMask, "/api/token/:id"},
+		{"bare reference", secret, auditSecretMask, "/api/token/:id"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, encoded := range []bool{false, true} {
+				params := AuditFields{
+					"token_ref":           test.ref,
+					"token_id":            37,
+					"code":                errorCode,
+					"security_error_code": errorCode,
+					"failure_reason":      "scope_denied",
+					"route":               test.route,
+					"password":            secret,
+					"verification_code":   "739251",
+					"nested":              map[string]string{"token_ref": test.ref},
+				}
+				if encoded {
+					raw, err := common.Marshal(params)
+					require.NoError(t, err)
+					require.NoError(t, common.Unmarshal(raw, &params))
+				}
+				draft := AuditEventDraft{
+					EventId: "reference-masking", TokenRef: test.ref, Route: test.route + "?token=" + secret,
+					Content: "token_ref=" + test.ref + " code=" + errorCode + " " + test.route,
+					Other: &AuditOther{
+						Op:        &AuditOperation{Params: params},
+						AuditInfo: &AuditRequestInfo{Route: test.route, Path: test.route},
+					},
+				}
+				redactAuditDraftSecrets(&draft)
+				require.NotNil(t, draft.Other)
+				entry := AuditLog{TokenRef: draft.TokenRef, Route: draft.Route, Content: draft.Content, Other: *draft.Other}
+				RedactAuditSecrets(&entry)
+				RedactAuditSecrets(&entry)
+				assert.Equal(t, test.wantRef, entry.TokenRef)
+				assert.Equal(t, test.route, entry.Route)
+				require.NotNil(t, entry.Other.AuditInfo)
+				assert.Equal(t, test.route, entry.Other.AuditInfo.Route)
+				assert.Equal(t, test.route, entry.Other.AuditInfo.Path)
+				assert.Equal(t, "token_ref="+test.wantRef+" code="+errorCode+" "+test.route, entry.Content)
+				require.NotNil(t, entry.Other.Op)
+				raw, err := common.Marshal(entry.Other.Op.Params)
+				require.NoError(t, err)
+				assert.JSONEq(t, fmt.Sprintf(`{"token_ref":%q,"token_id":37,"code":%q,"security_error_code":%q,"failure_reason":"scope_denied","route":%q,"password":"***","verification_code":"***","nested":{"token_ref":%q}}`, test.wantRef, errorCode, errorCode, test.route, test.wantRef), string(raw))
+				stored, err := common.Marshal(entry)
+				require.NoError(t, err)
+				assert.NotContains(t, string(stored), secret)
+				assert.NotContains(t, string(stored), rawToken)
+				assert.NotContains(t, string(stored), "739251")
+			}
+		})
+	}
 }
 
 // TestAuditSecretMaskingDoesNotMutateCaller guards the shared-metadata contract:

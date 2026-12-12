@@ -345,7 +345,11 @@ func TestAdminUserVerificationAuditIsDurableBeforeReturningProof(t *testing.T) {
 			}
 			require.NoError(t, logDB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
 				if tx.Statement.Table == "audit_logs" {
-					directAttempts++
+					entry, ok := tx.Statement.Dest.(*model.AuditLog)
+					if ok && entry.EventId != model.AuditChainCheckpointEventId {
+						directAttempts++
+					}
+					// A sink outage still rejects checkpoint and business writes.
 					if stage == "log unavailable" || stage == "both unavailable" {
 						tx.AddError(errors.New("private audit sink failure"))
 					}
@@ -402,6 +406,9 @@ func TestAdminUserVerificationAuditIsDurableBeforeReturningProof(t *testing.T) {
 				assert.Equal(t, 1, outboxAttempts)
 				assert.Equal(t, 1, directAttempts, "enqueue failure retains one bounded durable direct fallback")
 			}
+			var auditCount int64
+			require.NoError(t, logDB.Model(&model.AuditLog{}).Where("action = ?", "user.security_verify").Count(&auditCount).Error)
+			assert.EqualValues(t, 1, auditCount, "one verification stores one business event")
 			var audit model.AuditLog
 			require.NoError(t, logDB.Where("action = ?", "user.security_verify").First(&audit).Error)
 			assert.Equal(t, model.AuditCategorySecurity, audit.Category)
