@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -262,6 +263,47 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.Empty(t, ModelKeyRouteRemainderFor("default", "remainder-model"))
 			})
 
+			t.Run("custom order precedes higher priority channels after priority changes", func(t *testing.T) {
+				const modelName = "custom-priority-model"
+				a := newModelKeyRouteTestChannel(t, "custom-priority-a", modelName, "default", 20, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "custom-priority-b", modelName, "default", 10, 1, 1)
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				savedIDs := []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]}
+				_, err = SaveModelKeyRouteOrder(modelName, "default", initial.Revision, savedIDs)
+				require.NoError(t, err)
+				c := newModelKeyRouteTestChannel(t, "custom-priority-c", modelName, "default", 200, 1, 1)
+				d := newModelKeyRouteTestChannel(t, "custom-priority-d", modelName, "default", 100, 1, 1)
+				defer func() { common.MemoryCacheEnabled = false }()
+				for _, changed := range []bool{false, true} {
+					newRefs := []KeyRouteRef{{ChannelID: c.Id, EntryID: c.KeyEntryIDs[0]}, {ChannelID: d.Id, EntryID: d.KeyEntryIDs[0]}}
+					if changed {
+						common.MemoryCacheEnabled = false
+						// Change priorities on saved and unsaved channels. Only the
+						// unsaved tail may reorder; the explicit b,a prefix is fixed.
+						for _, item := range []struct {
+							id       int
+							priority int64
+						}{{a.Id, 500}, {b.Id, -100}, {c.Id, 1000}, {d.Id, 2000}} {
+							require.NoError(t, db.Model(&Channel{}).Where("id = ?", item.id).Update("priority", item.priority).Error)
+						}
+						slices.Reverse(newRefs)
+					}
+					for _, memory := range []bool{false, true} {
+						common.MemoryCacheEnabled = memory
+						if memory {
+							require.NoError(t, ReloadChannelCache(t.Context()))
+						}
+						savedRefs := []KeyRouteRef{{ChannelID: b.Id, EntryID: savedIDs[0]}, {ChannelID: a.Id, EntryID: savedIDs[1]}}
+						assert.Equal(t, savedRefs, ModelKeyRouteFor("default", modelName), "custom order, changed=%t cache=%t", changed, memory)
+						assert.Equal(t, newRefs, ModelKeyRouteRemainderFor("default", modelName), "only unsaved channels use priority, changed=%t cache=%t", changed, memory)
+						order, err := GetModelKeyRouteOrder(modelName, "default")
+						require.NoError(t, err)
+						assert.Equal(t, []int64{savedIDs[0], savedIDs[1], newRefs[0].EntryID, newRefs[1].EntryID}, modelKeyRouteTestEntryIDs(order), "console matches routing, changed=%t cache=%t", changed, memory)
+					}
+				}
+			})
+
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
 				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
 				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")
@@ -451,6 +493,173 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 					assert.Nil(t, ModelKeyRouteFor("default", "Fallback-Model"))
 				}
 				common.MemoryCacheEnabled = false
+			})
+
+			t.Run("hidden route slots survive visible saves resets and unhide", func(t *testing.T) {
+				for _, group := range []string{"", "default"} {
+					t.Run("scope="+group, func(t *testing.T) {
+						modelName := "visibility-route-" + group
+						a := newModelKeyRouteTestChannel(t, modelName+"-a", modelName, "default", 100, 1, 1)
+						b := newModelKeyRouteTestChannel(t, modelName+"-b", modelName, "default", 80, 1, 1)
+						hidden := newModelKeyRouteTestChannel(t, modelName+"-hidden", modelName, "default", 90, 1, 2)
+						initial, err := GetModelKeyRouteOrder(modelName, "")
+						require.NoError(t, err)
+						canonicalIDs := []int64{a.KeyEntryIDs[0], hidden.KeyEntryIDs[1], b.KeyEntryIDs[0], hidden.KeyEntryIDs[0]}
+						_, err = SaveModelKeyRouteOrder(modelName, "", initial.Revision, canonicalIDs)
+						require.NoError(t, err)
+						beforeHide, err := GetModelKeyRouteOrder(modelName, group)
+						require.NoError(t, err)
+						var allBefore []ModelKeyRoute
+						require.NoError(t, db.Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, "")).Order("position").Find(&allBefore).Error)
+						require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+						visible, err := GetModelKeyRouteOrder(modelName, group)
+						require.NoError(t, err)
+						assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(visible))
+						assert.NotEqual(t, beforeHide.Revision, visible.Revision)
+						_, err = SaveModelKeyRouteOrder(modelName, group, beforeHide.Revision, canonicalIDs)
+						assert.ErrorIs(t, err, ErrModelKeyRouteConflict, "a hidden toggle invalidates the old complete editor too")
+						_, err = ResetModelKeyRouteOrder(modelName, group, beforeHide.Revision)
+						assert.ErrorIs(t, err, ErrModelKeyRouteConflict)
+						saved, err := SaveModelKeyRouteOrder(modelName, group, visible.Revision, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]})
+						require.NoError(t, err, "a save is a permutation of the visible projection only")
+						assert.Equal(t, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(saved))
+						persisted, err := GetModelKeyRouteOrder(modelName, group)
+						require.NoError(t, err)
+						assert.Equal(t, saved, persisted, "the save response revision is immediately reusable")
+						var rows []ModelKeyRoute
+						require.NoError(t, db.Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, group)).Order("position").Find(&rows).Error)
+						require.Len(t, rows, 4)
+						assert.Equal(t, []int64{b.KeyEntryIDs[0], hidden.KeyEntryIDs[1], a.KeyEntryIDs[0], hidden.KeyEntryIDs[0]}, []int64{rows[0].KeyEntryId, rows[1].KeyEntryId, rows[2].KeyEntryId, rows[3].KeyEntryId})
+						assert.Equal(t, 1, rows[1].Position)
+						assert.Equal(t, 3, rows[3].Position)
+						if group == "" {
+							assert.Equal(t, allBefore[1], rows[1], "hidden persisted rows are not rewritten")
+							assert.Equal(t, allBefore[3], rows[3])
+						} else {
+							var allAfter []ModelKeyRoute
+							require.NoError(t, db.Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, "")).Order("position").Find(&allAfter).Error)
+							assert.Equal(t, allBefore, allAfter, "a visible group save overlays the inherited order without rewriting all groups")
+						}
+						for _, memory := range []bool{false, true} {
+							common.MemoryCacheEnabled = memory
+							if memory {
+								require.NoError(t, ReloadChannelCache(t.Context()))
+							}
+							assert.Equal(t, []KeyRouteRef{{ChannelID: b.Id, EntryID: b.KeyEntryIDs[0]}, {ChannelID: hidden.Id, EntryID: hidden.KeyEntryIDs[1]}, {ChannelID: a.Id, EntryID: a.KeyEntryIDs[0]}, {ChannelID: hidden.Id, EntryID: hidden.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", modelName), "runtime retains hidden slots, cache=%t", memory)
+						}
+						common.MemoryCacheEnabled = false
+						reset, err := ResetModelKeyRouteOrder(modelName, group, saved.Revision)
+						require.NoError(t, err)
+						var kept []ModelKeyRoute
+						require.NoError(t, db.Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, group)).Order("position").Find(&kept).Error)
+						assert.Equal(t, []ModelKeyRoute{rows[1], rows[3]}, kept, "reset removes visible rows only, keeping hidden positions and timestamps")
+						assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(reset))
+						require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", false).Error)
+						unhidden, err := GetModelKeyRouteOrder(modelName, group)
+						require.NoError(t, err)
+						assert.Equal(t, []int64{hidden.KeyEntryIDs[1], hidden.KeyEntryIDs[0], a.KeyEntryIDs[0], b.KeyEntryIDs[0]}, modelKeyRouteTestEntryIDs(unhidden))
+						_, err = ResetModelKeyRouteOrder(modelName, group, reset.Revision)
+						assert.ErrorIs(t, err, ErrModelKeyRouteConflict, "unhide invalidates the visible editor")
+					})
+				}
+			})
+
+			t.Run("hidden-only and newly hidden Keys stay in runtime routes", func(t *testing.T) {
+				channel := newModelKeyRouteTestChannel(t, "visibility-only", "visibility-only-model", "default", 100, 1, 1)
+				initial, err := GetModelKeyRouteOrder("visibility-only-model", "default")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder("visibility-only-model", "default", initial.Revision, channel.KeyEntryIDs)
+				require.NoError(t, err)
+				late := newModelKeyRouteTestChannel(t, "visibility-late", "visibility-only-model", "default", 90, 1, 1)
+				require.NoError(t, db.Model(&Channel{}).Where("id IN ?", []int{channel.Id, late.Id}).UpdateColumn("hidden", true).Error)
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(t.Context()))
+					}
+					order, err := GetModelKeyRouteOrder("visibility-only-model", "default")
+					require.NoError(t, err)
+					assert.Equal(t, []ModelKeyRouteItem{}, order.Items, "hidden-only console reads are empty, not missing runtime candidates")
+					assert.Equal(t, []KeyRouteRef{{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[0]}}, ModelKeyRouteFor("default", "visibility-only-model"))
+					assert.Equal(t, []KeyRouteRef{{ChannelID: late.Id, EntryID: late.KeyEntryIDs[0]}}, ModelKeyRouteRemainderFor("default", "visibility-only-model"), "new hidden Keys remain eligible after saved routes")
+				}
+				common.MemoryCacheEnabled = false
+			})
+
+			t.Run("reset clears a persisted group scope after its abilities disappear", func(t *testing.T) {
+				modelName := "stale-route-scope"
+				channel := newModelKeyRouteTestChannel(t, "stale-route-channel", modelName, "default", 100, 1, 1)
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				_, err = SaveModelKeyRouteOrder(modelName, "default", initial.Revision, channel.KeyEntryIDs)
+				require.NoError(t, err)
+				require.NoError(t, db.Where("model = ? AND "+commonGroupCol+" = ?", modelName, "default").Delete(&Ability{}).Error)
+
+				stale, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err, "a persisted scope remains addressable after its ability disappears")
+				assert.Empty(t, stale.Items)
+				assert.True(t, stale.Custom)
+				reset, err := ResetModelKeyRouteOrder(modelName, "default", stale.Revision)
+				require.NoError(t, err, "reset must remove the now-visible stale scope")
+				assert.Empty(t, reset.Items)
+				var count int64
+				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, "default")).Count(&count).Error)
+				assert.Zero(t, count)
+				_, err = GetModelKeyRouteOrder(modelName, "default")
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid, "an unknown scope remains rejected after reset")
+			})
+
+			t.Run("hide committed while save waits for a row rejects its old revision", func(t *testing.T) {
+				if dialect == "sqlite" {
+					t.Skip("SQLite writer serialization is covered by the public hidden API fixture")
+				}
+				a := newModelKeyRouteTestChannel(t, "visibility-cas-a", "visibility-cas", "default", 100, 1, 1)
+				b := newModelKeyRouteTestChannel(t, "visibility-cas-b", "visibility-cas", "default", 90, 1, 1)
+				initial, err := GetModelKeyRouteOrder("visibility-cas", "default")
+				require.NoError(t, err)
+				pool.SetMaxOpenConns(2)
+				defer pool.SetMaxOpenConns(1)
+				locked, release, reading := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				writer, saved := make(chan error, 1), make(chan error, 1)
+				var releaseOnce, readingOnce sync.Once
+				t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+				go func() {
+					writer <- db.Transaction(func(tx *gorm.DB) error {
+						var channel Channel
+						if err := lockForUpdate(tx).Select("id").First(&channel, b.Id).Error; err != nil {
+							return err
+						}
+						if err := tx.Model(&Channel{}).Where("id = ?", b.Id).UpdateColumn("hidden", true).Error; err != nil {
+							return err
+						}
+						close(locked)
+						<-release
+						return nil
+					})
+				}()
+				select {
+				case <-locked:
+				case err := <-writer:
+					t.Fatalf("hidden writer failed before locking: %v", err)
+				}
+				const callback = "test:route-hidden-current-read"
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if _, ok := tx.Statement.Dest.(*[]*Channel); ok {
+						readingOnce.Do(func() { close(reading) })
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(callback)) })
+				go func() {
+					_, err := SaveModelKeyRouteOrder("visibility-cas", "default", initial.Revision, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[0]})
+					saved <- err
+				}()
+				<-reading
+				releaseOnce.Do(func() { close(release) })
+				require.NoError(t, <-writer)
+				assert.ErrorIs(t, <-saved, ErrModelKeyRouteConflict, "the locking current read sees hide after waiting, even under MySQL REPEATABLE READ")
+				var rows []ModelKeyRoute
+				require.NoError(t, db.Where("scope_key = ?", modelChannelPriorityScopeKey("visibility-cas", "default")).Find(&rows).Error)
+				assert.Empty(t, rows, "the stale save cannot persist any visible or hidden position")
 			})
 
 			t.Run("all channel deletion paths prune both scopes", func(t *testing.T) {

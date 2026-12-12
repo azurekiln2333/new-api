@@ -216,18 +216,6 @@ function ModelRoutingCatalogEditor(props: {
     staleTime: 5 * 60 * 1000,
     meta: { errorToast: false },
   })
-  const vendorOptions = useMemo(
-    () =>
-      (vendors.data ?? [])
-        .filter((vendor) => vendor.id > 0)
-        .map((vendor) => ({ value: String(vendor.id), label: vendor.name }))
-        .sort((left, right) => left.label.localeCompare(right.label)),
-    [vendors.data]
-  )
-  const supplierOptions = useMemo(
-    () => [{ value: 'all', label: t('All') }, ...vendorOptions],
-    [vendorOptions, t]
-  )
   const groups = useMemo(() => {
     const values = [...new Set(props.models.flatMap((item) => item.groups))]
       .filter((value) => value !== '' && value !== 'auto')
@@ -242,12 +230,58 @@ function ModelRoutingCatalogEditor(props: {
     (selectedGroup !== null && groups.includes(selectedGroup))
       ? selectedGroup
       : (groups[0] ?? '')
+  const scopedModels = useMemo(
+    () =>
+      props.models.filter(
+        (item) => group === '' || item.groups.includes(group)
+      ),
+    [props.models, group]
+  )
+  const knownVendorIds = useMemo(
+    () =>
+      new Set(
+        (vendors.data ?? [])
+          .filter((vendor) => vendor.id > 0)
+          .map((vendor) => vendor.id)
+      ),
+    [vendors.data]
+  )
+  const vendorOptions = useMemo(() => {
+    const scopedVendorIds = new Set(scopedModels.map((item) => item.vendor_id))
+    return (vendors.data ?? [])
+      .filter((vendor) => vendor.id > 0 && scopedVendorIds.has(vendor.id))
+      .map((vendor) => ({ value: String(vendor.id), label: vendor.name }))
+      .sort((left, right) => left.label.localeCompare(right.label))
+  }, [vendors.data, scopedModels])
+  const hasOther = scopedModels.some(
+    (item) => !knownVendorIds.has(item.vendor_id)
+  )
+  const supplierOptions = useMemo(
+    () => [
+      { value: 'all', label: t('All') },
+      ...vendorOptions,
+      ...(hasOther ? [{ value: 'other', label: t('Other') }] : []),
+    ],
+    [vendorOptions, hasOther, t]
+  )
+  const effectiveVendor = supplierOptions.some(
+    (option) => option.value === selectedVendor
+  )
+    ? selectedVendor
+    : 'all'
+  // Persist the fallback only after a complete vendor read, so an obsolete
+  // selection cannot return when its old group becomes visible again.
+  if (vendors.isSuccess && selectedVendor !== effectiveVendor) {
+    setSelectedVendor(effectiveVendor)
+  }
   const needle = search.trim().toLowerCase()
-  const filtered = props.models.filter(
+  const filtered = scopedModels.filter(
     (item) =>
-      (group === '' || item.groups.includes(group)) &&
       item.model.toLowerCase().includes(needle) &&
-      (selectedVendor === 'all' || String(item.vendor_id) === selectedVendor)
+      (effectiveVendor === 'all' ||
+        (effectiveVendor === 'other'
+          ? !knownVendorIds.has(item.vendor_id)
+          : String(item.vendor_id) === effectiveVendor))
   )
   const shown = formatNumber(filtered.length, locale)
   const total = formatNumber(props.models.length, locale)
@@ -299,7 +333,7 @@ function ModelRoutingCatalogEditor(props: {
           <div className='flex min-w-0 flex-1 flex-col gap-2 sm:max-w-xs'>
             <Label htmlFor={vendorId}>{t('Supplier')}</Label>
             <Select
-              value={selectedVendor}
+              value={effectiveVendor}
               items={supplierOptions}
               disabled={!vendors.isSuccess}
               onValueChange={(value) => {

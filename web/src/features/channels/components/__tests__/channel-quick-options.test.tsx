@@ -40,6 +40,7 @@ import {
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../../lib/advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  buildSettingJSON,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
@@ -49,12 +50,18 @@ import { channelSchema } from '../../types'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import type { PassthroughKind } from '../dialogs/passthrough-warning-dialog'
 
+type ChannelFormValuesWithHealthProbe = ChannelFormValues & {
+  no_health_probes?: boolean
+}
+
 type HarnessProps = {
   channelType?: number
   layout?: 'stacked' | 'inline'
-  values?: Partial<ChannelFormValues>
+  values?: Partial<ChannelFormValuesWithHealthProbe>
   confirm: (kind: PassthroughKind) => Promise<boolean>
-  onSave?: (values: ChannelFormValues) => void
+  onSave?: (values: ChannelFormValuesWithHealthProbe) => void
+  sensitiveLocked?: boolean
+  disabled?: boolean
 }
 
 function QuickOptionsHarness(props: HarnessProps) {
@@ -68,7 +75,7 @@ function QuickOptionsHarness(props: HarnessProps) {
       history: createMemoryHistory({ initialEntries: ['/'] }),
     })
   )
-  const form = useForm<ChannelFormValues>({
+  const form = useForm<ChannelFormValuesWithHealthProbe>({
     defaultValues: {
       ...CHANNEL_FORM_DEFAULT_VALUES,
       type: channelType,
@@ -84,8 +91,8 @@ function QuickOptionsHarness(props: HarnessProps) {
           >
             <ChannelQuickOptions
               channelType={channelType}
-              sensitiveLocked={false}
-              disabled={false}
+              sensitiveLocked={props.sensitiveLocked ?? false}
+              disabled={props.disabled ?? false}
               layout={props.layout}
               confirmEnablePassthrough={props.confirm}
             />
@@ -105,6 +112,106 @@ beforeEach(() => {
     data: { success: true, data: {} },
   })
 })
+
+test.each([undefined, false, true])(
+  'no health probes %s survives create, update and reload without changing availability',
+  (enabled) => {
+    const channel = channelSchema.parse({
+      id: 42,
+      name: 'Health probe fixture',
+      type: 1,
+      key: '',
+      status: 1,
+      created_time: 1,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      models: 'gpt-4o-mini',
+      setting: JSON.stringify({ no_health_probes: enabled }),
+    })
+    const loaded = transformChannelToFormDefaults(
+      channel
+    ) as ChannelFormValuesWithHealthProbe
+    expect(loaded.no_health_probes).toBe(enabled === true)
+
+    for (const next of [true, false]) {
+      const values = { ...loaded, no_health_probes: next }
+      for (const payload of [
+        transformFormDataToCreatePayload(values).channel,
+        transformFormDataToUpdatePayload(values, channel.id),
+      ]) {
+        const saved = JSON.parse(payload.setting ?? '{}') as Record<
+          string,
+          unknown
+        >
+        expect(saved.no_health_probes).toBe(next)
+        expect(
+          (
+            transformChannelToFormDefaults({
+              ...channel,
+              ...payload,
+            }) as ChannelFormValuesWithHealthProbe
+          ).no_health_probes
+        ).toBe(next)
+        expect(payload.models).toBe(channel.models)
+        expect(payload.auto_ban).toBe(loaded.auto_ban)
+      }
+      expect(JSON.parse(buildSettingJSON(values)).no_health_probes).toBe(next)
+    }
+  }
+)
+
+test.each(['stacked', 'inline'] as const)(
+  '%s no health probes quick option toggles both ways and saves the draft',
+  async (layout) => {
+    const user = userEvent.setup()
+    const saved: ChannelFormValuesWithHealthProbe[] = []
+    const confirm = vi.fn(() => Promise.resolve(true))
+    render(
+      <QuickOptionsHarness
+        layout={layout}
+        confirm={confirm}
+        onSave={(next) => saved.push(next)}
+      />
+    )
+
+    const toggle = screen.getByRole('switch', { name: 'No health probes' })
+    expect(toggle).not.toBeChecked()
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    expect(saved[0].no_health_probes).toBe(true)
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved).toHaveLength(2))
+    expect(saved[1].no_health_probes).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+  }
+)
+
+test.each([
+  { layout: 'stacked' as const, sensitiveLocked: true, disabled: false },
+  { layout: 'inline' as const, sensitiveLocked: false, disabled: true },
+])(
+  '$layout no health probes respects editor permission and pending state',
+  async (state) => {
+    render(
+      <QuickOptionsHarness
+        {...state}
+        values={{ no_health_probes: true }}
+        confirm={() => Promise.resolve(true)}
+      />
+    )
+    const toggle = screen.getByRole('switch', { name: 'No health probes' })
+    expect(toggle).toBeChecked()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.setup().click(toggle)
+    expect(toggle).toBeChecked()
+  }
+)
 
 describe('header passthrough quick option', () => {
   test('is checked when the header override contains the wildcard rule', () => {

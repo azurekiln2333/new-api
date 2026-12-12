@@ -336,6 +336,8 @@ function renderModelsPage(
     : undefined
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
   let failVendorPage = options.failVendorPage
+  let vendorReadGate: Promise<void> | undefined
+  let releaseVendorRead: (() => void) | undefined
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
     if (url === '/api/channel/model_priority/models') {
       if (catalogFailure !== undefined) {
@@ -437,6 +439,7 @@ function renderModelsPage(
     }
     // Match the endpoint's 100-row cap, including its returned page size.
     if (url === '/api/vendors/') {
+      await vendorReadGate
       const params = config?.params as
         | { p?: number; page_size?: number }
         | undefined
@@ -772,6 +775,15 @@ function renderModelsPage(
     allowReads: () => {
       rejectRead = false
     },
+    failVendorPages: () => {
+      failVendorPage = 1
+    },
+    holdVendorReads: () => {
+      vendorReadGate = new Promise<void>((resolve) => {
+        releaseVendorRead = resolve
+      })
+    },
+    releaseVendorReads: () => releaseVendorRead?.(),
     allowVendorPages: () => {
       failVendorPage = undefined
     },
@@ -1781,6 +1793,241 @@ test('the supplier filter narrows cards to one vendor and defaults to All', asyn
   await user.click(supplier)
   await user.click(screen.getByRole('option', { name: 'All' }))
   expect(count).toHaveTextContent('2 / 2 models')
+  expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
+})
+
+test('the supplier filter lists only current-model suppliers by name and uses Other for missing or stale assignments', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    vendors: [{ id: 3, name: 'Zulu Labs' }, ...vendors],
+    models: [
+      { ...catalog[0], vendor_id: 1 },
+      { ...catalog[1], model: 'model-zulu', vendor_id: 3 },
+      { ...catalog[1], model: 'model-unassigned', vendor_id: 0 },
+      { ...catalog[1], model: 'model-stale-vendor', vendor_id: 999 },
+    ],
+  })
+  const supplier = await screen.findByRole('combobox', { name: 'Supplier' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent?.trim())
+  ).toEqual(['All', 'Acme Labs', 'Zulu Labs', 'Other'])
+  expect(
+    screen.queryByRole('option', { name: 'Other Supplier' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('option', { name: 'Other' }))
+  expect(screen.getByText('2 / 4 models')).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'model-unassigned' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'model-stale-vendor' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('heading', { name: 'model-alpha' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('heading', { name: 'model-zulu' })
+  ).not.toBeInTheDocument()
+})
+
+test('changing groups refreshes supplier candidates and resets a stale supplier selection to All', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    models: [
+      { ...catalog[0], groups: ['default'], vendor_id: 1 },
+      { ...catalog[1], groups: ['default'], vendor_id: 2 },
+      {
+        ...catalog[1],
+        model: 'premium-unassigned',
+        groups: ['premium'],
+        vendor_id: 0,
+      },
+      {
+        ...catalog[1],
+        model: 'premium-stale',
+        groups: ['premium'],
+        vendor_id: 999,
+      },
+    ],
+  })
+  const supplier = await screen.findByRole('combobox', { name: 'Supplier' })
+  const group = screen.getByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
+  await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
+  expect(screen.getByText('1 / 4 models')).toBeVisible()
+  await user.click(group)
+  await user.click(screen.getByRole('option', { name: 'premium' }))
+  expect(supplier).toHaveTextContent('All')
+  expect(screen.getByText('2 / 4 models')).toBeVisible()
+  expect(
+    screen.getByRole('heading', { name: 'premium-unassigned' })
+  ).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'premium-stale' })).toBeVisible()
+  await user.click(supplier)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent?.trim())
+  ).toEqual(['All', 'Other'])
+  await user.click(screen.getByRole('option', { name: 'Other' }))
+  await user.click(group)
+  await user.click(screen.getByRole('option', { name: 'default' }))
+  expect(supplier).toHaveTextContent('All')
+  expect(screen.getByText('2 / 4 models')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
+  await user.click(supplier)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent?.trim())
+  ).toEqual(['All', 'Acme Labs', 'Other Supplier'])
+  await user.click(screen.getByRole('option', { name: 'All' }))
+})
+
+test.each(['refetch error', 'pending Retry'] as const)(
+  'a supplier invalidated by a group change stays All after returning during %s',
+  async (phase) => {
+    const user = userEvent.setup()
+    const fixture = renderModelsPage({
+      models: [
+        { ...catalog[0], groups: ['default'] },
+        catalog[1],
+        {
+          ...catalog[1],
+          model: 'premium-unassigned',
+          groups: ['premium'],
+          vendor_id: 0,
+        },
+      ],
+    })
+    try {
+      const supplier = await screen.findByRole('combobox', {
+        name: 'Supplier',
+      })
+      const group = screen.getByRole('combobox', { name: 'Group' })
+      await waitFor(() => expect(supplier).toBeEnabled())
+      await user.click(supplier)
+      await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
+      expect(screen.getByText('1 / 3 models')).toBeVisible()
+
+      // Refetch the real query after its first complete catalog succeeded.
+      fixture.failVendorPages()
+      await act(async () => {
+        await fixture.client.invalidateQueries({ queryKey: ['vendors'] })
+      })
+      expect(await screen.findByText('Supplier page failed')).toBeVisible()
+      expect(supplier).toBeDisabled()
+      expect(supplier).toHaveTextContent('Acme Labs')
+      expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+      expect(
+        screen.queryByRole('heading', { name: 'model-beta' })
+      ).not.toBeInTheDocument()
+      if (phase === 'pending Retry') {
+        fixture.holdVendorReads()
+        fixture.allowVendorPages()
+        await user.click(screen.getByRole('button', { name: 'Retry' }))
+        await waitFor(() =>
+          expect(fixture.client.isFetching({ queryKey: ['vendors'] })).toBe(1)
+        )
+      }
+
+      await user.click(group)
+      await user.click(screen.getByRole('option', { name: 'premium' }))
+      expect(supplier).toHaveTextContent('All')
+      expect(screen.getByText('1 / 3 models')).toBeVisible()
+      expect(
+        screen.getByRole('heading', { name: 'premium-unassigned' })
+      ).toBeVisible()
+      await user.click(group)
+      await user.click(screen.getByRole('option', { name: 'default' }))
+      expect(supplier).toHaveTextContent('All')
+      expect(supplier).toBeDisabled()
+      expect(screen.getByText('2 / 3 models')).toBeVisible()
+      expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
+      expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
+
+      if (phase === 'refetch error') {
+        fixture.allowVendorPages()
+        await user.click(screen.getByRole('button', { name: 'Retry' }))
+      } else {
+        await act(async () => fixture.releaseVendorReads())
+      }
+      await waitFor(() => expect(supplier).toBeEnabled())
+      expect(screen.queryByText('Supplier page failed')).not.toBeInTheDocument()
+      expect(supplier).toHaveTextContent('All')
+      expect(screen.getByText('2 / 3 models')).toBeVisible()
+      await user.click(supplier)
+      await user.click(screen.getByRole('option', { name: 'Acme Labs' }))
+      expect(screen.getByText('1 / 3 models')).toBeVisible()
+    } finally {
+      await act(async () => fixture.releaseVendorReads())
+    }
+  }
+)
+
+test('a valid Other selection survives group changes during a failed supplier refresh and Retry', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({
+    models: [
+      { ...catalog[0], groups: ['default'], vendor_id: 0 },
+      catalog[1],
+      {
+        ...catalog[1],
+        model: 'premium-unassigned',
+        groups: ['premium'],
+        vendor_id: 999,
+      },
+    ],
+  })
+  const supplier = await screen.findByRole('combobox', { name: 'Supplier' })
+  const group = screen.getByRole('combobox', { name: 'Group' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
+  await user.click(screen.getByRole('option', { name: 'Other' }))
+  expect(screen.getByText('1 / 3 models')).toBeVisible()
+  fixture.failVendorPages()
+  await act(async () => {
+    await fixture.client.invalidateQueries({ queryKey: ['vendors'] })
+  })
+  expect(await screen.findByText('Supplier page failed')).toBeVisible()
+  expect(supplier).toBeDisabled()
+  for (const scope of ['premium', 'default']) {
+    await user.click(group)
+    await user.click(screen.getByRole('option', { name: scope }))
+    expect(supplier).toHaveTextContent('Other')
+    expect(screen.getByText('1 / 3 models')).toBeVisible()
+    expect(
+      screen.getByRole('heading', {
+        name: scope === 'premium' ? 'premium-unassigned' : 'model-alpha',
+      })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: 'model-beta' })
+    ).not.toBeInTheDocument()
+  }
+  fixture.allowVendorPages()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(supplier).toBeEnabled())
+  expect(supplier).toHaveTextContent('Other')
+  expect(screen.queryByText('Supplier page failed')).not.toBeInTheDocument()
+  expect(screen.getByText('1 / 3 models')).toBeVisible()
+})
+
+test('an empty supplier catalog still filters unassigned and unknown IDs through Other', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    vendors: [],
+    models: [{ ...catalog[0], vendor_id: 0 }, catalog[1]],
+  })
+  const supplier = await screen.findByRole('combobox', { name: 'Supplier' })
+  await waitFor(() => expect(supplier).toBeEnabled())
+  await user.click(supplier)
+  expect(
+    screen.getAllByRole('option').map((option) => option.textContent?.trim())
+  ).toEqual(['All', 'Other'])
+  await user.click(screen.getByRole('option', { name: 'Other' }))
+  expect(screen.getByText('2 / 2 models')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'model-alpha' })).toBeVisible()
   expect(screen.getByRole('heading', { name: 'model-beta' })).toBeVisible()
 })
 
