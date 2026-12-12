@@ -1,7 +1,11 @@
 """Behavioral regressions for CI scope selection and trusted proof reuse."""
 
 import importlib.util
+import json
+import os
 from pathlib import Path
+import re
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -149,6 +153,65 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(ci_plan.choose_reuse(self.scope, partial, "tree", "contract", None), set())
         full_packages_without_full_matrix = {**self.proof, "jobs": {"db": {"packages": ci_plan.DB_PACKAGES, "full": False}}}
         self.assertEqual(ci_plan.choose_reuse(self.scope, full_packages_without_full_matrix, "tree", "contract", None), set())
+
+    def test_db_integration_shards_gate_through_canonical_aggregator_job(self):
+        workflow_path = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
+        workflow = workflow_path.read_text(encoding="utf-8")
+        shard_ids = re.findall(r"^  (db_integration_[a-z0-9_]+):$", workflow, flags=re.MULTILINE)
+        self.assertGreaterEqual(len(shard_ids), 2)
+        self.assertEqual(len(shard_ids), len(set(shard_ids)))
+        exact_db_job_names = re.findall(
+            rf"^    name: {re.escape(ci_plan.JOBS['db'])}$",
+            workflow,
+            flags=re.MULTILINE,
+        )
+        self.assertEqual(len(exact_db_job_names), 1)
+        gate_match = re.search(
+            r"^  relay_policy_integration:\n(.*?)(?=^  [a-z0-9_]+:|\Z)",
+            workflow,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_match)
+        gate_block = gate_match.group(1)
+        self.assertIn("always()", gate_block)
+        for shard_id in shard_ids:
+            self.assertIn(f"- {shard_id}", gate_block)
+            self.assertIn(f"needs.{shard_id}.result", gate_block)
+
+    def test_record_omits_db_when_aggregator_fails_or_skips(self):
+        planner_outputs = {
+            "backend": "true",
+            "frontend": "false",
+            "e2e_web": "false",
+            "db": "true",
+            "db_packages": json.dumps(ci_plan.DB_PACKAGES),
+            "db_full": "true",
+            "source_sha": self.source,
+            "tree": "tree",
+            "contract": "contract",
+        }
+        for db_result, expect_db in (("success", True), ("failure", False), ("skipped", False)):
+            with self.subTest(db_result=db_result), tempfile.TemporaryDirectory() as tmpdir:
+                needs = {
+                    "scope": {"outputs": planner_outputs},
+                    "backend": {"result": "success"},
+                    "frontend": {"result": "skipped"},
+                    "e2e_web": {"result": "skipped"},
+                    "relay_policy_integration": {"result": db_result},
+                }
+                env = {
+                    **os.environ,
+                    "CI_NEEDS": json.dumps(needs),
+                    "GITHUB_REPOSITORY": self.repository,
+                    "GITHUB_RUN_ID": "42",
+                    "GITHUB_RUN_ATTEMPT": "1",
+                    "RUNNER_TEMP": tmpdir,
+                }
+                with patch.dict(os.environ, env, clear=True):
+                    ci_plan.record()
+                proof = json.loads((Path(tmpdir) / "ci-validation-proof" / "proof.json").read_text(encoding="utf-8"))
+                self.assertEqual("db" in proof["jobs"], expect_db)
+                self.assertIn("backend", proof["jobs"])
 
 
 if __name__ == "__main__":
