@@ -145,7 +145,8 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 : []),
               {
                 title: t('Audit Logs'),
-                url: '/usage-logs/audit',
+                url: '/security-audit',
+                activeUrls: ['/usage-logs/audit'],
                 icon: ClipboardList,
               },
               {
