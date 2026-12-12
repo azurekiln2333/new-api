@@ -213,3 +213,7 @@ Every free Pi takes frontend work first. Where the backend is not merged yet, th
 | components/ui/card.tsx and styles/index.css only | wAC:p1A after perf PRs | MD3 outlined surfaces at the token/primitive level only. Per-feature shadow cleanup is done by each area owner in its own PRs. |
 
 Backend pieces of these items follow after the UI, filled in by the same team.
+
+## R58 — desktop installer build for fork releases (found missing by the history audit, 2026-12-12)
+
+User, 2026-11-25: "我需要确保云端cicd工作流完整，以及各个客户端版本的构建产物和完整安装包构建工作流。。" Audit: `E:/MyNewProjects/Temp/new-api-reset-20261212/missing-requests.md` M01. Today `.github/workflows/electron-build.yml:4-9` skips hyphenated tags, so `custom-*` releases never build the desktop app. `:66-86` passes `custom-*` to npm version unchanged, `:13-16` builds Windows only, `:58-65` does not point the updater at the fork, and `docker-fork.yml` never calls it. Required: every fork release builds the full Electron installers for an explicit platform matrix (at least Windows and Linux; macOS if the runner and signing allow), with a valid version derived from the custom tag and the updater feed pointing at the fork. Installers and checksums are uploaded to the same GitHub release. Scheduled after credential phase 1 and R57, with R56 owner wAC:pJ.
