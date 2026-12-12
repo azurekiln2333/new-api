@@ -1,10 +1,14 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var (
@@ -13,7 +17,98 @@ var (
 	ErrLastLoginMethod        = errors.New("Add another login method before unlinking this account.")
 	ErrAccountBindingChanged  = errors.New("Account bindings have changed. Start this operation again.")
 	ErrCannotDeleteRootUser   = errors.New("The root account cannot be deleted.")
+	ErrUserRestoreForbidden   = errors.New("user restoration is forbidden")
+	ErrUserNotDeleted         = errors.New("user account is not deleted")
 )
+
+// RestoreUserForSession restores only a deleted, lower-privilege account. The
+// actor, credential revocations, version and durable audit share one SQL commit.
+// Redis fencing and publication follow the existing auth-cache lifecycle; Redis
+// is not a participant in that transaction. A non-nil user means SQL committed,
+// even when a later cache publication returns an error.
+func RestoreUserForSession(ctx context.Context, authorization *AuthFlowAuthorization, targetID int, audit AuditEventDraft) (*User, error) {
+	if authorization == nil || authorization.Scope != "admin.user.restore" || authorization.ProofID <= 0 ||
+		strings.HasPrefix(authorization.SessionID, AccessTokenSessionPrefix) || targetID <= 0 ||
+		targetID == authorization.UserID || audit.EventId == "" || audit.Action != "user.restore" {
+		return nil, ErrUserRestoreForbidden
+	}
+	var restored User
+	var tokens []Token
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+			return err
+		}
+		var actor User
+		if err := tx.Select("id", "username", "role").First(&actor, authorization.UserID).Error; err != nil {
+			return err
+		}
+		if actor.Role != common.RoleRootUser {
+			return ErrUserRestoreForbidden
+		}
+		var target User
+		if err := lockForUpdate(tx.Unscoped()).First(&target, targetID).Error; err != nil {
+			return err
+		}
+		if target.Role >= actor.Role {
+			return ErrUserRestoreForbidden
+		}
+		if !target.DeletedAt.Valid {
+			return ErrUserNotDeleted
+		}
+		next, err := IncrementUserAuthVersionWithTx(tx, targetID)
+		if err != nil {
+			return err
+		}
+		if common.RedisEnabled {
+			// Share the token snapshot lock with credential cache fills. A
+			// delayed reader must not publish an enabled token after restoration.
+			if err := lockForUpdate(tx.Unscoped()).Select("id", "key").Where("user_id = ?", targetID).Find(&tokens).Error; err != nil {
+				return err
+			}
+			// Like the existing user-version fence, this deny fence is not a
+			// transactional cache write: rollback can leave a temporary miss.
+			if err := invalidateTokensCache(tokens); err != nil {
+				return err
+			}
+		}
+		if _, err := DeleteUserAccessTokensWithTx(tx, targetID); err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Model(&Token{}).Where("user_id = ?", targetID).
+			Update("status", common.TokenStatusDisabled).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ?", targetID, UserSessionStatusActive).
+			Updates(map[string]any{"status": UserSessionStatusRevoked, "revoked_at": time.Now().Unix(), "revoked_reason": "user_restored"}).Error; err != nil {
+			return err
+		}
+		result := tx.Unscoped().Model(&User{}).Where("id = ? AND deleted_at IS NOT NULL AND auth_version = ?", targetID, next).
+			Updates(map[string]any{"deleted_at": nil, "access_token": nil, "access_token_created_at": nil})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrUserNotDeleted
+		}
+		audit.ActorUserId, audit.ActorUsername, audit.ActorRole = actor.Id, actor.Username, actor.Role
+		audit.Category, audit.AuthMethod, audit.TokenRef = AuditCategorySecurity, "session", ""
+		if _, err := EnqueueAuditEventTx(tx, audit); err != nil {
+			return err
+		}
+		target.DeletedAt, target.AuthVersion = gorm.DeletedAt{}, next
+		target.AccessToken, target.AccessTokenCreatedAt = nil, nil
+		restored = target
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Invalidation remains a post-commit obligation too. Never publish the
+	// restored user before attempting every retained credential invalidation.
+	tokenCacheErr := invalidateTokensCache(tokens)
+	userCacheErr := PublishUserAuthCache(targetID)
+	return &restored, errors.Join(tokenCacheErr, userCacheErr)
+}
 
 // ChangeUserPassword rechecks the authorized session, password state and current
 // password under the same user lock as the credential update. Only self-profile
