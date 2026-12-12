@@ -166,7 +166,8 @@ type TransformContext struct {
 	Config   json.RawMessage   `json:"config"`
 	// Media gives the hook's utils the request's attachments; nil when the
 	// stage offers none.
-	Media MediaSource `json:"-"`
+	Media          MediaSource             `json:"-"`
+	ReviewObserver func(ReviewModelResult) `json:"-"`
 	// keywordFields are the plugin's keywords format properties.
 	keywordFields []string
 }
@@ -350,6 +351,7 @@ func (p *LoadedPlugin) CallReport(ctx context.Context, tctx TransformContext, re
 
 // transformHookContext is the ctx argument of a stage, reply or report hook.
 func (p *LoadedPlugin) transformHookContext(tctx *TransformContext) map[string]any {
+	tctx.Config = reviewSafeConfig(p.Meta.Key, tctx.Config)
 	config := p.hookConfig(tctx)
 	if len(config) == 0 {
 		config = json.RawMessage("{}")
