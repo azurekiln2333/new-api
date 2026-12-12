@@ -45,6 +45,8 @@ func GetSecurityAuditInterceptions(c *gin.Context) {
 		ViewerRole: c.GetInt("role"),
 		Now:        common.GetTimestamp(),
 		Kind:       kind,
+		Category:   c.Query("category"),
+		Source:     c.Query("source"),
 		Username:   c.Query("username"),
 		ModelName:  c.Query("model_name"),
 		RequestID:  c.Query("request_id"),

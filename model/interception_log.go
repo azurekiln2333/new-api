@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -68,6 +69,11 @@ type InterceptionQuery struct {
 	ViewerRole int
 	Now        int64
 	Kind       string
+	// Category exactly matches one request-plugin finding category.
+	Category   string
+	// Source is a case-insensitive substring of the stored instance, plugin or
+	// stage identity. No request content or invented source label is searched.
+	Source     string
 	Username   string
 	ModelName  string
 	RequestID  string
@@ -183,11 +189,19 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 		rows = rows[:interceptionAggregateScanLimit]
 		page.Truncated = true
 	}
+	source := strings.ToLower(strings.TrimSpace(query.Source))
 	entries := make([]InterceptionEntry, 0)
 	for i := range rows {
 		page.ScannedLogs++
 		for _, entry := range interceptionEntriesOf(&rows[i]) {
 			if query.Kind != "" && entry.Kind != query.Kind {
+				continue
+			}
+			if query.Category != "" && !slices.Contains(entry.Categories, query.Category) {
+				continue
+			}
+			if source != "" && !strings.Contains(strings.ToLower(entry.Instance), source) &&
+				!strings.Contains(strings.ToLower(entry.Plugin), source) && !strings.Contains(strings.ToLower(entry.Stage), source) {
 				continue
 			}
 			entries = append(entries, entry)
@@ -267,7 +281,9 @@ func interceptionKindOf(step *interceptionStep) (string, string) {
 		if step.Plugin == "request-filter" {
 			return InterceptionKindKeywordObserved, InterceptionOutcomeObserved
 		}
-		return InterceptionKindAsyncFlagged, InterceptionOutcomeObserved
+		// Other plugins have no released background-review origin contract. An
+		// observe marker by itself is not evidence of an asynchronous finding.
+		return "", ""
 	case InterceptionHitReject:
 		if step.RuleID == interceptionPrehashRule {
 			return InterceptionKindPrehashBlocked, InterceptionOutcomeBlocked
