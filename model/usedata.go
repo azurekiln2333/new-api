@@ -45,6 +45,73 @@ type QuotaDataLogParams struct {
 	NodeName            string
 }
 
+type SiteUsageSummaryTotals struct {
+	Quota     int64 `json:"quota"`
+	TokenUsed int64 `json:"token_used"`
+	Count     int64 `json:"count"`
+}
+
+type SiteUsageSummary struct {
+	GeneratedAt        int64                       `json:"generated_at"`
+	StartTimestamp     int64                       `json:"start_timestamp"`
+	EndTimestamp       int64                       `json:"end_timestamp"`
+	Last24h            SiteUsageSummaryTotals      `json:"last_24h"`
+	Historical         SiteUsageSummaryTotals      `json:"historical"`
+	Trend              []*QuotaData                `json:"trend"`
+	RecentCoverage     UsageStatisticsCoverageView `json:"recent_coverage"`
+	HistoricalCoverage UsageStatisticsCoverageView `json:"historical_coverage"`
+}
+
+// GetSiteUsageSummary uses the same fenced baseline and disjoint durable
+// hours/ready tail as the personal dashboard. It never derives lifetime totals
+// from users or removable diagnostic logs. Only hourly aggregate dimensions
+// leave the model layer.
+func GetSiteUsageSummary(ctx context.Context, start, end int64) (SiteUsageSummary, error) {
+	summary := SiteUsageSummary{StartTimestamp: start, EndTimestamp: end}
+	var err error
+	summary.RecentCoverage, err = GetUsageStatisticsCoverage(ctx, UsageStatisticsDashboard, start, end)
+	if err != nil {
+		return summary, err
+	}
+	summary.HistoricalCoverage, err = GetUsageStatisticsCoverage(ctx, UsageStatisticsDashboard, 0, end)
+	if err != nil {
+		return summary, err
+	}
+	rows, err := readUsageDashboard(ctx, start, end, usageDashboardFilter{}, []string{"created_at"})
+	if err != nil {
+		return summary, err
+	}
+	summary.Trend, err = usageDashboardQuotaData(rows)
+	if err != nil {
+		return summary, err
+	}
+	for _, row := range rows {
+		for _, field := range []struct {
+			target *int64
+			value  int64
+		}{
+			{&summary.Last24h.Quota, row.Quota},
+			{&summary.Last24h.TokenUsed, row.TokenUsed},
+			{&summary.Last24h.Count, row.Count},
+		} {
+			value, addErr := checkedUsageAdd(*field.target, field.value)
+			if addErr != nil {
+				return summary, addErr
+			}
+			*field.target = value
+		}
+	}
+	historical, err := readUsageDashboard(ctx, 0, end, usageDashboardFilter{}, nil)
+	if err != nil {
+		return summary, err
+	}
+	if len(historical) > 0 {
+		summary.Historical = SiteUsageSummaryTotals{Quota: historical[0].Quota, TokenUsed: historical[0].TokenUsed, Count: historical[0].Count}
+	}
+	summary.GeneratedAt = time.Now().Unix()
+	return summary, nil
+}
+
 func UpdateQuotaData() {
 	for {
 		if common.DataExportEnabled {
