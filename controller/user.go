@@ -1185,6 +1185,48 @@ func ManageUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if req.Action == "restore" {
+		setAuthNoStore(c)
+		// ManageUser also serves routine administrator/PAT actions. Restore is
+		// narrower: only a Root browser session may reach even the target read.
+		identity, sessionOK := middleware.GetSessionAuthIdentity(c)
+		if c.GetInt("role") != common.RoleRootUser || c.GetBool("use_access_token") || !sessionOK || req.Id == identity.UserID {
+			writeSecurityOperationError(c, service.ErrVerificationForbidden)
+			return
+		}
+		if req.Id <= 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserRestore, service.AdminUserContext{UserID: req.Id})
+		if authorization == nil {
+			return
+		}
+		draft := buildAuditDraft(snapshotAuditActor(c), "user.restore", map[string]any{
+			"target_user_id": req.Id, "verification_method": authorization.Method,
+		})
+		restored, err := model.RestoreUserForSession(c.Request.Context(), authorization, req.Id, draft)
+		if restored != nil {
+			// SQL restoration and its audit already committed. Cache failure is
+			// reported separately; it must not generate a second success event.
+			markAuditLogged(c)
+		}
+		if err != nil {
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				common.ApiErrorT(c, "User does not exist")
+			case errors.Is(err, model.ErrUserNotDeleted):
+				common.ApiErrorT(c, "Invalid parameters")
+			case errors.Is(err, model.ErrUserRestoreForbidden):
+				writeSecurityOperationError(c, service.ErrVerificationForbidden)
+			default:
+				writeSecurityOperationError(c, err)
+			}
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"role": restored.Role, "status": restored.Status}})
+		return
+	}
 	if req.Action == "add_quota" {
 		manageUserQuota(c, req)
 		return

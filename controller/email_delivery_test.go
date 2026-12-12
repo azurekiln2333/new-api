@@ -5,12 +5,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -248,4 +252,150 @@ func TestEmailKeyStatusIsDerivedAndReadOnly(t *testing.T) {
 	UpdateOption(context)
 	assert.Contains(t, response.Body.String(), `"success":false`)
 	assert.Contains(t, response.Body.String(), "read-only")
+}
+
+func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}))
+	previousDB, previousRedis, previousServerAddress, previousValidMinutes := model.DB, common.RedisEnabled, system_setting.ServerAddress, common.VerificationValidMinutes
+	model.DB, common.RedisEnabled, system_setting.ServerAddress = db, false, "https://gateway.example"
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.RedisEnabled = previousRedis
+		system_setting.ServerAddress = previousServerAddress
+		common.VerificationValidMinutes = previousValidMinutes
+		common.DeleteKey("victim+tag@example.com", common.PasswordResetPurpose)
+		common.DeleteKey("victim+tag@exámple.com", common.PasswordResetPurpose)
+		assert.NoError(t, sqlDB.Close())
+	})
+
+	originalHash, err := common.HashAccountPassword("OriginalPass123!")
+	require.NoError(t, err)
+	victim := model.User{
+		Username: "victim", Password: originalHash, Email: "Victim+Tag@Example.com",
+		AffCode: "vic1", Status: common.UserStatusEnabled, AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(&victim).Error)
+	require.NoError(t, db.Create(&model.User{
+		Username: "other", Password: originalHash, Email: "victim+tag@exàmple.com",
+		AffCode: "oth1", Status: common.UserStatusEnabled,
+	}).Error)
+
+	type deliveredEmail struct {
+		To   []string `json:"to"`
+		HTML string   `json:"html"`
+	}
+	var delivered []deliveredEmail
+	failDelivery := false
+	var replacementCode string
+	configureEmailDelivery(t, map[string]string{
+		"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "sender@example.com",
+	})
+	http.DefaultTransport = emailHTTPTransport(func(request *http.Request) (*http.Response, error) {
+		var body deliveredEmail
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		delivered = append(delivered, body)
+		if failDelivery {
+			if replacementCode != "" {
+				common.RegisterVerificationCodeWithKey(model.NormalizeEmail(victim.Email), replacementCode, common.PasswordResetPurpose)
+			}
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(`{"message":"delivery failed"}`)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
+	})
+	tokenRe := regexp.MustCompile(`https://gateway\.example/user/reset\?email=([^&'"<\s]+)&token=([0-9a-f]+)`)
+
+	response := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("victim+tag@exámple.com"), nil)
+	SendPasswordResetEmail(ctx)
+	assert.JSONEq(t, `{"success":true,"message":""}`, response.Body.String())
+	assert.Empty(t, delivered, "a look-alike address must not receive the victim's reset token")
+
+	ctx, _ = gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape("VICTIM+TAG@EXAMPLE.COM"), nil)
+	SendPasswordResetEmail(ctx)
+	require.Len(t, delivered, 1)
+	assert.Equal(t, []string{victim.Email}, delivered[0].To, "preserve the mailbox spelling on file")
+	matches := tokenRe.FindStringSubmatch(delivered[0].HTML)
+	require.Len(t, matches, 3)
+	assert.Equal(t, url.QueryEscape("victim+tag@example.com"), matches[1])
+	token := matches[2]
+
+	response = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@exámple.com","token":"`+token+`"}`))
+	ResetPassword(ctx)
+	assert.Contains(t, response.Body.String(), `"success":false`)
+
+	// Interleave a second redemption exactly before the first database lookup.
+	// The token must already be consumed, not deleted after the password write.
+	var replay *httptest.ResponseRecorder
+	const callback = "test:overlapping-password-reset"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "users" || replay != nil {
+			return
+		}
+		replay = httptest.NewRecorder()
+		replayCtx, _ := gin.CreateTestContext(replay)
+		replayCtx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"`+token+`"}`))
+		ResetPassword(replayCtx)
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	response = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"Victim+Tag@Example.com","token":"`+token+`"}`))
+	ResetPassword(ctx)
+	require.NotNil(t, replay)
+	assert.Contains(t, replay.Body.String(), `"success":false`, "overlapping redemption must not reset twice")
+	require.Equal(t, http.StatusOK, response.Code)
+	var resetResponse struct {
+		Success bool   `json:"success"`
+		Data    string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &resetResponse))
+	require.True(t, resetResponse.Success)
+	require.NotEmpty(t, resetResponse.Data)
+	var updated model.User
+	require.NoError(t, db.First(&updated, victim.Id).Error)
+	assert.True(t, common.ValidatePasswordAndHash(resetResponse.Data, updated.Password))
+	assert.False(t, common.ValidatePasswordAndHash("OriginalPass123!", updated.Password))
+	assert.Equal(t, int64(2), updated.AuthVersion)
+
+	response = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"`+token+`"}`))
+	ResetPassword(ctx)
+	assert.Contains(t, response.Body.String(), `"success":false`, "a consumed token cannot be replayed")
+
+	failDelivery = true
+	ctx, _ = gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape(victim.Email), nil)
+	SendPasswordResetEmail(ctx)
+	require.Len(t, delivered, 2)
+	failedMatches := tokenRe.FindStringSubmatch(delivered[1].HTML)
+	require.Len(t, failedMatches, 3)
+	assert.False(t, common.VerifyCodeWithKey("victim+tag@example.com", failedMatches[2], common.PasswordResetPurpose))
+
+	replacementCode = "newer-delivery-token"
+	ctx, _ = gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+url.QueryEscape(victim.Email), nil)
+	SendPasswordResetEmail(ctx)
+	require.Len(t, delivered, 3)
+	assert.True(t, common.VerifyCodeWithKey("victim+tag@example.com", replacementCode, common.PasswordResetPurpose), "late failure must preserve a newer delivery")
+
+	common.VerificationValidMinutes = 0
+	common.RegisterVerificationCodeWithKey("victim+tag@example.com", "expired-token-value", common.PasswordResetPurpose)
+	response = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/reset", strings.NewReader(`{"email":"victim+tag@example.com","token":"expired-token-value"}`))
+	ResetPassword(ctx)
+	assert.Contains(t, response.Body.String(), `"success":false`)
+	common.VerificationValidMinutes = previousValidMinutes
+	assert.False(t, common.VerifyCodeWithKey("victim+tag@example.com", "expired-token-value", common.PasswordResetPurpose), "expired tokens are removed, not reactivated by a configuration change")
 }
