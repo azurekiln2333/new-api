@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -514,6 +515,46 @@ func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
 	envelope := decodeSecurityAuditEnvelope(t, response)
 	require.True(t, envelope.Success)
 	assert.EqualValues(t, 30, envelope.Data["retention_days"])
+}
+
+func TestSecurityAuditRetentionCannotBypassProofThroughOptions(t *testing.T) {
+	browserJWT, identity := setupSecurityAuditController(t)
+	settings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.Lock()
+	previousDays := settings.AuditRetentionDays
+	settings.AuditRetentionDays = 0
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		settings.AuditRetentionDays = previousDays
+		common.OptionMapRWMutex.Unlock()
+	})
+	router := newSecurityAuditRouter()
+	router.PUT("/api/option/", middleware.RootAuth(), UpdateOption)
+	router.PUT("/api/option/batch", middleware.RootAuth(), UpdateOptionsBatch)
+	optionPAT, _ := createScopedAccessToken(t, identity.UserID, 0, "option:write")
+	for _, route := range []struct {
+		path string
+		body string
+	}{
+		{"/api/option/", `{"key":"log_setting.audit_retention_days","value":"30"}`},
+		{"/api/option/batch", `{"options":[{"key":"AuditRetentionBypassSentinel","value":"unchanged"},{"key":"log_setting.audit_retention_days","value":"30"}]}`},
+	} {
+		for _, credential := range []string{browserJWT, optionPAT} {
+			response := securityAuditCall(router, http.MethodPut, route.path, credential, "", route.body)
+			envelope := decodeSecurityAuditEnvelope(t, response)
+			assert.False(t, envelope.Success, "%s must not bypass the dedicated proof-guarded API: %s", route.path, response.Body.String())
+			assert.Equal(t, "This setting must be saved through its dedicated settings API", envelope.Message)
+			var stored int64
+			require.NoError(t, model.DB.Model(&model.Option{}).
+				Where(&model.Option{Key: operation_setting.AuditRetentionDaysOptionKey}).Count(&stored).Error)
+			assert.Zero(t, stored, "a rejected request does not persist audit retention")
+			require.NoError(t, model.DB.Model(&model.Option{}).
+				Where(&model.Option{Key: "AuditRetentionBypassSentinel"}).Count(&stored).Error)
+			assert.Zero(t, stored, "the rejected batch cannot commit another option")
+			assert.Zero(t, operation_setting.AuditRetentionDays(), "a rejected request does not publish audit retention")
+		}
+	}
 }
 
 func TestSecurityAuditSettingsAreReadableWithoutProof(t *testing.T) {
