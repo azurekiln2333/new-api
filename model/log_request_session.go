@@ -28,6 +28,16 @@ const (
 	requestSessionSourceRetry    = "retry"
 )
 
+// requestSessionBinding is the internal result of resolving one captured
+// request to its stable session turn. It is kept private because callers only
+// need the persisted session/turn fields when writing the manifest.
+type requestSessionBinding struct {
+	SessionID string
+	Turn      int
+	TurnSeq   int64
+	Source    string
+}
+
 // LogRequestSession is the only turn-sequence allocator. TurnSeq is advanced by
 // an atomic UPDATE on this single row; nothing derives a turn from MAX().
 type LogRequestSession struct {
