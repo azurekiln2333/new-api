@@ -1446,9 +1446,22 @@ func TestRequestContentReadWindowsAndFailures(t *testing.T) {
 		second := bytes.Repeat([]byte("b"), 1536<<10)
 		third := bytes.Repeat([]byte("c"), 1536<<10)
 		large := bytes.Repeat([]byte("d"), (4<<20)+1)
-		manifest := makeManifest(first, second, third, first, large, second)
+		raw := []byte("raw bytes across windows\x00")
+		manifest := makeManifest(raw, first, second, raw, third, first, large, raw, second)
 		written, err := reconstructRequestContent(t.Context(), db, manifest, io.Discard)
 		require.NoError(t, err)
+		assert.Equal(t, manifest.TotalBytes, written)
+	})
+	t.Run("mixed_codecs_keep_owned_bytes", func(t *testing.T) {
+		raw := []byte("raw\x00bytes")
+		compressed := bytes.Repeat([]byte("compressible message "), 256)
+		larger := bytes.Repeat([]byte("a different compressed message "), 1024)
+		parts := [][]byte{raw, compressed, raw, larger, compressed, raw}
+		manifest := makeManifest(parts...)
+		var output bytes.Buffer
+		written, err := reconstructRequestContent(t.Context(), db, manifest, &output)
+		require.NoError(t, err)
+		assert.Equal(t, bytes.Join(parts, nil), output.Bytes(), "decode scratch cannot overwrite raw or earlier compressed chunks")
 		assert.Equal(t, manifest.TotalBytes, written)
 	})
 	t.Run("corrupt_storage", func(t *testing.T) {

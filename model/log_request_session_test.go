@@ -345,6 +345,7 @@ type requestRawWriteBudget struct {
 	reads, inserts, touches, refInserts int
 	insertRows, maxRows, maxRefs        int
 	maxHashes, maxPayload               int
+	detailPayload                       int
 }
 
 func observeRequestRawWriteBudget(t *testing.T) *requestRawWriteBudget {
@@ -352,7 +353,13 @@ func observeRequestRawWriteBudget(t *testing.T) *requestRawWriteBudget {
 	budget := &requestRawWriteBudget{}
 	callback := "test:request_raw_write_budget"
 	require.NoError(t, LOG_DB.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Schema == nil || tx.Statement.Schema.Name != "LogRequestBlob" {
+		if tx.Statement.Schema == nil {
+			return
+		}
+		if detail, ok := tx.Statement.Dest.(*LogRequestDetail); ok {
+			budget.detailPayload += len(detail.Payload)
+		}
+		if tx.Statement.Schema.Name != "LogRequestBlob" {
 			return
 		}
 		budget.reads++
@@ -416,10 +423,12 @@ func observeRequestRawWriteBudget(t *testing.T) *requestRawWriteBudget {
 type requestRawBoundedReader struct {
 	*bytes.Reader
 	maxRead int
+	reads   int
 }
 
 func (r *requestRawBoundedReader) Read(p []byte) (int, error) {
 	r.maxRead = max(r.maxRead, len(p))
+	r.reads++
 	return r.Reader.Read(p)
 }
 
@@ -447,7 +456,13 @@ func testRequestRawWriteBatches(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := newLinkedRequestSessionCapture(t, tc.body, 7, 11, 1000+int64(turn), "write-batches")
 			*budget = requestRawWriteBudget{}
-			require.NoError(t, storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(tc.body)))
+			reader := &requestRawBoundedReader{Reader: bytes.NewReader(tc.body)}
+			require.NoError(t, storeRequestRaw(t.Context(), snapshot.Raw, reader))
+			if tc.name == "hot" {
+				assert.LessOrEqual(t, reader.reads, (len(tc.body)+(64<<10)-1)/(64<<10)+1,
+					"known message spans share bounded owned-source reads instead of one read per item")
+			}
+			assert.Zero(t, budget.detailPayload, "raw publication reads detail identity/status without loading the pending legacy body again")
 			assert.LessOrEqual(t, budget.reads, 2, "130 distinct hashes need at most two metadata probes")
 			assert.LessOrEqual(t, budget.maxHashes, 128)
 			assert.Equal(t, tc.newChunks, budget.insertRows, "hits and repeated hashes never insert another chunk")
@@ -530,6 +545,8 @@ func testRequestRawWriteBatches(t *testing.T) {
 			assert.Empty(t, chunk.Payload, "a known chunk does not need re-encoding")
 		}
 		assert.LessOrEqual(t, reader.maxRead, 64<<10, "hits verify through bounded scratch, never a full-chunk allocation")
+		assert.LessOrEqual(t, reader.reads, (len(body)+(64<<10)-1)/(64<<10)+1,
+			"large known chunks read their owned source once per bounded window")
 		assert.Zero(t, reader.Len(), "all source bytes, including repeated hits, are verified")
 		*budget = requestRawWriteBudget{}
 		require.NoError(t, storeRequestRaw(t.Context(), second.Raw, bytes.NewReader(body)))
