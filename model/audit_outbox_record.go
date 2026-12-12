@@ -22,6 +22,7 @@ import (
 // business transaction. It returns the event id so the caller can surface a
 // failure instead of pretending the audit was accepted.
 func RecordManagementAuditDurable(ctx context.Context, draft AuditEventDraft) (string, error) {
+	redactAuditDraftSecrets(&draft, true)
 	if err := draft.encodeMetadata(); err != nil {
 		return "", err
 	}
@@ -47,24 +48,27 @@ func RecordManagementAuditDurable(ctx context.Context, draft AuditEventDraft) (s
 		fallbackCtx, cancelFallback := context.WithTimeout(context.Background(), AuditDeliveryTimeout)
 		defer cancelFallback()
 		fallback := &AuditEventOutbox{
-			EventId:       draft.EventId,
-			Category:      draft.Category,
-			Action:        draft.Action,
-			ActorUserId:   draft.ActorUserId,
-			ActorUsername: draft.ActorUsername,
-			ActorRole:     draft.ActorRole,
-			AuthMethod:    draft.AuthMethod,
-			TokenRef:      draft.TokenRef,
-			Ip:            draft.Ip,
-			UserAgent:     draft.UserAgent,
-			Method:        draft.Method,
-			Route:         draft.Route,
-			Status:        draft.Status,
-			Success:       draft.Success,
-			RequestId:     draft.RequestId,
-			CreatedAt:     eventTime,
-			Content:       draft.Content,
-			ParamsJson:    draft.ParamsJson,
+			EventId:          draft.EventId,
+			Category:         draft.Category,
+			Action:           draft.Action,
+			ActorUserId:      draft.ActorUserId,
+			ActorUsername:    draft.ActorUsername,
+			ActorRole:        draft.ActorRole,
+			AuthMethod:       draft.AuthMethod,
+			TokenRef:         draft.TokenRef,
+			Ip:               draft.Ip,
+			UserAgent:        draft.UserAgent,
+			Method:           draft.Method,
+			Route:            draft.Route,
+			Status:           draft.Status,
+			Success:          draft.Success,
+			RequestId:        draft.RequestId,
+			CreatedAt:        eventTime,
+			Content:          draft.Content,
+			ParamsJson:       draft.ParamsJson,
+			LatencyMs:        draft.LatencyMs,
+			CredentialMasked: draft.CredentialMasked,
+			ActorEmail:       draft.ActorEmail,
 		}
 		if fallbackErr := deliverAuditEvent(fallbackCtx, fallback); fallbackErr != nil {
 			logger.LogError(ctx, common.LogText("audit direct fallback failed for action %s: %s", draft.Action, ClassifyAuditDeliveryError(fallbackErr)))

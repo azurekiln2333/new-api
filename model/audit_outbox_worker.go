@@ -128,24 +128,27 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		return errors.New("log database unavailable")
 	}
 	entry := AuditLog{
-		EventId:    event.EventId,
-		UserId:     event.ActorUserId,
-		Username:   event.ActorUsername,
-		ActorRole:  event.ActorRole,
-		CreatedAt:  event.CreatedAt,
-		Category:   event.Category,
-		Action:     event.Action,
-		TokenRef:   event.TokenRef,
-		AuthMethod: event.AuthMethod,
-		Ip:         event.Ip,
-		UserAgent:  event.UserAgent,
-		Method:     event.Method,
-		Route:      event.Route,
-		Status:     event.Status,
-		Success:    event.Success,
-		RequestId:  event.RequestId,
-		Content:    event.Content,
-		Other:      AuditOther{},
+		EventId:          event.EventId,
+		UserId:           event.ActorUserId,
+		Username:         event.ActorUsername,
+		ActorRole:        event.ActorRole,
+		CreatedAt:        event.CreatedAt,
+		Category:         event.Category,
+		Action:           event.Action,
+		TokenRef:         event.TokenRef,
+		AuthMethod:       event.AuthMethod,
+		Ip:               event.Ip,
+		UserAgent:        event.UserAgent,
+		Method:           event.Method,
+		Route:            event.Route,
+		Status:           event.Status,
+		Success:          event.Success,
+		RequestId:        event.RequestId,
+		Content:          event.Content,
+		ActorEmail:       event.ActorEmail,
+		CredentialMasked: event.CredentialMasked,
+		LatencyMs:        event.LatencyMs,
+		Other:            AuditOther{},
 	}
 	var params AuditFields
 	if event.ParamsJson != "" {
@@ -170,6 +173,7 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 			if entry.Other.AuditInfo == nil {
 				entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
 			}
+			trustAuditSnapshotReference(&entry)
 			return WriteAuditLogEntry(ctx, entry)
 		}
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &params); err != nil {
@@ -187,6 +191,7 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		}
 	}
 	entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
+	trustAuditSnapshotReference(&entry)
 	return WriteAuditLogEntry(ctx, entry)
 }
 

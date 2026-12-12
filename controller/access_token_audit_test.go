@@ -73,6 +73,16 @@ func drainControllerAuditOutbox(t *testing.T) {
 	require.NoError(t, ctx.Err())
 }
 
+// assertAuditChainCheckpointCount keeps the chain checkpoint visible to the
+// regression assertions instead of hiding it: the internal row lives in
+// audit_logs, so business-row counts exclude it and this asserts exactly one.
+func assertAuditChainCheckpointCount(t *testing.T) {
+	t.Helper()
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id = ?", model.AuditChainCheckpointEventId).Count(&count).Error)
+	assert.EqualValues(t, 1, count, "the log database holds exactly one internal chain checkpoint row")
+}
+
 func auditRequest(router http.Handler, method, path, token string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(`{"secret":"body-must-not-be-logged"}`))
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -293,7 +303,7 @@ func TestAccessTokenLifecycleAndLateRequests(t *testing.T) {
 		assert.Contains(t, string(params), want)
 	}
 	var history []model.AuditLog
-	require.NoError(t, model.LOG_DB.Find(&history).Error)
+	require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&history).Error)
 	encoded, err := common.Marshal(history)
 	require.NoError(t, err)
 	for _, secret := range []string{scoped, legacy, browser, proof, legacyProof, otherRaw, otherProof, "Authorization"} {
@@ -427,7 +437,7 @@ func TestAccessTokenCreationChecksGrantBeforeConsumingProof(t *testing.T) {
 	assert.Contains(t, string(params), fmt.Sprintf(`"token_ref":"%s"`, created.Data.Item.TokenRef))
 	assert.Contains(t, string(params), `"scopes":["profile:read","usage:read"]`)
 	var history []model.AuditLog
-	require.NoError(t, model.LOG_DB.Find(&history).Error)
+	require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&history).Error)
 	encoded, err := common.Marshal(history)
 	require.NoError(t, err)
 	for _, secret := range []string{raw, browser, proof} {
@@ -588,7 +598,7 @@ func TestAccessTokenAuditsResultsAndExcludesBrowserSessions(t *testing.T) {
 		assert.Equal(t, tc.success, delivered.Other.AuditInfo.Success)
 	}
 	var operationCount int64
-	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("category = ?", model.AuditCategoryOperation).Count(&operationCount).Error)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("category = ? AND event_id <> ?", model.AuditCategoryOperation, model.AuditChainCheckpointEventId).Count(&operationCount).Error)
 	assert.EqualValues(t, 2, operationCount, "manual operation must not be duplicated by fallback")
 	now := time.Now().Unix()
 	session := &model.UserSession{SID: "audit-session", UserID: user.Id, Version: 1, UserAuthVersion: 1, Status: model.UserSessionStatusActive, RefreshHash: "refresh-placeholder", LoginMethod: "password", LastActiveAt: now, ExpiresAt: now + 3600}
@@ -1014,8 +1024,9 @@ func TestSecurityAndOperationEventsUseAuditTable(t *testing.T) {
 	}
 	drainControllerAuditOutbox(t)
 	var audits []model.AuditLog
-	require.NoError(t, model.LOG_DB.Find(&audits).Error)
+	require.NoError(t, model.LOG_DB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&audits).Error)
 	assert.Len(t, audits, 10)
+	assertAuditChainCheckpointCount(t)
 	for _, entry := range audits {
 		assert.Equal(t, "correlated-request", entry.RequestId)
 		assert.Equal(t, user.Role, entry.ActorRole)
@@ -1026,7 +1037,7 @@ func TestSecurityAndOperationEventsUseAuditTable(t *testing.T) {
 	_, err := model.DeleteOldLogBatch(context.Background(), time.Now().Unix()+1, 100)
 	require.NoError(t, err)
 	var count int64
-	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Count(&count).Error)
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id <> ?", model.AuditChainCheckpointEventId).Count(&count).Error)
 	assert.EqualValues(t, 10, count)
 }
 
