@@ -229,10 +229,9 @@ func SetRelayRouter(router *gin.Engine) {
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
-	// /image/:id is registered before the group auth: keep its overload guard
-	// here, and put the body-aware check after TokenAuth on the submit routes so
-	// an unauthenticated caller never triggers a body read.
-	relayMjRouter.GET("/image/:id", middleware.SystemPerformanceCheck(), relay.RelayMidjourneyImage)
+	// Image retrieval is public and ignores request bodies. Keep memory/disk
+	// protection without reading an anonymous client's attached body.
+	relayMjRouter.GET("/image/:id", middleware.SystemPerformanceCheckNoBody(), relay.RelayMidjourneyImage)
 	relayMjRouter.Use(middleware.TokenAuth(), middleware.SystemPerformanceCheck(), middleware.Distribute())
 	{
 		relayMjRouter.POST("/submit/action", controller.RelayMidjourney)

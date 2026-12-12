@@ -59,6 +59,20 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 	}
 }
 
+// SystemPerformanceCheckNoBody protects operations that ignore request bodies.
+// They retain priority under CPU pressure, while memory/disk breakers still
+// reject them. Never inspect an attached body on these public operations.
+func SystemPerformanceCheckNoBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		overload := systemOverload()
+		if overload == nil || overload.Resource == "cpu" {
+			c.Next()
+			return
+		}
+		abortForOverload(c, overload)
+	}
+}
+
 // isGiantRequestBody reports whether the request body is at least
 // admissionGiantRequestBytes. A known Content-Length is trusted for that
 // decision only when the body was not decompressed; after
