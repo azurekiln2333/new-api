@@ -258,6 +258,7 @@ var accessTokenVerificationScopes = map[string]string{
 	// personal access token must not be able to mint the credential it wants.
 	VerificationScopeTokenKeyCustomCreate: "",
 	VerificationScopeLogin:                "",
+	VerificationScopeAccountManage:        "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a
