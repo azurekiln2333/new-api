@@ -1,0 +1,5 @@
+{"file":"AGENTS.md","reason":"Review scope and mandatory authorization/database controls"}
+{"file":"web/AGENTS.md","reason":"Review component reuse, locales and browser acceptance"}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Review replay, binding and sensitive-action verification"}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"Review original-request projections without copied payloads"}
+{"file":".trellis/spec/backend/merge-release-contract.md","reason":"Review integrated parent behavior and release evidence"}

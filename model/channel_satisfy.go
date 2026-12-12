@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
@@ -18,93 +20,173 @@ type ChannelModelOption struct {
 	Models []string `json:"models"`
 }
 
+// ChannelOption omits model catalogs until a channel is selected.
+type ChannelOption struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type ChannelOptionPage struct {
+	Items      []ChannelOption `json:"items"`
+	NextCursor *int            `json:"next_cursor"`
+	HasMore    bool            `json:"has_more"`
+}
+
+// channelDisplayRead is shared only by console projections, never relay admission.
+type channelDisplayRead struct {
+	pageSize  int
+	beforeID  int
+	keyword   string
+	channelID int
+}
+
 // ListAvailableChannelModels reads current allocations and budgets in bounded
 // batches. Unlike request admission's conservative bool predicates, a listing
 // must return storage failures rather than report a successful empty catalog.
 // The relay still revalidates every choice before forwarding.
 func ListAvailableChannelModels(ctx context.Context, groups []string, userID int, filters []dto.ChannelFilter) ([]ChannelModelOption, error) {
+	options, _, _, err := readAvailableChannelModels(ctx, groups, userID, filters, channelDisplayRead{})
+	return options, err
+}
+
+// ListAvailableChannelOptions bounds each eligibility scan independently of the
+// number of eligible results. Empty pages can still have a continuation cursor.
+func ListAvailableChannelOptions(ctx context.Context, groups []string, userID int, filters []dto.ChannelFilter, pageSize, beforeID int, keyword string) (*ChannelOptionPage, error) {
+	if pageSize <= 0 || pageSize > 100 || beforeID < 0 {
+		return nil, errors.New("Invalid parameters")
+	}
+	options, cursor, hasMore, err := readAvailableChannelModels(ctx, groups, userID, filters, channelDisplayRead{pageSize: pageSize, beforeID: beforeID, keyword: keyword})
+	if err != nil {
+		return nil, err
+	}
+	page := &ChannelOptionPage{Items: make([]ChannelOption, 0, len(options)), NextCursor: cursor, HasMore: hasMore}
+	for _, option := range options {
+		page.Items = append(page.Items, ChannelOption{ID: option.ID, Name: option.Name})
+	}
+	return page, nil
+}
+
+// ReadAvailableChannelModels hydrates one exact eligible selection, including
+// its model catalog, without scanning other channels or exposing hidden labels.
+func ReadAvailableChannelModels(ctx context.Context, groups []string, userID int, filters []dto.ChannelFilter, channelID int) (*ChannelModelOption, error) {
+	if channelID <= 0 {
+		return nil, errors.New("Invalid parameters")
+	}
+	options, _, _, err := readAvailableChannelModels(ctx, groups, userID, filters, channelDisplayRead{channelID: channelID})
+	if err != nil || len(options) == 0 {
+		return nil, err
+	}
+	return &options[0], nil
+}
+
+func readAvailableChannelModels(ctx context.Context, groups []string, userID int, filters []dto.ChannelFilter, read channelDisplayRead) ([]ChannelModelOption, *int, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
 	options := make([]ChannelModelOption, 0)
 	if userID <= 0 {
-		return options, nil
+		return options, nil, false, nil
 	}
 	active, err := channelBudgetActivation(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
 	scope := DB.Session(&gorm.Session{Logger: logger.Discard})
 	projectionContext := WithBatchedChannelKeyEntries(ctx)
-	beforeID := 0
+	beforeID := read.beforeID
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
-		query := scope.WithContext(projectionContext).Where("status = ?", common.ChannelStatusEnabled)
+		query := scope.WithContext(projectionContext).Where("status = ? AND (hidden = ? OR hidden IS NULL)", common.ChannelStatusEnabled, false)
 		if beforeID > 0 {
 			query = query.Where("id < ?", beforeID)
 		}
+		limit := channelKeyEntryProjectionChunk
+		if read.pageSize > 0 {
+			limit++
+		}
+		if read.channelID > 0 {
+			query = query.Where("id = ?", read.channelID)
+			limit = 1
+		}
+		if keyword := strings.TrimSpace(read.keyword); keyword != "" {
+			query = query.Where("(id = ? OR name LIKE ? OR models LIKE ?)", common.String2Int(keyword), "%"+keyword+"%", "%"+keyword+"%")
+		}
 		var channels []*Channel
-		if err := query.Order("id DESC").Limit(channelKeyEntryProjectionChunk).Find(&channels).Error; err != nil {
-			return nil, err
+		if err := query.Order("id DESC").Limit(limit).Find(&channels).Error; err != nil {
+			return nil, nil, false, err
 		}
 		if len(channels) == 0 {
-			return options, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return nil, nil, false, err
+			}
+			return options, nil, false, nil
 		}
-		if err := ProjectChannelKeyEntries(scope, projectionContext, channels, false); err != nil {
-			return nil, err
-		}
-		channelIDs := make([]int64, 0, len(channels))
-		allocationIDs := make([]int64, 0)
-		for _, channel := range channels {
-			channelIDs = append(channelIDs, int64(channel.Id))
-			allocationIDs = append(allocationIDs, channel.KeyEntryIDs...)
+		hasMore := read.pageSize > 0 && len(channels) > channelKeyEntryProjectionChunk
+		if hasMore {
+			channels = channels[:channelKeyEntryProjectionChunk]
 		}
 		channelExhausted := make(map[int64]bool)
 		keyExhausted := make(map[int64]bool)
-		if active {
-			for _, budget := range []struct {
-				scope     ChannelBudgetScopeType
-				ids       []int64
-				exhausted map[int64]bool
-			}{
-				{BudgetScopeChannel, channelIDs, channelExhausted},
-				{BudgetScopeKey, allocationIDs, keyExhausted},
-			} {
-				for chunk := range slices.Chunk(budget.ids, channelKeyEntryProjectionChunk) {
-					var accounts []ChannelBudgetAccount
-					if err := scope.WithContext(ctx).Where("scope_type = ? AND scope_id IN ?", budget.scope, chunk).Find(&accounts).Error; err != nil {
-						return nil, err
-					}
-					for i := range accounts {
-						_, exhausted := budgetCapacity(&accounts[i])
-						budget.exhausted[accounts[i].ScopeId] = exhausted
+		hydratedUntil := 0
+		for index, channel := range channels {
+			if index == hydratedUntil {
+				// Dense option pages only need their requested allocations. A
+				// sparse page hydrates the remaining scan window once, avoiding
+				// one allocation query for every missing eligible result.
+				hydratedUntil = len(channels)
+				if read.pageSize > 0 && index == 0 {
+					hydratedUntil = min(read.pageSize, len(channels))
+				}
+				batch := channels[index:hydratedUntil]
+				if err := ProjectChannelKeyEntries(scope, projectionContext, batch, false); err != nil {
+					return nil, nil, false, err
+				}
+				channelIDs := make([]int64, 0, len(batch))
+				allocationIDs := make([]int64, 0)
+				for _, candidate := range batch {
+					channelIDs = append(channelIDs, int64(candidate.Id))
+					allocationIDs = append(allocationIDs, candidate.KeyEntryIDs...)
+				}
+				if active {
+					for _, budget := range []struct {
+						scope     ChannelBudgetScopeType
+						ids       []int64
+						exhausted map[int64]bool
+					}{
+						{BudgetScopeChannel, channelIDs, channelExhausted},
+						{BudgetScopeKey, allocationIDs, keyExhausted},
+					} {
+						for chunk := range slices.Chunk(budget.ids, channelKeyEntryProjectionChunk) {
+							var accounts []ChannelBudgetAccount
+							if err := scope.WithContext(ctx).Where("scope_type = ? AND scope_id IN ?", budget.scope, chunk).Find(&accounts).Error; err != nil {
+								return nil, nil, false, err
+							}
+							for i := range accounts {
+								_, exhausted := budgetCapacity(&accounts[i])
+								budget.exhausted[accounts[i].ScopeId] = exhausted
+							}
+						}
 					}
 				}
 			}
-		}
-		for _, channel := range channels {
+			beforeID = channel.Id
 			if channelExhausted[int64(channel.Id)] {
 				continue
 			}
-			publicModels := make(map[string]bool)
 			models := channel.GetModels()
 			channelGroups := channel.GetGroups()
 			groupModels := channel.GetOtherSettings().GroupModels
 			keys := allocationKeyList(channel)
-			for _, group := range groups {
-				if !slices.Contains(channelGroups, group) {
-					continue
-				}
-				for _, name := range filterGroupModels(models, groupModels[group]) {
-					publicModels[name] = true
-				}
+			modelCapacity := len(models)
+			if read.pageSize > 0 {
+				modelCapacity = min(modelCapacity, 1)
 			}
-			available := make([]string, 0, len(models))
+			available := make([]string, 0, modelCapacity)
 			for _, name := range models {
 				if slices.Contains(available, name) {
 					continue
@@ -119,6 +201,13 @@ func ListAvailableChannelModels(ctx context.Context, groups []string, userID int
 				if !matches {
 					continue
 				}
+				publicModel := false
+				for _, group := range groups {
+					if slices.Contains(channelGroups, group) && (len(groupModels[group]) == 0 || slices.Contains(groupModels[group], name)) {
+						publicModel = true
+						break
+					}
+				}
 				for i := range keys {
 					id := channel.ChannelKeyEntryID(i)
 					if active && (id <= 0 || keyExhausted[id]) {
@@ -129,20 +218,35 @@ func ListAvailableChannelModels(ctx context.Context, groups []string, userID int
 						continue
 					}
 					owner := channel.ChannelInfo.MultiKeyUsers[i]
-					if owner == userID && userID > 0 || owner == 0 && publicModels[name] {
+					if owner == userID && userID > 0 || owner == 0 && publicModel {
 						available = append(available, name)
 						break
 					}
+				}
+				if read.pageSize > 0 && len(available) > 0 {
+					break
 				}
 			}
 			if len(available) > 0 {
 				slices.Sort(available)
 				options = append(options, ChannelModelOption{ID: channel.Id, Name: channel.Name, Models: available})
 			}
+			if read.pageSize > 0 && len(options) >= read.pageSize {
+				hasMore = hasMore || index < len(channels)-1
+				break
+			}
 		}
-		beforeID = channels[len(channels)-1].Id
-		if len(channels) < channelKeyEntryProjectionChunk {
-			return options, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, nil, false, err
+		}
+		if read.pageSize > 0 {
+			if hasMore {
+				return options, &beforeID, true, nil
+			}
+			return options, nil, false, nil
+		}
+		if read.channelID > 0 || len(channels) < channelKeyEntryProjectionChunk {
+			return options, nil, false, nil
 		}
 	}
 }

@@ -4400,6 +4400,32 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	require.False(t, missingSelection.Success, "a legacy apply cannot implicitly select all discoveries")
 	selected := preview.Data.Results[2]
 	selection := MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-b"}}
+	t.Run("preview belongs to its owner and expires before any write", func(t *testing.T) {
+		request := MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,
+			ExpectedRevision: &preview.Data.Revision, PreviewToken: preview.Data.PreviewToken, ModelSelections: []MultiKeyModelSelection{selection}}
+		wrongOwner := postMultiKeyManage(t, rootID+100, request)
+		assert.Equal(t, http.StatusConflict, wrongOwner.Code)
+		channelModelSyncPreviews.Lock()
+		original := channelModelSyncPreviews.items[preview.Data.PreviewToken]
+		expired := original
+		expired.expires = time.Unix(1, 0)
+		channelModelSyncPreviews.items[preview.Data.PreviewToken] = expired
+		channelModelSyncPreviews.Unlock()
+		t.Cleanup(func() {
+			channelModelSyncPreviews.Lock()
+			channelModelSyncPreviews.items[preview.Data.PreviewToken] = original
+			channelModelSyncPreviews.Unlock()
+		})
+		response := postMultiKeyManage(t, rootID, request)
+		assert.Equal(t, http.StatusConflict, response.Code)
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, loaded.ChannelInfo, stored.ChannelInfo)
+		assert.Equal(t, loaded.Models, stored.Models)
+		var auditCount int64
+		require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditCount).Error)
+		assert.Zero(t, auditCount)
+	})
 	for _, tc := range []struct {
 		name      string
 		selection MultiKeyModelSelection
@@ -4408,6 +4434,9 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 		{name: "stale allocation", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev + 1, Models: []string{"model-b"}}},
 		{name: "unfetched model", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"not-discovered"}}},
 		{name: "failed allocation", selection: MultiKeyModelSelection{KeyEntryID: preview.Data.Results[3].KeyEntryID, Rev: preview.Data.Results[3].Rev, Models: []string{"model-b"}}},
+		{name: "skipped allocation", selection: MultiKeyModelSelection{KeyEntryID: preview.Data.Results[1].KeyEntryID, Rev: preview.Data.Results[1].Rev, Models: []string{"model-a"}}},
+		{name: "empty selection", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{}}},
+		{name: "another Key candidate", selection: MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-a"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rejected := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,
@@ -4458,15 +4487,171 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	assert.Equal(t, "model-a,model-shared,model-b", loaded.Models, "existing models keep their order and new ones are appended once")
 	assert.Equal(t, map[int][]string{
 		1: {"model-a"},
+		2: {"model-b"},
 		3: {"model-shared"},
-	}, loaded.ChannelInfo.MultiKeyModels, "discovery must not manufacture an owned list for a list-free all-mode Key")
-	assert.Empty(t, loaded.ChannelInfo.MultiKeyModels[2])
-	assert.True(t, loaded.KeyServesModel(2, "model-a"), "the selected Key still serves unrelated channel models")
-	assert.True(t, loaded.KeyServesModel(2, "model-b"), "the new candidate is served through the expanded channel catalog")
+	}, loaded.ChannelInfo.MultiKeyModels, "explicit Apply scopes the selected Key without copying the channel union")
+	assert.False(t, loaded.KeyServesModel(2, "model-a"), "the selected Key does not inherit unrelated channel models")
+	assert.False(t, loaded.KeyServesModel(2, "model-shared"), "an unselected fetched model is not granted")
+	assert.True(t, loaded.KeyServesModel(2, "model-b"))
 	entry, err := model.ChannelKeyEntryByID(channel.Id, loaded.KeyEntryIDs[2])
 	require.NoError(t, err)
-	assert.Equal(t, "all", entry.ScopeMode)
-	assert.Empty(t, entry.KeyModels(), "the persisted row must remain list-free, not just its response")
+	assert.Equal(t, "allowlist", entry.ScopeMode)
+	assert.Equal(t, []string{"model-b"}, entry.KeyModels())
+	replay := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "sync_key_models", Apply: true,
+		ExpectedRevision: &preview.Data.Revision, PreviewToken: preview.Data.PreviewToken, ModelSelections: []MultiKeyModelSelection{selection}})
+	assert.Equal(t, http.StatusConflict, replay.Code, "a consumed preview cannot be applied twice")
+	afterReplay, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, loaded.ChannelInfo, afterReplay.ChannelInfo)
+	assert.Equal(t, loaded.KeyEntryRevisions, afterReplay.KeyEntryRevisions)
+
+	t.Run("one preview admits only one concurrent Apply", func(t *testing.T) {
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta", Models: "model-a,model-b", Group: "default", BaseURL: &baseURL, Status: common.ChannelStatusEnabled,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyModels: map[int][]string{0: {"model-a"}, 1: {"model-b"}}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		before, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models"})
+		var sampled syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sampled))
+		require.True(t, sampled.Success, response.Body.String())
+		require.Len(t, sampled.Data.Results, 2)
+		var auditBefore int64
+		database := model.DB
+		require.NoError(t, database.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditBefore).Error)
+
+		// Hold the first real transaction after its preview check. The second
+		// Apply uses its already-loaded management snapshot, so it reaches the
+		// token claim without waiting on the outer management polling lock.
+		type applyContextKey struct{}
+		entered, release := make(chan struct{}), make(chan struct{})
+		var gated atomic.Bool
+		const callback = "test:model-sync-concurrent-preview"
+		require.NoError(t, database.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == "channels" && tx.Statement.Context.Value(applyContextKey{}) == true && gated.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+		}))
+		t.Cleanup(func() { require.NoError(t, database.Callback().Query().Remove(callback)) })
+		defer func() {
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		}()
+		launch := func(index int, first bool) <-chan *httptest.ResponseRecorder {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			result := sampled.Data.Results[index]
+			request := MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models", Apply: true,
+				ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken,
+				ModelSelections: []MultiKeyModelSelection{{KeyEntryID: result.KeyEntryID, Rev: result.Rev, Models: []string{fmt.Sprintf("model-%c", 'a'+index)}}}}
+			snapshot := *before
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("id", rootID)
+			c.Set("role", common.RoleRootUser)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/multi_key/manage", nil).WithContext(context.WithValue(t.Context(), applyContextKey{}, first))
+			go func() {
+				applyChannelModelSync(c, &snapshot, request)
+				done <- recorder
+			}()
+			return done
+		}
+		first := launch(0, true)
+		watchdog, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		select {
+		case <-entered:
+		case <-watchdog.Done():
+			t.Fatal("first Apply did not enter its transaction")
+		}
+		second := launch(1, false)
+		var secondResponse *httptest.ResponseRecorder
+		select {
+		case secondResponse = <-second:
+		case <-watchdog.Done():
+			// The old implementation queues both token consumers behind the
+			// publication lock. Release it and assert the resulting writes.
+		}
+		close(release)
+		completion, finish := context.WithTimeout(t.Context(), 5*time.Second)
+		defer finish()
+		var firstResponse *httptest.ResponseRecorder
+		select {
+		case firstResponse = <-first:
+		case <-completion.Done():
+			t.Fatal("first Apply did not finish after releasing its transaction")
+		}
+		if secondResponse == nil {
+			select {
+			case secondResponse = <-second:
+			case <-completion.Done():
+				t.Fatal("second Apply did not finish after releasing its transaction")
+			}
+		}
+		var applied syncResponse
+		require.NoError(t, common.Unmarshal(firstResponse.Body.Bytes(), &applied))
+		require.True(t, applied.Success, firstResponse.Body.String())
+		assert.Equal(t, http.StatusConflict, secondResponse.Code, "an in-flight preview cannot admit a second Apply: %s", secondResponse.Body.String())
+		var duplicate syncResponse
+		require.NoError(t, common.Unmarshal(secondResponse.Body.Bytes(), &duplicate))
+		assert.False(t, duplicate.Success, "only one Apply may consume the preview")
+		stored, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, before.Models, stored.Models)
+		assert.Equal(t, before.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyModels)
+		assert.Equal(t, before.ChannelInfo.KeyEntryRevision+1, stored.ChannelInfo.KeyEntryRevision)
+		assert.Equal(t, []int64{before.KeyEntryRevisions[0] + 1, before.KeyEntryRevisions[1]}, stored.KeyEntryRevisions)
+		var auditAfter int64
+		require.NoError(t, database.Model(&model.AuditEventOutbox{}).Where("action = ?", "channel.multi_key_manage").Count(&auditAfter).Error)
+		assert.Equal(t, auditBefore+1, auditAfter, "the duplicate Apply cannot enqueue a second success audit")
+	})
+
+	t.Run("one batch scopes distinct stable allocations and leaves unselected policies untouched", func(t *testing.T) {
+		mapping := `{"request-alias":"model-a"}`
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta\nsk-alpha\nsk-broken", Models: "manual,model-a,model-shared", Group: "default", BaseURL: &baseURL, ModelMapping: &mapping,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4,
+				MultiKeyModels: map[int][]string{0: {"manual"}, 3: {"model-shared"}}, MultiKeyUsers: map[int]int{2: rootID}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		before, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models"})
+		var sampled syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &sampled))
+		require.True(t, sampled.Success, response.Body.String())
+		require.Len(t, sampled.Data.Results, 4)
+		selections := []MultiKeyModelSelection{
+			{KeyEntryID: sampled.Data.Results[0].KeyEntryID, Rev: sampled.Data.Results[0].Rev, Models: []string{"model-a"}},
+			{KeyEntryID: sampled.Data.Results[1].KeyEntryID, Rev: sampled.Data.Results[1].Rev, Models: []string{"model-b"}},
+			{KeyEntryID: sampled.Data.Results[2].KeyEntryID, Rev: sampled.Data.Results[2].Rev, Models: []string{"model-shared"}},
+		}
+		response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: source.Id, Action: "sync_key_models", Apply: true,
+			ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken, ModelSelections: selections})
+		var applied syncResponse
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &applied))
+		require.True(t, applied.Success, response.Body.String())
+		stored, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, before.KeyEntryIDs, stored.KeyEntryIDs, "equal credentials retain distinct allocation IDs")
+		assert.Equal(t, map[int][]string{0: {"manual", "model-a"}, 1: {"model-b"}, 2: {"model-shared"}, 3: {"model-shared"}}, stored.ChannelInfo.MultiKeyModels)
+		for _, index := range []int{0, 1, 2} {
+			entry, err := model.ChannelKeyEntryByID(source.Id, stored.KeyEntryIDs[index])
+			require.NoError(t, err)
+			assert.Equal(t, "allowlist", entry.ScopeMode)
+			assert.Equal(t, before.KeyEntryRevisions[index]+1, entry.ConfigRevision)
+		}
+		assert.Equal(t, before.KeyEntryRevisions[3], stored.KeyEntryRevisions[3], "the failed unselected Key's scope and revision stay unchanged")
+		assert.Equal(t, before.ChannelInfo.MultiKeyUsers, stored.ChannelInfo.MultiKeyUsers)
+		assert.Equal(t, mapping, stored.GetModelMapping())
+		assert.True(t, stored.KeyServesModel(0, "request-alias"), "mapping source assistance still follows the selected Key's capability")
+		assert.False(t, stored.KeyServesModel(1, "model-a"))
+		assert.False(t, stored.KeyServesModel(2, "model-a"), "equal credential text cannot merge two different selections")
+		assert.False(t, stored.KeyServesModel(3, "model-b"), "partial success does not grant the failed Key another Key's models")
+	})
 
 	for _, tc := range []struct {
 		name  string
@@ -4605,8 +4790,9 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 			require.NoError(t, err)
 			if schedulingEdit {
 				assert.Equal(t, "model-original,model-new", stored.Models)
-				assert.Empty(t, stored.ChannelInfo.MultiKeyModels[0], "a concurrent scheduling edit must not manufacture an owned model list")
-				assert.True(t, stored.KeyServesModel(0, "model-original"))
+				assert.Equal(t, []string{"model-new"}, stored.ChannelInfo.MultiKeyModels[0], "explicit selection is independent from scheduling metadata")
+				assert.Equal(t, "allowlist", stored.ChannelInfo.MultiKeyScopeModes[0])
+				assert.False(t, stored.KeyServesModel(0, "model-original"))
 				assert.True(t, stored.KeyServesModel(0, "model-new"))
 				assert.Equal(t, constant.MultiKeyModePolling, stored.ChannelInfo.MultiKeyMode)
 				assert.Equal(t, 1, stored.ChannelInfo.MultiKeyPollingIndex)

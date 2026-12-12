@@ -1,0 +1,541 @@
+// Account field semantics adapted from github.com/Wei-Shaw/sub2api.
+// Copyright (c) 2026 Wesley Liddick
+// SPDX-License-Identifier: LGPL-3.0-or-later
+package model
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"math"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+)
+
+var (
+	ErrAccountInvalid  = errors.New("Invalid account data")
+	ErrAccountStorage  = errors.New("Account storage is unavailable")
+	ErrAccountConflict = errors.New("Account changed; reload and try again")
+)
+
+// Account is an upstream credential store. It is independent of Channel and
+// relay scheduling. Secret columns are never serialized into management JSON.
+type Account struct {
+	Id                      int            `gorm:"primaryKey" json:"id"`
+	Name                    string         `gorm:"type:varchar(100);not null;index" json:"name"`
+	Notes                   string         `gorm:"type:text" json:"notes"`
+	Platform                string         `gorm:"type:varchar(50);not null;index;index:idx_account_platform_priority,priority:1" json:"platform"`
+	Type                    string         `gorm:"type:varchar(20);not null;index" json:"type"`
+	Credentials             string         `gorm:"type:text" json:"-"`
+	Extra                   string         `gorm:"type:text" json:"-"`
+	ImportData              string         `gorm:"type:text" json:"-"`
+	ProxyId                 *int           `gorm:"index" json:"proxy_id"`
+	Concurrency             int            `json:"concurrency"`
+	Priority                int            `gorm:"index;index:idx_account_platform_priority,priority:2;index:idx_account_priority_status,priority:1" json:"priority"`
+	RateMultiplier          float64        `json:"rate_multiplier"`
+	Status                  string         `gorm:"type:varchar(20);index;index:idx_account_priority_status,priority:2" json:"status"`
+	ErrorMessage            string         `gorm:"type:text" json:"error_message"`
+	Schedulable             bool           `gorm:"index" json:"schedulable"`
+	ExpiresAt               int64          `json:"expires_at"`
+	LastUsedAt              int64          `gorm:"index" json:"last_used_at"`
+	RateLimitedAt           int64          `gorm:"index" json:"rate_limited_at"`
+	RateLimitResetAt        int64          `gorm:"index" json:"rate_limit_reset_at"`
+	OverloadUntil           int64          `gorm:"index" json:"overload_until"`
+	TempUnschedulableUntil  int64          `json:"temp_unschedulable_until"`
+	TempUnschedulableReason string         `gorm:"type:varchar(255)" json:"temp_unschedulable_reason"`
+	AutoPauseOnExpired      bool           `json:"auto_pause_on_expired"`
+	UsageSnapshot           string         `gorm:"type:text" json:"-"`
+	UsageFetchedAt          int64          `json:"usage_fetched_at"`
+	CreatedTime             int64          `json:"created_time"`
+	UpdatedTime             int64          `json:"updated_time"`
+	DeletedAt               gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+// AccountProxyEscrow retains unlinked imported proxies independently of account
+// lifetime until proxy management consumes them. The payload is never API JSON.
+type AccountProxyEscrow struct {
+	Id             int    `gorm:"primaryKey" json:"id"`
+	KeyFingerprint string `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
+	Payload        string `gorm:"type:text" json:"-"`
+	CreatedTime    int64  `json:"created_time"`
+}
+
+func (escrow *AccountProxyEscrow) OpenPayload() ([]byte, error) {
+	return common.OpenSecret(escrow.Payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+}
+
+func StoreAccountProxyEscrow(ctx context.Context, proxyKey string, payload []byte) (*AccountProxyEscrow, bool, error) {
+	// Base64 plus GCM overhead must remain within MySQL's TEXT byte capacity.
+	if proxyKey == "" || len(payload) == 0 || len(payload) > 48000 {
+		return nil, false, ErrAccountInvalid
+	}
+	secret := os.Getenv("CRYPTO_SECRET")
+	if secret == "" {
+		secret = os.Getenv("SESSION_SECRET")
+	}
+	if secret == "" {
+		return nil, false, common.ErrSecretBoxUnconfigured
+	}
+	fingerprint := common.GenerateHMACWithKey([]byte(secret), "new-api/account-proxy-escrow/key-fingerprint/v1/"+proxyKey)
+	var escrow AccountProxyEscrow
+	created := false
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		escrow = AccountProxyEscrow{KeyFingerprint: fingerprint, CreatedTime: time.Now().Unix()}
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if tx.Model(&AccountProxyEscrow{}).Where("key_fingerprint = ?", fingerprint).
+				UpdateColumn("created_time", gorm.Expr("created_time")).Error != nil {
+				return ErrAccountStorage
+			}
+		}
+		result := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "key_fingerprint"}},
+			DoNothing: true,
+		}).Create(&escrow)
+		if result.Error != nil {
+			return ErrAccountStorage
+		}
+		// The insert establishes a write lock even for SQLite. Read the actual
+		// row instead of interpreting MySQL affected-row/clientFoundRows rules.
+		escrow = AccountProxyEscrow{}
+		if lockForUpdate(tx).Where("key_fingerprint = ?", fingerprint).First(&escrow).Error != nil {
+			return ErrAccountStorage
+		}
+		created = escrow.Payload == ""
+		sealed, err := common.SealSecret(payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+		if err != nil {
+			return err
+		}
+		if tx.Model(&escrow).Update("payload", sealed).Error != nil {
+			return ErrAccountStorage
+		}
+		escrow.Payload = sealed
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &escrow, created, nil
+}
+
+func ListAccountProxyEscrows(ctx context.Context, afterID, limit int) ([]AccountProxyEscrow, error) {
+	rows := make([]AccountProxyEscrow, 0)
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Where("id > ?", max(0, afterID)).
+		Order("id").Limit(max(1, min(limit, 1000))).Find(&rows).Error != nil {
+		return nil, ErrAccountStorage
+	}
+	return rows, nil
+}
+
+// AccountInput uses pointers for optional settings so explicit zero and false
+// survive create/import/update. Credentials and Extra retain raw JSON numbers.
+type AccountInput struct {
+	Name               *string                      `json:"name"`
+	Notes              *string                      `json:"notes"`
+	Platform           *string                      `json:"platform"`
+	Type               *string                      `json:"type"`
+	Credentials        map[string]common.RawMessage `json:"credentials"`
+	ClearCredentials   []string                     `json:"clear_credentials"`
+	Extra              map[string]common.RawMessage `json:"extra"`
+	ExtraJSON          *string                      `json:"extra_json"`
+	ProxyId            *int                         `json:"proxy_id"`
+	Concurrency        *int                         `json:"concurrency"`
+	Priority           *int                         `json:"priority"`
+	RateMultiplier     *float64                     `json:"rate_multiplier"`
+	Status             *string                      `json:"status"`
+	Schedulable        *bool                        `json:"schedulable"`
+	ExpiresAt          *int64                       `json:"expires_at"`
+	AutoPauseOnExpired *bool                        `json:"auto_pause_on_expired"`
+	// Sealed with row-bound AAD alongside credentials. Contains pending proxy
+	// payloads and import field presence; never exported through ordinary APIs.
+	ImportData []byte `json:"-"`
+}
+
+type AccountFilter struct {
+	Keyword  string
+	Platform string
+	Type     string
+	Status   string
+	ProxyId  *int
+}
+
+func (account *Account) OpenCredentials() (map[string]common.RawMessage, error) {
+	plain, err := common.OpenSecret(account.Credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	var values map[string]common.RawMessage
+	if common.Unmarshal(plain, &values) != nil || values == nil {
+		return nil, common.ErrSecretBoxInvalid
+	}
+	return values, nil
+}
+
+func (account *Account) OpenImportData() ([]byte, error) {
+	if account.ImportData == "" {
+		return nil, nil
+	}
+	return common.OpenSecret(account.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
+}
+
+func (account *Account) applyInput(input AccountInput) error {
+	if input.Name != nil {
+		account.Name = *input.Name
+	}
+	if input.Notes != nil {
+		account.Notes = *input.Notes
+	}
+	if input.Platform != nil {
+		account.Platform = *input.Platform
+	}
+	if input.Type != nil {
+		account.Type = *input.Type
+	}
+	if input.Concurrency != nil {
+		account.Concurrency = *input.Concurrency
+	}
+	if input.Priority != nil {
+		account.Priority = *input.Priority
+	}
+	if input.RateMultiplier != nil {
+		account.RateMultiplier = *input.RateMultiplier
+	}
+	if input.Status != nil {
+		account.Status = *input.Status
+	}
+	if input.Schedulable != nil {
+		account.Schedulable = *input.Schedulable
+	}
+	if input.ExpiresAt != nil {
+		account.ExpiresAt = *input.ExpiresAt
+	}
+	if input.AutoPauseOnExpired != nil {
+		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
+	}
+	// Proxy references cannot be assigned until child 2 supplies validation.
+	if input.ProxyId != nil && *input.ProxyId != 0 {
+		return ErrAccountInvalid
+	}
+	if input.ProxyId != nil {
+		account.ProxyId = nil
+	}
+	if input.ExtraJSON != nil {
+		if input.Extra != nil || len(*input.ExtraJSON) > 24000 {
+			return ErrAccountInvalid
+		}
+		var extra map[string]common.RawMessage
+		if common.UnmarshalJsonStr(*input.ExtraJSON, &extra) != nil || extra == nil {
+			return ErrAccountInvalid
+		}
+		raw, err := common.Marshal(extra)
+		if err != nil || len(raw) > 24000 {
+			return ErrAccountInvalid
+		}
+		account.Extra = string(raw)
+	}
+	if input.Extra != nil {
+		raw, err := common.Marshal(input.Extra)
+		if err != nil || len(raw) > 24000 {
+			return ErrAccountInvalid
+		}
+		account.Extra = string(raw)
+	}
+	if strings.TrimSpace(account.Name) == "" || utf8.RuneCountInString(account.Name) > 100 ||
+		strings.TrimSpace(account.Platform) == "" || len(account.Platform) > 50 ||
+		!slices.Contains([]string{"oauth", "setup-token", "apikey", "upstream"}, account.Type) ||
+		!slices.Contains([]string{"active", "disabled", "error"}, account.Status) ||
+		account.Concurrency < 0 || account.Priority < 0 || account.RateMultiplier < 0 ||
+		math.IsNaN(account.RateMultiplier) || math.IsInf(account.RateMultiplier, 0) ||
+		account.ExpiresAt < 0 || len(account.Notes) > 24000 {
+		return ErrAccountInvalid
+	}
+	for _, value := range []string{account.Name, account.Platform, account.Notes} {
+		if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
+			return ErrAccountInvalid
+		}
+	}
+	return nil
+}
+
+func CreateAccount(ctx context.Context, input AccountInput) (*Account, error) {
+	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
+		return nil, ErrAccountInvalid
+	}
+	if len(input.ImportData) > 40000 {
+		return nil, ErrAccountInvalid
+	}
+	credentials, err := common.Marshal(input.Credentials)
+	if err != nil || len(credentials) > 24000 {
+		return nil, ErrAccountInvalid
+	}
+	defer clear(credentials)
+	// Check configuration before beginning the insert transaction.
+	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
+		return nil, err
+	}
+	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
+	if err := account.applyInput(input); err != nil {
+		return nil, err
+	}
+	account.CreatedTime = time.Now().Unix()
+	account.UpdatedTime = account.CreatedTime
+	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(account).Error; err != nil {
+			return ErrAccountStorage
+		}
+		account.Credentials, err = common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
+		if err != nil {
+			return err
+		}
+		if input.ImportData != nil {
+			account.ImportData, err = common.SealSecret(input.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
+			if err != nil {
+				return err
+			}
+		}
+		if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
+			return ErrAccountStorage
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+func GetAccount(ctx context.Context, id int) (*Account, error) {
+	var account Account
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).First(&account, id).Error
+	return &account, err
+}
+
+func ListAccounts(ctx context.Context, filter AccountFilter, offset, limit int) ([]Account, int64, error) {
+	query := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&Account{})
+	if filter.Keyword != "" {
+		query = query.Where("name LIKE ?", "%"+filter.Keyword+"%")
+	}
+	for _, item := range []struct{ column, value string }{{"platform", filter.Platform}, {"type", filter.Type}, {"status", filter.Status}} {
+		if item.value != "" {
+			query = query.Where(map[string]any{item.column: item.value})
+		}
+	}
+	if filter.ProxyId != nil {
+		if *filter.ProxyId == 0 {
+			query = query.Where("proxy_id IS NULL")
+		} else {
+			query = query.Where("proxy_id = ?", *filter.ProxyId)
+		}
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, ErrAccountStorage
+	}
+	rows := make([]Account, 0)
+	err := query.Order("priority, id DESC").Offset(max(0, offset)).Limit(max(1, min(limit, 1000))).Find(&rows).Error
+	if err != nil {
+		return nil, 0, ErrAccountStorage
+	}
+	return rows, total, nil
+}
+
+func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, error) {
+	var account Account
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Account{}).Where("id = ?", id).UpdateColumn("updated_time", gorm.Expr("updated_time")).Error; err != nil {
+				return ErrAccountStorage
+			}
+		}
+		if err := lockForUpdate(tx).First(&account, id).Error; err != nil {
+			return err
+		}
+		previousPlatform, previousType := account.Platform, account.Type
+		if err := account.applyInput(input); err != nil {
+			return err
+		}
+		if account.Platform != previousPlatform || account.Type != previousType {
+			account.UsageSnapshot, account.UsageFetchedAt = "", 0
+		}
+		if input.Credentials != nil || len(input.ClearCredentials) > 0 {
+			values, err := account.OpenCredentials()
+			if err != nil {
+				return err
+			}
+			for key, value := range input.Credentials {
+				var text string
+				if common.Unmarshal(value, &text) == nil && text == "" {
+					continue
+				}
+				values[key] = value
+			}
+			for _, key := range input.ClearCredentials {
+				delete(values, key)
+			}
+			raw, err := common.Marshal(values)
+			if err != nil || len(raw) > 24000 {
+				return ErrAccountInvalid
+			}
+			defer clear(raw)
+			account.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(id))
+			if err != nil {
+				return err
+			}
+			account.UsageSnapshot, account.UsageFetchedAt = "", 0
+		}
+		account.UpdatedTime = time.Now().Unix()
+		if err := tx.Save(&account).Error; err != nil {
+			return ErrAccountStorage
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
+	if len(ids) == 0 || len(ids) > 1000 {
+		return 0, ErrAccountInvalid
+	}
+	var count int64
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if tx.Model(&Account{}).Where("id IN ?", ids).Updates(map[string]any{"credentials": "", "import_data": "", "extra": "{}", "usage_snapshot": ""}).Error != nil {
+			return ErrAccountStorage
+		}
+		result := tx.Where("id IN ?", ids).Delete(&Account{})
+		count = result.RowsAffected
+		return result.Error
+	})
+	return count, err
+}
+
+func ClearAccountErrors(ctx context.Context, ids []int) (int64, error) {
+	result := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Model(&Account{}).Where("id IN ?", ids).
+		Updates(map[string]any{"error_message": "", "status": "active", "temp_unschedulable_reason": "", "temp_unschedulable_until": 0, "updated_time": time.Now().Unix()})
+	return result.RowsAffected, result.Error
+}
+
+// CompareAndSwapAccountCredentials persists the complete replacement object only
+// for the exact credential identity which authorized an upstream token refresh.
+// Callers retain a pre-request snapshot and serialize network refresh separately.
+func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, credentials map[string]common.RawMessage) (*Account, error) {
+	if expected == nil || expected.Id <= 0 || expected.Credentials == "" || len(credentials) == 0 {
+		return nil, ErrAccountInvalid
+	}
+	raw, err := common.Marshal(credentials)
+	if err != nil {
+		return nil, ErrAccountInvalid
+	}
+	defer clear(raw)
+	if len(raw) > 24000 {
+		// Internal refresh ownership is not user credential capacity. Reserve a
+		// small typed intent budget while retaining every public credential byte.
+		intentRaw := credentials["_new_api_refresh"]
+		var fields map[string]common.RawMessage
+		var intent struct {
+			Owner       string `json:"owner"`
+			Fingerprint string `json:"token_fingerprint"`
+		}
+		if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
+			common.Unmarshal(intentRaw, &fields) != nil || len(fields) != 2 || fields["owner"] == nil || fields["token_fingerprint"] == nil ||
+			common.Unmarshal(intentRaw, &intent) != nil || intent.Owner == "" || len(intent.Owner) > 128 || len(intent.Fingerprint) != 64 {
+			return nil, ErrAccountInvalid
+		}
+		fingerprint, decodeErr := hex.DecodeString(intent.Fingerprint)
+		if decodeErr != nil || len(fingerprint) != 32 {
+			return nil, ErrAccountInvalid
+		}
+		public := make(map[string]common.RawMessage, len(credentials)-1)
+		for key, value := range credentials {
+			if key != "_new_api_refresh" {
+				public[key] = value
+			}
+		}
+		publicRaw, marshalErr := common.Marshal(public)
+		publicSize := len(publicRaw)
+		clear(publicRaw)
+		if marshalErr != nil || publicSize > 24000 {
+			return nil, ErrAccountInvalid
+		}
+	}
+	var current Account
+	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if tx.Model(&Account{}).Where("id = ?", expected.Id).UpdateColumn("updated_time", gorm.Expr("updated_time")).Error != nil {
+				return ErrAccountStorage
+			}
+		}
+		if err := lockForUpdate(tx).First(&current, expected.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAccountConflict
+			}
+			return ErrAccountStorage
+		}
+		// Compare bytes in Go: MySQL TEXT collations are not secret identities.
+		if current.Credentials != expected.Credentials || current.Platform != expected.Platform || current.Type != expected.Type {
+			return ErrAccountConflict
+		}
+		current.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(current.Id))
+		if err != nil {
+			return err
+		}
+		current.UsageSnapshot, current.UsageFetchedAt = "", 0
+		current.UpdatedTime = time.Now().Unix()
+		if tx.Model(&current).Updates(map[string]any{
+			"credentials": current.Credentials, "usage_snapshot": "", "usage_fetched_at": 0, "updated_time": current.UpdatedTime,
+		}).Error != nil {
+			return ErrAccountStorage
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
+}
+
+// StoreAccountUsage requires the exact source credential, proxy and cache
+// snapshot. A delayed response cannot replace a newer same-credential result,
+// including two requests which started during the same Unix second.
+func StoreAccountUsage(ctx context.Context, account *Account, snapshot string, fetchedAt int64) error {
+	if account == nil || account.Id <= 0 || account.Credentials == "" || snapshot == "" || fetchedAt < 0 || len(snapshot) > 24000 {
+		return ErrAccountInvalid
+	}
+	return DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if tx.Model(&Account{}).Where("id = ?", account.Id).UpdateColumn("usage_fetched_at", gorm.Expr("usage_fetched_at")).Error != nil {
+				return ErrAccountStorage
+			}
+		}
+		var current Account
+		if err := lockForUpdate(tx).First(&current, account.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAccountConflict
+			}
+			return ErrAccountStorage
+		}
+		if current.Credentials != account.Credentials || current.Platform != account.Platform || current.Type != account.Type ||
+			current.ImportData != account.ImportData || (current.ProxyId == nil) != (account.ProxyId == nil) ||
+			current.ProxyId != nil && *current.ProxyId != *account.ProxyId ||
+			current.UsageSnapshot != account.UsageSnapshot || current.UsageFetchedAt != account.UsageFetchedAt || fetchedAt < current.UsageFetchedAt {
+			return ErrAccountConflict
+		}
+		// MySQL reports zero affected rows for the same snapshot fetched in the
+		// same second. The locked matching row still makes that a valid refresh.
+		if tx.Model(&current).Updates(map[string]any{"usage_snapshot": snapshot, "usage_fetched_at": fetchedAt}).Error != nil {
+			return ErrAccountStorage
+		}
+		return nil
+	})
+}

@@ -93,7 +93,10 @@ import {
 import { ChannelPriorityDropHint } from './channel-priority-drop-hint'
 import { ChannelTypeLogo } from './channel-type-badge'
 import { ChannelUsageContext } from './channel-usage-context-value'
-import { useChannelsColumns } from './channels-columns'
+import {
+  ChannelConfiguredGroupsContext,
+  useChannelsColumns,
+} from './channels-columns'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
@@ -183,13 +186,17 @@ export function ChannelsTable() {
         searchKey: 'status',
         type: 'array',
         deserialize: (value) => {
-          if (value !== undefined) return value
-          const stored = localStorage.getItem(
-            CHANNELS_STATUS_FILTER_STORAGE_KEY
-          )
-          return stored &&
-            CHANNEL_STATUS_OPTIONS.some((option) => option.value === stored)
-            ? [stored]
+          const rawStatus =
+            value === undefined
+              ? localStorage.getItem(CHANNELS_STATUS_FILTER_STORAGE_KEY)
+              : value
+          const status = Array.isArray(rawStatus) ? rawStatus[0] : rawStatus
+          if (status === 'not-hidden' || status === 'not_hidden') {
+            return ['all']
+          }
+          return typeof status === 'string' &&
+            CHANNEL_STATUS_OPTIONS.some((option) => option.value === status)
+            ? [status]
             : []
         },
       },
@@ -263,10 +270,22 @@ export function ChannelsTable() {
   }
 
   // Fetch groups for filter
-  const { data: groupsData } = useQuery({
+  const groupsQuery = useQuery({
     queryKey: ['groups'],
     queryFn: async () => requireServerSuccess(await getGroups()),
   })
+  const groupsData = groupsQuery.data
+  // Only a successful configured catalog proves that a channel group is gone.
+  // Keep this projection on the existing filter query, not per-row reads.
+  const configuredGroups = useMemo(
+    () =>
+      groupsQuery.isSuccess &&
+      Array.isArray(groupsData?.data) &&
+      groupsData.data.every((group) => typeof group === 'string')
+        ? new Set(groupsData.data)
+        : undefined,
+    [groupsData, groupsQuery.isSuccess]
+  )
 
   const groupOptions = useMemo(
     () =>
@@ -675,183 +694,188 @@ export function ChannelsTable() {
     <ChannelPriorityContext.Provider value={dragControls}>
       <ChannelBudgetContext.Provider value={budgetContext}>
         <ChannelUsageContext.Provider value={usageContext}>
-          {priorityActionContainer &&
-            createPortal(
-              <ChannelPriorityModeToggle
-                active={reorderActive}
-                viewMode={viewMode}
-                reason={dragReason}
-                onChange={() => setReorderEnabled((value) => !value)}
-              />,
-              priorityActionContainer
-            )}
-          <ChannelPriorityDropHint
-            container={drag.feedbackContainer}
-            order={priorityOrder}
-            channels={channels}
-          />
-          <div
-            ref={setTableElement}
-            role='region'
-            aria-label={t('Channels')}
-            onClick={openChannelDetails}
-            onKeyDown={handleCardKeyDown}
-            {...drag.rootEvents}
-            className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
-          >
-            <DataTablePage
-              table={table}
-              columns={columns}
-              isLoading={isLoading}
-              isFetching={isFetching}
-              emptyTitle={t('No Channels Found')}
-              emptyDescription={t(
-                'No channels available. Create your first channel to get started.'
+          <ChannelConfiguredGroupsContext.Provider value={configuredGroups}>
+            {priorityActionContainer &&
+              createPortal(
+                <ChannelPriorityModeToggle
+                  active={reorderActive}
+                  viewMode={viewMode}
+                  reason={dragReason}
+                  onChange={() => setReorderEnabled((value) => !value)}
+                />,
+                priorityActionContainer
               )}
-              skeletonKeyPrefix='channel-skeleton'
-              enableCardView
-              viewMode={viewMode}
-              onViewModeChange={setViewMode}
-              renderCard={(row, { isSelected }) => {
-                // Tag aggregate rows only expand, so they are not activation targets.
-                const isTagRow = isTagAggregateRow(row.original)
-                return (
-                  <ChannelCard
-                    row={row}
-                    isSelected={isSelected}
-                    reorderEnabled={reorderActive}
-                    interactive={!isTagRow && !reorderActive}
-                  />
-                )
-              }}
-              cardGridClassName='flex flex-wrap gap-3 sm:gap-4 [&>*]:min-w-0 [&>*]:grow [&>*]:basis-full md:[&>*]:basis-[calc((100%_-_1rem)/2)] lg:[&>*]:basis-[calc((100%_-_2rem)/3)]'
-              applyHeaderSize
-              pinnedColumns={
-                // Let the narrow table scroll horizontally without actions
-                // covering the channel name.
-                isMobile
-                  ? [
-                      {
-                        columnId: 'actions',
-                        side: 'right',
-                        className: 'static right-auto shadow-none',
-                      },
-                    ]
-                  : undefined
-              }
-              afterTable={<ChannelPriorityStatus order={priorityOrder} />}
-              toolbarProps={{
-                collapsibleOnMobile: true,
-                searchPlaceholder: t('Filter by name, ID, or key...'),
-                searchDebounceMs: 500,
-                onReset: () => {
-                  resetModelFilterInput()
-                },
-                additionalSearch: (
-                  <Input
-                    placeholder={t('Filter by model...')}
-                    value={modelFilterInput}
-                    onChange={onModelFilterInputChange}
-                    onCompositionStart={onModelFilterCompositionStart}
-                    onCompositionEnd={onModelFilterCompositionEnd}
-                    className='w-full sm:w-[150px] lg:w-[180px]'
-                  />
-                ),
-                filters: [
-                  {
-                    columnId: 'status',
-                    title: t('Status'),
-                    options: CHANNEL_STATUS_OPTIONS.map((option) => ({
-                      ...option,
-                      label:
-                        option.value === 'hidden'
-                          ? t('Hidden', { context: 'channel' })
-                          : option.label,
-                    })),
-                    singleSelect: true,
-                  },
-                  {
-                    columnId: 'type',
-                    title: t('Type'),
-                    options: typeFilterOptions,
-                    singleSelect: true,
-                  },
-                  {
-                    columnId: 'group',
-                    title: t('Group'),
-                    options: groupFilterOptions,
-                    singleSelect: true,
-                  },
-                ],
-                preActions: (
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant='ghost'
-                            size='icon'
-                            onClick={() =>
-                              setSensitiveVisible(!sensitiveVisible)
-                            }
-                            aria-label={
-                              sensitiveVisible ? t('Hide') : t('Show')
-                            }
-                            className='text-muted-foreground hover:text-foreground size-8'
-                          />
-                        }
-                      >
-                        {sensitiveVisible ? (
-                          <Eye aria-hidden />
-                        ) : (
-                          <EyeOff aria-hidden />
-                        )}
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {sensitiveVisible ? t('Hide') : t('Show')}
-                      </TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            variant='ghost'
-                            size='icon'
-                            onClick={() => {
-                              void refetch()
-                              void refetchUsage()
-                              void budgetQuery.refetch()
-                            }}
-                            aria-label={t('Refresh')}
-                            aria-busy={isFetching}
-                            className='text-muted-foreground hover:text-foreground size-8'
-                          />
-                        }
-                      >
-                        <RefreshCw
-                          aria-hidden
-                          className={cn(isFetching && 'animate-spin')}
-                        />
-                      </TooltipTrigger>
-                      <TooltipContent>{t('Refresh')}</TooltipContent>
-                    </Tooltip>
-                  </>
-                ),
-              }}
-              getRowClassName={(row, { isMobile }) => {
-                // Tag rows keep their own expand/collapse behaviour.
-                if (isTagAggregateRow(row.original)) return undefined
-                if (!isDisabledChannelRow(row.original)) return 'cursor-pointer'
-                if (isMobile) {
-                  return cn(DISABLED_ROW_MOBILE, 'cursor-pointer')
-                }
-                return cn(DISABLED_ROW_DESKTOP, 'cursor-pointer')
-              }}
-              bulkActions={
-                batchMode ? <DataTableBulkActions table={table} /> : null
-              }
+            <ChannelPriorityDropHint
+              container={drag.feedbackContainer}
+              order={priorityOrder}
+              channels={channels}
             />
-          </div>
+            <div
+              ref={setTableElement}
+              role='region'
+              aria-label={t('Channels')}
+              onClick={openChannelDetails}
+              onKeyDown={handleCardKeyDown}
+              {...drag.rootEvents}
+              className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+            >
+              <DataTablePage
+                table={table}
+                columns={columns}
+                isLoading={isLoading}
+                isFetching={isFetching}
+                emptyTitle={t('No Channels Found')}
+                emptyDescription={t(
+                  'No channels available. Create your first channel to get started.'
+                )}
+                skeletonKeyPrefix='channel-skeleton'
+                enableCardView
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
+                renderCard={(row, { isSelected }) => {
+                  // Tag aggregate rows only expand, so they are not activation targets.
+                  const isTagRow = isTagAggregateRow(row.original)
+                  return (
+                    <ChannelCard
+                      row={row}
+                      isSelected={isSelected}
+                      reorderEnabled={reorderActive}
+                      interactive={!isTagRow && !reorderActive}
+                    />
+                  )
+                }}
+                cardGridClassName='flex flex-wrap gap-3 sm:gap-4 [&>*]:min-w-0 [&>*]:grow [&>*]:basis-full md:[&>*]:basis-[calc((100%_-_1rem)/2)] lg:[&>*]:basis-[calc((100%_-_2rem)/3)]'
+                applyHeaderSize
+                pinnedColumns={
+                  // Let the narrow table scroll horizontally without actions
+                  // covering the channel name.
+                  isMobile
+                    ? [
+                        {
+                          columnId: 'actions',
+                          side: 'right',
+                          className: 'static right-auto shadow-none',
+                        },
+                      ]
+                    : undefined
+                }
+                afterTable={<ChannelPriorityStatus order={priorityOrder} />}
+                toolbarProps={{
+                  collapsibleOnMobile: true,
+                  searchPlaceholder: t('Filter by name, ID, or key...'),
+                  searchDebounceMs: 500,
+                  onReset: () => {
+                    resetModelFilterInput()
+                  },
+                  additionalSearch: (
+                    <Input
+                      placeholder={t('Filter by model...')}
+                      value={modelFilterInput}
+                      onChange={onModelFilterInputChange}
+                      onCompositionStart={onModelFilterCompositionStart}
+                      onCompositionEnd={onModelFilterCompositionEnd}
+                      className='w-full sm:w-[150px] lg:w-[180px]'
+                    />
+                  ),
+                  filters: [
+                    {
+                      columnId: 'status',
+                      title: t('Status'),
+                      options: CHANNEL_STATUS_OPTIONS.map((option) => ({
+                        ...option,
+                        label:
+                          option.value === 'hidden'
+                            ? t('Hidden', { context: 'channel' })
+                            : option.label,
+                      })),
+                      singleSelect: true,
+                    },
+                    {
+                      columnId: 'type',
+                      title: t('Type'),
+                      options: typeFilterOptions,
+                      singleSelect: true,
+                    },
+                    {
+                      columnId: 'group',
+                      title: t('Group'),
+                      options: groupFilterOptions,
+                      singleSelect: true,
+                    },
+                  ],
+                  preActions: (
+                    <>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant='ghost'
+                              size='icon'
+                              onClick={() =>
+                                setSensitiveVisible(!sensitiveVisible)
+                              }
+                              aria-label={
+                                sensitiveVisible ? t('Hide') : t('Show')
+                              }
+                              className='text-muted-foreground hover:text-foreground size-8'
+                            />
+                          }
+                        >
+                          {sensitiveVisible ? (
+                            <Eye aria-hidden />
+                          ) : (
+                            <EyeOff aria-hidden />
+                          )}
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {sensitiveVisible ? t('Hide') : t('Show')}
+                        </TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant='ghost'
+                              size='icon'
+                              onClick={() => {
+                                void refetch()
+                                void groupsQuery.refetch()
+                                void refetchUsage()
+                                void budgetQuery.refetch()
+                              }}
+                              aria-label={t('Refresh')}
+                              aria-busy={isFetching}
+                              className='text-muted-foreground hover:text-foreground size-8'
+                            />
+                          }
+                        >
+                          <RefreshCw
+                            aria-hidden
+                            className={cn(isFetching && 'animate-spin')}
+                          />
+                        </TooltipTrigger>
+                        <TooltipContent>{t('Refresh')}</TooltipContent>
+                      </Tooltip>
+                    </>
+                  ),
+                }}
+                getRowClassName={(row, { isMobile }) => {
+                  // Tag rows keep their own expand/collapse behaviour.
+                  if (isTagAggregateRow(row.original)) return undefined
+                  if (!isDisabledChannelRow(row.original)) {
+                    return 'cursor-pointer'
+                  }
+                  if (isMobile) {
+                    return cn(DISABLED_ROW_MOBILE, 'cursor-pointer')
+                  }
+                  return cn(DISABLED_ROW_DESKTOP, 'cursor-pointer')
+                }}
+                bulkActions={
+                  batchMode ? <DataTableBulkActions table={table} /> : null
+                }
+              />
+            </div>
+          </ChannelConfiguredGroupsContext.Provider>
         </ChannelUsageContext.Provider>
       </ChannelBudgetContext.Provider>
     </ChannelPriorityContext.Provider>

@@ -116,3 +116,73 @@ shared TableRow mixtures. Apply the sticky hover mixture only to enabled rows.
 The existing layout regression must actually hover and open both disabled menus,
 assert expanded/status state and persistent muted row/cell styling, and await
 the captured popup's removal before operating another row.
+
+## Per-channel health probe opt-out
+
+### 1. Scope / Trigger
+
+R32 applies to channel health scheduling/admission, editor quick options and
+shared connection-test actions.
+
+### 2. Signatures
+
+`relaykit/dto.ChannelSettings.NoHealthProbes` is boolean `no_health_probes` in
+existing `channels.setting` TEXT JSON, submitted through create/PUT `setting`.
+`selectChannelsForAutomaticTest` owns scheduled/manual-all selection;
+`runAdmittedChannelTest` rechecks the current health policy after admission.
+
+### 3. Contracts
+
+Missing/false preserves existing behavior. True skips scheduled_all,
+auto_ban_only, passive_recovery and manual Test all. Recheck after admission
+reload before transport: the selected snapshot can predate a saved opt-out.
+Skipped attempts release capacity, add no test result and write no last-test
+value. Normal routing, enabled state, allocations, quota and billing stay
+unchanged. Explicit single-channel/fingerprint server diagnostics retain their
+existing behavior.
+
+Extend `ChannelQuickOptions` in both layouts with existing SettingsSwitchField
+and Switch; retain setting's sensitive-write boundary. `ChannelActions` reads
+with `parseChannelSettings` and hides both quick-test/test-models through their
+existing hidden property, covering table, card, menus and shared details.
+False restores them. No new SQL column, migration or dialect-specific JSON
+predicate is needed. Use the existing seven-language generator and sync.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| Missing/false | Existing health behavior and test actions |
+| True during any health cycle | Zero upstream requests and no result |
+| True saved between selection and admission reload | No transport; release slot |
+| Save true then false | Reopened switch/actions follow committed values |
+| Cancelled/rejected save | No stored mutation; rejected draft remains editable |
+| Sensitive-write denied or save pending | Switch disabled |
+
+### 5. Good / Base / Bad Cases
+
+Good: an opted-out channel stays eligible for cached and SQL-backed routing.
+Base: a legacy channel without the flag keeps its existing probes. Bad: only
+hide buttons or only filter the initial snapshot, leaving background dispatch.
+
+### 6. Tests Required
+
+Existing controller channel-test suite consolidates
+`TestSelectChannelsForAutomaticTestSkipsHealthProbeOptOut`,
+`TestChannelUpdateHealthProbeOptOutSkipsScheduledAndManualTasks` and
+`TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy`. Assert real
+upstream count 0 while opted out and 1 after restoring, claimed scheduled and
+manual tasks, routing/status/allocation/quota preservation and capacity release.
+Run with TEST_CHANNEL_SQL_DSN on real SQLite, MySQL and PostgreSQL. Independently
+build relaykit with GOWORK=off when changing its DTO.
+
+Extend existing quick-option, configuration and row-action unit suites. Browser
+`e2e/web/tests/channel-probe-disable.spec.ts` covers table/mobile-card save,
+reload, disappearance, cancel, restoration and unchanged status/models. Record
+actual hosted red/green and engine versions; source review is not execution.
+
+### 7. Wrong vs Correct
+
+Wrong: add the flag to a shared forwarding candidate filter or disable the
+channel. Correct: filter only health selection and post-admission dispatch,
+then condition the existing connection-test actions.

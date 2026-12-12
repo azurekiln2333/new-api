@@ -27,7 +27,7 @@ import {
   Shuffle,
   SlidersHorizontal,
 } from 'lucide-react'
-import { useState, useMemo, useContext, useEffect } from 'react'
+import { createContext, useState, useMemo, useContext, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -109,6 +109,47 @@ import {
   type CodexUsageDialogData,
 } from './dialogs/codex-usage-dialog'
 import { NumericSpinnerInput } from './numeric-spinner-input'
+
+export const ChannelConfiguredGroupsContext = createContext<
+  ReadonlySet<string> | undefined
+>(undefined)
+
+function ChannelGroupWarning(props: {
+  group: string
+  sensitiveVisible: boolean
+}) {
+  const { t } = useTranslation()
+  const configuredGroups = useContext(ChannelConfiguredGroupsContext)
+  if (!configuredGroups) return null
+  const missingGroups = [...new Set(parseGroupsList(props.group))].filter(
+    (group) => !configuredGroups.has(group)
+  )
+  if (!missingGroups.length) return null
+
+  return (
+    <div
+      role='note'
+      aria-label={t('Group no longer exists')}
+      className='flex max-w-full min-w-0 flex-wrap items-center gap-1'
+    >
+      <StatusBadge
+        label={t('Group no longer exists')}
+        variant='warning'
+        icon={AlertTriangle}
+        copyable={false}
+        className='h-auto whitespace-normal [&>span]:overflow-visible [&>span]:whitespace-normal'
+      />
+      {missingGroups.map((group) => (
+        <GroupBadge
+          key={group}
+          group={group}
+          label={props.sensitiveVisible ? undefined : SENSITIVE_MASK}
+          size='sm'
+        />
+      ))}
+    </div>
+  )
+}
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
   source?: string
@@ -835,6 +876,10 @@ export function useChannelsColumns(
                   )}
                   <UpstreamUpdateTags channel={channel} />
                 </div>
+                <ChannelGroupWarning
+                  group={channel.group}
+                  sensitiveVisible={sensitiveVisible}
+                />
                 {channel.remark && (
                   <TooltipProvider delay={200}>
                     <Tooltip>
@@ -1132,8 +1177,15 @@ export function useChannelsColumns(
           )
         },
         filterFn: (row, id, value) => {
+          const hidden = row.original.hidden === true
           if (!value || value.length === 0 || value.includes('all')) {
-            return true
+            return !hidden
+          }
+          if (value.includes('hidden')) {
+            return hidden
+          }
+          if (hidden) {
+            return false
           }
           const status = row.getValue(id) as number
           if (value.includes('enabled')) {
@@ -1141,12 +1193,6 @@ export function useChannelsColumns(
           }
           if (value.includes('disabled')) {
             return status !== 1
-          }
-          if (value.includes('hidden')) {
-            return row.original.hidden === true
-          }
-          if (value.includes('not-hidden')) {
-            return row.original.hidden !== true
           }
           return false
         },

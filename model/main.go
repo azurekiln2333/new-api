@@ -392,6 +392,8 @@ func migrateDB() error {
 		&UserAccessToken{},
 		&ChannelKeyEntry{},
 		&ChannelAffinityBinding{},
+		&Account{},
+		&AccountProxyEscrow{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},
 		&ChannelBudgetAccount{},
