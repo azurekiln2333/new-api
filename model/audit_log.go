@@ -50,7 +50,9 @@ type AuditLog struct {
 	// its meaning after the upgrade.
 	LatencyMs        int64  `json:"latency_ms" gorm:"not null;default:0"`
 	CredentialMasked string `json:"credential_masked" gorm:"type:varchar(128);not null;default:''"`
-	ActorEmail       string `json:"actor_email" gorm:"type:varchar(255);not null;default:'';index"`
+	// MySQL indexes only the first 191 characters (764 utf8mb4 bytes) for
+	// legacy InnoDB's 767-byte limit. SQLite/PostgreSQL index the full column.
+	ActorEmail string `json:"actor_email" gorm:"type:varchar(255);not null;default:'';index:,length:191"`
 
 	// B7 chain columns. They stay zero on any sink that does not support
 	// tamper evidence (ClickHouse) and on rows written before B7.
