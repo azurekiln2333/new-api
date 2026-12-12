@@ -555,7 +555,7 @@ func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 	t.Cleanup(func() { *settings = previous })
 	for _, tc := range []struct {
 		name, path, body string
-		channelType int
+		channelType      int
 	}{
 		{"chat", "/v1/chat/completions", `{ "model" : "m", "messages" : [{"role":"user","content":"line\n你好"}], "stream":false, "temperature":0, "vendor":{"keep":true} }`, constant.ChannelTypeOpenAI},
 		{"responses", "/v1/responses", `{ "model" : "m", "input" : "line\n你好", "stream":false, "store":false, "temperature":0, "vendor":{"keep":true} }`, constant.ChannelTypeOpenAI},
@@ -567,7 +567,7 @@ func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 				t.Run(tc.name+"/global="+strconv.FormatBool(global)+"/canonical="+strconv.FormatBool(canonical), func(t *testing.T) {
 					settings.PassThroughRequestEnabled = global
 					type capturedRequest struct {
-						body []byte
+						body   []byte
 						header http.Header
 					}
 					captured := make(chan capturedRequest, 2)
@@ -591,7 +591,7 @@ func TestPassthroughHandlersPreserveWireAndRetryIsolation(t *testing.T) {
 					origin, wantBody := "m", tc.body
 					if canonical {
 						origin = "M"
-                        wantBody = strings.Replace(tc.body, `"m"`, `"M"`, 1)
+						wantBody = strings.Replace(tc.body, `"m"`, `"M"`, 1)
 						common.SetContextKey(c, constant.ContextKeyRequestedModel, "m")
 						common.SetContextKey(c, constant.ContextKeyCanonicalModel, "M")
 					}
@@ -693,11 +693,17 @@ export function outbound(){return {action:"continue",effects:[{type:"json.patch"
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: `[{"id":"r8","name":"Relay golden","plugin":"rp-r8-golden","enabled":true,"global":true}]`}))
 	for _, passthrough := range []bool{false, true} {
 		t.Run(strconv.FormatBool(passthrough), func(t *testing.T) {
-			type capturedRequest struct { body []byte; header http.Header }
+			type capturedRequest struct {
+				body   []byte
+				header http.Header
+			}
 			captured := make(chan capturedRequest, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, readErr := io.ReadAll(r.Body)
-				if readErr != nil { http.Error(w, readErr.Error(), http.StatusBadRequest); return }
+				if readErr != nil {
+					http.Error(w, readErr.Error(), http.StatusBadRequest)
+					return
+				}
 				captured <- capturedRequest{body: body, header: r.Header.Clone()}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTeapot)
@@ -705,7 +711,7 @@ export function outbound(){return {action:"continue",effects:[{type:"json.patch"
 			}))
 			defer server.Close()
 			const modelName = "gpt-4o@temperature:0.2"
-			const raw = `{"model":"`+modelName+`","messages":[{"role":"user","content":"hello"}],"service_tier":"auto","store":false}`
+			const raw = `{"model":"` + modelName + `","messages":[{"role":"user","content":"hello"}],"service_tier":"auto","store":false}`
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
 			c.Request.Header.Set("Content-Type", "application/json")
@@ -716,8 +722,8 @@ export function outbound(){return {action:"continue",effects:[{type:"json.patch"
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "test-key")
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: passthrough})
 			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{DisableStore: true})
-			common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Configured-Golden":"configured"})
-			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path":"outbound_tag","mode":"set","value":"channel"}}})
+			common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Configured-Golden": "configured"})
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path": "outbound_tag", "mode": "set", "value": "channel"}}})
 			_, _, apiErr := requestplugin.Ingress(c, relaytypes.RelayFormatOpenAI)
 			require.Nil(t, apiErr)
 			storage, err := common.GetBodyStorage(c)

@@ -326,9 +326,9 @@ func TestGoalTurnMetadataScanMatchesFullDecode(t *testing.T) {
 		{
 			// The field lookup ignores case, so the full decode reads this
 			// descriptor and the scan must report it too.
-			name: "client_Metadata reaches the same field",
-			body: `{"model":"gpt-5","client_Metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
-			want: true,
+			name:      "client_Metadata reaches the same field",
+			body:      `{"model":"gpt-5","client_Metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			want:      true,
 			ambiguous: true,
 		},
 		{
