@@ -539,6 +539,40 @@ func TaskErrorWrapperLocal(err error, code string, statusCode int) *taskdto.Task
 	return openaiErr
 }
 
+type taskLocalResponseError struct {
+	cause error
+	owner *taskdto.TaskError
+}
+
+func (e *taskLocalResponseError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *taskLocalResponseError) Unwrap() error {
+	return e.cause
+}
+
+// TaskErrorWrapperForLocalResponse preserves a trusted local message without
+// changing the existing retry and channel-health meaning of LocalError.
+func TaskErrorWrapperForLocalResponse(err error, code string, statusCode int, upstreamURLs ...string) *taskdto.TaskError {
+	taskErr := TaskErrorWrapper(err, code, statusCode, upstreamURLs...)
+	taskErr.Error = &taskLocalResponseError{cause: err, owner: taskErr}
+	return taskErr
+}
+
+// HasLocalTaskResponse accepts only provenance attached to this error by the
+// host constructor, never a code string or a marker nested in an upstream cause.
+func HasLocalTaskResponse(taskErr *taskdto.TaskError) bool {
+	if taskErr == nil {
+		return false
+	}
+	if taskErr.LocalError {
+		return true
+	}
+	marked, ok := taskErr.Error.(*taskLocalResponseError)
+	return ok && marked.owner == taskErr
+}
+
 // TaskErrorWrapper masks the upstream addresses of the task channel in network
 // errors; see common.MaskSensitiveInfo.
 func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...string) *taskdto.TaskError {
@@ -565,10 +599,11 @@ func TaskErrorFromAPIError(apiErr *types.NewAPIError) *taskdto.TaskError {
 	if apiErr == nil {
 		return nil
 	}
-	return &taskdto.TaskError{
+	taskErr := &taskdto.TaskError{
 		Code:       string(apiErr.GetErrorCode()),
 		Message:    apiErr.Err.Error(),
 		StatusCode: apiErr.StatusCode,
-		Error:      apiErr.Err,
 	}
+	taskErr.Error = &taskLocalResponseError{cause: apiErr.Err, owner: taskErr}
+	return taskErr
 }
