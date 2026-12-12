@@ -113,6 +113,53 @@ function imageFormatName(mime: string) {
   return IMAGE_FORMAT_NAMES[mime] ?? mime.replace(/^image\//, '').toUpperCase()
 }
 
+type RecordedFinding = { rule?: string; category?: string; count: number }
+
+/**
+ * Splits recorded findings into the words a request-filter keyword rule
+ * matched and every other finding. Only that rule stores matched words in
+ * category; any other rule may carry a category name that differs from its
+ * ID, so those stay findings.
+ */
+function splitFindings(plugin: string, findings: RecordedFinding[]) {
+  const namesMatchedWords = (finding: RecordedFinding) =>
+    Boolean(
+      plugin === 'request-filter' &&
+        finding.rule === 'keywords' &&
+        finding.category
+    )
+  return {
+    matchedWords: [
+      ...new Set(
+        findings
+          .filter(namesMatchedWords)
+          .map((finding) => finding.category as string)
+      ),
+    ],
+    findings: findings.filter(
+      (finding) => finding.category && !namesMatchedWords(finding)
+    ),
+  }
+}
+
+/**
+ * One line of finding counts: known categories are translated, any other kept
+ * as recorded.
+ */
+function formatFindings(
+  findings: RecordedFinding[],
+  locale: string,
+  t: (key: string) => string
+) {
+  return findings
+    .map((finding) => {
+      const label = FINDING_CATEGORY_LABELS[finding.category as string]
+      const category = label ? t(label) : (finding.category as string)
+      return `${category} × ${formatNumber(finding.count, locale)}`
+    })
+    .join(', ')
+}
+
 type RequestPluginRecordProps = {
   items: RequestPluginRecordItem[]
   /** Plugin icons are served to super admins only; others see the name avatar. */
@@ -172,21 +219,10 @@ function RecordEntry(props: {
     (entry.headers?.overridden ?? []).map((name) => name.toLowerCase())
   )
   const recordedFindings = entry.findings ?? []
-  // Only the request filter's keyword-list rule stores matched words in
-  // category. Other rules can have category names that differ from their IDs.
-  const namesMatchedWords = (finding: { rule?: string; category?: string }) =>
-    Boolean(
-      entry.plugin === 'request-filter' &&
-      finding.rule === 'keywords' &&
-      finding.category
-    )
-  const matchedWords = [
-    ...new Set(
-      recordedFindings
-        .filter(namesMatchedWords)
-        .map((finding) => finding.category as string)
-    ),
-  ]
+  const { matchedWords, findings: recordedCounts } = splitFindings(
+    entry.plugin,
+    recordedFindings
+  )
   const matchedRules = [
     ...new Set(
       recordedFindings
@@ -194,14 +230,7 @@ function RecordEntry(props: {
         .filter((rule): rule is string => Boolean(rule))
     ),
   ]
-  const findings = recordedFindings
-    .filter((finding) => finding.category && !namesMatchedWords(finding))
-    .map((finding) => {
-      const label = FINDING_CATEGORY_LABELS[finding.category as string]
-      const category = label ? t(label) : (finding.category as string)
-      return `${category} × ${formatNumber(finding.count, locale)}`
-    })
-    .join(', ')
+  const findings = formatFindings(recordedCounts, locale, t)
 
   return (
     <div className='bg-background/60 min-w-0 space-y-1.5 rounded border p-2'>
@@ -474,14 +503,19 @@ export function RequestPluginAdminSteps(props: {
   return (
     <div className='space-y-2'>
       {steps.map(({ step, id }) => {
+        const recordedFindings = step.findings ?? []
+        const { matchedWords, findings: recordedCounts } = splitFindings(
+          step.plugin,
+          recordedFindings
+        )
         const rules = [
           ...new Set(
-            [
-              step.rule,
-              ...(step.findings ?? []).map((item) => item.rule),
-            ].filter(Boolean)
+            [step.rule, ...recordedFindings.map((item) => item.rule)].filter(
+              Boolean
+            )
           ),
         ]
+        const findings = formatFindings(recordedCounts, locale, t)
         const error = step.error_class || step.error
         return (
           <div
@@ -514,11 +548,25 @@ export function RequestPluginAdminSteps(props: {
             {rules.length > 0 && (
               <DetailRow label={t('Rules')} value={rules.join(', ')} mono />
             )}
+            {matchedWords.length > 0 && (
+              <DetailRow label={t('Matched')} value={matchedWords.join(', ')} />
+            )}
+            {findings && <DetailRow label={t('Findings')} value={findings} />}
           </div>
         )
       })}
     </div>
   )
+}
+
+/**
+ * Counts the request processing steps whose rule let a matched request
+ * through, which the relay records as `hit_action: "observe"`. The field is
+ * written under `admin_info` only, so a regular user's log payload never
+ * carries one.
+ */
+export function countObservedHits(steps: RequestPluginAdminStep[]): number {
+  return steps.filter((step) => step.hit_action === 'observe').length
 }
 
 /** The log list mark of a request that request processing touched. */

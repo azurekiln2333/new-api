@@ -26,7 +26,9 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatNumber, formatUseTime } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../data/schema'
 import {
@@ -44,6 +46,7 @@ import {
   isTimingLogType,
 } from '../lib/utils'
 import { CommonLogMobileCard } from './common-log-mobile-card'
+import { countObservedHits } from './request-plugin-record'
 import { StreamTpsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -81,6 +84,7 @@ export function CommonLogMobileRow<TData>(props: {
   const showTokenName =
     displayable && props.cells.has('token_name') && !!log.token_name
   const showUser = props.cells.has('user') && !!log.username
+  const showIp = props.cells.has('ip')
 
   const channelLabel =
     log.channel > 0
@@ -107,6 +111,14 @@ export function CommonLogMobileRow<TData>(props: {
     log.is_stream === true &&
     other?.stream_status != null &&
     other.stream_status.status !== 'ok'
+  // The observe hit is written under admin_info only, so this count is zero for
+  // any payload a regular user can receive. Gating on the role keeps the badge
+  // off even if such a payload were ever delivered.
+  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
+  const observedHits =
+    role >= ROLE.ADMIN
+      ? countObservedHits(other?.admin_info?.request_plugins ?? [])
+      : 0
 
   // Operation logs carry rendered content instead of model/token metrics.
   const contentPreview = displayable
@@ -172,6 +184,15 @@ export function CommonLogMobileRow<TData>(props: {
             </span>
           )}
           {!showModel && <span className='min-w-0 flex-1' />}
+          {observedHits > 0 && (
+            <StatusBadge
+              label={t('Suspect hit')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+              className='shrink-0'
+            />
+          )}
           {showCost && (
             <span className='text-foreground shrink-0 text-xs font-medium tabular-nums'>
               {formatLogQuota(log.quota)}
@@ -238,6 +259,13 @@ export function CommonLogMobileRow<TData>(props: {
                     )}
                   >
                     {sensitiveVisible ? log.username : '••••'}
+                  </span>
+                )}
+                {/* The caller IP stays on the collapsed row: it is a list
+                    column, not a hidden detail. */}
+                {showIp && (
+                  <span className='shrink-0 font-mono tabular-nums'>
+                    {log.ip || t('Not recorded')}
                   </span>
                 )}
                 {showUseTime && (
