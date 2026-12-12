@@ -1,0 +1,9 @@
+{
+  "id": "12-12-fingerprint-plaza-and-mapping",
+  "name": "fingerprint-plaza-and-mapping",
+  "title": "Scheduled Channel Fingerprints, 1-Click Mapping Correction & Model Plaza Indicator",
+  "description": "Add whitelist scheduled channel fingerprint checks, per-model fingerprint scores and 1-click spoofed-model mapping fixes in Channel Details for admins, and strictly anonymized per-group fingerprint badges on the Model Plaza.",
+  "status": "planning",
+  "priority": "P3",
+  "createdAt": "2026-12-12"
+}

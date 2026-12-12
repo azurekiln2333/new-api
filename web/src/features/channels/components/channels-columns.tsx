@@ -1132,8 +1132,15 @@ export function useChannelsColumns(
           )
         },
         filterFn: (row, id, value) => {
+          const hidden = row.original.hidden === true
           if (!value || value.length === 0 || value.includes('all')) {
-            return true
+            return !hidden
+          }
+          if (value.includes('hidden')) {
+            return hidden
+          }
+          if (hidden) {
+            return false
           }
           const status = row.getValue(id) as number
           if (value.includes('enabled')) {
@@ -1141,12 +1148,6 @@ export function useChannelsColumns(
           }
           if (value.includes('disabled')) {
             return status !== 1
-          }
-          if (value.includes('hidden')) {
-            return row.original.hidden === true
-          }
-          if (value.includes('not-hidden')) {
-            return row.original.hidden !== true
           }
           return false
         },

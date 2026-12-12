@@ -582,7 +582,14 @@ jobs:
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         run: |
           for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
-            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestAppendKeyMetadata|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates|TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly|TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestAppendKeyMetadata|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
+          done
+
+      - name: Verify health probe opt-out on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        run: |
+          for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestSelectChannelsForAutomaticTestSkipsHealthProbeOptOut|TestChannelUpdateHealthProbeOptOutSkipsScheduledAndManualTasks|TestChannelDiagnosticHealthProbeOptOutRechecksAdmittedPolicy)$'
           done
 
       - name: Verify upstream pool and Key protocol contracts
@@ -1111,7 +1118,7 @@ jobs:
 
       - name: Verify independent Key pools on SQLite, MySQL, PostgreSQL and Redis
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacityPoolsDatabaseMatrix$'
+        run: go test -p 1 -count=1 -v ./service -run '^TestChannelCapacity(Pools|PendingHotfix)DatabaseMatrix$'
 
       - name: Check admission, waiting, streaming and timeout races
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -1462,9 +1469,16 @@ jobs:
         working-directory: e2e/web
         run: bun run typecheck
 
-      - name: Install Chromium
+      - name: Install Chromium and mobile homepage WebKit
         working-directory: e2e/web
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps chromium webkit
+
+      - name: Capture public production homepage on mobile browsers
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 94 }}
+        working-directory: e2e/web
+        env:
+          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/pr94-production-mobile
+        run: bun run capture-production-homepage.ts
 
       - name: Run subscription codes real-browser acceptance
         if: ${{ !cancelled() }}
@@ -1484,4 +1498,5 @@ jobs:
           path: |
             e2e/web/playwright-report/
             e2e/web/test-results/
+            ${{ runner.temp }}/pr94-production-mobile/
           if-no-files-found: warn

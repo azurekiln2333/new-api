@@ -1,0 +1,9 @@
+{
+  "id": "12-12-upstream-security-and-fix-cherrypick",
+  "name": "upstream-security-and-fix-cherrypick",
+  "title": "Cherry-Pick Critical Upstream Security, Billing & Protocol Fixes",
+  "description": "Selectively cherry-pick the 5 critical security/privacy fixes (GHSA password reset/email matching, deleted-user API key 401, Epay RSA pid check, footer HTML XSS, private group leak) and high-value billing/stability/protocol fixes from QuantumNous/new-api:main without affecting custom UI or features.",
+  "status": "planning",
+  "priority": "P1",
+  "createdAt": "2026-12-12"
+}
