@@ -109,15 +109,18 @@ beforeEach(() => {
     if (/\/api\/proxy\/\d+$/.test(path)) return { data: { success: true, data: proxy } }
     return { data: { success: true, data: { items: [proxy], total: 1, page: 1, page_size: 20 } } }
   })
-  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+  vi.mocked(api.post).mockImplementation(async (url, data) => {
     const path = String(url)
-    if (path === '/api/verify') return { data: { success: true, data: { scope: 'proxy.manage', method: 'password', expires_at: 2100000000, proof_token: 'synthetic-single-use-proof' } } }
+    if (path === '/api/verify') {
+      const action = (data as { context?: { action?: string } }).context?.action
+      return { data: { success: true, data: { scope: 'proxy.manage', method: 'password', expires_at: 2100000000, proof_token: `synthetic-${action}-proof` } } }
+    }
     if (path.endsWith('/test')) return { data: { success: true, data: { success: true, latency_ms: 0, exit_ip: '203.0.113.7', country: 'Synthetic', checked_at: 1 } } }
     if (path.endsWith('/quality')) return { data: { success: true, data: qualityResult } }
     if (path.endsWith('/enable')) return { data: { success: true, data: { id: 11, name: 'SS synthetic', type: 'ss', server: 'node.invalid', port: 443, supported: true, enabled: false, sync_status: 'disabled', listener_port: null } } }
     if (path.endsWith('/subscriptions/import')) return { data: { success: true, data: { subscription_id: 3, created: 1, updated: 0, unsupported: [] } } }
     if (path.endsWith('/batch/delete')) return { data: { success: true, data: 1 } }
-    if (path.endsWith('/batch/create')) return { data: { success: true, data: [proxy] } }
+    if (path.endsWith('/batch/create')) return { data: { success: true, data: { created: 1, skipped: 0 } } }
     if (path.endsWith('/import')) return { data: { success: true, data: { proxy_created: 1, proxy_reused: 0, proxy_failed: 0 } } }
     return { data: { success: true, data: { enabled: true, applied: 1 } } }
   })
@@ -148,6 +151,7 @@ test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo
   const proof = 'synthetic-bound-proof'
   const actions: ProxyAction[] = ['test', 'quality']
   const clearUsername: ProxyInput = { username: '', clear_username: true }
+  const put = vi.mocked(api.put)
   expect(actions).toEqual(['test', 'quality'])
   expect(clearUsername.clear_username).toBe(true)
 
@@ -156,7 +160,8 @@ test('proxy client preserves CRUD, actions, pagination, subscriptions and mihomo
   await getProxy(7, signal)
   expect(api.get).toHaveBeenCalledWith('/api/proxy/7', expect.objectContaining({ signal, disableDuplicate: true }))
   await saveProxy(7, clearUsername, proof, signal)
-  expect(api.put).toHaveBeenCalledWith('/api/proxy/7', { username: '' }, expect.objectContaining({ signal, singleUseAuthorization: true, headers: { 'X-Security-Proof': proof } }))
+  expect(put).toHaveBeenCalledWith('/api/proxy/7', { username: '' }, expect.objectContaining({ signal, singleUseAuthorization: true, headers: { 'X-Security-Proof': proof } }))
+  expect(put.mock.calls.at(-1)?.[1]).not.toHaveProperty('clear_username')
   await deleteProxy(7, proof, signal)
   expect(api.delete).toHaveBeenCalledWith('/api/proxy/7', expect.objectContaining({ signal, singleUseAuthorization: true, headers: { 'X-Security-Proof': proof } }))
   await batchCreateProxies('http://user:pass@proxy.invalid:8080', proof, signal)
@@ -298,9 +303,13 @@ test('test and quality each require their matching action-and-id bound proof', a
     const dialog = await screen.findByRole('dialog', { name: title })
     await user.click(within(dialog).getByRole('button', { name: 'Run check' }))
     expect(api.post).not.toHaveBeenCalledWith(`/api/proxy/7/${action}`, {}, expect.anything())
-    await verifyProxyAction(user)
+    const verification = await screen.findByRole('dialog', { name: 'Security verification' })
+    await user.type(within(verification).getByLabelText('Password', { exact: true }), 'synthetic-root-password')
+    await user.click(within(verification).getByRole('button', { name: 'Verify' }))
+    const expectedProof = `synthetic-${action}-proof`
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(`/api/proxy/7/${action}`, {}, expect.objectContaining({ singleUseAuthorization: true, headers: { 'X-Security-Proof': expectedProof } })))
     expect(api.post).toHaveBeenCalledWith('/api/verify', expect.objectContaining({ scope: 'proxy.manage', context: { action, ids: [7] } }), expect.anything())
-    expect(api.post).toHaveBeenCalledWith(`/api/proxy/7/${action}`, {}, expect.objectContaining({ singleUseAuthorization: true, headers: { 'X-Security-Proof': 'synthetic-single-use-proof' } }))
+    expect(api.post).not.toHaveBeenCalledWith(`/api/proxy/7/${action}`, {}, expect.objectContaining({ headers: { 'X-Security-Proof': `synthetic-${action === 'test' ? 'quality' : 'test'}-proof` } }))
     if (action === 'test') await within(dialog).findByText('0 ms')
     else await within(dialog).findByText('B', { exact: true })
     expect(dialog).not.toHaveTextContent('synthetic-single-use-proof')
