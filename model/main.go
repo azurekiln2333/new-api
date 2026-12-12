@@ -758,6 +758,9 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := ShutdownLogRequestRawWriter(ctx); err != nil { return err }
 	if LOG_DB != DB {
 		err := closeDB(LOG_DB)
 		if err != nil {

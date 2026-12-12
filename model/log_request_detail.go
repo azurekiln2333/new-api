@@ -144,15 +144,22 @@ func decodeLogRequestPayload(payload LogRequestPayload, capturedBytes int) (LogR
 }
 
 // LogRequestDetail is one immutable, redacted original request snapshot in LOG_DB.
+// StorageVersion 1 (or 0) rows keep Payload; version 2 rows keep no payload and
+// reconstruct the exact original body from LogRequestManifest.
 type LogRequestDetail struct {
 	Ref            string            `json:"ref" gorm:"type:varchar(64);primaryKey"`
 	RequestID      string            `json:"request_id" gorm:"type:varchar(64);index"`
 	UserID         int               `json:"-"`
+	TokenID        int               `json:"token_id,omitempty"`
+	SessionID      string            `json:"session_id,omitempty" gorm:"type:varchar(191);index"`
+	Turn           int               `json:"turn,omitempty"`
 	SubmitNodeName string            `json:"submit_node_name" gorm:"type:varchar(255)"`
 	CreatedAt      int64             `json:"-" gorm:"index"`
 	Status         string            `json:"status" gorm:"type:varchar(32)"`
 	CapturedBytes  int               `json:"captured_bytes"`
 	Truncated      bool              `json:"truncated"`
+	StorageVersion int               `json:"storage_version"`
+	BodySHA256     string            `json:"body_sha256,omitempty" gorm:"type:varchar(64)"`
 	Payload        LogRequestPayload `json:"-"`
 }
 
@@ -200,16 +207,39 @@ func MigrateLogRequestDetails() error {
 	if err := DB.AutoMigrate(&LogRequestContentProtection{}); err != nil {
 		return err
 	}
+	if err := migrateRequestContentBinding(); err != nil {
+		return err
+	}
+	if err := migrateRequestContentBlobs(); err != nil {
+		return err
+	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		return LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS log_request_details (
+		if err := LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS log_request_details (
 			ref String, request_id String, user_id Int64, submit_node_name String,
 			created_at Int64, status String, captured_bytes Int64,
-			truncated UInt8, payload String
+			truncated UInt8, payload String, token_id Int64, session_id String,
+			turn Int64, storage_version Int64, body_sha256 String
 		) ENGINE = MergeTree()
 		PARTITION BY toYYYYMM(toDateTime(created_at))
-		ORDER BY (created_at, ref)`).Error
+		ORDER BY (created_at, ref)`).Error; err != nil {
+			return err
+		}
+		return addClickHouseRequestDetailColumns()
 	}
 	return LOG_DB.AutoMigrate(&LogRequestDetail{})
+}
+
+func addClickHouseRequestDetailColumns() error {
+	for _, statement := range []string{
+		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS token_id Int64`,
+		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS session_id String`,
+		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS turn Int64`,
+		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS storage_version Int64`,
+		`ALTER TABLE log_request_details ADD COLUMN IF NOT EXISTS body_sha256 String`,
+	} {
+		if err := LOG_DB.Exec(statement).Error; err != nil { return err }
+	}
+	return nil
 }
 
 // Never print SQL or bound payloads, even under DB.Debug.
@@ -231,7 +261,7 @@ func requestContentSameStore() bool {
 }
 
 func requestContentShouldExist(snapshot *common.RequestContentSnapshot) bool {
-	return snapshot != nil && (snapshot.Status == common.RequestContentStatusRecorded || snapshot.Status == common.RequestContentStatusTruncated)
+	return snapshot != nil && (snapshot.Status == common.RequestContentStatusRecorded || snapshot.Status == common.RequestContentStatusTruncated || snapshot.Raw != nil)
 }
 
 // ValidLogRequestContentRef accepts only the server-generated opaque ID format.
@@ -267,13 +297,24 @@ func ensureRequestContentDetail(db *gorm.DB, snapshot *common.RequestContentSnap
 	}
 	if len(snapshot.Payload) == 0 || len(snapshot.Payload) > common.RequestContentMaxMaxBytes ||
 		!ojson.ValidBytes(snapshot.Payload) || common.GetJsonType(snapshot.Payload) != "object" {
-		return errRequestContentStorage
+		if snapshot.Raw == nil {
+			return errRequestContentStorage
+		}
+		return db.Create(&LogRequestDetail{
+			Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID,
+			SubmitNodeName: snapshot.SubmitNodeName, CreatedAt: snapshot.CreatedAt,
+			Status: snapshot.Status, CapturedBytes: snapshot.CapturedBytes, Truncated: snapshot.Truncated,
+			StorageVersion: 3, TokenID: snapshot.TokenID,
+		}).Error
 	}
+	version := 0
+	if snapshot.Raw != nil { version = 3 } // pending/dropped until the async raw commit
 	return db.Create(&LogRequestDetail{
 		Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID,
 		SubmitNodeName: snapshot.SubmitNodeName, CreatedAt: snapshot.CreatedAt,
 		Status: snapshot.Status, CapturedBytes: len(snapshot.Payload),
 		Truncated: snapshot.Truncated, Payload: encodeLogRequestPayload(snapshot.Payload),
+		StorageVersion: version, TokenID: snapshot.TokenID,
 	}).Error
 }
 
@@ -293,7 +334,7 @@ func lockRequestContentProtection(tx *gorm.DB, ref string) (*LogRequestContentPr
 }
 
 func lockRequestContentForWrite(tx *gorm.DB, snapshot *common.RequestContentSnapshot) (*LogRequestContentProtection, error) {
-	if len(snapshot.Payload) != 0 {
+	if len(snapshot.Payload) != 0 || snapshot.Raw != nil {
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&LogRequestContentProtection{
 			Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: snapshot.UserID,
 			CreatedAt: snapshot.CreatedAt, Phase: requestContentPhaseReady,
@@ -355,7 +396,13 @@ type requestContentWriter struct {
 func TrackRequestContentWrites(c *gin.Context) func() {
 	writer := &requestContentWriter{id: common.GetUUID()}
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestContentWriterKey{}, writer))
-	return writer.close
+	return func() {
+		snapshot := common.RequestContent(c)
+		if snapshot != nil && snapshot.Raw != nil {
+			enqueueRequestRaw(snapshot)
+		}
+		writer.close()
+	}
 }
 
 func (w *requestContentWriter) close() {
@@ -501,6 +548,16 @@ func writeProtectedRequestContent(ctx context.Context, snapshot *common.RequestC
 		// coordination work before the authoritative task insert.
 		if err := readyRequestContentProtection(work, locked, task, writer); err != nil {
 			return err
+		}
+		if snapshot.Raw != nil {
+			raw := snapshot.Raw
+			now, err := requestContentDBTimeTx(work)
+			if err != nil { return err }
+			explicit, _ := validRequestSessionExplicit(raw.ExplicitSessionKey)
+			previous, _ := validRequestSessionExplicit(raw.PreviousResponseID)
+			pendingRaw := LogRequestRawPending{Ref: raw.Ref, RequestID: raw.RequestID, UserID: raw.UserID, TokenID: raw.TokenID,
+				TotalBytes: raw.TotalBytes, BodySHA256: raw.SHA256, ExplicitSessionKey: explicit, PreviousResponseID: previous, CreatedAt: raw.CreatedAt, AvailableAt: now + 1800}
+			if err := work.Clauses(clause.OnConflict{DoNothing: true}).Create(&pendingRaw).Error; err != nil { return err }
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -665,14 +722,14 @@ func hasLogRequestDetailReference(db *gorm.DB, ref, requestID string, userID int
 	return false, rows.Err()
 }
 
-// GetLogRequestDetail returns content only with a surviving usage-log link.
-// Route-level admin/root and PAT log:read checks are still required.
-func GetLogRequestDetail(ctx context.Context, ref string) (*LogRequestDetail, error) {
+// getAuthorizedRequestContentRun returns the detail metadata after the full
+// authorization chain (retirement, status and surviving-link) but without
+// decoding or reconstructing the payload. Streaming readers use it so a raw
+// download does not first rebuild the whole body just to authorize it.
+func getAuthorizedRequestContentRun(ctx context.Context, ref string) (*LogRequestDetail, error) {
 	if LOG_DB == nil || !ValidLogRequestContentRef(ref) {
 		return nil, gorm.ErrRecordNotFound
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestContentReadTimeout)
-	defer cancel()
 	if DB == nil {
 		return nil, errRequestContentNoStore
 	}
@@ -691,7 +748,7 @@ func GetLogRequestDetail(ctx context.Context, ref string) (*LogRequestDetail, er
 	if err := findRequestContentDetail(db, ref).Take(&detail).Error; err != nil {
 		return nil, err
 	}
-	if detail.Ref != ref || (detail.Status != common.RequestContentStatusRecorded && detail.Status != common.RequestContentStatusTruncated) {
+	if detail.Ref != ref || (detail.Status != common.RequestContentStatusRecorded && detail.Status != common.RequestContentStatusTruncated && !(detail.Status == common.RequestContentStatusInvalid && detail.StorageVersion >= 2)) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	linked, err := hasLogRequestDetailReference(db, detail.Ref, detail.RequestID, detail.UserID, "")
@@ -701,14 +758,51 @@ func GetLogRequestDetail(ctx context.Context, ref string) (*LogRequestDetail, er
 	if !linked {
 		return nil, gorm.ErrRecordNotFound
 	}
+	return &detail, nil
+}
+
+// GetLogRequestDetail returns content only with a surviving usage-log link.
+// Route-level admin/root and PAT log:read checks are still required.
+func GetLogRequestDetail(ctx context.Context, ref string) (*LogRequestDetail, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestContentReadTimeout)
+	defer cancel()
+	detail, err := getAuthorizedRequestContentRun(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Status == common.RequestContentStatusInvalid {
+		return nil, gorm.ErrRecordNotFound
+	}
+	db := requestContentStore(LOG_DB, ctx)
 	// Decode only after the existing surviving-link and retirement checks. The
 	// storage envelope is never part of the authorized public payload shape.
+	if detail.StorageVersion == 2 || hasRequestContentManifest(ctx, ref) {
+		// Version 2 keeps no payload: reconstruct the exact original bytes from
+		// the manifest and expose them under the same JSON-object API.
+		manifest, err := loadRequestContentManifest(db, ref)
+		if err != nil {
+			return nil, errRequestContentStorage
+		}
+		body, err := loadRequestContentBody(ctx, db, manifest)
+		if err != nil {
+			return nil, err
+		}
+		detail.Payload = LogRequestPayload(body)
+		detail.BodySHA256 = manifest.BodySHA256
+		detail.CapturedBytes = int(manifest.TotalBytes)
+		return detail, nil
+	}
 	payload, err := decodeLogRequestPayload(detail.Payload, detail.CapturedBytes)
 	if err != nil {
 		return nil, errRequestContentStorage
 	}
 	detail.Payload = payload
-	return &detail, nil
+	return detail, nil
+}
+
+func hasRequestContentManifest(ctx context.Context, ref string) bool {
+	var count int64
+	return requestContentStore(LOG_DB, ctx).Model(&LogRequestManifest{}).Where("ref = ? AND status <> ?", ref, "dropped").Count(&count).Error == nil && count > 0
 }
 
 func hasActiveTaskContentReference(tx *gorm.DB, protection *LogRequestContentProtection) (bool, error) {
@@ -756,9 +850,11 @@ func deleteRequestContentDetailRows(db *gorm.DB, ref string) (bool, error) {
 			}
 			return false, err
 		}
+		if _, err := deleteRequestContentManifest(db, ref); err != nil { return false, err }
 		err := db.Exec("ALTER TABLE log_request_details DELETE WHERE ref = ? SETTINGS mutations_sync = 1", ref).Error
 		return err == nil, err
 	}
+	if _, err := deleteRequestContentManifest(db, ref); err != nil { return false, err }
 	result := db.Where("ref = ?", ref).Delete(&LogRequestDetail{})
 	return result.RowsAffected > 0, result.Error
 }
@@ -818,7 +914,7 @@ func RecoverLogRequestContentOperations(ctx context.Context, limit int) error {
 		Order("checked_at, ref").Limit(requestContentSweepLimit(limit)).Find(&candidates).Error; err != nil {
 		return errRequestContentStorage
 	}
-	return sweepRequestContent(ctx, candidates, true)
+	return errors.Join(sweepRequestContent(ctx, candidates, true), RecoverPendingRequestRaw(ctx, limit), RecoverPendingRequestResponseIDs(ctx, limit))
 }
 
 func requestContentSweepLimit(limit int) int {
@@ -859,6 +955,9 @@ func reclaimRequestContent(ctx context.Context, candidate *LogRequestContentProt
 		if !sameRequestContentOperation(locked, candidate) || locked.WriterUntil > common.GetTimestamp() {
 			return nil
 		}
+		var pendingRaw int64
+		if err := tx.Model(&LogRequestRawPending{}).Where("ref = ?", locked.Ref).Count(&pendingRaw).Error; err != nil { return err }
+		if pendingRaw > 0 { return nil }
 		if recovering && locked.LeaseUntil >= common.GetTimestamp()-requestContentRecoveryGrace {
 			return nil
 		}

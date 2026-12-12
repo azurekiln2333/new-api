@@ -202,7 +202,7 @@ func TestRequestReviewFenceBindsOperationTenantAndTarget(t *testing.T) {
 		require.NoError(t, migrateRequestContentBinding())
 	claim := RequestReviewClaim{SessionID: "review-session", Consumer: "plugin@1", UserID: 7, TokenID: 11,
 		TurnSeq: 3, Turn: 3, MessageIndex: 2, MessageHash: sha256HexString("message"), FromTurnSeq: 0}
-	require.NoError(t, DB.Create(&LogRequestSession{SessionID: claim.SessionID, UserID: claim.UserID, TokenID: claim.TokenID, TurnSeq: claim.FromTurnSeq}).Error)
+	require.NoError(t, DB.Create(&LogRequestSession{SessionID: claim.SessionID, UserID: claim.UserID, TokenID: claim.TokenID, TurnSeq: 4}).Error)
 	lease, claimed, err := ClaimRequestReview(t.Context(), claim)
 	require.NoError(t, err)
 	require.True(t, claimed)

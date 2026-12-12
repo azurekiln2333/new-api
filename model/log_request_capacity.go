@@ -55,15 +55,7 @@ func GetLogRequestCapacityStatus() LogRequestCapacityStatus {
 }
 
 func logRequestCapacityUsage(ctx context.Context) (int64, error) {
-	if LOG_DB == nil {
-		return 0, errRequestContentNoStore
-	}
-	var used int64
-	if err := requestContentStore(LOG_DB, ctx).Model(&LogRequestDetail{}).
-		Select("COALESCE(SUM(captured_bytes), 0)").Scan(&used).Error; err != nil || used < 0 {
-		return 0, errRequestContentStorage
-	}
-	return used, nil
+	return requestContentPhysicalUsage(ctx)
 }
 
 func markLogRequestCapacityDirty() {
