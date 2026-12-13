@@ -723,7 +723,17 @@ func rankingBucketLabel(bucket int64, config rankingPeriodConfig) string {
 	if location == nil {
 		location = time.Local
 	}
-	return time.Unix(bucket, 0).In(location).Format(config.labelLayout)
+	local := time.Unix(bucket, 0).In(location)
+	if config.id == "calendar_today" {
+		// The chart uses the label as its category. Distinguish both instances
+		// of a repeated hour without changing labels on ordinary days.
+		for _, adjacent := range []time.Time{local.Add(-time.Hour), local.Add(time.Hour)} {
+			if adjacent.Hour() == local.Hour() && adjacent.Minute() == local.Minute() {
+				return local.Format("15:04 -07:00")
+			}
+		}
+	}
+	return local.Format(config.labelLayout)
 }
 
 func rankingRankMap(totals []model.RankingQuotaTotal) map[string]int {
