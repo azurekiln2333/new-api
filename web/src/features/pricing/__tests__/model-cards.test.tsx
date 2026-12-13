@@ -2054,7 +2054,10 @@ describe('selected-group public model fingerprints', () => {
     expect(result.current.fingerprints.get('example-model')).toEqual(first)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60000)
+      // The observer notification is queued by the rejected refresh at 60s.
+      await vi.advanceTimersByTimeAsync(1)
     })
+    expect(request).toHaveBeenCalledTimes(2)
     // One 502 must not erase a sample that is still inside its 24-hour window.
     expect(result.current.error).not.toBeNull()
     expect(result.current.fingerprints.get('example-model')).toEqual(first)
