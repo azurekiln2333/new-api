@@ -48,7 +48,10 @@ latest=older
 run_publish true
 grep -Fq 'Downloads latest = none' "$GITHUB_STEP_SUMMARY"
 grep -Fq 'newer image' "$work/output"
-! grep -Eq 'PATCH|release edit' "$work/calls"
+if grep -Eq 'PATCH|release edit' "$work/calls"; then
+  echo 'Recovery modified a published release' >&2
+  exit 1
+fi
 status=403
 if run_publish true; then echo 'Permission error was ignored' >&2; exit 1; fi
 status=200
@@ -57,7 +60,25 @@ grep -Fq 'make_latest=false' "$work/calls"
 grep -Fq 'Downloads latest = older' "$GITHUB_STEP_SUMMARY"
 grep -Fq 'Promotion requested = no' "$GITHUB_STEP_SUMMARY"
 image=$RELEASE_SOURCE_SHA
+status=404
+if run_publish false; then echo 'Promotion accepted a missing latest release' >&2; exit 1; fi
+status=200
+if run_publish false; then echo 'Promotion accepted the wrong latest tag' >&2; exit 1; fi
 latest=$CUSTOM_VERSION
 run_publish false
 grep -Fq -- '--latest' "$work/calls"
 grep -Fq 'Promotion requested = yes' "$GITHUB_STEP_SUMMARY"
+
+# A later change on main does not prove the release API will reject the image commit.
+preflight=$(sed -n '/^          git fetch .*refs\/heads\/main$/,/^          fi$/p' "$workflow")
+[[ -n "$preflight" ]]
+git() {
+  case "$1" in
+    fetch) return 0 ;;
+    diff) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+export -f git
+bash -euo pipefail -c "$preflight" > "$work/output"
+grep -Fq '::warning::' "$work/output"
