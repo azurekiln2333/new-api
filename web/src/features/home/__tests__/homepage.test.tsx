@@ -309,10 +309,9 @@ describe('kiln homepage', () => {
     state.authenticated = false
     view.rerender(<Home />)
     expect(consoleLink).toHaveAttribute('href', '/sign-in')
-    expect(screen.getByRole('link', { name: 'Create account' })).toHaveAttribute(
-      'href',
-      '/sign-up'
-    )
+    expect(
+      screen.getByRole('link', { name: 'Create account' })
+    ).toHaveAttribute('href', '/sign-up')
   })
 
   test('signed-in visitors enter the existing dashboard', () => {
