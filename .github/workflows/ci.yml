@@ -706,6 +706,12 @@ jobs:
               "TestAccountOAuthExpiryAuditRollbackAndFlowAAD",
               "TestAccountOAuthCodexVerifiesOIDCAndKeepsIdentity",
               "TestAccountOAuthFlowLimitAndUnconfiguredSecret",
+              "TestAccountOAuthGeminiProfilesUseFixedCallbackClientAndScope",
+              "TestAccountOAuthGeminiConfigurationFailureDoesNotSpendProof",
+              "TestAccountOAuthGeminiVerifiesOIDCNonceIssuerAudienceAndExpiry",
+              "TestAccountOAuthGeminiStoresRefreshClientBindingAndTruthfulExpiry",
+              "TestAccountOAuthGeminiSealedPayloadBoundaries",
+              "TestAccountOAuthGeminiProviderFailureIsTerminalWithoutReplay",
           }
           report = {"source_sha": source_sha, "scope": "account OAuth enrollment, proof/session binding, encrypted storage, replay and atomic audit with race detection", "passed": {}, "database_versions": {}}
           for dialect in ("sqlite", "mysql", "postgres"):
@@ -730,7 +736,7 @@ jobs:
               report["passed"][dialect] = sorted(required)
               report["database_versions"][dialect] = sorted(versions)
           (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
-          print("All eight account OAuth enrollment tests passed exactly once on SQLite/MySQL/PostgreSQL with race detection")
+          print("All fourteen account OAuth enrollment tests passed exactly once on SQLite/MySQL/PostgreSQL with race detection")
           PY
 
       - name: Upload account OAuth enrollment evidence
