@@ -1042,11 +1042,17 @@ test.describe('security audit console', () => {
           await page.getByLabel('Matched category', { exact: true }).fill(privateKeyword)
           expect((await filtered).ok()).toBe(true)
           const evidence = page.getByRole('button', { name: `Original Request: ${row.request_id}`, exact: true })
-          await expect(evidence).toHaveCount(1)
-          const hit = evidence.locator('xpath=ancestor::li[1]')
-          await expect(hit.getByText('Observed', { exact: true })).toBeVisible()
-          await expect(hit.getByText(privateKeyword, { exact: true })).toBeVisible()
-          await evidence.click()
+          // This fixture observes the same keyword on ingress and egress.
+          const hits = page.getByRole('listitem').filter({ has: evidence })
+          await expect(hits).toHaveCount(2)
+          for (const stage of ['ingress', 'egress']) {
+            const hit = hits.filter({ has: page.getByText(stage, { exact: true }) })
+            await expect(hit).toHaveCount(1)
+            await expect(hit.getByText('Observed', { exact: true })).toBeVisible()
+            await expect(hit.getByText(privateKeyword, { exact: true })).toBeVisible()
+          }
+          const ingress = hits.filter({ has: page.getByText('ingress', { exact: true }) })
+          await ingress.locator(evidence).click()
           const rawDialog = page.getByRole('dialog', { name: 'Original Request', exact: true })
           const content = rawDialog.getByRole('button', { name: /^Original Request/ })
           await expect(content).toHaveAttribute('aria-expanded', 'false')
