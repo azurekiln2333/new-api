@@ -104,7 +104,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		} else {
 			start := entry.candidateOffset
 			end := min(start+channelWaitCandidateBatch, len(entry.candidates))
-			entry.candidateOffset = end % len(entry.candidates)
+			var removed []int
 			for index := start; index < end; index++ {
 				candidate := entry.candidates[index]
 				policy, release, policyErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
@@ -114,6 +114,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				current, exists := policy.allocation(candidate.Allocation.EntryID)
 				release()
 				if !exists {
+					removed = append(removed, index)
 					continue
 				}
 				candidate.Allocation = current
@@ -133,6 +134,19 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 				if err != nil {
 					if errors.Is(err, model.ErrChannelKeyEntryRevisionStale) {
+						// The Key can disappear between the two policy reads. Keep a
+						// revised Key queued, but never block its pool for a deleted one.
+						fresh, releaseFresh, refreshErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
+						if refreshErr != nil {
+							continue
+						}
+						allocation, exists := fresh.allocation(candidate.Allocation.EntryID)
+						releaseFresh()
+						if !exists {
+							removed = append(removed, index)
+						} else {
+							entry.candidates[index].Allocation = allocation
+						}
 						continue
 					}
 					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
@@ -148,6 +162,22 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				}
 				grant = &ChannelWaitGrant{ChannelID: candidate.ChannelID, Lease: lease, Allocation: candidate.Allocation}
 				break
+			}
+			if grant == nil && apiErr == nil {
+				if len(removed) > 0 {
+					kept := entry.candidates[:start]
+					for _, index := range removed {
+						kept = append(kept, entry.candidates[start:index]...)
+						start = index + 1
+					}
+					entry.candidates = append(kept, entry.candidates[start:]...)
+					end -= len(removed)
+				}
+				if len(entry.candidates) == 0 {
+					apiErr = types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
+				} else {
+					entry.candidateOffset = end % len(entry.candidates)
+				}
 			}
 		}
 		if grant != nil || apiErr != nil {
