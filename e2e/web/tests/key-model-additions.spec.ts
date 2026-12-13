@@ -310,7 +310,8 @@ for (const width of [1440, 375]) {
       await withinViewport(apply)
       await page.screenshot({ path: test.info().outputPath(`multi-key-selection-${width}.png`), fullPage: true })
       await apply.click()
-      await sync.getByRole('button', { name: 'Done', exact: true }).click()
+      // R63b: a successful save closes the preview on its own; no Done click.
+      await expect(sync).toHaveCount(0)
       await page.reload()
       const saved = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
         method: 'POST', data: { channel_id: channel.id, action: 'get_key_status' },
