@@ -259,7 +259,7 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 				pending = "1"
 				part = part.Limit(usageReadPendingLimit + 1)
 			}
-			parts[i] = part.Select("user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name, count, quota, token_used, cache_read_tokens, cache_creation_tokens, dimension_known_mask, "+pending+" AS pending, CASE WHEN invalid <> 0 OR count < 0 OR quota < 0 OR token_used < 0 OR cache_read_tokens < 0 OR cache_creation_tokens < 0 THEN 1 ELSE 0 END AS invalid")
+			parts[i] = part.Select("user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name, count, quota, token_used, cache_read_tokens, cache_creation_tokens, dimension_known_mask, " + pending + " AS pending, CASE WHEN invalid <> 0 OR count < 0 OR quota < 0 OR token_used < 0 OR cache_read_tokens < 0 OR cache_creation_tokens < 0 THEN 1 ELSE 0 END AS invalid")
 		}
 		combined := DB.WithContext(ctx).Raw("SELECT "+rankingUsageColumns+" FROM (?) AS legacy UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS hours UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS boundary UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS pending", parts[0], parts[1], parts[2], parts[3])
 		selection := append([]string{}, dimensions...)

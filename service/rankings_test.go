@@ -602,7 +602,7 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 				}).Error)
 				for _, fact := range []struct {
 					at, prompt, completion, quota, read, write int64
-					semantic                                 model.UsageSemantic
+					semantic                                   model.UsageSemantic
 				}{
 					{start - 1, 40, 0, 3, 0, 0, model.UsageSemanticOpenAI},
 					{start + 600, 100, 20, 7, 30, 5, model.UsageSemanticAnthropic},
