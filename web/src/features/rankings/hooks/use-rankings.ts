@@ -26,11 +26,14 @@ import { normalizeRankingPeriod, type RankingPeriod } from '../types'
 
 export function useRankings(period: RankingPeriod) {
   const canonicalPeriod = normalizeRankingPeriod(period)
+  const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
   return useQuery({
     queryKey: ['rankings', canonicalPeriod],
     queryFn: async ({ signal }) =>
       requireServerSuccess(await getRankings(canonicalPeriod, signal)),
-    staleTime: 5 * 60 * 1000,
+    // Calendar boundaries can move while another window or route is open.
+    staleTime: isCalendarPeriod ? 0 : 5 * 60 * 1000,
+    ...(isCalendarPeriod ? { gcTime: 0 } : {}),
   })
 }
 
@@ -53,6 +56,7 @@ export function useRankingModelUsage(
   const viewerKey = user?.id ?? 'anon'
   const roleKey = user?.role ?? 0
   const canonicalPeriod = normalizeRankingPeriod(period)
+  const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
 
   return useQuery({
     queryKey: [
@@ -72,6 +76,8 @@ export function useRankingModelUsage(
       return requireServerSuccess(result)
     },
     enabled: enabled && modelName.length > 0,
-    staleTime: 60 * 1000,
+    // Closing the drawer clears its model name, releasing the old query.
+    staleTime: isCalendarPeriod ? 0 : 60 * 1000,
+    ...(isCalendarPeriod ? { gcTime: 0 } : {}),
   })
 }
