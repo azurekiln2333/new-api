@@ -26,6 +26,7 @@ import type { UsageLog } from './data/schema'
 import { buildQueryParams } from './lib/query-params'
 import { parseTaskArtifactsResponse } from './lib/task-artifacts'
 import type {
+  AdminLogUserScope,
   GetLogsParams,
   GetLogsResponse,
   GetLogStatsParams,
@@ -33,6 +34,7 @@ import type {
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
   LogRequestContent,
+  RequestSessionWindow,
   TaskArtifactsResponse,
   UserInfo,
 } from './types'
@@ -188,12 +190,79 @@ const logRequestContentRequestConfig = {
   disableDuplicate: true,
 } satisfies ApiRequestConfig
 
-/**
- * Read the original prompt/messages behind one log reference. The server
- * returns nothing for a reference without a surviving associated log, so a
- * guessed ref never exposes content. Call only while an authorized detail
- * dialog is open; the list never preloads content.
- */
+const logRequestRawRequestConfig = {
+  skipErrorHandler: true,
+  disableDuplicate: true,
+} satisfies ApiRequestConfig
+
+/** Read byte-exact stored request content without JSON reconstruction. */
+export async function getLogRequestRaw(
+  ref: string,
+  signal?: AbortSignal,
+  userScope: AdminLogUserScope = 'all'
+): Promise<{ bytes: ArrayBuffer; text: string; sha256: string }> {
+  const response = await api.get<ArrayBuffer>(
+    `/api/log/request/${encodeURIComponent(ref)}/raw`,
+    {
+      ...logRequestRawRequestConfig,
+      responseType: 'arraybuffer',
+      params: { user_scope: userScope },
+      signal,
+    }
+  )
+  const bytes = response.data
+  const sha256 = String(
+    response.headers['x-content-sha256'] ?? ''
+  ).toLowerCase()
+  const contentEncoding = String(response.headers['content-encoding'] ?? '')
+  const lengthHeader = response.headers['content-length']
+  const length = lengthHeader == null ? undefined : Number(lengthHeader)
+  const contentType = String(response.headers['content-type'] ?? '')
+  const cacheControl = String(response.headers['cache-control'] ?? '')
+  if (
+    !/^application\/octet-stream(?:;|$)/i.test(contentType) ||
+    !cacheControl
+      .toLowerCase()
+      .split(',')
+      .some((value) => value.trim() === 'no-store') ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    (length !== undefined &&
+      (!Number.isSafeInteger(length) ||
+        length < 0 ||
+        (!contentEncoding && length !== bytes.byteLength)))
+  ) {
+    throw new Error('Failed to load original request content')
+  }
+  let actualHash = ''
+  if (typeof globalThis.crypto?.subtle !== 'undefined') {
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+    actualHash = Array.from(new Uint8Array(digest), (value) =>
+      value.toString(16).padStart(2, '0')
+    ).join('')
+  } else {
+    const forge = await import('node-forge')
+    const digest = forge.md.sha256.create()
+    for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
+      digest.update(
+        String.fromCharCode(
+          ...new Uint8Array(
+            bytes,
+            offset,
+            Math.min(0x8000, bytes.byteLength - offset)
+          )
+        )
+      )
+    }
+    actualHash = digest.digest().toHex()
+  }
+  if (actualHash !== sha256) {
+    throw new Error('Failed to load original request content')
+  }
+  signal?.throwIfAborted()
+  return { bytes, text: new TextDecoder().decode(bytes), sha256 }
+}
+
+/** Read only while an authorized detail is expanded; the server verifies its surviving link. */
 export async function getLogRequestContent(
   ref: string,
   signal?: AbortSignal
@@ -207,10 +276,51 @@ export async function getLogRequestContent(
     signal,
   })
   const detail = requireServerSuccess(response.data).data
-  if (!detail || detail.ref !== ref || detail.payload == null) {
+  if (!detail || detail.ref !== ref) {
     throw new Error('Original request content is no longer available')
   }
   return detail
+}
+
+// R10 metadata-only session contract. No target user/token scope is sent by UI.
+export async function getLogRequestSession(
+  sessionId: string,
+  cursor: string | undefined,
+  signal?: AbortSignal,
+  userScope: AdminLogUserScope = 'all'
+): Promise<RequestSessionWindow> {
+  const response = await api.get<{
+    success: boolean
+    message?: string
+    data?: RequestSessionWindow
+  }>(`/api/log/session/${encodeURIComponent(sessionId)}`, {
+    ...logRequestContentRequestConfig,
+    params: {
+      direction: 'forward',
+      limit: 50,
+      context: 0,
+      user_scope: userScope,
+      ...(cursor ? { cursor } : {}),
+    },
+    signal,
+  })
+  const data = requireServerSuccess(response.data).data
+  if (
+    !data ||
+    !Array.isArray(data.turns) ||
+    (data.context != null && !Array.isArray(data.context.turns)) ||
+    data.turns.some(
+      (turn) =>
+        !Number.isSafeInteger(turn.turn_seq) ||
+        turn.turn_seq < 1 ||
+        !Array.isArray(turn.messages) ||
+        !Array.isArray(turn.findings)
+    ) ||
+    (data.has_more && (!data.next_cursor || data.next_cursor === cursor))
+  ) {
+    throw new Error('Failed to load session content')
+  }
+  return data
 }
 
 // ============================================================================

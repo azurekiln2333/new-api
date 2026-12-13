@@ -161,6 +161,20 @@ test('Debian release config supplies the fork maintainer without changing protec
   assert.equal(createReleaseConfig(existing, release).linux.maintainer, existing.build.linux.maintainer);
 });
 
+test('electron license files are installed and packaged from the electron dist for every platform', () => {
+  // electron 42.x ships no postinstall of its own, so the root package must install
+  // the binary dist; extraResources read LICENSE and LICENSES.chromium.html from it.
+  assert.equal(pkg.scripts.postinstall, 'install-electron');
+  for (const platform of ['mac', 'win', 'linux']) {
+    const resources = pkg.build[platform].extraResources;
+    for (const license of ['LICENSE', 'LICENSES.chromium.html']) {
+      const entry = resources.find((resource) => resource.to === `licenses/electron/${license}`);
+      assert.ok(entry, `${platform} packages ${license}`);
+      assert.equal(entry.from, `node_modules/electron/dist/${license}`);
+    }
+  }
+});
+
 test('release config requires an electron-builder build object', () => {
   for (const invalid of [undefined, null, {}, { build: null }, { build: [] }, { build: 'config' }]) {
     assert.throws(() => createReleaseConfig(invalid, release), /build object/);
