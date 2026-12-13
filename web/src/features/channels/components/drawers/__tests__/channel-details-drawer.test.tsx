@@ -1804,7 +1804,16 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
       () => channel,
       () => {
         snapshotReads += 1
-        return [mismatchedFingerprint]
+        // A job can become terminal just before its snapshot write commits.
+        if (snapshotReads === 2) {
+          return [{ ...mismatchedFingerprint, status: 'running' }]
+        }
+        return [
+          {
+            ...mismatchedFingerprint,
+            requested_match_percent: snapshotReads === 1 ? 61.5 : 82,
+          },
+        ]
       },
       () => ({ id: 'job-7', state: jobState, model: 'gpt-4o' })
     )
@@ -1844,9 +1853,10 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     expect(snapshotReads).toBe(readsAfterMount)
 
     jobState = 'completed'
-    await waitFor(() => expect(snapshotReads).toBe(readsAfterMount + 1), {
-      timeout: 12_000,
-    })
+    expect(
+      await within(row).findByText('82%', {}, { timeout: 12_000 })
+    ).toBeVisible()
+    expect(snapshotReads).toBe(readsAfterMount + 2)
     // Still exactly one paid POST: the terminal job only triggers the read.
     expect(post).toHaveBeenCalledTimes(1)
     // The settled job must release the row, otherwise every recheck button on
