@@ -112,8 +112,8 @@ function ModelList(props: {
               onOpenModel={props.onOpenModel}
               className={
                 compact
-                  ? 'text-foreground block truncate font-mono text-xs font-medium'
-                  : 'text-foreground block truncate font-mono text-sm font-medium'
+                  ? 'text-foreground block max-w-full truncate font-mono text-xs font-medium'
+                  : 'text-foreground block max-w-full truncate font-mono text-sm font-medium'
               }
             >
               {row.model_name}
