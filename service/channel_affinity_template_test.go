@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -410,10 +411,11 @@ func TestMidjourneyPolicyAcceptance(t *testing.T) {
 }
 
 func TestChannelCapacityMidjourneySubmissionLifetime(t *testing.T) {
-	previousRedis, previousClient := common.RedisEnabled, httpClient
-	common.RedisEnabled = false
+	require.NoError(t, i18n.Init())
+	setupCapacityRedis(t)
+	previousClient := httpClient
 	InitHttpClient()
-	t.Cleanup(func() { common.RedisEnabled, httpClient = previousRedis, previousClient })
+	t.Cleanup(func() { httpClient = previousClient })
 	settings := kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1), UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
 	started, upstreamCanceled := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -485,6 +487,7 @@ func TestChannelCapacityMidjourneySubmissionLifetime(t *testing.T) {
 }
 
 func TestChannelCapacityMidjourneyCoordinationFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	previousRedis, previousRDB := common.RedisEnabled, common.RDB
 	common.RedisEnabled, common.RDB = true, nil
 	t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousRDB })
@@ -503,10 +506,11 @@ func TestChannelCapacityMidjourneyCoordinationFailure(t *testing.T) {
 }
 
 func TestFirstByteMidjourneyChannelOverride(t *testing.T) {
-	previousRedis, previousClient := common.RedisEnabled, httpClient
-	common.RedisEnabled = false
+	require.NoError(t, i18n.Init())
+	setupCapacityRedis(t)
+	previousClient := httpClient
 	InitHttpClient()
-	t.Cleanup(func() { common.RedisEnabled, httpClient = previousRedis, previousClient })
+	t.Cleanup(func() { httpClient = previousClient })
 	canceled := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

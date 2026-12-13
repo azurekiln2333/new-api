@@ -5325,3 +5325,219 @@ test.each(['rejected', 'conflict'] as const)(
     ).toHaveLength(1)
   }
 )
+
+// S1/S2/S3/A17 regressions for the R42 concurrency-group session and role
+// fencing. They live here so one fixture keeps the mounted dialog contract.
+
+const operateOnlyPermissions = {
+  admin_permissions: { channel: { operate: true } },
+}
+const noOperatePermissions = {
+  admin_permissions: { channel: { operate: false } },
+}
+
+function setAuthBundle(
+  sessionId: string,
+  permissions: Record<string, unknown>
+) {
+  useAuthStore.getState().auth.setBundle({
+    access_token: `token-${sessionId}`,
+    token_type: 'Bearer',
+    access_expires_at: 0,
+    user: {
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions,
+    } as never,
+    session: { sid: sessionId, current: true } as never,
+  })
+}
+
+const groupPayload = (revision: number, name: string) => ({
+  data: {
+    success: true,
+    data: {
+      revision,
+      concurrency_groups: [
+        {
+          id: '1',
+          name,
+          max_concurrent_requests: 4,
+          assigned_keys: 1,
+          current: 0,
+          scope: 'instance',
+          sample_time: 1,
+        },
+      ],
+    },
+  },
+})
+
+function renderManager(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+}
+
+test('S1 a same-user session change discards the group snapshot and its late write result', async () => {
+  setAuthBundle('sid-a', operateOnlyPermissions)
+  const successToast = vi.spyOn(toast, 'success')
+  let resolveSave!: (value: { data: { success: boolean; data: { revision: number } } }) => void
+  const groupSave = new Promise<{ data: { success: boolean; data: { revision: number } } }>(
+    (resolve) => {
+      resolveSave = resolve
+    }
+  )
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const action = (body as { action: string }).action
+    if (action === 'get_key_status') return keyStatusResponse([editableAllocation])
+    if (action === 'get_concurrency_groups') return groupPayload(10, 'Session A')
+    return groupSave
+  })
+  renderManager(new QueryClient())
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
+  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  expect(await within(manager).findByText('Session A')).toBeVisible()
+  await user.click(
+    within(manager).getByRole('button', { name: 'Create concurrency group' })
+  )
+  const editor = await screen.findByRole('dialog', {
+    name: 'Create concurrency group',
+  })
+  await user.type(within(editor).getByLabelText('Group name'), 'Draft A')
+  await user.clear(within(editor).getByLabelText('Concurrency limit'))
+  await user.type(within(editor).getByLabelText('Concurrency limit'), '3')
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({ action: 'create_concurrency_group' }),
+      expect.anything()
+    )
+  )
+
+  // Same user id, new session: no user=null transition, so only sid changes.
+  await act(async () => {
+    setAuthBundle('sid-b', operateOnlyPermissions)
+  })
+  await waitFor(() =>
+    expect(screen.queryByText('Session A')).not.toBeInTheDocument()
+  )
+  await act(async () => {
+    resolveSave({ data: { success: true, data: { revision: 11 } } })
+    await groupSave
+  })
+  expect(screen.queryByText('Draft A')).not.toBeInTheDocument()
+  expect(successToast).not.toHaveBeenCalled()
+})
+
+test('S2 revoking operate hides the privileged payload and stops further group reads', async () => {
+  setAuthBundle('sid-c', operateOnlyPermissions)
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const action = (body as { action: string }).action
+    if (action === 'get_key_status') return keyStatusResponse([editableAllocation])
+    if (action === 'get_concurrency_groups') return groupPayload(10, 'Privileged')
+    return { data: { success: true, data: { revision: 11 } } }
+  })
+  const client = new QueryClient()
+  renderManager(client)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
+  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  expect(await within(manager).findByText('Privileged')).toBeVisible()
+  const reads = () =>
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'get_concurrency_groups'
+    ).length
+  const before = reads()
+  await act(async () => {
+    setAuthBundle('sid-c', noOperatePermissions)
+  })
+  await waitFor(() =>
+    expect(screen.queryByText('Privileged')).not.toBeInTheDocument()
+  )
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['channel-key-concurrency-groups'] })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(reads()).toBe(before)
+})
+
+test('S3 closing the manager aborts the in-flight status read', async () => {
+  setAuthBundle('sid-d', operateOnlyPermissions)
+  const signals: (AbortSignal | undefined)[] = []
+  let resolveStatus!: (value: unknown) => void
+  const status = new Promise((resolve) => {
+    resolveStatus = resolve
+  })
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body, config) => {
+    const action = (body as { action: string }).action
+    if (action === 'get_key_status') {
+      signals.push((config as { signal?: AbortSignal } | undefined)?.signal)
+      return status
+    }
+    return groupPayload(10, 'Unrelated')
+  })
+  const client = new QueryClient()
+  function Closeable() {
+    const [open, setOpen] = useState(true)
+    return (
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} open={open} />
+          <Button onClick={() => setOpen(false)}>close-manager</Button>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
+  }
+  render(<Closeable />)
+  await waitFor(() => expect(signals.length).toBeGreaterThan(0))
+  const signal = signals[signals.length - 1]
+  expect(signal?.aborted).toBe(false)
+  await userEvent.setup().click(screen.getByRole('button', { name: 'close-manager' }))
+  await waitFor(() => expect(signal?.aborted).toBe(true))
+  await act(async () => {
+    resolveStatus(keyStatusResponse([editableAllocation]))
+  })
+})
+
+test('A17 a higher revision from another node reconciles instead of keeping the stale snapshot', async () => {
+  setAuthBundle('sid-e', operateOnlyPermissions)
+  // The first status read reports the local revision, the groups read already
+  // sees the other node's revision. Only the reconcile tick asks again.
+  let statusReads = 0
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      statusReads += 1
+      return {
+        data: {
+          success: true,
+          data: {
+            ...keyStatusResponse([editableAllocation]).data.data,
+            revision: statusReads === 1 ? 11 : 12,
+          },
+        },
+      }
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupPayload(12, 'From node at 12')
+    }
+    return { data: { success: true, data: { revision: 12 } } }
+  })
+  renderManager(new QueryClient())
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
+  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  await waitFor(() =>
+    expect(within(manager).getByText('From node at 12')).toBeVisible()
+  )
+  // Without the reconcile tick the dialog would stay on revision 11 forever.
+  expect(statusReads).toBeGreaterThan(1)
+})

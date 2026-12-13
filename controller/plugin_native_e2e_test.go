@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -428,6 +430,277 @@ func TestDoubaoRelayedImageStreamSettlement(t *testing.T) {
 			require.Len(t, consumeLogs, 1)
 			assert.Equal(t, tc.wantQuota, consumeLogs[0].Quota)
 		})
+	}
+}
+
+// nativeCapacityCloseBody wraps the actual provider response only at the
+// external transport boundary. Its controlled panic still closes real TCP I/O.
+type nativeCapacityCloseBody struct {
+	io.ReadCloser
+	panicClose bool
+	once       sync.Once
+}
+
+func (body *nativeCapacityCloseBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.once.Do(func() {
+		if body.panicClose {
+			panic("native provider body Close")
+		}
+	})
+	return err
+}
+
+func TestNativeTaskHostCapacityContinuations(t *testing.T) {
+	for _, pool := range []string{"default", "private", "group"} {
+		for _, scenario := range []string{"client abort", "Account loss during read", "Account loss during parse", "Account loss during submit billing adjustment", "JSON fallback", "Close panic", "transfer panic"} {
+			t.Run(pool+"/"+scenario, func(t *testing.T) {
+				rootID := setupChannelCreateTest(t)
+				setupKeyGroupRedis(t)
+				// The lease coordinator consumes RDB directly. Disable unrelated
+				// asynchronous quota caches so exact SQL refund completion fences
+				// fixture teardown, as in the existing billing fixtures.
+				common.RedisEnabled = false
+				oldBatch, oldLogs, oldExport, oldQuota := common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled, common.QuotaPerUnit
+				common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled, common.QuotaPerUnit = false, true, false, 500000
+				t.Cleanup(func() {
+					common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled, common.QuotaPerUnit = oldBatch, oldLogs, oldExport, oldQuota
+				})
+				service.InitHttpClient()
+				if scenario == "Account loss during submit billing adjustment" {
+					withTieredBillingConfig(t, map[string]string{"native-capacity": "ratio"}, map[string]string{})
+					previousPrice := ratio_setting.ModelPrice2JSONString()
+					require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"native-capacity":0.001}`))
+					t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
+				} else {
+					withTieredBillingConfig(t, map[string]string{"native-capacity": "tiered_expr"}, map[string]string{"native-capacity": `tier("units", u("units") * 0.001)`})
+				}
+				require.NoError(t, model.DB.AutoMigrate(&model.Account{}))
+				require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Updates(map[string]any{"quota": 1000000, "used_quota": 0}).Error)
+				account := &model.Account{Name: t.Name(), Platform: "fixture", Type: "apikey", Status: "active", Schedulable: true, Concurrency: 1}
+				require.NoError(t, model.DB.Create(account).Error)
+				t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(account).Error) })
+				finish, parseEntered, upstreamClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				var finishOnce, parseOnce, upstreamOnce sync.Once
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					defer upstreamOnce.Do(func() { close(upstreamClosed) })
+					if scenario == "JSON fallback" {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"units":2}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"units\":2,\"wait_parse\":"+fmt.Sprint(scenario == "Account loss during parse")+",\"wait_adjust\":"+fmt.Sprint(scenario == "Account loss during submit billing adjustment")+",\"done\":"+fmt.Sprint(scenario == "Account loss during parse" || scenario == "Account loss during submit billing adjustment" || scenario == "Close panic")+"}\n\n")
+					w.(http.Flusher).Flush()
+					select {
+					case <-finish:
+						_, _ = io.WriteString(w, "data: {\"units\":2,\"done\":true}\n\n")
+					case <-request.Context().Done():
+					}
+				}))
+				t.Cleanup(upstream.Close)
+				t.Cleanup(func() { finishOnce.Do(func() { close(finish) }) })
+				source := `export const meta={apiVersion:1,key:"native-capacity",name:"Native capacity",version:"1.0.0",author:{name:"Test"},models:["native-capacity"],fetchMode:"per_task",submitResponseTypes:["sse"],usageSchema:{units:{type:"number",unit:"count",description:{en:"Document processing unit price",zh:"文档处理单价"}}},routes:[{method:"POST",path:"/capacity/native",type:"submit",decode:"decode",render:"render"}]};
+export const native={decode(ctx){return {kind:"submit",model:"native-capacity",requestBody:ctx.body.value};},render(ctx,task){return {id:task.task_id};}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",responseType:"sse",body:{}};}
+export function parseSubmitEvent(ctx,event){const data=JSON.parse(event.data);return {state:{units:data.units,wait_adjust:data.wait_adjust===true},done:data.done===true};}
+export function parseSubmitResponse(ctx,response){console.log("parse-boundary");if(response.body.wait_parse){while(true){}}return {taskId:"vendor-native",taskData:response.body};}
+export function extractUsage(){return {units:4};}
+export function extractUsageOnSubmit(ctx,data){console.log("adjust-boundary");if(data.wait_adjust){while(true){}}return {units:2};}
+export function extractUsageOnComplete(ctx,result,body){return {units:body.units};}
+export function buildQueryRequest(ctx){return {url:ctx.baseUrl+"/query"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}`
+				registry := pluginruntime.NewRegistry()
+				plugin, err := registry.Register(source, pluginruntime.Options{Log: func(message string) {
+					if strings.Contains(message, "parse-boundary") && scenario == "Account loss during parse" {
+						parseOnce.Do(func() { close(parseEntered) })
+					}
+					if strings.Contains(message, "adjust-boundary") && scenario == "Account loss during submit billing adjustment" {
+						parseOnce.Do(func() { close(parseEntered) })
+					}
+				}})
+				require.NoError(t, err)
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeTaskPlugin, Key: "native-capacity-key", Models: "native-capacity", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+				settings := dto.ChannelSettings{TaskPluginKey: plugin.Meta.Key, MaxConcurrentRequests: common.GetPointer(1), UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
+				channel.SetSetting(settings)
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				if pool == "private" {
+					response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: channel.KeyEntryIDStrings[0], ExpectedRev: &channel.KeyEntryRevisions[0], MaxConcurrentRequests: []byte("1")})
+					var result struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+				} else if pool == "group" {
+					response := postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "create_concurrency_group", "expected_revision": channel.ChannelInfo.KeyEntryRevision, "name": "Native", "max_concurrent_requests": 1})
+					var result struct {
+						Success bool
+						Data    struct {
+							GroupID string `json:"group_id"`
+						}
+					}
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+					current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+					require.NoError(t, err)
+					response = postKeyConcurrencyGroupAction(t, rootID, map[string]any{"channel_id": channel.Id, "action": "set_key_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "key_entry_id": current.KeyEntryIDStrings[0], "expected_rev": current.KeyEntryRevisions[0], "concurrency_group_id": result.Data.GroupID})
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+				}
+				current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+				require.NoError(t, err)
+				transport, err := service.GetRelayHttpClientWithProxySettings("", settings)
+				require.NoError(t, err)
+				originalTransport := transport.Transport
+				requestContext := make(chan context.Context, 4)
+				transport.Transport = relayCancellationTransport(func(request *http.Request) (*http.Response, error) {
+					requestContext <- request.Context()
+					if scenario == "transfer panic" {
+						panic("native before body transfer")
+					}
+					response, err := originalTransport.RoundTrip(request)
+					if err == nil {
+						response.Body = &nativeCapacityCloseBody{ReadCloser: response.Body, panicClose: scenario == "Close panic"}
+					}
+					return response, err
+				})
+				t.Cleanup(func() { transport.Transport = originalTransport })
+				done := make(chan struct{})
+				engine := gin.New()
+				engine.Use(gin.CustomRecovery(func(c *gin.Context, _ any) { c.AbortWithStatus(http.StatusInternalServerError) }))
+				engine.POST("/capacity/native", func(c *gin.Context) {
+					defer close(done)
+					defer common.CleanupBodyStorage(c)
+					// Trusted R42 context hook, not the paused Account-pool binding implementation.
+					c.Request = c.Request.WithContext(service.WithAccountCapacitySelection(c.Request.Context(), account.Id))
+					common.SetContextKey(c, constant.ContextKeyUserId, rootID)
+					common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+					common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+					common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
+					common.SetContextKey(c, constant.ContextKeyUserQuota, 1000000)
+					c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Generation: registry.Generation(), Plugin: plugin, Route: plugin.Meta.Routes[0]})
+					middleware.PrepareTaskPluginRoute()(c)
+					if c.IsAborted() {
+						return
+					}
+					if setupErr := middleware.SetupContextForSelectedChannel(c, current, "native-capacity"); setupErr != nil {
+						c.AbortWithStatus(http.StatusForbidden)
+						return
+					}
+					info := &relaycommon.RelayInfo{UserId: rootID, UserGroup: "default", UsingGroup: "default", TokenGroup: "default", UserQuota: 1000000, IsPlayground: true, OriginModelName: "native-capacity", TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_native_capacity", Action: c.GetString("task_action"), LockedChannel: current}}
+					info.UserSetting.BillingPreference = "wallet_only"
+					outcome, taskErr := executeTaskSubmission(c, info)
+					if taskErr != nil {
+						respondTaskSubmissionError(c, taskErr)
+					} else {
+						presentTaskSubmission(c, outcome)
+					}
+				})
+				gateway := httptest.NewServer(engine)
+				t.Cleanup(gateway.Close)
+				t.Cleanup(func() {
+					finishOnce.Do(func() { close(finish) })
+					select {
+					case <-done:
+					case <-time.After(15 * time.Second):
+						t.Error("native host fixture did not finish before teardown")
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/capacity/native", strings.NewReader(`{"model":"native-capacity"}`))
+				require.NoError(t, err)
+				request.Header.Set("Content-Type", "application/json")
+				response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = response.Body.Close() })
+				var countedContext context.Context
+				select {
+				case countedContext = <-requestContext:
+				case <-time.After(3 * time.Second):
+					require.FailNow(t, "actual native host did not reach the provider transport")
+				}
+				if scenario == "client abort" || strings.HasPrefix(scenario, "Account loss") {
+					buffer := make([]byte, len("data: {\"units\":2,\"done\":false}\n\n"))
+					if scenario == "Account loss during parse" || scenario == "Account loss during submit billing adjustment" {
+						buffer = make([]byte, len("data: {\"units\":2,\"done\":true}\n\n"))
+					}
+					_, err := io.ReadFull(response.Body, buffer)
+					require.NoError(t, err)
+					sample := service.ReadAccountConcurrency(t.Context(), []int{account.Id})[account.Id]
+					require.NotNil(t, sample.Current)
+					assert.Equal(t, 1, *sample.Current)
+					if scenario == "client abort" {
+						cancel()
+						assert.NoError(t, countedContext.Err(), "native client abort keeps the admitted pool+Account continuation")
+						finishOnce.Do(func() { close(finish) })
+					} else {
+						if scenario == "Account loss during parse" || scenario == "Account loss during submit billing adjustment" {
+							select {
+							case <-parseEntered:
+							case <-time.After(3 * time.Second):
+								require.FailNow(t, "counted parse/usage hook did not reach its barrier")
+							}
+						}
+						owners, err := common.RDB.ZRange(t.Context(), "new-api:capacity:{leases}:owners:v3", 0, -1).Result()
+						require.NoError(t, err)
+						require.Len(t, owners, 1)
+						require.NoError(t, common.RDB.ZRem(t.Context(), "new-api:capacity:{leases}:owners:v3", owners[0]).Err())
+						select {
+						case <-done:
+						case <-time.After(15 * time.Second):
+							require.FailNow(t, "lease loss did not interrupt and join the actual JS parse/usage hook")
+						}
+						select {
+						case <-upstreamClosed:
+						case <-time.After(3 * time.Second):
+							require.FailNow(t, "finite Account loss did not physically close the provider")
+						}
+					}
+				} else {
+					finishOnce.Do(func() { close(finish) })
+				}
+				select {
+				case <-done:
+				case <-time.After(15 * time.Second):
+					require.FailNow(t, "native host returned before or failed to finish counted continuation cleanup")
+				}
+				sample := service.ReadAccountConcurrency(t.Context(), []int{account.Id})[account.Id]
+				require.NotNil(t, sample.Current)
+				assert.Zero(t, *sample.Current)
+				var tasks []model.Task
+				require.NoError(t, model.DB.Where("user_id = ?", rootID).Find(&tasks).Error)
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", rootID, model.LogTypeConsume).Find(&logs).Error)
+				want := 2000
+				if scenario == "transfer panic" {
+					want = 0
+					assert.Empty(t, tasks)
+					assert.Empty(t, logs)
+				} else {
+					require.Len(t, tasks, 1)
+					require.Len(t, logs, 1)
+					assert.Equal(t, want, tasks[0].Quota)
+					assert.Equal(t, want, logs[0].Quota)
+				}
+				require.Eventually(t, func() bool {
+					var user model.User
+					return model.DB.First(&user, rootID).Error == nil && user.Quota == 1000000-want && user.UsedQuota == want
+				}, 3*time.Second, 10*time.Millisecond, "one exact final charge/refund must finish before restoring the database")
+				other := &model.Channel{Name: "successor", Type: constant.ChannelTypeOpenAI, Key: "successor-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				other.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+				require.NoError(t, other.Insert())
+				t.Cleanup(func() { require.NoError(t, other.Delete()) })
+				allocation, ok := other.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				successor, apiErr := service.AcquireAllocationAccountCapacity(t.Context(), allocation, account.Id)
+				require.Nil(t, apiErr)
+				t.Cleanup(successor.Release)
+				_ = response.Body.Close()
+				sample = service.ReadAccountConcurrency(t.Context(), []int{account.Id})[account.Id]
+				require.NotNil(t, sample.Current)
+				assert.Equal(t, 1, *sample.Current, "repeated old exchange cleanup cannot remove a successor on another channel sharing Account")
+			})
+		}
 	}
 }
 

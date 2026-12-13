@@ -25,8 +25,8 @@ import (
 // boundary, without filling platform-dependent socket buffers or sleeping.
 type blockedPluginSocket struct {
 	net.Conn
-	started chan struct{}
-	closed chan struct{}
+	started   chan struct{}
+	closed    chan struct{}
 	startOnce sync.Once
 	closeOnce sync.Once
 }
@@ -84,7 +84,9 @@ export function convertStreamEvent() { return {}; }
 			peerClosed := make(chan struct{})
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				peer, upgradeErr := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-				if upgradeErr != nil { return }
+				if upgradeErr != nil {
+					return
+				}
 				defer peer.Close()
 				_, _, _ = peer.ReadMessage()
 				close(peerClosed)
@@ -96,7 +98,9 @@ export function convertStreamEvent() { return {}; }
 			previousDialer := websocket.DefaultDialer
 			dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				connection, dialErr := (&net.Dialer{}).DialContext(ctx, network, address)
-				if dialErr != nil { return nil, dialErr }
+				if dialErr != nil {
+					return nil, dialErr
+				}
 				socket := &blockedPluginSocket{Conn: connection, started: started, closed: closed}
 				transport <- socket
 				return socket, nil
@@ -119,30 +123,43 @@ export function convertStreamEvent() { return {}; }
 				defer close(done)
 				var response any
 				response, callErr = adaptor.openWebSocket(c, info, jsplugin.ConvertedRequest{WebSocket: &jsplugin.WebSocketRequest{Messages: []jsplugin.WebSocketMessage{{Text: "start"}}}})
-				if resp, ok := response.(*http.Response); ok && resp.Body != nil { _ = resp.Body.Close() }
+				if resp, ok := response.(*http.Response); ok && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
 			}()
 			select {
 			case socket := <-transport:
 				t.Cleanup(func() {
 					_ = socket.Close()
-					select { case <-done: case <-time.After(3*time.Second): t.Error("initial writer did not exit after fixture cleanup") }
+					select {
+					case <-done:
+					case <-time.After(3 * time.Second):
+						t.Error("initial writer did not exit after fixture cleanup")
+					}
 				})
-			case <-time.After(3*time.Second): require.FailNow(t, "WebSocket dial did not reach the transport")
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "WebSocket dial did not reach the transport")
 			}
 			select {
 			case <-started:
-			case <-time.After(3*time.Second): require.FailNow(t, "initial WebSocket write did not reach the transport barrier")
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "initial WebSocket write did not reach the transport barrier")
 			}
 			if cause == "lease_loss" {
 				cancel(types.NewError(context.Canceled, types.ErrorCodeChannelCapacityUnavailable))
-			} else { cancel(context.Canceled) }
-			select {
-			case <-peerClosed:
-			case <-time.After(3*time.Second): require.FailNow(t, "cancellation did not physically close the pre-prime upstream socket")
+			} else {
+				cancel(context.Canceled)
 			}
 			select {
-			case <-done: require.Error(t, callErr)
-			case <-time.After(3*time.Second): require.FailNow(t, "initial WebSocket writer outlived cancellation")
+			case <-peerClosed:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "cancellation did not physically close the pre-prime upstream socket")
+			}
+			select {
+			case <-done:
+				require.Error(t, callErr)
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "initial WebSocket writer outlived cancellation")
 			}
 		})
 	}
@@ -201,8 +218,10 @@ export function convertStreamEvent(ctx, event) { return event.done ? {} : {event
 	go func() { _, _, readErr := peer.ReadMessage(); peerClosed <- readErr }()
 	cancel()
 	select {
-	case readErr := <-peerClosed: require.Error(t, readErr)
-	case <-time.After(3*time.Second): require.FailNow(t, "returning the primed body detached upstream cancellation")
+	case readErr := <-peerClosed:
+		require.Error(t, readErr)
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "returning the primed body detached upstream cancellation")
 	}
 	_, err = response.Body.Read(buffer)
 	assert.True(t, err != nil || converter.done, "cancellation ends the remaining upstream read")

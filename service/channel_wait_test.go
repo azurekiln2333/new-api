@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -321,6 +323,284 @@ func TestChannelWaitUpstreamBusyAllowsOnlyOneProbeAndHonorsBackoff(t *testing.T)
 	assert.Zero(t, common.RDB.Exists(t.Context(), channelWaitBusyKey(candidate.ChannelID)).Val())
 }
 
+func TestChannelWaitShortDeadlineKeepsOtherTicketsAlive(t *testing.T) {
+	for _, action := range []string{"register", "renew"} {
+		for _, samePool := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/same_pool=%t", action, samePool), func(t *testing.T) {
+				require.NoError(t, i18n.Init())
+				server := miniredis.RunT(t)
+				clock := time.Now().Truncate(time.Millisecond)
+				server.SetTime(clock)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+				oldClient, oldEnabled := common.RDB, common.RedisEnabled
+				common.RDB, common.RedisEnabled = client, true
+				t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; assert.NoError(t, client.Close()) })
+				require.NoError(t, client.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+				first, second := newChannelWaitCoordinator(client), newChannelWaitCoordinator(client)
+				first.running, second.running = true, true
+				longCandidate := ChannelWaitCandidate{ChannelID: 72550, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+				shortCandidate := longCandidate
+				if !samePool {
+					shortCandidate.ChannelID++
+				}
+				for _, id := range []int{longCandidate.ChannelID, shortCandidate.ChannelID} {
+					require.NoError(t, client.ZAdd(t.Context(), channelCapacityKey(id), &redis.Z{Score: float64(clock.Add(time.Minute).UnixMilli()), Member: fmt.Sprintf("%d:0:0:held|0", id)}).Err())
+				}
+				long := channelWaitTestEntry(72550, longCandidate)
+				require.Nil(t, first.register(long, 10, 10))
+				short := channelWaitTestEntry(72550, shortCandidate)
+				short.deadline = time.Now().Add(5 * time.Second)
+				if action == "renew" {
+					short.deadline = time.Now().Add(20 * time.Second)
+				}
+				require.Nil(t, second.register(short, 10, 10))
+				t.Cleanup(func() { first.remove(long); second.remove(short) })
+				shortExpiry, err := client.ZScore(t.Context(), channelWaitGlobalKey, short.id).Result()
+				require.NoError(t, err)
+				redisNow, err := client.Time(t.Context()).Result()
+				require.NoError(t, err)
+				untilShortExpiry := time.Duration(shortExpiry-float64(redisNow.UnixMilli())) * time.Millisecond
+				require.Positive(t, untilShortExpiry)
+				elapsed := time.Duration(0)
+				if action == "renew" {
+					renewalDelay := untilShortExpiry - 100*time.Millisecond
+					require.Positive(t, renewalDelay)
+					server.FastForward(renewalDelay)
+					elapsed = renewalDelay
+					server.SetTime(clock.Add(elapsed))
+					dispatchChannelWaitTest(second)
+					assert.Empty(t, short.result)
+					shortExpiry = client.ZScore(t.Context(), channelWaitGlobalKey, short.id).Val()
+					redisNow, err = client.Time(t.Context()).Result()
+					require.NoError(t, err)
+					untilShortExpiry = time.Duration(shortExpiry-float64(redisNow.UnixMilli())) * time.Millisecond
+					require.Positive(t, untilShortExpiry)
+				}
+				server.FastForward(untilShortExpiry + time.Millisecond)
+				elapsed += untilShortExpiry + time.Millisecond
+				server.SetTime(clock.Add(elapsed))
+				// The shorter ticket has expired, but its last shared-container
+				// touch cannot erase another gateway's still-live long request.
+				_, err = client.ZScore(t.Context(), channelWaitGlobalKey, long.id).Result()
+				require.NoError(t, err)
+				_, err = client.ZScore(t.Context(), channelWaitUserKey(long.userID), long.id).Result()
+				require.NoError(t, err)
+				second.remove(short)
+				require.NoError(t, client.ZRem(t.Context(), channelCapacityKey(longCandidate.ChannelID), fmt.Sprintf("%d:0:0:held|0", longCandidate.ChannelID)).Err())
+				dispatchChannelWaitTest(first)
+				select {
+				case result := <-long.result:
+					require.Nil(t, result.err)
+					require.NotNil(t, result.grant)
+					result.grant.Lease.Release()
+				default:
+					t.Fatal("short request expired another gateway's live queue ticket")
+				}
+			})
+		}
+	}
+}
+
+func TestChannelWaitUnlimitedProbeRetainsExclusiveOwnership(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	clock := time.Now().Truncate(time.Millisecond)
+	server.SetTime(clock)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldClient, oldEnabled; assert.NoError(t, client.Close()) })
+	require.NoError(t, client.HSet(t.Context(), channelCapacityEpochKey, "run_id", "", "ready_at", 0).Err())
+	first, second := newChannelWaitCoordinator(client), newChannelWaitCoordinator(client)
+	first.running, second.running = true, true
+	candidate := ChannelWaitCandidate{ChannelID: 72552}
+	require.NoError(t, client.HSet(t.Context(), channelWaitBusyKey(candidate.ChannelID), "until", 0).Err())
+	older, younger := channelWaitTestEntry(72552, candidate), channelWaitTestEntry(72553, candidate)
+	require.Nil(t, first.register(older, 10, 10))
+	require.Nil(t, second.register(younger, 10, 10))
+	t.Cleanup(func() { first.remove(older); second.remove(younger) })
+	dispatchChannelWaitTest(first)
+	result := <-older.result
+	require.Nil(t, result.err)
+	require.NotNil(t, result.grant)
+	probe := result.grant.Lease
+	t.Cleanup(probe.Release)
+	for _, elapsed := range []time.Duration{10 * time.Second, 20 * time.Second} {
+		server.FastForward(10 * time.Second)
+		server.SetTime(clock.Add(elapsed))
+		require.True(t, probe.refreshUnlimited())
+		gateUntil, err := client.HGet(t.Context(), channelWaitBusyKey(candidate.ChannelID), "probe_until").Int64()
+		require.NoError(t, err)
+		require.Greater(t, gateUntil, clock.Add(elapsed+10*time.Second).UnixMilli(), "the exclusive probe outlives its original 30-second gate")
+		dispatchChannelWaitTest(second)
+		assert.Empty(t, younger.result)
+	}
+	server.FastForward(11 * time.Second)
+	server.SetTime(clock.Add(31 * time.Second))
+	dispatchChannelWaitTest(second)
+	select {
+	case overlap := <-younger.result:
+		if overlap.grant != nil {
+			overlap.grant.Lease.Release()
+		}
+		t.Fatal("an unfinished probe admitted a successor after its original TTL")
+	default:
+	}
+	probe.MarkUpstreamAvailable()
+	dispatchChannelWaitTest(second)
+	select {
+	case successor := <-younger.result:
+		require.Nil(t, successor.err)
+		require.NotNil(t, successor.grant)
+		assert.NoError(t, successor.grant.Lease.Context().Err())
+		successor.grant.Lease.Release()
+	default:
+		t.Fatal("successful completion did not release the next unlimited probe")
+	}
+}
+
+func TestChannelWaitProbeSuccessRaceBudgetFailureCancelsOwner(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	clock := time.Now().Truncate(time.Millisecond)
+	server.SetTime(clock)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	peer := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	oldClient, oldEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = client, true
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled = oldClient, oldEnabled
+		assert.NoError(t, client.Close())
+		assert.NoError(t, peer.Close())
+	})
+	require.NoError(t, client.HSet(t.Context(), channelCapacityEpochKey, "run_id", "", "ready_at", 0).Err())
+	const channelID = 72554
+	member := fmt.Sprintf("%d:0:0:race-owner|0", channelID)
+	lease := newChannelCapacityLease(t.Context(), channelID)
+	lease.client, lease.key, lease.owner = client, channelCapacityKey(channelID), member
+	lease.pool, lease.limit = &channelCapacityPool{channelID: channelID}, 1
+	lease.waitCoordinator, lease.waitProbeOwner = newChannelWaitCoordinator(client), member
+	lease.done = make(chan struct{})
+	close(lease.done)
+	t.Cleanup(lease.Release)
+	require.NoError(t, client.ZAdd(t.Context(), lease.key, &redis.Z{Score: float64(clock.Add(channelCapacityLeaseTTL).UnixMilli()), Member: member}).Err())
+	require.NoError(t, client.HSet(t.Context(), channelWaitBusyKey(channelID), "until", 0, "probe", member, "probe_until", clock.Add(channelCapacityLeaseTTL).UnixMilli()).Err())
+	require.NoError(t, channelCapacityRenewScript.Load(t.Context(), client).Err())
+	upstreamStarted, upstreamClosed := make(chan struct{}), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		close(upstreamStarted)
+		<-request.Context().Done()
+		close(upstreamClosed)
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { lease.cancel(context.Canceled) })
+	request, err := http.NewRequestWithContext(lease.Context(), http.MethodGet, upstream.URL, nil)
+	require.NoError(t, err)
+	transportDone := make(chan error, 1)
+	go func() {
+		response, requestErr := upstream.Client().Do(request)
+		if response != nil {
+			response.Body.Close()
+		}
+		transportDone <- requestErr
+	}()
+	select {
+	case <-upstreamStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream request did not reach its cancellation barrier")
+	}
+	releaseRetry := make(chan struct{})
+	var releaseOnce sync.Once
+	fault := &capacityProbeRenewRaceHook{lease: lease, peer: peer, busyKey: channelWaitBusyKey(channelID), retryStarted: make(chan struct{}), releaseRetry: releaseRetry}
+	client.AddHook(fault)
+	renewed, renewDone := make(chan bool, 1), make(chan struct{})
+	go func() { defer close(renewDone); renewed <- lease.renew() }()
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(releaseRetry) })
+		lease.cancel(context.Canceled)
+		select {
+		case <-renewDone:
+		case <-time.After(3 * time.Second):
+			t.Error("renewal did not exit during fixture cleanup")
+		}
+	})
+	select {
+	case <-fault.retryStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("probe success did not enter the canonical-owner retry")
+	}
+	lease.budgetMu.Lock()
+	lease.renewalBudget = time.Now().Add(-time.Nanosecond)
+	lease.budgetMu.Unlock()
+	releaseOnce.Do(func() { close(releaseRetry) })
+	select {
+	case ok := <-renewed:
+		assert.False(t, ok)
+	case <-time.After(3 * time.Second):
+		t.Fatal("confirmation retry did not return")
+	}
+	require.Equal(t, 2, fault.calls)
+	require.NotNil(t, lease.Err(), "confirmation budget exhaustion must cancel, not only stop renewal")
+	assert.ErrorIs(t, lease.Context().Err(), context.Canceled)
+	select {
+	case <-upstreamClosed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("unconfirmed finite owner did not physically close its upstream request")
+	}
+	select {
+	case requestErr := <-transportDone:
+		require.Error(t, requestErr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("unconfirmed owner's transport did not exit")
+	}
+	lease.Release()
+	successor, apiErr := AcquireChannelCapacity(t.Context(), channelID, dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+	require.Nil(t, apiErr)
+	t.Cleanup(successor.Release)
+	lease.Release()
+	assert.NoError(t, successor.Context().Err())
+	assert.EqualValues(t, 1, client.ZCard(t.Context(), lease.key).Val())
+}
+
+type capacityProbeRenewRaceHook struct {
+	lease        *ChannelCapacityLease
+	peer         *redis.Client
+	busyKey      string
+	calls        int
+	retryStarted chan struct{}
+	releaseRetry <-chan struct{}
+}
+
+func (hook *capacityProbeRenewRaceHook) BeforeProcess(ctx context.Context, command redis.Cmder) (context.Context, error) {
+	if command.Name() != "evalsha" || len(command.Args()) < 2 || command.Args()[1] != channelCapacityRenewScript.Hash() {
+		return ctx, nil
+	}
+	hook.calls++
+	if hook.calls == 1 {
+		// Model success clearing the Redis gate after the lease read the probe
+		// but before its atomic owner+probe renewal executes.
+		if err := channelWaitProbeScript.Run(context.Background(), hook.peer, []string{hook.busyKey}, hook.lease.waitProbeOwner, "success", channelWaitNotifications).Err(); err != nil {
+			return ctx, err
+		}
+		hook.lease.waitProbeAvailable.Store(true)
+		return ctx, nil
+	}
+	if hook.calls == 2 {
+		close(hook.retryStarted)
+		<-hook.releaseRetry
+		return ctx, context.DeadlineExceeded
+	}
+	return ctx, nil
+}
+
+func (*capacityProbeRenewRaceHook) AfterProcess(context.Context, redis.Cmder) error { return nil }
+func (*capacityProbeRenewRaceHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+func (*capacityProbeRenewRaceHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
+}
+
 func TestChannelWaitRetryAfter(t *testing.T) {
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -349,7 +629,9 @@ func TestChannelWaitQueueMovePreservesOriginalTicketLifetimeAndFIFO(t *testing.T
 		coordinator.mu.Lock()
 		entries := slices.Clone(coordinator.entries)
 		coordinator.mu.Unlock()
-		for _, entry := range entries { coordinator.remove(entry) }
+		for _, entry := range entries {
+			coordinator.remove(entry)
+		}
 		common.RDB, common.RedisEnabled = oldClient, oldEnabled
 		require.NoError(t, client.Close())
 	})
@@ -444,7 +726,9 @@ func TestChannelWaitExpiredUserTicketCannotBeRenewed(t *testing.T) {
 	dispatchChannelWaitTest(coordinator)
 	select {
 	case result := <-entry.result:
-		if result.grant != nil { result.grant.Lease.Release() }
+		if result.grant != nil {
+			result.grant.Lease.Release()
+		}
 		assert.Nil(t, result.grant, "a live global ticket cannot revive its expired per-user ticket")
 		require.NotNil(t, result.err)
 		assert.Equal(t, types.ErrorCodeChannelCapacityWaitTimeout, result.err.GetErrorCode())
@@ -551,8 +835,12 @@ func TestChannelWaitSequenceExpiryKeepsReentrantRequestAhead(t *testing.T) {
 			reentered.sequence = first.sequence
 			newcomer := channelWaitTestEntry(72547, candidate)
 			order := []*channelWaitEntry{reentered, newcomer}
-			if newcomerFirst { order[0], order[1] = order[1], order[0] }
-			for _, entry := range order { require.Nil(t, coordinator.register(entry, 10, 2)) }
+			if newcomerFirst {
+				order[0], order[1] = order[1], order[0]
+			}
+			for _, entry := range order {
+				require.Nil(t, coordinator.register(entry, 10, 2))
+			}
 			t.Cleanup(func() { coordinator.remove(reentered); coordinator.remove(newcomer) })
 			assert.Greater(t, newcomer.sequence, reentered.sequence, "new ticket age remains newer regardless of registration order after the idle gap")
 			dispatchChannelWaitTest(coordinator)

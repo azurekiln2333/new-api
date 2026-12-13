@@ -508,6 +508,21 @@ func TestChannelManagementModelDiscoveryPersistence(t *testing.T) {
 				assert.Equal(t, stored.Weight, source.Weight)
 				assert.Equal(t, stored.Tag, source.Tag)
 			}
+			// E3: this writer only returns updates["models"]. The epoch reconciler
+			// must still see the real authorization change, otherwise a
+			// remove-then-restore cycle reuses an old pin.
+			require.NotZero(t, stored.ChannelInfo.AuthorizationEpoch)
+			preChange, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			_, _, _, _, changedAgain, err := applyChannelUpstreamModelUpdates(ctx, &source, []string{"old"}, nil, []string{"new"})
+			require.NoError(t, err)
+			require.True(t, changedAgain, "restoring the catalog is a real authorization change")
+			restored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "old", restored.Models)
+			assert.Greater(t, restored.ChannelInfo.AuthorizationEpoch, preChange.ChannelInfo.AuthorizationEpoch,
+				"a remove-then-restore cycle must not keep the old epoch")
+			assert.Empty(t, restored.ChannelInfo.CapacityRevisions, "a real catalog change clears pin-compatible revisions")
 		})
 	}
 }

@@ -54,6 +54,8 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	previousRedis := common.RedisEnabled
 	previousRDB := common.RDB
 	previousMaster, previousMemory, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath
+	// Register TempDir cleanup before the cleanup that closes the SQL pools.
+	sqlitePath := filepath.Join(t.TempDir(), "responses.db")
 	previousEnabled := setting.ModelRequestRateLimitEnabled
 	previousDuration := setting.ModelRequestRateLimitDurationMinutes
 	previousTotal := setting.ModelRequestRateLimitCount
@@ -98,7 +100,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	t.Setenv("LOG_SQL_DSN", os.Getenv("TEST_RESPONSES_LOG_SQL_DSN"))
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
-	common.SQLitePath = filepath.Join(t.TempDir(), "responses.db")
+	common.SQLitePath = sqlitePath
 	// A follower reads the durable activation marker from an existing schema.
 	var dialect gorm.Dialector
 	switch {
@@ -132,7 +134,8 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 		logSQL.SetMaxOpenConns(1)
 	}
 	setting.ModelRequestRateLimitEnabled = false
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{},
+		&model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	// The shared in-memory limiter outlives each database fixture. Give every
 	// user a separate quota bucket, including when the tests run with -count.
 	user := &model.User{Id: 5062000 + int(responsesWSTestUserSequence.Add(1)), Username: "responses-ws-user", Status: common.UserStatusEnabled, Group: "default", Quota: 1000, AuthVersion: 1}
@@ -319,37 +322,39 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 }
 
 type responsesWSBillingTest struct {
-	httpUpstream http.HandlerFunc
-	httpDone     chan struct{}
-	user         *model.User
-	token        *model.Token
-	channel      *model.Channel
-	client       *websocket.Conn
-	done         chan struct{}
-	upstreamDone chan struct{}
+	httpUpstream     http.HandlerFunc
+	httpDone         chan struct{}
+	user             *model.User
+	token            *model.Token
+	channel          *model.Channel
+	client           *websocket.Conn
+	done             chan struct{}
+	upstreamDone     chan struct{}
 	downstreamClosed chan struct{}
-	connections  atomic.Int32
-	gatewayURL   string
+	connections      atomic.Int32
+	gatewayURL       string
 }
 
 // The first accepted connection is the fixture's actual WebSocket client.
 // Its physical close is an ordering barrier independent of close-frame writes.
 type responsesWSClientListener struct {
 	net.Listener
-	first atomic.Bool
+	first  atomic.Bool
 	closed chan struct{}
 }
 
 func (l *responsesWSClientListener) Accept() (net.Conn, error) {
 	connection, err := l.Listener.Accept()
-	if err != nil || !l.first.CompareAndSwap(false, true) { return connection, err }
+	if err != nil || !l.first.CompareAndSwap(false, true) {
+		return connection, err
+	}
 	return &responsesWSClientConnection{Conn: connection, closed: l.closed}, nil
 }
 
 type responsesWSClientConnection struct {
 	net.Conn
 	closed chan struct{}
-	once sync.Once
+	once   sync.Once
 }
 
 func (c *responsesWSClientConnection) Close() error {
@@ -749,11 +754,15 @@ func TestResponsesWebSocketCapacityEditsKeepCredentialPin(t *testing.T) {
 	var turns atomic.Int32
 	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.0002))`, func(ws *websocket.Conn, r *http.Request) {
 		for {
-			if _, _, err := ws.ReadMessage(); err != nil { return }
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
 			index := turns.Add(1)
 			assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
 			terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"capacity-turn-%d","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, index)
-			if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil {
+				return
+			}
 		}
 	})
 	settings := fixture.channel.GetSetting()
@@ -774,34 +783,39 @@ func TestResponsesWebSocketCapacityEditsKeepCredentialPin(t *testing.T) {
 			request["key_entry_id"], request["expected_rev"] = current.KeyEntryIDStrings[0], current.KeyEntryRevisions[0]
 		}
 		response := postKeyConcurrencyGroupAction(t, fixture.user.Id, request)
-		var envelope struct { Success bool }
+		var envelope struct{ Success bool }
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
 		require.True(t, envelope.Success, response.Body.String())
 	}
 	turn()
-	action(map[string]any{"action":"set_key_concurrency", "max_concurrent_requests":2})
+	action(map[string]any{"action": "set_key_concurrency", "max_concurrent_requests": 2})
 	turn()
 	current, err := model.GetChannelById(fixture.channel.Id, true)
 	require.NoError(t, err)
-	created := postKeyConcurrencyGroupAction(t, fixture.user.Id, map[string]any{"channel_id":current.Id,"action":"create_concurrency_group","expected_revision":current.ChannelInfo.KeyEntryRevision,"name":"Pinned","max_concurrent_requests":1})
-	var creation struct { Success bool; Data struct { GroupID string `json:"group_id"` } }
+	created := postKeyConcurrencyGroupAction(t, fixture.user.Id, map[string]any{"channel_id": current.Id, "action": "create_concurrency_group", "expected_revision": current.ChannelInfo.KeyEntryRevision, "name": "Pinned", "max_concurrent_requests": 1})
+	var creation struct {
+		Success bool
+		Data    struct {
+			GroupID string `json:"group_id"`
+		}
+	}
 	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &creation))
 	require.True(t, creation.Success, created.Body.String())
-	action(map[string]any{"action":"set_key_concurrency_group","concurrency_group_id":creation.Data.GroupID})
+	action(map[string]any{"action": "set_key_concurrency_group", "concurrency_group_id": creation.Data.GroupID})
 	turn()
-	action(map[string]any{"action":"update_concurrency_group","group_id":creation.Data.GroupID,"name":"Pinned","max_concurrent_requests":3})
+	action(map[string]any{"action": "update_concurrency_group", "group_id": creation.Data.GroupID, "name": "Pinned", "max_concurrent_requests": 3})
 	turn()
-	action(map[string]any{"action":"delete_concurrency_group","group_id":creation.Data.GroupID,"confirm_assigned":true})
+	action(map[string]any{"action": "delete_concurrency_group", "group_id": creation.Data.GroupID, "confirm_assigned": true})
 	turn()
 	beforeMetadata, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), fixture.channel.Id)
 	require.NoError(t, err)
-	action(map[string]any{"action":"set_key_name","name":"Pinned display name"})
+	action(map[string]any{"action": "set_key_name", "name": "Pinned display name"})
 	turn()
-	action(map[string]any{"action":"set_key_remark","remark":"Pinned display remark"})
+	action(map[string]any{"action": "set_key_remark", "remark": "Pinned display remark"})
 	turn()
 	// An unchanged metadata Save still advances administrator CAS, without
 	// revoking an identical credential or rebasing an old draft silently.
-	action(map[string]any{"action":"set_key_name","name":"Pinned display name"})
+	action(map[string]any{"action": "set_key_name", "name": "Pinned display name"})
 	turn()
 	afterMetadata, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), fixture.channel.Id)
 	require.NoError(t, err)
@@ -830,7 +844,7 @@ func TestResponsesWebSocketCapacityEditsKeepCredentialPin(t *testing.T) {
 		return entries, nil, nil
 	})
 	require.NoError(t, err)
-	action(map[string]any{"action":"set_key_concurrency","max_concurrent_requests":4})
+	action(map[string]any{"action": "set_key_concurrency", "max_concurrent_requests": 4})
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"reconnect"}`)))
 	rejected := readResponsesWSTestEvent(t, fixture.client)
 	assert.Equal(t, "error", rejected["type"])
@@ -838,7 +852,7 @@ func TestResponsesWebSocketCapacityEditsKeepCredentialPin(t *testing.T) {
 	assert.EqualValues(t, 9, turns.Load())
 	fixture.closeAndWait(t)
 	assert.EqualValues(t, 1, fixture.connections.Load())
-	assertResponsesWSAccounting(t, fixture, []int{100,100,100,100,100,100,100,100,100})
+	assertResponsesWSAccounting(t, fixture, []int{100, 100, 100, 100, 100, 100, 100, 100, 100})
 }
 
 func TestResponsesWebSocketAuthorizationABACannotReuseOldPin(t *testing.T) {
@@ -847,10 +861,14 @@ func TestResponsesWebSocketAuthorizationABACannotReuseOldPin(t *testing.T) {
 			var turns atomic.Int32
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.0002))`, func(ws *websocket.Conn, _ *http.Request) {
 				for {
-					if _, _, err := ws.ReadMessage(); err != nil { return }
+					if _, _, err := ws.ReadMessage(); err != nil {
+						return
+					}
 					index := turns.Add(1)
 					terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"authorization-turn-%d","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`, index)
-					if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+					if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil {
+						return
+					}
 				}
 			})
 			// Publish an old node snapshot, then leave it untouched while the
@@ -867,8 +885,10 @@ func TestResponsesWebSocketAuthorizationABACannotReuseOldPin(t *testing.T) {
 			common.MemoryCacheEnabled = false
 			malformedColumn := ""
 			switch change {
-			case "malformed setting": malformedColumn = "setting"
-			case "malformed other setting": malformedColumn = "settings"
+			case "malformed setting":
+				malformedColumn = "setting"
+			case "malformed other setting":
+				malformedColumn = "settings"
 			}
 			if malformedColumn != "" {
 				require.NoError(t, model.DB.Model(fixture.channel).UpdateColumn(malformedColumn, "{invalid").Error)
@@ -883,14 +903,20 @@ func TestResponsesWebSocketAuthorizationABACannotReuseOldPin(t *testing.T) {
 						switch change {
 						case "channel models":
 							current.Models = "other"
-							if restore { current.Models = "ws-billing" }
+							if restore {
+								current.Models = "ws-billing"
+							}
 						case "channel mapping":
 							current.ModelMapping = common.GetPointer(`{"ws-billing":"other"}`)
-							if restore { current.ModelMapping = fixture.channel.ModelMapping }
+							if restore {
+								current.ModelMapping = fixture.channel.ModelMapping
+							}
 						case "mixed cap and proxy":
 							settings := current.GetSetting()
 							settings.MaxConcurrentRequests, settings.Proxy = common.GetPointer(3), "http://127.0.0.1:1"
-							if restore { settings.Proxy = "" }
+							if restore {
+								settings.Proxy = ""
+							}
 							current.SetSetting(settings)
 						}
 						return nil
@@ -1100,9 +1126,13 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 // response worker has left its terminal log/settlement boundary and cleaned up.
 func TestResponsesWebSocketCloseKeepsCapacityUntilTerminalWorkerCleanup(t *testing.T) {
 	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
-		if _, _, err := ws.ReadMessage(); err != nil { return }
+		if _, _, err := ws.ReadMessage(); err != nil {
+			return
+		}
 		terminal := `{"type":"response.completed","response":{"id":"worker-cleanup","status":"completed","usage":{"input_tokens":1000,"output_tokens":10,"total_tokens":1010}}}`
-		if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil { return }
+		if err := ws.WriteMessage(websocket.TextMessage, []byte(terminal)); err != nil {
+			return
+		}
 		_, _, _ = ws.ReadMessage()
 	})
 	settings := fixture.channel.GetSetting()
@@ -1121,14 +1151,30 @@ func TestResponsesWebSocketCloseKeepsCapacityUntilTerminalWorkerCleanup(t *testi
 	}))
 	t.Cleanup(func() { assert.NoError(t, model.LOG_DB.Callback().Create().Remove("test:responses-worker-cleanup")) })
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)))
-	select { case <-entered: case <-time.After(3*time.Second): require.FailNow(t, "terminal worker never reached the real consume-log boundary") }
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "terminal worker never reached the real consume-log boundary")
+	}
 	require.NoError(t, fixture.client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
-	select { case <-fixture.upstreamDone: case <-time.After(3*time.Second): require.FailNow(t, "client close did not physically close upstream before worker join") }
-	select { case <-fixture.downstreamClosed: case <-time.After(3*time.Second): require.FailNow(t, "network shutdown waited for terminal worker cleanup") }
+	select {
+	case <-fixture.upstreamDone:
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "client close did not physically close upstream before worker join")
+	}
+	select {
+	case <-fixture.downstreamClosed:
+	case <-time.After(3 * time.Second):
+		require.FailNow(t, "network shutdown waited for terminal worker cleanup")
+	}
 	sample := service.ReadChannelConcurrency(context.Background(), []int{fixture.channel.Id})[fixture.channel.Id]
 	require.NotNil(t, sample.Current)
 	assert.Equal(t, 1, *sample.Current, "physical socket close must not release while terminal worker still owns settlement/context")
-	select { case <-fixture.done: require.FailNow(t, "session returned before terminal worker cleanup"); default: }
+	select {
+	case <-fixture.done:
+		require.FailNow(t, "session returned before terminal worker cleanup")
+	default:
+	}
 	releaseOnce.Do(func() { close(release) })
 	fixture.closeAndWait(t)
 	sample = service.ReadChannelConcurrency(context.Background(), []int{fixture.channel.Id})[fixture.channel.Id]

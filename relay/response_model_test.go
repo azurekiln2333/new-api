@@ -262,17 +262,19 @@ func TestResponseModelSharedResponsesAccumulator(t *testing.T) {
 // read/producer has completely unwound.
 type providerStreamCleanupBody struct {
 	io.ReadCloser
-	readStarted chan struct{}
-	closed chan struct{}
+	readStarted   chan struct{}
+	closed        chan struct{}
 	allowReadExit chan struct{}
-	readOnce sync.Once
-	closeOnce sync.Once
+	readOnce      sync.Once
+	closeOnce     sync.Once
 }
 
 func (b *providerStreamCleanupBody) Read(data []byte) (int, error) {
 	b.readOnce.Do(func() { close(b.readStarted) })
 	n, err := b.ReadCloser.Read(data)
-	if err != nil { <-b.allowReadExit }
+	if err != nil {
+		<-b.allowReadExit
+	}
 	return n, err
 }
 
@@ -291,7 +293,9 @@ type providerStreamExitWriter struct {
 
 func (w *providerStreamExitWriter) CloseNotify() <-chan bool { return w.gone }
 func (w *providerStreamExitWriter) Write(data []byte) (int, error) {
-	if w.exit == "panic" { panic("test stream writer panic") }
+	if w.exit == "panic" {
+		panic("test stream writer panic")
+	}
 	if w.exit == "consumer_left" {
 		w.once.Do(func() { close(w.gone) })
 		return 0, errors.New("test consumer left")
@@ -301,8 +305,8 @@ func (w *providerStreamExitWriter) Write(data []byte) (int, error) {
 
 func TestIndependentProviderStreamsCloseAndJoinBeforeReturn(t *testing.T) {
 	for _, provider := range []struct {
-		name string
-		body string
+		name    string
+		body    string
 		adaptor func() relaychannel.Adaptor
 	}{
 		{name: "cohere", body: "{\"text\":\"hello\"}\n{\"is_finished\":true,\"finish_reason\":\"COMPLETE\",\"response\":{\"meta\":{\"billed_units\":{\"input_tokens\":2,\"output_tokens\":3}}}}\n", adaptor: func() relaychannel.Adaptor { return &cohere.Adaptor{} }},
@@ -317,7 +321,10 @@ func TestIndependentProviderStreamsCloseAndJoinBeforeReturn(t *testing.T) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					w.WriteHeader(http.StatusOK)
 					w.(http.Flusher).Flush()
-					if exit == "client_abort" || exit == "lease_loss" { <-r.Context().Done(); return }
+					if exit == "client_abort" || exit == "lease_loss" {
+						<-r.Context().Done()
+						return
+					}
 					_, _ = io.WriteString(w, provider.body)
 				}))
 				t.Cleanup(upstream.Close)
@@ -328,7 +335,9 @@ func TestIndependentProviderStreamsCloseAndJoinBeforeReturn(t *testing.T) {
 				response.Body = body
 				// Normal complete bodies need EOF before their terminal framing;
 				// the cleanup barrier protects only canceled outstanding reads.
-				if exit != "client_abort" && exit != "lease_loss" { readExitOnce.Do(func() { close(body.allowReadExit) }) }
+				if exit != "client_abort" && exit != "lease_loss" {
+					readExitOnce.Do(func() { close(body.allowReadExit) })
+				}
 				ctx, cancel := context.WithCancelCause(context.Background())
 				recorder := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(recorder)
@@ -351,19 +360,54 @@ func TestIndependentProviderStreamsCloseAndJoinBeforeReturn(t *testing.T) {
 					cancel(context.Canceled)
 					_ = body.Close()
 					readExitOnce.Do(func() { close(body.allowReadExit) })
-					select { case <-done: case <-time.After(3*time.Second): t.Error("provider handler did not exit after fixture cleanup") }
+					select {
+					case <-done:
+					case <-time.After(3 * time.Second):
+						t.Error("provider handler did not exit after fixture cleanup")
+					}
 				})
 				if exit == "client_abort" || exit == "lease_loss" {
-					select { case <-body.readStarted: case <-time.After(3*time.Second): require.FailNow(t, "provider never started its actual body read") }
-					if exit == "lease_loss" { cancel(types.NewError(context.Canceled, types.ErrorCodeChannelCapacityUnavailable)) } else { cancel(context.Canceled) }
-					select { case <-body.closed: case <-time.After(3*time.Second): require.FailNow(t, "cancellation did not close the actual upstream body") }
-					select { case <-upstreamDone: case <-time.After(3*time.Second): require.FailNow(t, "upstream did not observe physical body close") }
-					select { case <-done: require.FailNow(t, "handler returned before outstanding body read/producer cleanup"); default: }
+					select {
+					case <-body.readStarted:
+					case <-time.After(3 * time.Second):
+						require.FailNow(t, "provider never started its actual body read")
+					}
+					if exit == "lease_loss" {
+						cancel(types.NewError(context.Canceled, types.ErrorCodeChannelCapacityUnavailable))
+					} else {
+						cancel(context.Canceled)
+					}
+					select {
+					case <-body.closed:
+					case <-time.After(3 * time.Second):
+						require.FailNow(t, "cancellation did not close the actual upstream body")
+					}
+					select {
+					case <-upstreamDone:
+					case <-time.After(3 * time.Second):
+						require.FailNow(t, "upstream did not observe physical body close")
+					}
+					select {
+					case <-done:
+						require.FailNow(t, "handler returned before outstanding body read/producer cleanup")
+					default:
+					}
 					readExitOnce.Do(func() { close(body.allowReadExit) })
 				}
-				select { case <-done: case <-time.After(3*time.Second): require.FailNow(t, "provider left an unjoined worker") }
-				select { case <-body.closed: default: require.FailNow(t, "provider returned or panicked without closing its body") }
-				if exit == "panic" { assert.Equal(t, "test stream writer panic", panicValue); return }
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					require.FailNow(t, "provider left an unjoined worker")
+				}
+				select {
+				case <-body.closed:
+				default:
+					require.FailNow(t, "provider returned or panicked without closing its body")
+				}
+				if exit == "panic" {
+					assert.Equal(t, "test stream writer panic", panicValue)
+					return
+				}
 				assert.Nil(t, panicValue)
 				assert.Nil(t, apiErr)
 				if exit == "complete" {

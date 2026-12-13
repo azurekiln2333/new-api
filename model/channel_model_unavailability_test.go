@@ -264,6 +264,45 @@ func TestChannelModelUnavailability(t *testing.T) {
 			cached, err = CacheGetChannel(bound.Id)
 			require.NoError(t, err)
 			assert.False(t, cached.ModelUnavailableForServingKeys("gpt-6-astra", 0))
+
+			// E1: an old transport's late 404 must not be attributed to a channel
+			// whose transport changed without touching this entry's revision.
+			transport := Channel{Type: 1, Status: common.ChannelStatusEnabled, Name: "transport", Key: "sk-transport", Models: "gpt-6-astra", Group: "g1", Priority: &priority, Weight: &weight,
+				ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeySize: 1}}
+			require.NoError(t, transport.Insert())
+			t.Cleanup(func() { require.NoError(t, DB.Unscoped().Delete(&Channel{}, transport.Id).Error) })
+			InitChannelCache()
+			current, err := GetChannelById(transport.Id, true)
+			require.NoError(t, err)
+			allocation, ok := current.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			staleEpoch := allocation.AuthorizationEpoch
+			staleURL := "https://upstream-a.example"
+			current.BaseURL = &staleURL
+			require.NoError(t, current.UpdateConfig())
+			current, err = GetChannelById(transport.Id, true)
+			require.NoError(t, err)
+			allocation, ok = current.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			require.Greater(t, allocation.AuthorizationEpoch, staleEpoch, "a BaseURL edit advances the channel epoch")
+			staleEpoch = allocation.AuthorizationEpoch
+
+			newURL := "https://upstream-b.example"
+			current.BaseURL = &newURL
+			require.NoError(t, current.UpdateConfig())
+			written, err = RecordChannelModelUnavailability(transport.Id, "gpt-6-astra", "sk-transport", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode,
+				ChannelAllocation{ChannelID: transport.Id, EntryID: allocation.EntryID, Revision: allocation.Revision, AuthorizationEpoch: staleEpoch})
+			require.NoError(t, err)
+			assert.False(t, written, "a late observation from the old transport marks nothing after an epoch change")
+			stored, err = GetChannelById(transport.Id, true)
+			require.NoError(t, err)
+			assert.Empty(t, stored.ChannelInfo.ModelUnavailable)
+
+			// The same observation with the current epoch is still accepted.
+			written, err = RecordChannelModelUnavailability(transport.Id, "gpt-6-astra", "sk-transport", "", "gpt-6-astra", http.StatusNotFound, ChannelModelUnavailableEvidenceCode,
+				ChannelAllocation{ChannelID: transport.Id, EntryID: allocation.EntryID, Revision: allocation.Revision, AuthorizationEpoch: staleEpoch + 1})
+			require.NoError(t, err)
+			assert.True(t, written, "an observation carrying the current epoch is recorded")
 		})
 	}
 }

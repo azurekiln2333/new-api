@@ -18,12 +18,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 	"testing/iotest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -36,9 +37,9 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/go-redis/redis/v8"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -2373,27 +2374,39 @@ func TestTaskSubmitReplyLimitFollowsRetainResult(t *testing.T) {
 	}
 }
 
-// A23 exercises the actual native adaptor between retaining the detached
-// continuation and transferring ownership to the returned response body.
-func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testing.T) {
+func setupNativeSubmitCapacity(t *testing.T) *pluginruntime.LoadedPlugin {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "on")
 	service.InitHttpClient()
 	testutil.UseInactiveChannelBudget(t)
 	server := miniredis.RunT(t)
 	redisClient := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	oldRDB, oldRedis := common.RDB, common.RedisEnabled
 	common.RDB, common.RedisEnabled = redisClient, true
-	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
 	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldRDB, oldRedis; assert.NoError(t, redisClient.Close()) })
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
 	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
 	require.NoError(t, err)
+	return plugin
+}
+
+// A23 exercises the actual native adaptor between retaining the detached
+// continuation and transferring ownership to the returned response body.
+func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testing.T) {
+	plugin := setupNativeSubmitCapacity(t)
 	for _, finite := range []bool{false, true} {
 		t.Run(fmt.Sprintf("finite=%t", finite), func(t *testing.T) {
 			settings := dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
-			if finite { settings.MaxConcurrentRequests = common.GetPointer(1) }
+			if finite {
+				settings.MaxConcurrentRequests = common.GetPointer(1)
+			}
 			ctx, cancelClient := context.WithCancel(t.Context())
 			defer cancelClient()
 			channelID := 72931
-			if finite { channelID = 72933 }
+			if finite {
+				channelID = 72933
+			}
 			lease, apiErr := service.AcquireChannelCapacity(ctx, channelID, settings)
 			require.Nil(t, apiErr)
 			t.Cleanup(lease.Release)
@@ -2420,11 +2433,16 @@ func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testin
 			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 			body, err := adaptor.BuildRequestBody(c, info)
 			require.NoError(t, err)
+			t.Cleanup(adaptor.ReleaseSubmitContinuation)
 			require.PanicsWithValue(t, "native transport before response transfer", func() {
 				defer lease.Release() // the real host attempt's base-holder guard
 				_, _ = adaptor.DoRequest(c, info, body)
 			})
-			select { case <-transportEntered: default: require.FailNow(t, "panic did not reach the actual send boundary") }
+			select {
+			case <-transportEntered:
+			default:
+				require.FailNow(t, "panic did not reach the actual send boundary")
+			}
 			assert.EqualValues(t, 1, completed.Load())
 			require.NotNil(t, upstreamContext)
 			assert.ErrorIs(t, upstreamContext.Err(), context.Canceled, "an untransferred retained handle must be canceled during panic unwinding")
@@ -2434,6 +2452,7 @@ func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testin
 			successor, apiErr := service.AcquireChannelCapacity(t.Context(), channelID, settings)
 			require.Nil(t, apiErr)
 			t.Cleanup(successor.Release)
+			adaptor.ReleaseSubmitContinuation()
 			lease.Release()
 			sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
 			require.NotNil(t, sample.Current)
@@ -2444,18 +2463,16 @@ func TestNativeSubmitPanicBeforeBodyTransferReleasesLastCapacityHandle(t *testin
 }
 
 func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) {
-	service.InitHttpClient()
-	testutil.UseInactiveChannelBudget(t)
-	server := miniredis.RunT(t)
-	redisClient := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
-	oldRDB, oldRedis := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = redisClient, true
-	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
-	t.Cleanup(func() { common.RDB, common.RedisEnabled = oldRDB, oldRedis; assert.NoError(t, redisClient.Close()) })
-	plugin, err := pluginruntime.CompilePlugin(documentStreamPlugin, pluginruntime.Options{})
-	require.NoError(t, err)
-	for _, finite := range []bool{false, true} {
-		t.Run(fmt.Sprintf("finite=%t", finite), func(t *testing.T) {
+	plugin := setupNativeSubmitCapacity(t)
+	for _, tc := range []struct {
+		name              string
+		finite, closeOnly bool
+	}{
+		{"finite=false", false, false},
+		{"finite=true", true, false},
+		{"close without parsing", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			finish, disconnected := make(chan struct{}), make(chan struct{})
 			var finishOnce sync.Once
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2464,7 +2481,8 @@ func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) 
 				_, _ = io.WriteString(w, "data: {\"part\":\"a\",\"units\":1}\n\n")
 				w.(http.Flusher).Flush()
 				select {
-				case <-finish: _, _ = io.WriteString(w, "data: {\"part\":\"b\",\"units\":2,\"complete\":true}\n\n")
+				case <-finish:
+					_, _ = io.WriteString(w, "data: {\"part\":\"b\",\"units\":2,\"complete\":true}\n\n")
 				case <-r.Context().Done():
 				}
 			}))
@@ -2473,7 +2491,9 @@ func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) 
 			ctx, cancelClient := context.WithCancel(t.Context())
 			defer cancelClient()
 			settings := dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)}
-			if finite { settings.MaxConcurrentRequests = common.GetPointer(1) }
+			if tc.finite {
+				settings.MaxConcurrentRequests = common.GetPointer(1)
+			}
 			const channelID = 72932
 			lease, apiErr := service.AcquireChannelCapacity(ctx, channelID, settings)
 			require.Nil(t, apiErr)
@@ -2488,6 +2508,7 @@ func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) 
 			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 			body, err := adaptor.BuildRequestBody(c, info)
 			require.NoError(t, err)
+			t.Cleanup(adaptor.ReleaseSubmitContinuation)
 			response, err := adaptor.DoRequest(c, info, body)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = response.Body.Close() })
@@ -2497,16 +2518,40 @@ func TestNativeSubmitTransferredBodyKeepsCapacityAfterClientAbort(t *testing.T) 
 			sample := service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
 			require.NotNil(t, sample.Current)
 			assert.Equal(t, 1, *sample.Current, "successfully transferred body retains the same owner until Close")
-			finishOnce.Do(func() { close(finish) })
-			parsed, taskErr := adaptor.ParseResponse(c, response, info)
-			require.Nil(t, taskErr)
-			require.NotNil(t, parsed.Immediate)
-			assert.Equal(t, map[string]any{"units": float64(2)}, parsed.Immediate.UsageFacts)
-			require.NoError(t, response.Body.Close())
-			select { case <-disconnected: case <-time.After(3*time.Second): require.FailNow(t, "the real native upstream did not finish") }
+			if tc.closeOnly {
+				require.NoError(t, response.Body.Close())
+			} else {
+				finishOnce.Do(func() { close(finish) })
+				parsed, taskErr := adaptor.ParseResponse(c, response, info)
+				require.Nil(t, taskErr)
+				require.NotNil(t, parsed)
+				require.NotNil(t, parsed.Immediate)
+				assert.Equal(t, map[string]any{"units": float64(2)}, parsed.Immediate.UsageFacts)
+				require.NoError(t, response.Body.Close())
+				sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+				require.NotNil(t, sample.Current)
+				assert.Equal(t, 1, *sample.Current, "body Close must not drain the submit usage hook's owner")
+				assert.Equal(t, map[string]float64{"units": 2}, adaptor.AdjustBillingOnSubmit(info, parsed.TaskData))
+				// Direct calls must finish the continuation just as RelayTaskSubmit does.
+				adaptor.ReleaseSubmitContinuation()
+			}
+			assert.NoError(t, c.Request.Context().Err(), "host settlement remains detached from the client and network")
+			select {
+			case <-disconnected:
+			case <-time.After(3 * time.Second):
+				require.FailNow(t, "the real native upstream did not finish")
+			}
 			sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
 			require.NotNil(t, sample.Current)
 			assert.Zero(t, *sample.Current)
+			successor, apiErr := service.AcquireChannelCapacity(t.Context(), channelID, settings)
+			require.Nil(t, apiErr)
+			t.Cleanup(successor.Release)
+			require.NoError(t, response.Body.Close())
+			adaptor.ReleaseSubmitContinuation()
+			sample = service.ReadChannelConcurrency(t.Context(), []int{channelID})[channelID]
+			require.NotNil(t, sample.Current)
+			assert.Equal(t, 1, *sample.Current, "repeated cleanup cannot release the successor")
 		})
 	}
 }
