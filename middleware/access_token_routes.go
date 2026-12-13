@@ -216,6 +216,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/cpa/settings":                       accessTokenSessionRule,
 	"POST /api/cpa/test":                          accessTokenSessionRule,
 	"GET /api/cpa/credentials":                    accessTokenSessionRule,
+	"POST /api/cpa/credentials/import":            accessTokenSessionRule,
 	"POST /api/cpa/credentials/:auth_index/usage": accessTokenSessionRule,
 	// Multi-source endpoints manage the same upstream credential, so the same
 	// live root browser session rule applies to every one of them.
