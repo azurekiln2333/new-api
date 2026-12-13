@@ -185,6 +185,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 }
 
 func InitDB() (err error) {
+	ResetUserSessionSigningKeyState()
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {
 		common.SetMainDatabaseType(dbType)
@@ -378,6 +379,7 @@ func migrateDB() error {
 		&TwoFABackupCode{},
 		&Checkin{},
 		&AnnouncementInteraction{},
+		&NoticeInteraction{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
 		&SubscriptionPreConsumeRecord{},
@@ -385,6 +387,7 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&SessionSigningKeyEpoch{},
 		&SystemTask{},
 		&SystemTaskLock{},
 		&CasbinRule{},
@@ -397,6 +400,7 @@ func migrateDB() error {
 		&ChannelAffinityBinding{},
 		&Account{},
 		&AccountProxyEscrow{},
+		&CPASource{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},
 		&ChannelBudgetAccount{},
@@ -764,6 +768,12 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	ResetUserSessionSigningKeyState()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := ShutdownLogRequestRawWriter(ctx); err != nil {
+		return err
+	}
 	if LOG_DB != DB {
 		err := closeDB(LOG_DB)
 		if err != nil {

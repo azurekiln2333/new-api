@@ -1,16 +1,160 @@
 package service
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/tokenkit"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
+
+func setupResponsesRequestBindingDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousType, previousLogType)
+		require.NoError(t, sqlDB.Close())
+	})
+	model.DB, model.LOG_DB = database, database
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, database.AutoMigrate(&model.LogRequestManifest{}, &model.LogRequestPendingResponseRef{}, &model.LogRequestResponseRef{}))
+	return database
+}
+
+func responsesRequestBindingContext(snapshot *common.RequestContentSnapshot) (*gin.Context, *relaycommon.RelayInfo) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(common.RequestIdKey, "binding-request")
+	common.SetContextKey(c, constant.ContextKeyUserId, 7)
+	common.SetContextKey(c, constant.ContextKeyTokenId, 11)
+	common.RestoreRequestContent(c, snapshot)
+	return c, &relaycommon.RelayInfo{RequestId: "binding-request", UserId: 7, TokenId: 11}
+}
+
+func TestRecordResponsesRequestIDCaptureIdentity(t *testing.T) {
+	database := setupResponsesRequestBindingDB(t)
+	for _, tc := range []struct {
+		name              string
+		status            string
+		disabled          bool
+		absent            bool
+		wrongUser         bool
+		wrongToken        bool
+		wrongTurn         bool
+		wrongSnapshotUser bool
+		wrongSnapshotTurn bool
+		want              int64
+	}{
+		{name: "recorded", status: common.RequestContentStatusRecorded, want: 1},
+		{name: "truncated", status: common.RequestContentStatusTruncated, want: 1},
+		{name: "disabled setting", status: common.RequestContentStatusRecorded, disabled: true},
+		{name: "disabled snapshot", status: common.RequestContentStatusDisabled},
+		{name: "uncaptured", status: common.RequestContentStatusUnavailable},
+		{name: "absent capture", absent: true},
+		{name: "different user", status: common.RequestContentStatusRecorded, wrongUser: true},
+		{name: "different token", status: common.RequestContentStatusRecorded, wrongToken: true},
+		{name: "previous socket turn", status: common.RequestContentStatusRecorded, wrongTurn: true},
+		{name: "foreign capture owner", status: common.RequestContentStatusRecorded, wrongSnapshotUser: true},
+		{name: "stale capture snapshot", status: common.RequestContentStatusRecorded, wrongSnapshotTurn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
+			if tc.disabled {
+				t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+			}
+			snapshot := &common.RequestContentSnapshot{Ref: common.GetUUID(), RequestID: "binding-request", UserID: 7, Status: tc.status}
+			if tc.absent {
+				snapshot = nil
+			}
+			if tc.wrongSnapshotUser {
+				snapshot.UserID = 8
+			}
+			if tc.wrongSnapshotTurn {
+				snapshot.RequestID = "previous-binding-request"
+			}
+			c, info := responsesRequestBindingContext(snapshot)
+			if tc.wrongUser {
+				info.UserId = 8
+			}
+			if tc.wrongToken {
+				info.TokenId = 12
+			}
+			if tc.wrongTurn {
+				info.RequestId = "next-binding-request"
+			}
+			responseID := "resp_" + common.GetUUID()
+			RecordResponsesRequestID(c, info, responseID)
+			var count int64
+			require.NoError(t, database.Model(&model.LogRequestPendingResponseRef{}).Where("response_id = ?", responseID).Count(&count).Error)
+			assert.Equal(t, tc.want, count)
+			if tc.want == 1 {
+				var pending model.LogRequestPendingResponseRef
+				require.NoError(t, database.Where("response_id = ?", responseID).Take(&pending).Error)
+				assert.Equal(t, snapshot.Ref, pending.Ref)
+				assert.Equal(t, snapshot.RequestID, pending.RequestID)
+				assert.Equal(t, 7, pending.UserID)
+				assert.Equal(t, 11, pending.TokenID)
+			}
+		})
+	}
+}
+
+func TestRecordResponsesRequestIDPendingAndTenantIsolation(t *testing.T) {
+	database := setupResponsesRequestBindingDB(t)
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
+	snapshot := &common.RequestContentSnapshot{Ref: common.GetUUID(), RequestID: "binding-request", UserID: 7, Status: common.RequestContentStatusRecorded}
+	c, info := responsesRequestBindingContext(snapshot)
+	RecordResponsesRequestID(c, info, "resp_pending")
+	manifest := model.LogRequestManifest{
+		Ref: snapshot.Ref, RequestID: snapshot.RequestID, UserID: 7, TokenID: 11,
+		SessionID: "session-bound", Turn: 2, TurnSeq: 2,
+	}
+	require.NoError(t, database.Create(&manifest).Error)
+	require.NoError(t, model.RecoverPendingRequestResponseIDs(context.Background(), 10))
+	var bound model.LogRequestResponseRef
+	require.NoError(t, database.Where("response_id = ? AND user_id = ? AND token_id = ?", "resp_pending", 7, 11).Take(&bound).Error)
+	assert.Equal(t, manifest.Ref, bound.Ref)
+	assert.Equal(t, manifest.RequestID, bound.RequestID)
+	assert.Equal(t, manifest.SessionID, bound.SessionID)
+	assert.Equal(t, manifest.TurnSeq, bound.TurnSeq)
+	var count int64
+	require.NoError(t, database.Model(&model.LogRequestPendingResponseRef{}).Where("ref = ?", manifest.Ref).Count(&count).Error)
+	assert.Zero(t, count)
+
+	// The same provider id may exist for another tenant without changing this turn.
+	foreign := model.LogRequestResponseRef{ResponseID: "resp_pending", UserID: 8, TokenID: 11, SessionID: "foreign-session", Ref: common.GetUUID(), RequestID: "foreign-request"}
+	require.NoError(t, database.Create(&foreign).Error)
+	RecordResponsesRequestID(c, info, "resp_pending")
+	var foreignAfter model.LogRequestResponseRef
+	require.NoError(t, database.Where("response_id = ? AND user_id = ? AND token_id = ?", "resp_pending", 8, 11).Take(&foreignAfter).Error)
+	assert.Equal(t, foreign, foreignAfter)
+
+	// A capture reference cannot be rebound through a manifest owned by another token.
+	require.NoError(t, database.Model(&model.LogRequestManifest{}).Where("ref = ?", manifest.Ref).Update("token_id", 12).Error)
+	RecordResponsesRequestID(c, info, "resp_wrong_tenant")
+	require.NoError(t, database.Model(&model.LogRequestResponseRef{}).Where("response_id = ?", "resp_wrong_tenant").Count(&count).Error)
+	assert.Zero(t, count)
+}
 
 func TestResponsesUsageAccumulatorTerminalAccounting(t *testing.T) {
 	operation_setting.SetToolPriceForTest("responses_priced_fn", 5)

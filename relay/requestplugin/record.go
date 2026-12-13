@@ -28,15 +28,10 @@ func pluginName(meta jsplugin.Meta) map[string]string {
 	return map[string]string{"en": meta.Name}
 }
 
-// publicFinding keeps private rule IDs out of user-visible records. Only the
-// request filter's keyword-list findings expose the fixed rule name together
-// with the configured words reported in category, never surrounding text.
+// publicFinding keeps private rule IDs out of user-visible records. Filter
+// findings are omitted by the stage/reply projection before calling it.
 func publicFinding(plugin, rule, category string, count int) relaycommon.RequestPluginCount {
-	finding := relaycommon.RequestPluginCount{Category: category, Count: count}
-	if plugin == "request-filter" && rule == "keywords" && category != "" {
-		finding.Rule = "keywords"
-	}
-	return finding
+	return relaycommon.RequestPluginCount{Category: category, Count: count}
 }
 
 // recorded reports an entry that changed the request or the answer, found

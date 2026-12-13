@@ -17,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"gorm.io/gorm"
 )
 
 var (
@@ -137,7 +138,7 @@ func ExpandAccountCredentialFiles(source string, inputs []AccountCredentialFile)
 
 // ImportAccountCredentialFiles is additive. Source errors are per record;
 // malformed archives and transport limits are rejected before any row is saved.
-func ImportAccountCredentialFiles(ctx context.Context, source string, inputs []AccountCredentialFile) (AccountCredentialImportResult, error) {
+func ImportAccountCredentialFiles(ctx context.Context, source string, inputs []AccountCredentialFile, databases ...*gorm.DB) (AccountCredentialImportResult, error) {
 	result := AccountCredentialImportResult{Items: []AccountCredentialImportItem{}}
 	files, err := ExpandAccountCredentialFiles(source, inputs)
 	if err != nil {
@@ -194,13 +195,18 @@ func ImportAccountCredentialFiles(ctx context.Context, source string, inputs []A
 		input, err := accountCredentialInput(source, record.filename, record.raw)
 		if err == nil {
 			var row *model.Account
-			row, err = model.CreateAccount(ctx, input)
+			row, err = model.CreateAccount(ctx, input, databases...)
 			clear(input.ImportData)
 			if err == nil {
 				item.AccountID, item.Success = row.Id, true
 			}
 		}
 		if err != nil {
+			// Transactional callers must roll back the entire batch on storage
+			// failure; only invalid source records permit partial success.
+			if len(databases) > 0 && !errors.Is(err, ErrAccountCredentialFileInvalid) && !errors.Is(err, model.ErrAccountInvalid) {
+				return result, err
+			}
 			item.Message = ErrAccountCredentialFileInvalid.Error()
 			if !errors.Is(err, ErrAccountCredentialFileInvalid) && !errors.Is(err, model.ErrAccountInvalid) {
 				item.Message = model.ErrAccountStorage.Error()

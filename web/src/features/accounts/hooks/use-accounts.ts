@@ -7,13 +7,6 @@ import type {
 
 import type { AccountAction } from '../types'
 
-export type AccountSource = 'native' | 'cpa'
-export type CpaGateCode = 'CPA_AUTH_FAILED' | 'CPA_OUTCOME_UNKNOWN'
-export interface CpaGate {
-  code: CpaGateCode
-  revision: string
-}
-
 export type AccountContext = {
   authorize: (action: AccountAction, ids: number[]) => Promise<string | null>
   authorizeOperation: (
@@ -23,9 +16,6 @@ export type AccountContext = {
   ) => Promise<string | null>
   cancelVerification: () => void
   verificationActive: boolean
-  cpaGate: CpaGate | null
-  getCpaGate: () => CpaGate | null
-  setCpaGate: (gate: CpaGate | null) => void
 }
 
 export const AccountsContext = createContext<AccountContext | null>(null)
