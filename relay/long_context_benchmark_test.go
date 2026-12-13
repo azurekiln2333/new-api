@@ -191,6 +191,9 @@ func TestLongContextPromptReservationFixture(t *testing.T) {
 // Body parsing and fixtures stay outside the timer; every operation represents
 // a fresh request selected from ten distinct histories.
 func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
 	previous := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	b.Cleanup(func() { model_setting.GetGlobalSettings().PassThroughRequestEnabled = previous })
@@ -260,6 +263,9 @@ func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
 // Stop at a deterministic model mapping cycle to measure request preparation
 // after validation without including output serialization, the network or billing.
 func BenchmarkLongContextGeminiEmbeddingPrepare(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
 	for _, size := range []int{256, 2500000} {
 		for _, batch := range []bool{false, true} {
 			action := "embedContent"
