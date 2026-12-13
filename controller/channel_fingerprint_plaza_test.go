@@ -156,7 +156,7 @@ func TestPublicModelFingerprintsResponseExposesOnlyFiveFields(t *testing.T) {
 		"/api/model-fingerprints?group=default&model=public-dto-model", nil, nil, 0)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var envelope struct {
-		Success bool                          `json:"success"`
+		Success bool `json:"success"`
 		Data    struct {
 			Items []map[string]json.RawMessage `json:"items"`
 		} `json:"data"`
@@ -208,13 +208,13 @@ func TestChannelFingerprintSnapshotsReadAndFreshness(t *testing.T) {
 		Success bool `json:"success"`
 		Data    struct {
 			Items []struct {
-				ModelName    string `json:"model_name"`
-				SampledAt    int64  `json:"sampled_at"`
-				Status       string `json:"status"`
-				Fresh        bool   `json:"fresh"`
-				Revision     string `json:"revision"`
-				IsMismatch   bool   `json:"is_routed_mismatch"`
-				TopMatched   string `json:"top_matched_model"`
+				ModelName  string `json:"model_name"`
+				SampledAt  int64  `json:"sampled_at"`
+				Status     string `json:"status"`
+				Fresh      bool   `json:"fresh"`
+				Revision   string `json:"revision"`
+				IsMismatch bool   `json:"is_routed_mismatch"`
+				TopMatched string `json:"top_matched_model"`
 			} `json:"items"`
 		} `json:"data"`
 	}
@@ -249,7 +249,7 @@ func TestChannelFingerprintMappingPreviewApplyCAS(t *testing.T) {
 		map[string]any{"model": "spoofed-model"}, 0)
 	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
 	var previewResponse struct {
-		Success bool                     `json:"success"`
+		Success bool                      `json:"success"`
 		Data    fingerprintMappingPreview `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(preview.Body.Bytes(), &previewResponse))

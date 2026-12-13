@@ -53,11 +53,11 @@ func TestChannelAllocationByPositionCarriesRevision(t *testing.T) {
 // rename mapping exists.
 func TestChannelModelFingerprintRoutedMismatchFollowsDetection(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		models        string
-		mapping       string
-		topMatched    string
-		wantMismatch  bool
+		name         string
+		models       string
+		mapping      string
+		topMatched   string
+		wantMismatch bool
 	}{
 		{name: "no mapping detected other model", models: "requested-a", mapping: "", topMatched: "detected-b", wantMismatch: true},
 		{name: "no mapping detected requested model", models: "requested-a", mapping: "", topMatched: "requested-a", wantMismatch: false},
