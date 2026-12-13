@@ -195,7 +195,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
           localStorage.setItem('usage-logs:mobile-view-mode', mode)
         }, view === 'card' ? 'card' : 'compact')
         const query = new URLSearchParams({
-          channel: String(channel), model: 'gpt-4o-mini', type: '2',
+          channel: String(channel), model: 'gpt-4o-mini', type: JSON.stringify(['2']),
           user_scope: 'self', pageSize: '20', match: 'exact',
           // Explicit range keeps clock advances from changing the predicate.
           startTime: String(Date.now() - 86_400_000), endTime: String(Date.now() + 86_400_000),
