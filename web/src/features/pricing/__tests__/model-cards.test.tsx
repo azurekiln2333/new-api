@@ -2065,13 +2065,11 @@ describe('selected-group public model fingerprints', () => {
     // Polling must continue without a focus event or a reload.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60000)
+      // The recovered response notifies through a zero-delay scheduler tick.
+      await vi.advanceTimersByTimeAsync(1)
     })
     expect(request).toHaveBeenCalledTimes(3)
-    await waitFor(() =>
-      expect(result.current.fingerprints.get('example-model')).toEqual(
-        recovered
-      )
-    )
+    expect(result.current.fingerprints.get('example-model')).toEqual(recovered)
     expect(result.current.error).toBeNull()
   })
 
