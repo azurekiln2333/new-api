@@ -1,6 +1,7 @@
 package requestplugin
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"slices"
@@ -27,6 +28,19 @@ var factoryFilterSHA = sync.OnceValue(func() [32]byte {
 	}
 	return sha256.Sum256([]byte(source))
 })
+
+// filterGoParity pins the exact bundled JavaScript checked by the golden cases.
+// A changed program must keep running in JavaScript until parity is verified.
+var filterGoParity = [32]byte{
+	0x29, 0xed, 0xa6, 0x01, 0x51, 0x8e, 0xcf, 0x69, 0x02, 0xa0, 0xb3, 0x10, 0x8c, 0x42, 0x95, 0x4c,
+	0x18, 0x7d, 0xa3, 0x3d, 0x31, 0x52, 0x05, 0x24, 0x11, 0x1e, 0x4a, 0x0f, 0x81, 0x9c, 0x9b, 0xc5,
+}
+
+// filterSubsetApplies reports whether source is the embedded program and the
+// exact one this subset reproduces.
+func filterSubsetApplies(source [32]byte) bool {
+	return source == factoryFilterSHA() && source == filterGoParity
+}
 
 type filterRule struct {
 	ID            string `json:"id"`
@@ -65,19 +79,30 @@ var filterVerdicts = struct {
 }{entries: make(map[[32]byte]cachedFilterVerdict)}
 
 type filterBodyScan struct {
-	storageID uint64
-	body      []byte
-	scan      msgscan.Scan
+	storageID          uint64
+	body               []byte
+	scan               msgscan.Scan
+	mediaView          []byte
+	media              []inlineMedia
+	attachmentsChecked bool
+	hasAttachments     bool
 }
 
 // filterInstance is deliberately conservative: regex and bodies containing
 // attachment or JSON-valued tool surfaces stay on the existing JavaScript
 // implementation until their exact semantics can be represented here.
 func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte) (jsplugin.TransformResult, bool) {
-	if instance.Plugin != "request-filter" || call.form != nil || (call.Stage != StageIngress && call.Stage != StageEgress) || plugin.Engine.SourceSHA256() != factoryFilterSHA() {
+	if instance.Plugin != "request-filter" || call.form != nil || (call.Stage != StageIngress && call.Stage != StageEgress) || !filterSubsetApplies(plugin.Engine.SourceSHA256()) {
 		return jsplugin.TransformResult{}, false
 	}
 	if call.Format == "openai_alpha_search" || call.Format == "deepseek_tools" || call.Format == "openai_responses_compaction" {
+		return jsplugin.TransformResult{}, false
+	}
+	// A site-model review belongs to the shipped JavaScript review chain and
+	// its host runner, which records the verdict. This subset has no observer,
+	// so it declines before a local verdict could answer instead of the review.
+	// The shipped hook compares strictly, so only a JSON true does that here.
+	if gjson.GetBytes(instance.Config, "reviewEnabled").Type == gjson.True {
 		return jsplugin.TransformResult{}, false
 	}
 	var config filterConfig
@@ -124,29 +149,60 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 	if len(config.Rules) == 0 && len(config.words) == 0 {
 		return jsplugin.TransformResult{Action: "continue"}, true
 	}
-	// Stage bodies are immutable snapshots. The same view is the unchanged
-	// egress case. A storage-backed scan can also serve another byte view of
-	// that exact immutable snapshot, notably disk storage's bounded copy.
+	// Storage provenance only applies to the original body view of this call,
+	// or the last immutable view already read from that snapshot. A preceding
+	// plugin's patch must be scanned as its own buffer, never as call.Body.
 	sameView := p.filterScan != nil && len(p.filterScan.body) == len(body) && len(body) > 0 && &p.filterScan.body[0] == &body[0]
-	storageBackedView := call.messageScanStorageID != 0 && len(call.Body) == len(body) && len(body) > 0 && &call.Body[0] == &body[0]
-	if !sameView {
-		storageID := uint64(0)
-		var scan msgscan.Scan
-		var err error
-		if storageBackedView {
+	storageID := uint64(0)
+	if call.messageScanContext != nil {
+		if call.messageScanStorageID != 0 && len(call.Body) == len(body) && len(body) > 0 && &call.Body[0] == &body[0] {
 			storageID = call.messageScanStorageID
-			if p.filterScan != nil && p.filterScan.storageID == storageID {
-				scan = p.filterScan.scan
-			} else {
-				scan, err = common.GetRequestMessageScan(call.messageScanContext, nil)
-			}
-		} else {
-			scan, err = common.GetRequestMessageScan(call.messageScanContext, body)
+		} else if sameView {
+			storageID = p.filterScan.storageID
 		}
+		installed, _ := call.messageScanContext.Get(common.KeyBodyStorage)
+		if identity, ok := installed.(common.BodySnapshotIdentity); !ok || identity.SnapshotID() != storageID {
+			storageID = 0
+		}
+	}
+	// Common owns reuse decisions for real requests, including when another
+	// consumer selected a different body between stages. The last Plan view
+	// only avoids re-reading disk bytes; it is not a second scan cache.
+	if call.messageScanContext != nil || !sameView {
+		scanBody := body
+		if storageID != 0 {
+			scanBody = nil
+		}
+		scan, err := common.GetRequestMessageScan(call.messageScanContext, scanBody)
 		if err != nil {
 			return jsplugin.TransformResult{}, false
 		}
-		p.filterScan = &filterBodyScan{storageID: storageID, body: body, scan: scan}
+		if sameView {
+			p.filterScan.storageID, p.filterScan.scan = storageID, scan
+		} else {
+			p.filterScan = &filterBodyScan{storageID: storageID, body: body, scan: scan}
+		}
+	}
+	// Media belongs to the whole body, not only the user-authored text. Use
+	// the existing host media gate once per exact immutable body. A separate
+	// lexical member check avoids walking plain histories that mention files.
+	if p.filterScan.mediaView == nil {
+		p.filterScan.mediaView, p.filterScan.media = scanMedia(body)
+	}
+	if len(p.filterScan.media) > 0 {
+		return jsplugin.TransformResult{}, false
+	}
+	if call.Stage == StageIngress {
+		if !p.filterScan.attachmentsChecked {
+			if filterBodyHasAttachments(body) {
+				attachments := newCallMedia(&p.media, p.filterScan.mediaView, p.filterScan.media, nil)
+				p.filterScan.hasAttachments = len(attachments.Attachments()) > 0
+			}
+			p.filterScan.attachmentsChecked = true
+		}
+		if p.filterScan.hasAttachments {
+			return jsplugin.TransformResult{}, false
+		}
 	}
 	scan := p.filterScan.scan
 	// Removing the chosen container leaves a small envelope. Read only the
@@ -181,7 +237,7 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 				if ctx.Err() != nil {
 					return jsplugin.TransformResult{}, false
 				}
-				verdict, ok := p.filterSegment(plugin, instance, &config, call.Format, scan.Container, segment, segment.Bytes(body))
+				verdict, ok := p.filterSegment(plugin, instance, &config, call.Format, scan.Container, segment, segment.Bytes(body), config.Scope != "all")
 				if !ok {
 					return jsplugin.TransformResult{}, false
 				}
@@ -203,7 +259,11 @@ func (p *Plan) filterInstance(ctx context.Context, call Call, instance *request_
 			continue
 		}
 		segment := msgscan.Segment{RawSHA256: sha256.Sum256([]byte(key + "\x00" + value.Raw))}
-		verdict, ok := p.filterSegment(plugin, instance, &config, call.Format, "surface:"+key, segment, []byte(value.Raw))
+		userOnly := config.Scope != "all"
+		if key == "system" || key == "systemInstruction" || key == "system_instruction" {
+			userOnly = false
+		}
+		verdict, ok := p.filterSegment(plugin, instance, &config, call.Format, "surface:"+key, segment, []byte(value.Raw), userOnly)
 		if !ok {
 			return jsplugin.TransformResult{}, false
 		}
@@ -246,6 +306,55 @@ func (v *filterVerdict) merge(next filterVerdict) {
 	}
 }
 
+var filterAttachmentKeys = [...]string{
+	"file", "fileData", "file_data", "file_id", "file_url", "file_uri", "fileUri",
+	"image_url", "input_audio", "input_file", "input_image", "inlineData", "inline_data", "source",
+}
+
+// filterBodyHasAttachments checks member names once, independent of role,
+// thought or text surfaces. The host remains authoritative for actual files.
+func filterBodyHasAttachments(body []byte) bool {
+	for position := 0; position < len(body); {
+		if body[position] != '"' {
+			position++
+			continue
+		}
+		start := position + 1
+		end := start
+		for end < len(body) {
+			if body[end] == '\\' {
+				end += 2
+				continue
+			}
+			if body[end] == '"' {
+				break
+			}
+			end++
+		}
+		if end >= len(body) {
+			return false
+		}
+		next := end + 1
+		for next < len(body) && (body[next] == ' ' || body[next] == '\t' || body[next] == '\r' || body[next] == '\n') {
+			next++
+		}
+		if next < len(body) && body[next] == ':' {
+			token := body[start:end]
+			key := string(token)
+			if bytes.IndexByte(token, '\\') >= 0 {
+				if common.Unmarshal(body[position:end+1], &key) != nil {
+					return true
+				}
+			}
+			if slices.Contains(filterAttachmentKeys[:], key) {
+				return true
+			}
+		}
+		position = end + 1
+	}
+	return false
+}
+
 func filterASCII(text string) bool {
 	for index := range len(text) {
 		if text[index] >= utf8.RuneSelf {
@@ -259,7 +368,7 @@ func filterHasText(value gjson.Result) bool {
 	return value.Exists() && value.Type != gjson.Null && value.Raw != "[]" && value.Raw != "{}" && (value.Type != gjson.String || value.Str != "")
 }
 
-func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_plugin_setting.Instance, config *filterConfig, format, container string, segment msgscan.Segment, body []byte) (filterVerdict, bool) {
+func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_plugin_setting.Instance, config *filterConfig, format, container string, segment msgscan.Segment, body []byte, userOnly bool) (filterVerdict, bool) {
 	keyBytes := make([]byte, 0, 160+len(instance.ID)+len(format)+len(container))
 	keyBytes = append(keyBytes, plugin.Meta.Key...)
 	keyBytes = append(keyBytes, 0)
@@ -290,7 +399,7 @@ func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_pl
 		p.filterParts[key] = cached.verdict
 		return cached.verdict, true
 	}
-	texts, ok := filterTexts(gjson.ParseBytes(body), container, segment.Role)
+	texts, ok := filterTexts(gjson.ParseBytes(body), container, segment.Role, userOnly)
 	if !ok {
 		return filterVerdict{}, false
 	}
@@ -337,7 +446,7 @@ func (p *Plan) filterSegment(plugin *jsplugin.LoadedPlugin, instance *request_pl
 
 // filterTexts supports the ordinary text-only message shapes. A shape needing
 // JavaScript JSON.stringify or attachment inspection explicitly falls back.
-func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
+func filterTexts(value gjson.Result, container, role string, userOnly bool) ([]string, bool) {
 	if filterDuplicateKeys(value) {
 		return nil, false
 	}
@@ -347,10 +456,10 @@ func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
 	// Segment.Role also falls back to type; filtering follows the real role
 	// member only, as the JavaScript predicate does.
 	role = value.Get("role").Str
-	if container == "messages" && (role == "assistant" || role == "tool") || container == "contents" && role == "model" {
+	if userOnly && (container == "messages" && (role == "assistant" || role == "tool") || container == "contents" && role == "model") {
 		return nil, true
 	}
-	if container == "input" && value.IsObject() {
+	if userOnly && container == "input" {
 		actualRole := value.Get("role")
 		if actualRole.Exists() {
 			if actualRole.Type == gjson.String && actualRole.Str == "assistant" {
@@ -387,46 +496,62 @@ func filterTexts(value gjson.Result, container, role string) ([]string, bool) {
 		if surface == "instructions" && value.IsArray() {
 			return nil, false
 		}
+		if surface == "system" {
+			return filterContent(value, nil, false, false)
+		}
 		if surface == "systemInstruction" || surface == "system_instruction" {
-			return filterContent(value.Get("parts"), nil)
+			return filterContent(value.Get("parts"), nil, false, false)
 		}
 		if surface == "query" {
 			return nil, true
 		}
-		return filterContent(value, nil)
+		return filterContent(value, nil, userOnly, false)
 	}
 	if container == "prompt" {
 		if value.IsObject() {
 			return nil, false
 		}
-		return filterContent(value, nil)
+		return filterContent(value, nil, userOnly, false)
 	}
 	if !value.IsObject() {
 		return nil, true
 	}
-	if filterHasText(value.Get("tool_calls")) {
-		return nil, false
-	}
-	messageTools := value.Get("tools")
-	if messageTools.Exists() && messageTools.Type != gjson.Null {
-		return nil, false
-	}
-	content := value.Get("content")
 	if container == "contents" {
-		content = value.Get("parts")
+		return filterContent(value.Get("parts"), nil, userOnly, false)
 	}
-	if !content.Exists() && (value.Get("type").Str == "input_text" || value.Get("type").Str == "text" || value.Get("type").Str == "output_text") {
-		content = value.Get("text")
-	}
-	if container == "input" && value.Get("name").Type == gjson.String {
+	if container == "messages" {
+		texts, ok := filterContent(value.Get("content"), nil, userOnly, false)
+		if !ok {
+			return nil, false
+		}
 		filterPushText(&texts, value.Get("name").Str)
+		if !filterPushJSON(&texts, value.Get("tools")) || filterHasText(value.Get("tool_calls")) {
+			return nil, false
+		}
+		return texts, true
 	}
-	texts, ok := filterContent(content, texts)
-	if !ok {
-		return nil, false
+	if container != "input" {
+		return nil, true
 	}
-	if container == "messages" && value.Get("name").Type == gjson.String {
-		filterPushText(&texts, value.Get("name").Str)
+	// collectInputItems reads the name first. A present content member,
+	// including explicit null, suppresses all type-specific payloads.
+	filterPushText(&texts, value.Get("name").Str)
+	if content := value.Get("content"); content.Exists() {
+		return filterContent(content, texts, userOnly, false)
+	}
+	switch value.Get("type").Str {
+	case "function_call":
+		if !filterPushJSON(&texts, value.Get("arguments")) {
+			return nil, false
+		}
+	case "custom_tool_call":
+		if !filterPushJSON(&texts, value.Get("input")) {
+			return nil, false
+		}
+	case "function_call_output", "custom_tool_call_output", "local_shell_call_output":
+		return filterContent(value.Get("output"), texts, userOnly, false)
+	case "input_text", "text", "output_text":
+		filterPushText(&texts, value.Get("text").Str)
 	}
 	return texts, true
 }
@@ -443,6 +568,21 @@ func filterJSONText(value gjson.Result) (string, bool) {
 		return "", false
 	}
 	return out.String(), true
+}
+
+func filterPushJSON(texts *[]string, value gjson.Result) bool {
+	if !value.Exists() || value.Type == gjson.Null {
+		return true
+	}
+	if value.Type == gjson.String {
+		filterPushText(texts, value.Str)
+		return true
+	}
+	text, ok := filterJSONText(value)
+	if ok {
+		filterPushText(texts, text)
+	}
+	return ok
 }
 
 func filterWriteJSON(out *strings.Builder, value gjson.Result) bool {
@@ -548,7 +688,7 @@ func filterPushText(texts *[]string, text string) {
 	*texts = append(*texts, text)
 }
 
-func filterContent(value gjson.Result, texts []string) ([]string, bool) {
+func filterContent(value gjson.Result, texts []string, userOnly, inToolResult bool) ([]string, bool) {
 	if value.Type == gjson.String {
 		if strings.HasPrefix(value.Str, "data:") {
 			return nil, false
@@ -576,35 +716,113 @@ func filterContent(value gjson.Result, texts []string) ([]string, bool) {
 			ok = false
 			return false
 		}
-		// Gemini inline documents require the existing host attachment
-		// reader. A text-only verdict must never cache them as clean.
-		if part.Get("inlineData").Exists() || part.Get("inline_data").Exists() {
-			ok = false
-			return false
-		}
-		switch part.Get("type").Str {
-		case "tool_result", "tool_use":
+		typeValue := part.Get("type")
+		textPart := !typeValue.Exists() || slices.Contains([]string{"text", "input_text", "output_text"}, typeValue.Str)
+		if textPart && part.Get("text").Type == gjson.String {
+			text := part.Get("text").Str
+			if strings.HasPrefix(text, "data:") {
+				ok = false
+				return false
+			}
+			filterPushText(&texts, text)
 			return true
-		case "", "text", "input_text", "output_text":
-			typeValue := part.Get("type")
-			if typeValue.Exists() && typeValue.Type != gjson.String {
+		}
+		if typeValue.Str == "tool_use" {
+			if userOnly {
 				return true
 			}
-			if part.Get("text").Type == gjson.String {
-				if strings.HasPrefix(part.Get("text").Str, "data:") {
-					ok = false
-					return false
-				}
-				filterPushText(&texts, part.Get("text").Str)
+			filterPushText(&texts, part.Get("name").Str)
+			if !filterPushJSON(&texts, part.Get("input")) {
+				ok = false
+				return false
 			}
-		case "image", "image_url", "input_image", "audio", "input_audio", "file":
-			ok = false
-		default:
-			ok = false
+			return true
 		}
-		return ok
+		if typeValue.Str == "tool_result" {
+			if userOnly {
+				return true
+			}
+			texts, ok = filterContent(part.Get("content"), texts, false, true)
+			return ok
+		}
+		if source := part.Get("source"); typeValue.Str == "document" && source.IsObject() {
+			if filterDuplicateKeys(source) {
+				ok = false
+				return false
+			}
+			switch source.Get("type").Str {
+			case "text":
+				filterPushText(&texts, source.Get("data").Str)
+			case "content":
+				texts, ok = filterContent(source.Get("content"), texts, userOnly, false)
+			}
+			return ok
+		}
+		call := part.Get("functionCall")
+		if !filterTruthy(call) {
+			call = part.Get("function_call")
+		}
+		if call.IsObject() {
+			if userOnly {
+				return true
+			}
+			if filterDuplicateKeys(call) {
+				ok = false
+				return false
+			}
+			filterPushText(&texts, call.Get("name").Str)
+			ok = filterPushJSON(&texts, call.Get("args"))
+			return ok
+		}
+		response := part.Get("functionResponse")
+		if !filterTruthy(response) {
+			response = part.Get("function_response")
+		}
+		if response.IsObject() {
+			if userOnly {
+				return true
+			}
+			responseBody := response.Get("response")
+			if filterDuplicateKeys(response) || filterDuplicateKeys(responseBody) {
+				ok = false
+				return false
+			}
+			filterPushText(&texts, response.Get("name").Str)
+			if responseBody.IsObject() {
+				responseBody.ForEach(func(key, field gjson.Result) bool {
+					// Object.values sorts array-index keys before other keys.
+					if _, err := strconv.ParseUint(key.Str, 10, 32); err == nil {
+						ok = false
+						return false
+					}
+					ok = filterPushJSON(&texts, field)
+					return ok
+				})
+			}
+			return ok
+		}
+		if inToolResult && typeValue.Str != "image" && !userOnly {
+			ok = filterPushJSON(&texts, part)
+			return ok
+		}
+		return true
 	})
 	return texts, ok
+}
+
+// filterTruthy is JavaScript truthiness for the parsed JSON values used by
+// functionCall || function_call and functionResponse || function_response.
+func filterTruthy(value gjson.Result) bool {
+	switch value.Type {
+	case gjson.Null, gjson.False:
+		return false
+	case gjson.String:
+		return value.Str != ""
+	case gjson.Number:
+		return value.Num != 0
+	default:
+		return true
+	}
 }
 
 func filterDuplicateKeys(value gjson.Result) bool {

@@ -475,7 +475,13 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	}
 	view, media := body, []inlineMedia(nil)
 	if call.form == nil {
-		view, media = scanMedia(body)
+		// A declined filter fast path already prepared the host media view.
+		// Reuse only that exact immutable body, never a previous stage's view.
+		if scanned := p.filterScan; scanned != nil && scanned.mediaView != nil && len(body) > 0 && len(scanned.body) == len(body) && &scanned.body[0] == &body[0] {
+			view, media = scanned.mediaView, scanned.media
+		} else {
+			view, media = scanMedia(body)
+		}
 	}
 	request := jsplugin.TransformRequest{Body: view, Summary: call.Summary, Form: call.form != nil}
 	if call.Stage == StageOutbound || call.Stage == StageEgress {

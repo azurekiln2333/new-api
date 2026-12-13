@@ -641,11 +641,15 @@ function check(ctx, req, attachments) {
   const config = ctx.config || {};
   const rules = compileRules(config);
   if (rules.length === 0 && !hasKeywords(config)) return { action: "continue" };
-  const userOnly = !scopeAll(config);
+  // An all-checked review may be triggered by a tool result or an earlier reply.
+  // Local observation still uses the configured filter scope.
+  const review = config.reviewEnabled === true && config.hitAction !== "observe";
+  const userOnly = !scopeAll(config) && !(review && config.reviewTrigger === "all_checked");
   let texts = collectTexts(req.body, ctx.format, userOnly);
   let match = firstMatch(config, rules, texts);
+  let documents;
   if (match.ruleId === "" && attachments) {
-    const documents = attachmentTexts(req.body || {});
+    documents = attachmentTexts(req.body || {});
     match = firstMatch(config, rules, documents);
     texts.segments = texts.segments.concat(documents.segments);
     texts.push(...documents);
@@ -661,7 +665,14 @@ function check(ctx, req, attachments) {
   const findings = keywordFindings(match.words);
   if (findings) result.findings = findings;
   if (config.message) result.message = config.message;
-  if (config.reviewEnabled === true) return reviewHit(ctx, config, rules, texts, match, result);
+  if (review) {
+    // Selecting extra context must not widen the trigger or read media twice.
+    if (userOnly && config.reviewText === "all_checked") {
+      texts = collectTexts(req.body, ctx.format, false);
+      if (documents) texts.segments = texts.segments.concat(documents.segments);
+    }
+    return reviewHit(ctx, config, rules, texts, match, result);
+  }
   return result;
 }
 
