@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Exercise the final step with a complete asset list and simulated API replies.
+workflow=.github/workflows/fork-release-assets.yml
+script=$(sed -n '/^          ASSETS=$(gh release view/,$p' "$workflow" | sed 's/^          //')
+[[ -n "$script" ]]
+export CUSTOM_VERSION=custom-20261214-abcdef0 RELEASE_SOURCE_SHA=abcdef0123456789abcdef0123456789abcdef01
+export GITHUB_REPOSITORY=example/new-api
+work=$(mktemp -d)
+export GITHUB_STEP_SUMMARY="$work/summary"
+trap 'rm -f "$work/summary" "$work/calls" "$work/output"; rmdir "$work"' EXIT
+
+gh() {
+  echo "$*" >> "$work/calls"
+  case "$*" in
+    *'--json assets'*)
+      for prefix in new-api usage-statistics; do
+        printf '%s\n' "$prefix-$CUSTOM_VERSION" "$prefix-arm64-$CUSTOM_VERSION" "$prefix-macos-$CUSTOM_VERSION" "$prefix-$CUSTOM_VERSION.exe"
+      done
+      printf '%s\n' checksums-{linux,macos,windows}.txt latest{,-linux}.yml checksums-electron-{windows,linux}.txt
+      printf '%s\n' "New-API-App-$CUSTOM_VERSION-"{windows-x64-setup.exe,windows-x64-portable.exe,linux-x86_64.AppImage,linux-amd64.deb} ;;
+    *'--json databaseId'*) echo 123 ;;
+    *'--json url'*) echo 'https://example.org/release' ;;
+    *'docker-fork.yml/runs?'*) echo "$image" ;;
+    *'/releases/latest'*)
+      if [[ $status != 200 ]]; then
+        echo "gh: unavailable (HTTP $status)" >&2
+        return 1
+      fi
+      echo "$latest" ;;
+    'api -X PATCH '*|'release edit '*) ;;
+    *) echo "Unexpected request: $*" >&2; return 1 ;;
+  esac
+}
+export -f gh
+export work image status latest
+run_publish() {
+  : > "$work/calls"
+  : > "$GITHUB_STEP_SUMMARY"
+  local body
+  body=$(sed "s/\$[{}][{}] needs.draft_release.outputs.published }}/$1/g" <<< "$script")
+  bash -euo pipefail -c "$body" > "$work/output"
+}
+image=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+status=404
+latest=older
+run_publish true
+grep -Fq 'Downloads latest = none' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'newer image' "$work/output"
+! grep -Eq 'PATCH|release edit' "$work/calls"
+status=403
+if run_publish true; then echo 'Permission error was ignored' >&2; exit 1; fi
+status=200
+run_publish false
+grep -Fq 'make_latest=false' "$work/calls"
+grep -Fq 'Downloads latest = older' "$GITHUB_STEP_SUMMARY"
+grep -Fq 'Promotion requested = no' "$GITHUB_STEP_SUMMARY"
+image=$RELEASE_SOURCE_SHA
+latest=$CUSTOM_VERSION
+run_publish false
+grep -Fq -- '--latest' "$work/calls"
+grep -Fq 'Promotion requested = yes' "$GITHUB_STEP_SUMMARY"
