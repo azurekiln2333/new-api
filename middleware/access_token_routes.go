@@ -67,6 +67,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/announcements/:id/read":   accessTokenSessionRule,
 	"POST /api/announcements/:id/like":   accessTokenSessionRule,
 	"DELETE /api/announcements/:id/like": accessTokenSessionRule,
+	"GET /api/notice/stats":              accessTokenAnyRule,
+	"POST /api/notice/read":              accessTokenSessionRule,
+	"POST /api/notice/like":              accessTokenSessionRule,
+	"DELETE /api/notice/like":            accessTokenSessionRule,
 
 	// router/api-router.go: /api/user (self)
 	"GET /api/user/sessions":                       accessTokenSessionRule,
@@ -199,6 +203,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/waffo-pancake/save":                        accessTokenScopeRule("option:write"),
 	"POST /api/option/waffo-pancake/subscription-product":        accessTokenScopeRule("option:write"),
 	"GET /api/option/waffo-pancake/subscription-product-options": accessTokenScopeRule("option:read"),
+
+	// Upstream account enrollment belongs to the initiating root browser
+	// session; scoped and legacy access tokens cannot start or recover it.
+	"POST /api/account/oauth/start":    accessTokenSessionRule,
+	"POST /api/account/oauth/poll":     accessTokenSessionRule,
+	"POST /api/account/oauth/complete": accessTokenSessionRule,
 
 	// CPA holds a full upstream management credential. Only live root browser
 	// sessions may read its projection or authorize requests; legacy PATs too.

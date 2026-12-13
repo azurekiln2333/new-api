@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import useDialogState from '@/hooks/use-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
@@ -37,6 +38,7 @@ type ApiKeysContextType = {
   setResolvedKey: React.Dispatch<React.SetStateAction<string>>
   resolveRealKey: (id: number) => Promise<string | null>
   resolveRealKeysBatch: (ids: number[]) => Promise<Record<number, string>>
+  isCurrentSession: () => boolean
   resolvedKeys: Record<number, string>
   forgetResolvedKey: (id: number) => void
   loadingKeys: Record<number, boolean>
@@ -46,8 +48,38 @@ type ApiKeysContextType = {
 
 const ApiKeysContext = React.createContext<ApiKeysContextType | null>(null)
 
-export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
+export function ApiKeysProvider(props: { children: React.ReactNode }) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionId = useAuthStore((state) => state.auth.session?.sid)
+  return (
+    <ApiKeysSessionProvider
+      key={`${userId ?? 'anonymous'}:${sessionId ?? ''}`}
+      userId={userId}
+      sessionId={sessionId}
+    >
+      {props.children}
+    </ApiKeysSessionProvider>
+  )
+}
+
+function ApiKeysSessionProvider(props: {
+  children: React.ReactNode
+  userId: number | undefined
+  sessionId: string | undefined
+}) {
   const { t } = useTranslation()
+  const active = useRef(true)
+  const lifetime = useRef(0)
+  // A response can finish after the store changes but before React commits
+  // the previous owner's unmount. The keyed reset alone cannot guard that gap.
+  const isCurrentSession = useCallback(() => {
+    const auth = useAuthStore.getState().auth
+    return (
+      active.current &&
+      auth.user?.id === props.userId &&
+      auth.session?.sid === props.sessionId
+    )
+  }, [props.userId, props.sessionId])
   const [open, setOpen] = useDialogState<ApiKeysDialogType>(null)
   const [currentRow, setCurrentRow] = useState<ApiKey | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
@@ -66,14 +98,25 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   useEffect(() => {
-    return () => clearTimeout(copiedTimerRef.current)
+    active.current = true
+    return () => {
+      active.current = false
+      lifetime.current += 1
+      resolvedKeysRef.current = {}
+      pendingRequests.current = {}
+      clearTimeout(copiedTimerRef.current)
+    }
   }, [])
 
-  const markKeyCopied = useCallback((id: number) => {
-    setCopiedKeyId(id)
-    clearTimeout(copiedTimerRef.current)
-    copiedTimerRef.current = setTimeout(() => setCopiedKeyId(null), 2000)
-  }, [])
+  const markKeyCopied = useCallback(
+    (id: number) => {
+      if (!isCurrentSession()) return
+      setCopiedKeyId(id)
+      clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = setTimeout(() => setCopiedKeyId(null), 2000)
+    },
+    [isCurrentSession]
+  )
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((prev) => prev + 1)
@@ -97,15 +140,23 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
   const resolveRealKey = useCallback(
     async (id: number): Promise<string | null> => {
+      if (!isCurrentSession()) return null
       if (resolvedKeysRef.current[id]) return resolvedKeysRef.current[id]
       if (id in pendingRequests.current) return pendingRequests.current[id]
       const epoch = keyEpoch.current[id] ?? 0
+      const requestLifetime = lifetime.current
 
       const request = (async () => {
         setLoadingKeys((prev) => ({ ...prev, [id]: true }))
         try {
           const res = await fetchTokenKey(id)
-          if ((keyEpoch.current[id] ?? 0) !== epoch) return null
+          if (
+            !isCurrentSession() ||
+            lifetime.current !== requestLifetime ||
+            (keyEpoch.current[id] ?? 0) !== epoch
+          ) {
+            return null
+          }
           if (res.success && res.data?.key) {
             const fullKey = `sk-${res.data.key}`
             resolvedKeysRef.current = {
@@ -118,12 +169,20 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
           handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
           return null
         } catch (error) {
-          if ((keyEpoch.current[id] ?? 0) === epoch) {
+          if (
+            isCurrentSession() &&
+            lifetime.current === requestLifetime &&
+            (keyEpoch.current[id] ?? 0) === epoch
+          ) {
             handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
           }
           return null
         } finally {
-          if ((keyEpoch.current[id] ?? 0) === epoch) {
+          if (
+            isCurrentSession() &&
+            lifetime.current === requestLifetime &&
+            (keyEpoch.current[id] ?? 0) === epoch
+          ) {
             delete pendingRequests.current[id]
             setLoadingKeys((prev) => {
               const next = { ...prev }
@@ -137,11 +196,13 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
       pendingRequests.current[id] = request
       return request
     },
-    [t]
+    [isCurrentSession, t]
   )
 
   const resolveRealKeysBatch = useCallback(
     async (ids: number[]): Promise<Record<number, string>> => {
+      if (!isCurrentSession()) return {}
+      const requestLifetime = lifetime.current
       const epochs: Record<number, number> = {}
       for (const id of ids) epochs[id] = keyEpoch.current[id] ?? 0
       const uncachedIds = ids.filter((id) => !resolvedKeysRef.current[id])
@@ -157,6 +218,9 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const res = await fetchTokenKeysBatch(uncachedIds)
+        if (!isCurrentSession() || lifetime.current !== requestLifetime) {
+          return {}
+        }
         if (res.success && res.data?.keys) {
           const newKeys: Record<number, string> = {}
           for (const [idStr, key] of Object.entries(res.data.keys)) {
@@ -179,11 +243,19 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         handleServerError(res, t(ERROR_MESSAGES.UNEXPECTED))
         return {}
       } catch (error) {
-        handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
+        if (isCurrentSession() && lifetime.current === requestLifetime) {
+          handleServerError(error, t(ERROR_MESSAGES.UNEXPECTED))
+        }
         return {}
       } finally {
         for (const id of uncachedIds) {
-          if ((keyEpoch.current[id] ?? 0) !== epochs[id]) continue
+          if (
+            !isCurrentSession() ||
+            lifetime.current !== requestLifetime ||
+            (keyEpoch.current[id] ?? 0) !== epochs[id]
+          ) {
+            continue
+          }
           setLoadingKeys((prev) => {
             const next = { ...prev }
             delete next[id]
@@ -192,7 +264,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [t]
+    [isCurrentSession, t]
   )
 
   return (
@@ -208,6 +280,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         setResolvedKey,
         resolveRealKey,
         resolveRealKeysBatch,
+        isCurrentSession,
         resolvedKeys,
         forgetResolvedKey,
         loadingKeys,
@@ -215,7 +288,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         markKeyCopied,
       }}
     >
-      {children}
+      {props.children}
     </ApiKeysContext>
   )
 }

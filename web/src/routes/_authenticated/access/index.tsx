@@ -19,11 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AccessCards } from '@/features/chat/components/access-cards'
-import { isSidebarModuleEnabled } from '@/lib/nav-modules'
+import { isLegacySidebarModuleEnabled } from '@/lib/nav-modules'
 
 export const Route = createFileRoute('/_authenticated/access/')({
   beforeLoad: () => {
-    if (!isSidebarModuleEnabled('chat', 'chat')) {
+    // The Access configuration entry left the sidebar, but the direct route is
+    // kept for existing links and still honours its saved module switch.
+    if (!isLegacySidebarModuleEnabled('chat', 'chat')) {
       throw redirect({ to: '/dashboard' })
     }
   },

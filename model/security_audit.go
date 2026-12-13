@@ -931,7 +931,11 @@ func ClearSecurityAuditLogs(ctx context.Context, request SecurityAuditClearReque
 	// The boundary is committed. Retiring its rows is bookkeeping: a failure here
 	// leaves them pending, and the sink still refuses them by the waterline.
 	if retired, retireErr := RetireAuditOutboxUpToFence(ctx, fenceSeq); retireErr != nil {
-		logger.LogError(ctx, common.LogText("audit clear could not retire pending events: %v", retireErr))
+		// The boundary is committed and stays committed; a failure here only
+		// leaves the fenced rows for the lazy path. The driver cause can carry
+		// SQL and bound values, so the process log names the failed operation
+		// instead of republishing it.
+		logger.LogError(ctx, common.LogText("audit clear could not retire pending events"))
 	} else if retired > 0 {
 		logger.LogInfo(ctx, common.LogText("audit clear retired %d pending audit events", retired))
 	}
@@ -1065,7 +1069,10 @@ func GetSecurityAuditChainState(ctx context.Context) SecurityAuditChainState {
 	}
 	verification, err := VerifyAuditChain(ctx)
 	if err != nil {
-		logger.LogError(ctx, common.LogText("audit chain verification failed: %v", err))
+		// A read failure is reported as an unavailable chain, never as a
+		// verified one. The storage cause stays with the caller; the process
+		// log keeps only the failed operation.
+		logger.LogError(ctx, common.LogText("audit chain verification failed"))
 		return state
 	}
 	state.Supported = verification.Supported
