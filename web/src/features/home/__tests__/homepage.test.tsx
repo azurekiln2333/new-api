@@ -158,11 +158,15 @@ describe('kiln homepage', () => {
 
     expect(screen.getByText('Loading...')).toBeVisible()
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Enter console' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Enter console' })
+    ).not.toBeInTheDocument()
 
     await act(async () => resolveContent('<h1>Configured homepage</h1>'))
 
-    expect(await screen.findByText('<h1>Configured homepage</h1>')).toBeVisible()
+    expect(
+      await screen.findByText('<h1>Configured homepage</h1>')
+    ).toBeVisible()
     expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
   })
 
