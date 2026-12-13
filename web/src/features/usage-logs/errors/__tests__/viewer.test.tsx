@@ -605,9 +605,9 @@ it('shows the administrator upstream refusal on a retained log opened from the m
   ).toBeVisible()
   // The gateway's own projected message keeps its separate section, so the
   // two copies stay distinguishable instead of one replacing the other.
-  expect(
+  await user.click(
     within(detail).getByRole('button', { name: /Gateway response/ })
-  ).toBeVisible()
+  )
   expect(
     within(detail).getByText('Upstream service is temporarily unavailable')
   ).toBeVisible()
