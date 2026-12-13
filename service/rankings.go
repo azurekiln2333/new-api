@@ -263,7 +263,7 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 		for start := startTime; start <= endTime; start += config.bucketSize {
 			bucketStarts = append(bucketStarts, start)
 		}
-	case "calendar_week", "calendar_month":
+	case "calendar_week", "calendar_month", "calendar_year":
 		location := config.location
 		if location == nil {
 			location = time.Local
@@ -272,7 +272,14 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 		year, month, date := time.Unix(startTime, 0).In(location).Date()
 		day := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
 		bucketStarts = append(bucketStarts, startTime)
-		for day = day.AddDate(0, 0, 1); ; day = day.AddDate(0, 0, 1) {
+		step := 1
+		if config.id == "calendar_year" {
+			// Keep the partial first week in this year. Later weeks start on Monday.
+			daysSinceMonday := (int(day.Weekday()) + 6) % 7
+			day = day.AddDate(0, 0, -daysSinceMonday)
+			step = 7
+		}
+		for day = day.AddDate(0, 0, step); ; day = day.AddDate(0, 0, step) {
 			start := rankingCalendarDayStart(day, location).Unix()
 			if start > endTime {
 				break
