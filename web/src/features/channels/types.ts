@@ -288,22 +288,49 @@ export interface ChannelOpsResponse {
   }
 }
 
+/**
+ * R64 admin-only upstream failure evidence, the top-level `upstream_error`
+ * of the test response: `{status, code?, type?, message?, body?}`. The server
+ * owns collection, redaction and the 4 KiB body bound; this client only reads
+ * it, so nothing here is recomputed or widened.
+ */
+export interface ChannelTestUpstreamError {
+  status: number | null
+  code: string
+  type: string
+  message: string
+  body: string
+}
+
 /** Normalized diagnostic data passed from channel actions to the test dialog. */
 export interface ChannelTestDiagnostic {
   upstreamStatus: number | null
   responseBody: string
   responseBodyTruncated: boolean
+  /** R64 evidence, or null when this test produced no upstream error. */
+  upstreamError: ChannelTestUpstreamError | null
 }
 
 /**
  * Server-owned diagnostic fields remain optional for older responses. Channel
- * actions normalize them once before invoking UI callbacks.
+ * actions normalize them once before invoking UI callbacks. `upstream_status`,
+ * `response_body` and `response_body_truncated` stay at the legacy 16 KiB
+ * bound; the R64 `upstream_error` body is separately bounded to 4 KiB.
  */
 export interface ChannelTestResponse {
   /** The actual upstream HTTP status; null when no upstream response arrived. */
   upstream_status?: number | null
   response_body?: string
   response_body_truncated?: boolean
+  /** R64 top-level upstream failure evidence, when the test captured one. */
+  upstream_error?: {
+    status: number
+    code?: string
+    type?: string
+    message?: string
+    /** Redacted excerpt, at most 4096 UTF-8 bytes. */
+    body?: string
+  } | null
   success: boolean
   message?: string
   error_code?: string
