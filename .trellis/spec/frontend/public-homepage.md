@@ -47,17 +47,38 @@ The public header site title and links identified by `/pricing`, `/rankings` and
 `/about` use bold weight on desktop and mobile; other links and auth controls keep
 their existing typography and behavior.
 Wrap the existing default-home Footer in the same kiln-shell background and
-preserve its New API / QuantumNous attribution and custom footer content. Other
-pages and configured custom-home modes retain their own footer behavior. Only
-the public version badge is removed; console version controls retain their owner.
+preserve its New API / QuantumNous attribution and custom footer content. The
+homepage groups site copyright, optional legal links and protected attribution
+in `[data-slot='footer-copyright']`, paired with site age on desktop and stacked
+centrally on phones. Configured `footerHtml` keeps its independent render path.
+Other pages and configured custom-home modes retain their own footer behavior.
+Only the public version badge is removed; console version controls retain their
+owner.
 
-Decorative code loads after first paint. Fine-pointer input warms the glaze and
-clicking adds kiln heat; the readout describes this illustration, not server
-telemetry. Reduced motion, coarse/touch input, unavailable WebGL and context loss
-retain a static visual and1180°C readout without an animation loop or cursor.
-Canvas backing is capped at260000 desktop/160000 small-screen pixels and24fps.
-Hidden/offscreen work pauses. Context loss stops animation and exposes the CSS
-fallback. Unmount releases observers, listeners, timers, frames and GPU resources.
+Decorative code loads after first paint. Hero text is non-selectable, including
+WebKit's prefixed property; non-interactive hero content passes pointer hits to
+the hero. Only action links/buttons restore pointer events, retaining keyboard
+and screen-reader access. Fine mouse input warms the glaze and clicking adds
+kiln heat; the readout describes this illustration, not server telemetry. Touch
+and pen ignite on a primary tap released within 500ms and a 10px radius. Any
+move beyond 10px (even when the pointer returns), cancellation, secondary touch,
+long press or action-control interaction does not ignite. Native pointer
+listeners are passive and never capture or prevent scrolling. One gesture
+owner triggers both the heat burst and click glow; the glow is outside the
+fine-pointer-only cursor container.
+
+Reduced motion retains a static visual and1180°C readout without an animation
+loop, cursor or click glow. Coarse input otherwise retains low-resolution glaze
+animation and tap ignition but no hover cursor. WebGL unavailability and context
+loss retain the static visual and1180°C readout without a continuing animation
+loop. Canvas backing is capped at260000 desktop/160000 small-screen pixels and
+24fps. `preserveDrawingBuffer` stays enabled so compositor-only repaints retain
+the frame. Assign each backing dimension only when its target pixel size really
+changes, then synchronously redraw the current state before yielding; initial
+`data-ready` follows the first synchronous draw. Promote `.kiln-glaze` with
+`translateZ(0)` and hidden backfaces. Hidden/offscreen work pauses. Context loss
+stops animation and exposes the CSS fallback. Unmount releases observers,
+listeners, timers, frames and GPU resources.
 
 ## 4. Validation and error matrix
 
@@ -71,7 +92,11 @@ fallback. Unmount releases observers, listeners, timers, frames and GPU resource
 | Date arrives after initial unavailable state | Local clock recovers |
 | Timestamp is in the future | No negative/fabricated elapsed time |
 | Month end or leap-day anniversary | Complete calendar months and exact remainder |
-| Reduced motion or coarse pointer | Preserve static visual and navigation |
+| Reduced motion | Preserve static visual and navigation |
+| Coarse touch/pen without reduced motion | Animated glaze and tap ignition/glow; no hover cursor |
+| Touch scroll/drag/cancel/secondary contact/long press/action | No ignition; native scrolling and controls remain available |
+| Unchanged canvas pixel size | No dimension assignment or drawing-buffer clear |
+| Changed canvas pixel size | Synchronous current-state redraw before the next paint |
 | Missing WebGL or context loss | Static background and1180°C; no continuing frame loop |
 
 ## 5. Good / base / bad cases
@@ -96,7 +121,11 @@ renderer with browser API boundaries mocked, including unavailable/context-lost
 paths. Real Playwright covers header scroll behavior, root-admin public version
 absence, ticker, pointer/click temperature change and cooling, navigation,
 overflow and exported full-page desktop/mobile light/dark/reduced-motion/touch
-screenshots including the footer. Review generated seven-locale
+screenshots including the footer. R59 adds non-selection/hit-test/keyboard
+contracts, the unified footer at1440/375px, touch/pen gesture boundaries, actual
+mobile Chromium/WebKit tap ignition and retained nonblank WebGL samples during
+scroll. Unit resizes must verify both no redundant dimension assignment and
+synchronous redraw when dimensions change. Review generated seven-locale
 artifacts and screenshots before delivery; source review is not execution proof.
 
 ## 7. Wrong vs correct

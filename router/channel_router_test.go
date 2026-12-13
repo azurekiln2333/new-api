@@ -93,6 +93,11 @@ func TestAdminChannelHiddenRequiresOperateAndPreservesConfiguration(t *testing.T
 	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
 		authz.ResourceChannel: {authz.ActionOperate: true},
 	}))
+	baselineInfo := make(map[string]common.RawMessage)
+	if baseline.OtherInfo != "" {
+		require.NoError(t, common.UnmarshalJsonStr(baseline.OtherInfo, &baselineInfo))
+	}
+	var previousEpoch string
 	for _, test := range []struct {
 		name, credential string
 		hidden           bool
@@ -113,9 +118,25 @@ func TestAdminChannelHiddenRequiresOperateAndPreservesConfiguration(t *testing.T
 			assert.Equal(t, test.hidden, result.Data)
 			var stored model.Channel
 			require.NoError(t, fixture.database.First(&stored, fixture.channelId).Error)
+			var info map[string]common.RawMessage
+			require.NoError(t, common.UnmarshalJsonStr(stored.OtherInfo, &info))
+			var epoch string
+			require.NoError(t, common.Unmarshal(info["visibility_revision"], &epoch))
+			revision, err := strconv.ParseInt(epoch, 10, 64)
+			require.NoError(t, err)
+			require.Positive(t, revision)
+			assert.Equal(t, strconv.FormatInt(revision, 10), epoch)
+			assert.NotEqual(t, previousEpoch, epoch, "each toggle gets its own durable revision")
+			previousEpoch = epoch
+			var syncTask model.SystemTask
+			require.NoError(t, fixture.database.First(&syncTask, revision).Error)
+			assert.Equal(t, model.SyncTaskType(model.SyncTopicChannels), syncTask.Type)
+			delete(info, "visibility_revision")
+			assert.Equal(t, baselineInfo, info, "all existing metadata stays unchanged")
 			expected := baseline
 			expected.Hidden = test.hidden
-			assert.Equal(t, expected, stored, "the dedicated operation writes only visibility")
+			stored.OtherInfo = baseline.OtherInfo
+			assert.Equal(t, expected, stored, "the dedicated operation writes only visibility and its internal revision")
 		})
 	}
 }

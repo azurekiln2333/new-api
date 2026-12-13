@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			if dialect == "sqlite" {
 				dsn = "local"
 				previousPath := common.SQLitePath
-				common.SQLitePath = filepath.Join(t.TempDir(), "accounts.db")
+				common.SQLitePath = filepath.Join(t.TempDir(), "accounts.db") + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
 				t.Cleanup(func() { common.SQLitePath = previousPath })
 			}
 			if dsn == "" {
@@ -37,9 +38,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -53,9 +54,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
 
 			credentials := map[string]common.RawMessage{
@@ -78,6 +79,74 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.JSONEq(t, string(credentials["custom"]), string(opened["custom"]))
 			assert.NotContains(t, created.Credentials, "synthetic-model-access")
+			proxyKey := "synthetic-orphan-key"
+			proxyJSON := []byte(`{"proxy_key":"synthetic-orphan-key","name":"unreferenced"}`)
+			escrow, escrowCreated, err := StoreAccountProxyEscrow(t.Context(), proxyKey, proxyJSON)
+			require.NoError(t, err)
+			assert.True(t, escrowCreated)
+			assert.True(t, strings.HasPrefix(escrow.Payload, "v1:"))
+			proxyPayload, err := escrow.OpenPayload()
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"proxy_key":"synthetic-orphan-key","name":"unreferenced"}`, string(proxyPayload))
+			clear(proxyPayload)
+			moved := *escrow
+			moved.Id++
+			_, err = moved.OpenPayload()
+			assert.ErrorIs(t, err, common.ErrSecretBoxInvalid)
+			reused, escrowCreated, err := StoreAccountProxyEscrow(t.Context(), proxyKey, []byte(`{"proxy_key":"synthetic-orphan-key","name":"updated"}`))
+			require.NoError(t, err)
+			assert.False(t, escrowCreated)
+			assert.Equal(t, escrow.Id, reused.Id)
+			proxyPayload, err = reused.OpenPayload()
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"proxy_key":"synthetic-orphan-key","name":"updated"}`, string(proxyPayload))
+			clear(proxyPayload)
+			escrows, err := ListAccountProxyEscrows(t.Context(), 0, 100)
+			require.NoError(t, err)
+			require.Len(t, escrows, 1)
+			escrows, err = ListAccountProxyEscrows(t.Context(), reused.Id, 100)
+			require.NoError(t, err)
+			assert.Empty(t, escrows)
+			escrowBefore := *reused
+			t.Run("proxy escrow has one durable owner across concurrent imports", func(t *testing.T) {
+				connection.SetMaxOpenConns(2)
+				defer connection.SetMaxOpenConns(1)
+				start := make(chan struct{})
+				type storedResult struct {
+					escrow  *AccountProxyEscrow
+					created bool
+					err     error
+				}
+				results := make(chan storedResult, 2)
+				var workers sync.WaitGroup
+				for range 2 {
+					workers.Go(func() {
+						<-start
+						row, created, err := StoreAccountProxyEscrow(t.Context(), "synthetic-concurrent-proxy", []byte(`{"proxy_key":"synthetic-concurrent-proxy"}`))
+						results <- storedResult{row, created, err}
+					})
+				}
+				close(start)
+				workers.Wait()
+				close(results)
+				created, id := 0, 0
+				for result := range results {
+					require.NoError(t, result.err)
+					require.NotNil(t, result.escrow)
+					if result.created {
+						created++
+					}
+					if id == 0 {
+						id = result.escrow.Id
+					}
+					assert.Equal(t, id, result.escrow.Id)
+				}
+				assert.Equal(t, 1, created)
+				rows, err := ListAccountProxyEscrows(t.Context(), reused.Id, 100)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, id, rows[0].Id)
+			})
 
 			zero, err := CreateAccount(t.Context(), AccountInput{
 				Name: common.GetPointer("Codex zero"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"), Credentials: credentials,
@@ -142,6 +211,81 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				_, err = CompareAndSwapAccountCredentials(t.Context(), updated, credentials)
 				assert.ErrorIs(t, err, ErrAccountConflict, "a refresh for the previous provider must not replace the current account")
 			})
+			t.Run("refresh intent has a bounded budget beyond a complete public credential", func(t *testing.T) {
+				values := map[string]common.RawMessage{
+					"access_token":  common.RawMessage(`"synthetic-budget-old-access"`),
+					"refresh_token": common.RawMessage(`"synthetic-budget-old-refresh"`),
+					"retained":      common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+					"padding":       common.RawMessage(`""`),
+				}
+				raw, err := common.Marshal(values)
+				require.NoError(t, err)
+				values["padding"] = common.RawMessage(`"` + strings.Repeat("x", 24000-len(raw)) + `"`)
+				raw, err = common.Marshal(values)
+				require.NoError(t, err)
+				require.Len(t, raw, 24000, "the public credential limit remains fully usable")
+				publicInput := AccountInput{Name: common.GetPointer("full public budget"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"), Credentials: values}
+				owner, err := CreateAccount(t.Context(), publicInput)
+				require.NoError(t, err)
+				_, err = UpdateAccount(t.Context(), owner.Id, AccountInput{Notes: common.GetPointer("keep concurrent intent notes")})
+				require.NoError(t, err)
+				claimedValues := maps.Clone(values)
+				claimedValues["_new_api_refresh"] = common.RawMessage(`{"owner":"synthetic-refresh-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`)
+				claimed, err := CompareAndSwapAccountCredentials(t.Context(), owner, claimedValues)
+				require.NoError(t, err, "internal refresh intent must not consume the public 24000-byte budget")
+				assert.Equal(t, "keep concurrent intent notes", claimed.Notes)
+				opened, err := claimed.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, claimedValues, opened, "retain every user credential and exact raw numeric value")
+				assert.NotContains(t, values, "_new_api_refresh", "CAS must not mutate the caller's object")
+				assert.NotContains(t, claimed.Credentials, "synthetic-refresh-owner")
+				_, err = CompareAndSwapAccountCredentials(t.Context(), owner, claimedValues)
+				assert.ErrorIs(t, err, ErrAccountConflict)
+				rotation := maps.Clone(values)
+				rotation["access_token"] = common.RawMessage(`"synthetic-budget-new-access"`)
+				rotation["refresh_token"] = common.RawMessage(`"synthetic-budget-new-refresh"`)
+				rotated, err := CompareAndSwapAccountCredentials(t.Context(), claimed, rotation)
+				require.NoError(t, err)
+				opened, err = rotated.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, rotation, opened)
+				assert.NotContains(t, opened, "_new_api_refresh")
+
+				for _, intent := range []common.RawMessage{
+					common.RawMessage(`null`),
+					common.RawMessage(`"synthetic-invalid-intent"`),
+					common.RawMessage(`{"owner":"","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`),
+					common.RawMessage(`{"owner":"` + strings.Repeat("x", 129) + `","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("z", 64) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 63) + `"}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `","extra":true}`),
+					common.RawMessage(`{"owner":"synthetic-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"` + strings.Repeat(" ", 513) + `}`),
+				} {
+					invalid := maps.Clone(values)
+					invalid["_new_api_refresh"] = intent
+					_, err := CompareAndSwapAccountCredentials(t.Context(), rotated, invalid)
+					assert.ErrorIs(t, err, ErrAccountInvalid)
+				}
+				overPublic := maps.Clone(values)
+				overPublic["padding"] = common.RawMessage(`"` + strings.Repeat("x", len(values["padding"])-1) + `"`)
+				// Increase exactly one byte beyond the public credential object.
+				overRaw, err := common.Marshal(overPublic)
+				require.NoError(t, err)
+				require.Len(t, overRaw, 24001)
+				_, err = CompareAndSwapAccountCredentials(t.Context(), rotated, overPublic)
+				assert.ErrorIs(t, err, ErrAccountInvalid)
+				overPublic["_new_api_refresh"] = claimedValues["_new_api_refresh"]
+				_, err = CompareAndSwapAccountCredentials(t.Context(), rotated, overPublic)
+				assert.ErrorIs(t, err, ErrAccountInvalid, "internal allowance cannot enlarge user fields")
+				publicInput.Credentials = claimedValues
+				_, err = CreateAccount(t.Context(), publicInput)
+				assert.ErrorIs(t, err, ErrAccountInvalid, "public create must not gain the internal allowance")
+				_, err = UpdateAccount(t.Context(), rotated.Id, AccountInput{Credentials: claimedValues})
+				assert.ErrorIs(t, err, ErrAccountInvalid, "public update must not gain the internal allowance")
+				stored, err := GetAccount(t.Context(), rotated.Id)
+				require.NoError(t, err)
+				assert.Equal(t, rotated.Credentials, stored.Credentials, "every rejected budget/intent attempt preserves the committed row")
+			})
 			t.Run("usage cache rejects an older response for unchanged credentials", func(t *testing.T) {
 				older, err := GetAccount(t.Context(), zero.Id)
 				require.NoError(t, err)
@@ -193,11 +337,21 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, 1, wins)
 				assert.Equal(t, 1, conflicts)
 			})
+			changed, err = UpdateAccount(t.Context(), created.Id, AccountInput{ExtraJSON: common.GetPointer(`{"large":9007199254740993,"enabled":false}`)})
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"large":9007199254740993,"enabled":false}`, changed.Extra)
+			_, err = UpdateAccount(t.Context(), created.Id, AccountInput{ExtraJSON: common.GetPointer(`[]`)})
+			assert.ErrorIs(t, err, ErrAccountInvalid)
+			_, err = UpdateAccount(t.Context(), created.Id, AccountInput{ExtraJSON: common.GetPointer(`{}`), Extra: map[string]common.RawMessage{}})
+			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}))
-			require.NoError(t, db.AutoMigrate(&Account{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
+			var storedEscrow AccountProxyEscrow
+			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)
+			assert.Equal(t, escrowBefore, storedEscrow)
 			stored, err := GetAccount(t.Context(), created.Id)
 			require.NoError(t, err)
 			assert.Equal(t, before, *stored)

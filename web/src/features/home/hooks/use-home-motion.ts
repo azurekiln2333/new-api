@@ -12,7 +12,7 @@ export function useHomeMotion() {
     const fine = window.matchMedia('(hover: hover) and (pointer: fine)')
     const update = () => {
       setPreferences({
-        animate: !reduced.matches && fine.matches,
+        animate: !reduced.matches,
         pointer: !reduced.matches && fine.matches,
       })
     }

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Pencil, Play, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -39,12 +39,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { getEnabledModels, getGroups } from '@/features/channels/api'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import {
   listRequestPluginInstances,
   listRequestPluginOptions,
   saveRequestPluginInstances,
+  RequestPluginReviewVerificationRequired,
 } from '@/features/task-plugins/api'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { PluginScopeSummary } from '@/features/task-plugins/components/plugin-scope-summary'
@@ -57,10 +62,13 @@ import {
   REQUEST_PLUGIN_OPTIONS_QUERY_KEY,
 } from '@/features/task-plugins/lib/request-plugins'
 import type { RequestPluginInstance } from '@/features/task-plugins/types'
+import { withAuthRequestDeadline } from '@/lib/auth-session'
+import { AuthOperationError } from '@/lib/secure-verification'
 import {
   getServerErrorMessage,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * The request processing page: the instances in the order they run. Every
@@ -75,6 +83,68 @@ export function RequestProcessing() {
   const [deleteTarget, setDeleteTarget] =
     useState<RequestPluginInstance | null>(null)
   const [dryRunOpen, setDryRunOpen] = useState(false)
+  const [editorSaving, setEditorSaving] = useState(false)
+  const [editorError, setEditorError] = useState<unknown>()
+  const [secretResetVersion, setSecretResetVersion] = useState(0)
+  const verification = useSecureVerification()
+  const cancelVerification = verification.cancel
+  const saveOwner = useRef<AbortController | null>(null)
+  const userID = useAuthStore((state) => state.auth.user?.id)
+  const sessionID = useAuthStore((state) => state.auth.session?.sid)
+  useEffect(
+    () => () => {
+      saveOwner.current?.abort()
+      saveOwner.current = null
+      cancelVerification()
+    },
+    [cancelVerification, userID, sessionID]
+  )
+  // Keep credentials in this action only, outside React Query mutation
+  // variables, errors and caches. The server chooses the exact proof targets.
+  const saveVerified = async (next: RequestPluginInstance[]) => {
+    if (saveOwner.current) {
+      throw new AuthOperationError('Saving...', 'AUTH_CANCELLED')
+    }
+    const owner = new AbortController()
+    saveOwner.current = owner
+    try {
+      try {
+        return await withAuthRequestDeadline(
+          (signal) => saveRequestPluginInstances(next, { signal }),
+          owner.signal
+        )
+      } catch (error) {
+        if (!(error instanceof RequestPluginReviewVerificationRequired)) {
+          throw error
+        }
+        if (saveOwner.current !== owner) {
+          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
+        }
+        const proof = await verification.requestVerification(error.operation)
+        if (!proof || saveOwner.current !== owner || owner.signal.aborted) {
+          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
+        }
+        return await withAuthRequestDeadline(
+          (signal) =>
+            saveRequestPluginInstances(next, {
+              token: proof.proof_token,
+              signal,
+            }),
+          owner.signal
+        )
+      }
+    } finally {
+      for (const instance of next) {
+        if (
+          instance.plugin === 'request-filter' &&
+          instance.config.reviewApiKey
+        ) {
+          delete instance.config.reviewApiKey
+        }
+      }
+      if (saveOwner.current === owner) saveOwner.current = null
+    }
+  }
   const instancesQuery = useQuery({
     queryKey: REQUEST_PLUGIN_INSTANCES_QUERY_KEY,
     queryFn: listRequestPluginInstances,
@@ -95,7 +165,7 @@ export function RequestProcessing() {
   const onSaved = (instances: RequestPluginInstance[]) =>
     queryClient.setQueryData(REQUEST_PLUGIN_INSTANCES_QUERY_KEY, instances)
   const listMutation = useMutation({
-    mutationFn: saveRequestPluginInstances,
+    mutationFn: (next: RequestPluginInstance[]) => saveVerified(next),
     onSuccess: (instances) => {
       onSaved(instances)
       setDeleteTarget(null)
@@ -106,21 +176,13 @@ export function RequestProcessing() {
       id: string
       enabled: boolean
       instances: RequestPluginInstance[]
-    }) => saveRequestPluginInstances(change.instances),
+    }) => saveVerified(change.instances),
     meta: { errorToast: false },
     onMutate: () =>
       queryClient.cancelQueries({
         queryKey: REQUEST_PLUGIN_INSTANCES_QUERY_KEY,
       }),
     onSuccess: onSaved,
-  })
-  const editorMutation = useMutation({
-    mutationFn: saveRequestPluginInstances,
-    meta: { errorToast: false },
-    onSuccess: (instances) => {
-      onSaved(instances)
-      setEditing(null)
-    },
   })
   const instances = instancesQuery.data ?? []
   const plugins = pluginsQuery.data ?? []
@@ -131,9 +193,7 @@ export function RequestProcessing() {
   const groups = groupsQuery.data?.data ?? []
   const models = modelsQuery.data?.data ?? []
   const busy =
-    listMutation.isPending ||
-    toggleMutation.isPending ||
-    editorMutation.isPending
+    listMutation.isPending || toggleMutation.isPending || editorSaving
 
   const move = (index: number, offset: -1 | 1) => {
     const next = [...instances]
@@ -141,7 +201,7 @@ export function RequestProcessing() {
     listMutation.mutate(next)
   }
   const openEditor = (instance: RequestPluginInstance | 'new') => {
-    editorMutation.reset()
+    setEditorError(undefined)
     setEditing(instance)
   }
 
@@ -398,29 +458,46 @@ export function RequestProcessing() {
         instanceCounts={instanceCounts}
         groups={groups}
         models={models}
-        saving={editorMutation.isPending}
-        error={
-          editorMutation.isError
-            ? getServerErrorMessage(editorMutation.error)
-            : undefined
-        }
+        saving={editorSaving}
+        secretResetVersion={secretResetVersion}
+        error={editorError ? getServerErrorMessage(editorError) : undefined}
         onOpenChange={(open) => {
           if (!open) setEditing(null)
         }}
-        onSave={(instance) => {
+        onSave={async (instance) => {
+          if (busy || saveOwner.current) return
           const index =
             editing === 'new' || editing === null
               ? -1
               : instances.findIndex((item) => item.id === editing.id)
-          editorMutation.mutate(
+          // Own this submitted draft before clearing its one-use secret. Saved
+          // query data and another editor's config remain immutable.
+          const submitted = { ...instance, config: { ...instance.config } }
+          const next =
             index < 0
-              ? [...instances, instance]
+              ? [...instances, submitted]
               : instances.map((item, itemIndex) =>
-                  itemIndex === index ? instance : item
+                  itemIndex === index ? submitted : item
                 )
-          )
+          setEditorSaving(true)
+          setEditorError(undefined)
+          setSecretResetVersion((version) => version + 1)
+          try {
+            onSaved(await saveVerified(next))
+            setEditing(null)
+          } catch (error) {
+            if (
+              !(error instanceof AuthOperationError) ||
+              error.code !== 'AUTH_CANCELLED'
+            ) {
+              setEditorError(error)
+            }
+          } finally {
+            setEditorSaving(false)
+          }
         }}
       />
+      <SecureVerificationDialog {...verification.dialogProps} />
       <RequestPluginDryRunDialog
         open={dryRunOpen}
         onOpenChange={setDryRunOpen}

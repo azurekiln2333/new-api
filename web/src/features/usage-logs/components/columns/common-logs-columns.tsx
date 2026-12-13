@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
 import {
   Popover,
   PopoverContent,
@@ -35,6 +36,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { UserAvatar } from '@/components/user-avatar'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import {
   normalizeTierLabel,
@@ -48,7 +50,6 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { toIntlLocale } from '@/i18n/languages'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import {
   formatLogQuota,
@@ -454,6 +455,33 @@ export function useCommonLogsColumns(
                         showDot={false}
                         className='shrink-0 font-mono'
                       />
+                      {affinity && (
+                        <Button
+                          type='button'
+                          variant='ghost'
+                          size='icon-xs'
+                          className='size-5 shrink-0 text-amber-500 hover:text-amber-500'
+                          aria-label={t('Channel Affinity')}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setAffinityTarget({
+                              rule_name: affinity.rule_name || '',
+                              using_group:
+                                affinity.using_group ||
+                                affinity.selected_group ||
+                                '',
+                              key_hint: affinity.key_hint || '',
+                              key_fp: affinity.key_fp || '',
+                            })
+                            setAffinityDialogOpen(true)
+                          }}
+                        >
+                          <Sparkles
+                            className='fill-current'
+                            aria-hidden='true'
+                          />
+                        </Button>
+                      )}
                       {keyLabel !== null && (
                         <StatusBadge
                           label={displayedKeyLabel ?? undefined}
@@ -495,27 +523,6 @@ export function useCommonLogsColumns(
                             </div>
                           </PopoverContent>
                         </Popover>
-                      )}
-                      {affinity && (
-                        <button
-                          type='button'
-                          className='absolute -top-1 -right-1 leading-none text-amber-500'
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setAffinityTarget({
-                              rule_name: affinity.rule_name || '',
-                              using_group:
-                                affinity.using_group ||
-                                affinity.selected_group ||
-                                '',
-                              key_hint: affinity.key_hint || '',
-                              key_fp: affinity.key_fp || '',
-                            })
-                            setAffinityDialogOpen(true)
-                          }}
-                        >
-                          <Sparkles className='size-3 fill-current' />
-                        </button>
                       )}
                     </div>
                     {log.channel_name && (
@@ -612,23 +619,20 @@ export function useCommonLogsColumns(
                   setUserInfoDialogOpen(true)
                 }}
               >
-                <Avatar className='ring-border/60 size-6 ring-1 max-sm:hidden'>
-                  <AvatarFallback
-                    className={cn(
-                      'text-[11px] font-semibold',
-                      !sensitiveVisible && 'bg-muted text-muted-foreground'
-                    )}
-                    style={
-                      sensitiveVisible
-                        ? getUserAvatarStyle(log.username)
-                        : undefined
-                    }
-                  >
-                    {sensitiveVisible
-                      ? getUserAvatarFallback(log.username)
-                      : '•'}
-                  </AvatarFallback>
-                </Avatar>
+                {sensitiveVisible ? (
+                  <UserAvatar
+                    name={log.username}
+                    avatarUrl={log.user_avatar_url}
+                    className='ring-border/60 size-6 ring-1 max-sm:hidden'
+                    fallbackClassName='text-[11px] font-semibold'
+                  />
+                ) : (
+                  <Avatar className='ring-border/60 size-6 ring-1 max-sm:hidden'>
+                    <AvatarFallback className='bg-muted text-muted-foreground text-[11px] font-semibold'>
+                      •
+                    </AvatarFallback>
+                  </Avatar>
+                )}
                 <TooltipProvider delay={300}>
                   <Tooltip>
                     <TooltipTrigger

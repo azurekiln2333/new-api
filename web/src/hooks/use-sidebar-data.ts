@@ -28,7 +28,6 @@ import {
   Key,
   LayoutDashboard,
   ListTodo,
-  MessageSquare,
   PlugZap,
   Radio,
   ServerCog,
@@ -43,7 +42,6 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
-import { useChatPresets } from '@/features/chat/hooks/use-chat-presets'
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -56,7 +54,6 @@ import { useAuthStore } from '@/stores/auth-store'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
-  const { chatPresets } = useChatPresets()
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
   const canReadErrors =
@@ -64,31 +61,26 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
     !!user &&
     user.role >= ROLE.ADMIN &&
     hasPermission(user, 'log', 'read')
+  const serviceStatusItems = [
+    {
+      title: t('Official status'),
+      url: '/service-status',
+      icon: Activity,
+    },
+    ...(user && user.role >= ROLE.ADMIN
+      ? [
+          {
+            title: t('Channel fingerprint'),
+            url: '/service-status/fingerprint',
+            icon: Fingerprint,
+            requiredRole: ROLE.ADMIN,
+          },
+        ]
+      : []),
+  ]
 
   return {
     navGroups: [
-      {
-        id: 'chat',
-        title: t('Access configuration'),
-        items: [
-          {
-            title: t('Playground'),
-            url: '/playground',
-            icon: FlaskConical,
-          },
-          {
-            title: t('Access configuration'),
-            icon: MessageSquare,
-            url: '/access',
-            activeUrls: [
-              '/chat2link',
-              ...chatPresets
-                .filter((preset) => preset.type === 'web')
-                .map((preset) => `/chat/${preset.id}`),
-            ],
-          },
-        ],
-      },
       {
         id: 'general',
         title: t('General'),
@@ -109,20 +101,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Key,
           },
           {
-            title: t('Service status'),
-            icon: Activity,
-            items: [
-              {
-                title: t('Official status'),
-                url: '/service-status',
-                icon: Activity,
-              },
-              {
-                title: t('Channel fingerprint'),
-                url: '/service-status/fingerprint',
-                icon: Fingerprint,
-              },
-            ],
+            title: t('Playground'),
+            url: '/playground',
+            icon: FlaskConical,
           },
           {
             title: t('Logs'),
@@ -162,6 +143,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
         ],
       },
+      ...(serviceStatusItems.length > 0
+        ? [
+            {
+              id: 'service-status',
+              title: t('Service status'),
+              items: serviceStatusItems,
+            },
+          ]
+        : []),
       {
         id: 'personal',
         title: t('Personal'),
@@ -192,9 +182,20 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/channels',
             icon: Radio,
           },
+          ...(user?.role === ROLE.SUPER_ADMIN
+            ? [
+                {
+                  title: t('Accounts'),
+                  url: '/accounts',
+                  icon: Users,
+                  requiredRole: ROLE.SUPER_ADMIN,
+                },
+              ]
+            : []),
           {
             title: t('Models'),
-            url: '/models/metadata',
+            url: '/models/routing',
+            activeUrls: ['/models/metadata'],
             icon: Box,
           },
           {

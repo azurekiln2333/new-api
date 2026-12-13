@@ -37,30 +37,63 @@ export function ChannelGroupModels(props: { channel: Channel }) {
     settings: props.channel.settings,
     channel_info: props.channel.channel_info,
   })
+  const rowsByGroup = new Map(rows.map((row) => [row.group, row]))
+  const bucketsByModels = new Map<
+    string,
+    { groups: string[]; models: string[] }
+  >()
+  // The shared resolver sorts groups. Consume each once in saved CSV order
+  // while retaining its effective models in the channel's original order.
+  for (const rawGroup of props.channel.group.split(',')) {
+    const group = rawGroup.trim()
+    const row = rowsByGroup.get(group)
+    if (!row) continue
+    rowsByGroup.delete(group)
+    const key = JSON.stringify(row.models)
+    const bucket = bucketsByModels.get(key)
+    if (bucket) {
+      bucket.groups.push(group)
+    } else {
+      bucketsByModels.set(key, { groups: [group], models: row.models })
+    }
+  }
+  const buckets = [...bucketsByModels.values()]
+  const allGroups = buckets.length === 1 && buckets[0].groups.length > 1
 
   return (
     <section className='space-y-3' aria-label={t('Groups')}>
       <h3 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
         {t('Groups')}
       </h3>
-      {rows.length > 0 ? (
+      {buckets.length > 0 ? (
         <dl className='divide-border divide-y rounded-lg border'>
-          {rows.map((row) => (
+          {buckets.map((bucket) => (
             <div
-              key={row.group}
-              data-group-model-row={row.group}
+              key={bucket.groups[0]}
+              data-group-model-row={bucket.groups.join(',')}
               className='grid gap-1.5 px-3 py-2.5 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] sm:items-start sm:gap-3'
             >
-              <dt className='min-w-0'>
-                <GroupBadge group={row.group} size='sm' copyable={false} />
+              <dt className='flex min-w-0 flex-wrap gap-1'>
+                {allGroups ? (
+                  <GroupBadge label={t('All')} size='sm' copyable={false} />
+                ) : (
+                  bucket.groups.map((group) => (
+                    <GroupBadge
+                      key={group}
+                      group={group}
+                      size='sm'
+                      copyable={false}
+                    />
+                  ))
+                )}
               </dt>
               <dd className='min-w-0'>
-                {row.models.length > 0 ? (
+                {bucket.models.length > 0 ? (
                   <ul className='flex min-w-0 flex-wrap gap-1'>
-                    {row.models.map((model) => (
+                    {bucket.models.map((model) => (
                       <li
                         key={model}
-                        className='bg-muted/50 rounded-md px-1.5 py-0.5 font-mono text-xs break-all'
+                        className='bg-muted/50 max-w-full min-w-0 rounded-md px-1.5 py-0.5 font-mono text-xs break-all'
                       >
                         {model}
                       </li>

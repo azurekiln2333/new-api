@@ -22,9 +22,10 @@ import {
   FolderIcon,
   MoreHorizontalIcon,
   PencilIcon,
+  PlusIcon,
   Trash2Icon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -58,6 +59,7 @@ interface ConversationListProps {
   projects: PlaygroundProject[]
   activeConversationId: string | null
   onSelect: (conversationId: string) => void
+  onCreateInProject?: (projectId: string) => void
   onRename: (conversationId: string, title: string) => void
   onDelete: (conversationId: string) => void
   onArchive: (conversationId: string, archived: boolean) => void
@@ -84,6 +86,7 @@ export function ConversationList(props: ConversationListProps) {
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(
     null
   )
+  const creatingFromProjectMenuRef = useRef<string | null>(null)
 
   const openConversations = useMemo(
     () =>
@@ -141,6 +144,18 @@ export function ConversationList(props: ConversationListProps) {
     } catch {
       toast.error(t('Operation failed'))
     }
+  }
+
+  // A new chat inside a project must be visible immediately, so un-collapse it
+  // before handing the request up.
+  const createInProject = (projectId: string): void => {
+    setCollapsedProjectIds((current) => {
+      if (!current.has(projectId)) return current
+      const next = new Set(current)
+      next.delete(projectId)
+      return next
+    })
+    props.onCreateInProject?.(projectId)
   }
 
   return (
@@ -244,6 +259,18 @@ export function ConversationList(props: ConversationListProps) {
                   {group.conversations.length}
                 </span>
               </CollapsibleTrigger>
+              {props.onCreateInProject ? (
+                <Button
+                  aria-label={t('New chat')}
+                  className='size-7 shrink-0 opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100'
+                  size='icon-sm'
+                  type='button'
+                  variant='ghost'
+                  onClick={() => createInProject(projectId)}
+                >
+                  <PlusIcon className='size-4' />
+                </Button>
+              ) : null}
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -258,8 +285,31 @@ export function ConversationList(props: ConversationListProps) {
                   <MoreHorizontalIcon className='size-4' />
                   <span className='sr-only'>{t('More options')}</span>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align='end' className='w-40'>
+                <DropdownMenuContent
+                  align='end'
+                  className='w-40'
+                  finalFocus={() => {
+                    if (creatingFromProjectMenuRef.current === projectId) {
+                      creatingFromProjectMenuRef.current = null
+                      // The Playground action focuses the new chat composer.
+                      // Do not return focus to this closing menu's trigger.
+                      return false
+                    }
+                    return true
+                  }}
+                >
                   <DropdownMenuGroup>
+                    {props.onCreateInProject ? (
+                      <DropdownMenuItem
+                        onClick={() => {
+                          creatingFromProjectMenuRef.current = projectId
+                          createInProject(projectId)
+                        }}
+                      >
+                        <PlusIcon aria-hidden='true' />
+                        {t('New chat')}
+                      </DropdownMenuItem>
+                    ) : null}
                     {props.onExport ? (
                       <DropdownMenuItem
                         disabled={

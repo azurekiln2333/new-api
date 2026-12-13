@@ -187,6 +187,20 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 		}
 		seen[identity] = true
 	}
+	if !channelCapacityEnforcementEnabled() {
+		candidate := candidates[0]
+		var lease *ChannelCapacityLease
+		var apiErr *types.NewAPIError
+		if candidate.Allocation.EntryID > 0 {
+			lease, apiErr = AcquireAllocationChannelCapacity(ctx, candidate.Allocation)
+		} else {
+			lease, apiErr = AcquireChannelCapacity(ctx, candidate.ChannelID, candidate.Settings)
+		}
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return &ChannelWaitGrant{ChannelID: candidate.ChannelID, Lease: lease, Allocation: candidate.Allocation}, nil
+	}
 	// The request may end earlier than the queue's maximum duration. Redis
 	// expiry must use that effective deadline so a crashed gateway cannot leave
 	// its already-expired request blocking peers until the longer queue limit.
@@ -449,6 +463,9 @@ func (c *channelWaitCoordinator) tryLocal(entry *channelWaitEntry, candidate Cha
 // concurrency rejection. Generic HTTP 429, quota, transport errors and arbitrary
 // response prose are not queue triggers. Retry-After is bounded to one minute.
 func ReportChannelUpstreamBusy(ctx context.Context, channelID int, retryAfter time.Duration) *types.NewAPIError {
+	if !channelCapacityEnforcementEnabled() {
+		return nil
+	}
 	c := currentChannelWaitCoordinator()
 	lease, _ := ctx.Value(channelCapacityContextKey{}).(*ChannelCapacityLease)
 	if lease == nil {

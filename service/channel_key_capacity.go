@@ -32,10 +32,9 @@ func channelCapacityControlKey(channelID int) string {
 	return fmt.Sprintf("new-api:channel-capacity-policy:%d", channelID)
 }
 
-// The policy control is durable in Redis. Losing a set with a positive recorded
-// cardinality is not evidence of idle capacity: it requires the SQL drain
-// barrier. A new generation can replace old Redis metadata only after that
-// barrier has proved every serving participant's real owners finished.
+// Pending SQL drain metadata is advisory. Its initialization permission also
+// reconciles a stale durable count with the live Redis pool, without removing
+// any unexpired owner or changing that pool's current generation.
 var channelPoolAcquireScript = redis.NewScript(`
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
@@ -54,14 +53,18 @@ if poolGeneration~=ARGV[5] then
   redis.call('HSET',KEYS[3],field..':generation',ARGV[5],field..':count',0)
 end
 local recorded=tonumber(redis.call('HGET',KEYS[3],field..':count') or '0')
-if redis.call('EXISTS',KEYS[2])==0 and recorded>0 then return -2 end
+if redis.call('EXISTS',KEYS[2])==0 and recorded>0 and ARGV[6]~='1' then return -2 end
 local expiry=redis.call('ZSCORE',KEYS[2],ARGV[2])
 if expiry and tonumber(expiry)>now then return 1 end
 local removed=redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
--- Expiry cannot prove that an upstream owner has finished. Keep the durable
--- count conservative and require every SQL participant's actual drain.
-if removed>0 then return -2 end
-if redis.call('ZCARD',KEYS[2])~=recorded then return -2 end
+-- A pending drain must not retain a dead boot's stale recorded cardinality.
+-- Every live, unexpired owner still participates in the capacity check.
+local current=redis.call('ZCARD',KEYS[2])
+if removed>0 or current~=recorded then
+  if ARGV[6]~='1' then return -2 end
+  recorded=current
+  redis.call('HSET',KEYS[3],field..':count',recorded)
+end
 if recorded>=tonumber(ARGV[1]) then return 0 end
 if #KEYS>=5 then
   local head=redis.call('ZRANGE',KEYS[4],0,0)[1]
@@ -154,6 +157,21 @@ func AcquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 }
 
 func acquireAllocationChannelCapacity(ctx context.Context, allocation model.ChannelAllocation, queued bool) (*ChannelCapacityLease, *types.NewAPIError) {
+	if !channelCapacityEnforcementEnabled() {
+		if ctx.Err() != nil {
+			return nil, channelWaitContextError(ctx)
+		}
+		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, allocation.ChannelID)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		}
+		position := slices.Index(current.KeyEntryIDs, allocation.EntryID)
+		selected, exists := current.ChannelAllocationByPosition(position)
+		if !exists || selected.Revision != allocation.Revision || selected.Key != allocation.Key {
+			return nil, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
+		}
+		return acquireUnlimitedChannelCapacity(ctx, allocation.ChannelID, allocation.EntryID), nil
+	}
 	policy, releasePolicy, apiErr := beginChannelPoolPolicy(ctx, allocation.ChannelID)
 	if apiErr != nil {
 		return nil, apiErr

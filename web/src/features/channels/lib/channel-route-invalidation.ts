@@ -44,3 +44,48 @@ export function invalidateChannelRoutingQueries(client?: QueryClient): void {
     refetchType: 'active',
   })
 }
+
+/** Visibility changes must discard labels before any replacement read starts. */
+export async function refreshChannelVisibilityQueries(
+  client?: QueryClient
+): Promise<void> {
+  if (!client) return
+  const prefixes = [
+    ['playground-channels'],
+    ['playground-channel-options'],
+    ['playground-channel-selected'],
+    ['usage-log-channel-options'],
+    ['usage-log-channel-label'],
+    ['fingerprint-channels'],
+    ['fingerprint-channel-selected'],
+    ['fingerprint-channel'],
+    ['fingerprint-keys'],
+    modelChannelPriorityQueryKeys.all,
+    modelKeyRouteQueryKeys.all,
+    ['upstream-channels'],
+  ] as const
+  const filters = {
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      prefixes.some((prefix) =>
+        prefix.every((part, index) => query.queryKey[index] === part)
+      ),
+  }
+  // Cancel the entire old generation before clearing any source or starting
+  // an active refetch. Disabled observers also need their cached data reset.
+  await client.cancelQueries({
+    predicate: (query) =>
+      filters.predicate(query) ||
+      ['fingerprint-preview', 'fingerprint-job'].includes(
+        String(query.queryKey[0])
+      ),
+  })
+  client.removeQueries({
+    ...filters,
+    predicate: (query) =>
+      filters.predicate(query) && query.getObserversCount() === 0,
+  })
+  await Promise.all([
+    client.resetQueries(filters),
+    client.invalidateQueries({ queryKey: channelsQueryKeys.lists() }),
+  ])
+}

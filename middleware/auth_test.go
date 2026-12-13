@@ -1,28 +1,39 @@
 package middleware
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// UseAdmissionOverloadForTest exposes only the existing test seam to external
+// middleware tests that exercise the real router without an import cycle.
+func UseAdmissionOverloadForTest(t *testing.T, overload *common.SystemOverload) {
+	t.Helper()
+	useAdmissionOverload(t, overload)
+}
 
 func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	t.Helper()
@@ -33,12 +44,13 @@ func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	previousSecret := common.SessionSecret
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.UserAccessToken{}, &model.Option{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.AuditLog{}, &model.UserAccessToken{}, &model.Option{}))
 	model.DB = db
 	model.LOG_DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.RedisEnabled = false
 	common.SessionSecret = "middleware-auth-test-secret"
+	testutil.PrepareSessionSigningKey(t, db)
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	t.Cleanup(func() {
 		model.DB = previousDB
@@ -366,6 +378,104 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 	assert.Contains(t, databaseFailureResponse.Body.String(), "AUTH_INTERNAL_ERROR")
 }
 
+func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	for _, backend := range []string{"false", "true", "real"} {
+		t.Run("redis="+backend, func(t *testing.T) {
+			if backend == "real" && os.Getenv("TEST_REDIS_ADDR") == "" {
+				t.Skip("TEST_REDIS_ADDR is required for real Redis deleted-owner verification")
+			}
+			setupDashboardAuthMiddlewareTest(t)
+			if backend == "true" {
+				useRateLimitMiniRedis(t)
+			}
+			var client *redis.Client
+			var ownedKeys []string
+			if backend == "real" {
+				// DB 13 is reserved for this fixture, not the shared relay keys.
+				client = redis.NewClient(&redis.Options{
+					Addr: os.Getenv("TEST_REDIS_ADDR"), DB: 13, MaxRetries: -1,
+					DialTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+				})
+				previousClient, previousEnabled, previousFrequency := common.RDB, common.RedisEnabled, common.SyncFrequency
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if len(ownedKeys) > 0 {
+						assert.NoError(t, client.Del(ctx, ownedKeys...).Err())
+					}
+					common.RDB, common.RedisEnabled, common.SyncFrequency = previousClient, previousEnabled, previousFrequency
+					assert.NoError(t, client.Close())
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				require.NoError(t, client.Ping(ctx).Err(), "configured real Redis must be available")
+				info, err := client.Info(ctx, "server").Result()
+				require.NoError(t, err)
+				version := ""
+				for line := range strings.SplitSeq(info, "\n") {
+					if value, ok := strings.CutPrefix(strings.TrimSpace(line), "redis_version:"); ok {
+						version = value
+					}
+				}
+				require.NotEmpty(t, version)
+				t.Logf("real Redis backend version=%s databases=13", version)
+				common.RDB, common.RedisEnabled, common.SyncFrequency = client, true, 60
+			}
+			require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+			t.Setenv("LOG_SQL_DSN", "")
+			require.NoError(t, model.InitLogDB())
+			user := createMiddlewarePATUser(t, "deleted-key-owner", "deleted-key-owner-pat")
+			const key = "deletedownerkey0123456789abcdefghijklmnopqrstuvwx"
+			require.NoError(t, model.DB.Create(&model.Token{
+				UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
+				ExpiredTime: -1, UnlimitedQuota: true,
+			}).Error)
+			userKey := fmt.Sprintf("user:%d", user.Id)
+			tokenKey := "token:" + common.GenerateHMAC(key)
+			if client != nil {
+				ownedKeys = []string{
+					userKey, "auth:user:fence:{" + userKey + "}", "auth:user:version:{" + userKey + "}",
+					tokenKey, "token:fence:{" + tokenKey + "}", "token:generation:{" + tokenKey + "}",
+				}
+				require.NoError(t, client.Del(t.Context(), ownedKeys...).Err())
+			}
+			router := gin.New()
+			router.GET("/v1/chat/completions", TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+			router.GET("/api/usage/token", TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusOK) })
+			request := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer sk-"+key)
+				req.Header.Set("Accept-Language", "zh-CN")
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				return response
+			}
+			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+				assert.Equal(t, http.StatusOK, request(path).Code, path)
+			}
+			if client != nil {
+				warm, err := client.Exists(t.Context(), userKey, tokenKey).Result()
+				require.NoError(t, err)
+				require.EqualValues(t, 2, warm, "both real Redis hashes must be warm before deletion")
+			}
+			_, err := model.DeleteUserById(user.Id)
+			require.NoError(t, err)
+			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+				response := request(path)
+				assert.Equal(t, http.StatusUnauthorized, response.Code, path)
+				assert.Contains(t, response.Body.String(), `"message":"无效的令牌`, path)
+			}
+			if client != nil {
+				floor, err := client.Get(t.Context(), "auth:user:version:{"+userKey+"}").Result()
+				require.NoError(t, err)
+				assert.Equal(t, "2", floor, "deleted-owner rejection preserves the committed auth floor")
+			}
+		})
+	}
+}
+
 func createMiddlewareScopedToken(t *testing.T, userID int, expiresAt int64, scopes ...string) (string, *model.UserAccessToken) {
 	t.Helper()
 	suffix, err := common.GenerateRandomCharsKey(43)
@@ -491,7 +601,9 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 	var queries []string
 	const callbackName = "test:access-token-lookup-count"
 	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
-		queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		if tx.Statement.Table == "users" || tx.Statement.Table == "user_access_tokens" {
+			queries = append(queries, tx.Statement.Table+" "+tx.Statement.SQL.String())
+		}
 	}))
 	t.Cleanup(func() { model.DB.Callback().Query().Remove(callbackName) })
 	countQueries := func(table, fragment string) int {
@@ -528,8 +640,8 @@ func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
 			if test.stepUp {
 				assert.Equal(t, service.AuthIdentity{UserID: user.Id, SessionID: model.AccessTokenSessionID(token.Id), UserAuthVersion: user.AuthVersion, SessionVersion: model.AccessTokenSessionVersion}, body.Identity)
 			}
-			// The access audit and authentication share one lookup: the
-			// credential query plus the owner's user row.
+			// Authentication and access auditing share the credential and owner
+			// lookups; audit-chain storage queries are not identity lookups.
 			assert.Len(t, queries, 2)
 			assert.Equal(t, test.tokenTable, countQueries("user_access_tokens", "token_hash"))
 			assert.Equal(t, test.legacyQuery, countQueries("users", "access_token = "))

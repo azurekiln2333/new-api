@@ -32,6 +32,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import { useEffect } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -49,6 +50,7 @@ import type {
   ChannelUsageDetail,
 } from '../../../types'
 import { ChannelConcurrencyContext } from '../../channel-concurrency-context'
+import { ChannelConfiguredGroupsContext } from '../../channel-group-warning'
 import { ChannelsProvider, useChannels } from '../../channels-provider'
 import { ChannelDetailsDrawer } from '../channel-details-drawer'
 import { ChannelMutateDrawer } from '../channel-mutate-drawer'
@@ -193,6 +195,8 @@ type DrawerTestProps = {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   showEditor?: boolean
+  configuredGroups?: ReadonlySet<string>
+  sensitiveVisible?: boolean
   concurrency?: {
     entriesById: Record<number, ChannelConcurrencyEntry>
     isPending: boolean
@@ -202,7 +206,12 @@ type DrawerTestProps = {
 }
 
 function DrawerHarness(props: DrawerTestProps) {
-  const { open, setOpen, currentRow } = useChannels()
+  const { open, setOpen, currentRow, setSensitiveVisible } = useChannels()
+  useEffect(() => {
+    if (props.sensitiveVisible !== undefined) {
+      setSensitiveVisible(props.sensitiveVisible)
+    }
+  }, [props.sensitiveVisible, setSensitiveVisible])
   if (props.showEditor && open === 'update-channel') {
     return (
       <ChannelMutateDrawer
@@ -242,7 +251,11 @@ function renderDrawer(props: DrawerTestProps) {
                   }
                 }
               >
-                <DrawerHarness {...props} />
+                <ChannelConfiguredGroupsContext.Provider
+                  value={props.configuredGroups}
+                >
+                  <DrawerHarness {...props} />
+                </ChannelConfiguredGroupsContext.Provider>
               </ChannelConcurrencyContext.Provider>
             </TooltipProvider>
           </ChannelsProvider>
@@ -974,39 +987,47 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(concurrency).queryByText('0 / 8')).not.toBeInTheDocument()
   })
 
-  it('labels an overdue concurrency count stale without reporting a failed refresh', async () => {
-    mockDetailApi(usageWithModels)
-    renderDrawer({
-      channel,
-      concurrency: {
-        entriesById: {
-          7: {
-            id: 7,
-            current: 5,
-            limit: 8,
-            scope: 'cluster',
-            sample_time: 1_700_000_000_000,
+  it.each([
+    { current: 5, limit: 8, label: '5 / 8' },
+    { current: 4, limit: null, label: '4 / ∞' },
+    { current: null, limit: 8, label: 'Unavailable' },
+  ])(
+    'an overdue $label reading keeps warning colour and an accessible name without inline Stale',
+    async ({ current, limit, label }) => {
+      mockDetailApi(usageWithModels)
+      renderDrawer({
+        channel,
+        concurrency: {
+          entriesById: {
+            7: {
+              id: 7,
+              current,
+              limit,
+              scope: 'cluster',
+              sample_time: 1_700_000_000_000,
+            },
           },
+          isPending: false,
+          stale: true,
+          refreshFailed: false,
         },
-        isPending: false,
-        stale: true,
-        refreshFailed: false,
-      },
-    })
+      })
 
-    const concurrency = await screen.findByRole('region', {
-      name: 'Concurrency',
-    })
-    expect(
-      concurrency.querySelector('[data-concurrency-current]')?.textContent
-    ).toContain('5')
-    expect(within(concurrency).getByText('Stale')).toBeVisible()
-    expect(
-      within(concurrency).queryByText(
-        'Last known sample; the latest refresh failed'
-      )
-    ).not.toBeInTheDocument()
-  })
+      const concurrency = await screen.findByRole('region', {
+        name: 'Concurrency',
+      })
+      const reading = within(concurrency).getByLabelText(`${label}: Stale`)
+      expect(reading).toHaveTextContent(label)
+      expect(reading).toHaveClass('text-warning')
+      expect(reading).toHaveAttribute('title', 'Stale')
+      expect(within(concurrency).queryByText('Stale')).not.toBeInTheDocument()
+      expect(
+        within(concurrency).queryByText(
+          'Last known sample; the latest refresh failed'
+        )
+      ).not.toBeInTheDocument()
+    }
+  )
 
   it('lists every channel group with the models it reaches', async () => {
     mockDetailApi(usageWithModels)
@@ -1033,6 +1054,122 @@ describe('ChannelDetailsDrawer', () => {
     expect(within(rows[0]).getByText('gpt-4o-mini')).toBeVisible()
     expect(within(rows[1]).queryByText('gpt-4o')).not.toBeInTheDocument()
     expect(within(rows[1]).getByText('gpt-4o-mini')).toBeVisible()
+  })
+
+  it.each([
+    {
+      name: 'all equal effective sets share All despite whitelist order and duplicates',
+      group: 'vip,default,trial',
+      groupModels: {
+        vip: ['gpt-4o-mini', 'gpt-4o', 'gpt-4o-mini'],
+        trial: ['gpt-4o', 'gpt-4o-mini'],
+      },
+      labels: [['All']],
+      models: [['gpt-4o-mini', 'gpt-4o']],
+    },
+    {
+      name: 'partly equal sets share their group names in first appearance order',
+      group: 'vip,trial,default',
+      groupModels: {
+        trial: ['gpt-4o'],
+        default: ['gpt-4o', 'gpt-4o-mini', 'gpt-4o'],
+      },
+      labels: [['vip', 'default'], ['trial']],
+      models: [['gpt-4o-mini', 'gpt-4o'], ['gpt-4o']],
+    },
+    {
+      name: 'distinct effective sets retain every group and a real empty result',
+      group: 'default,vip,trial',
+      groupModels: { vip: ['gpt-4o'], trial: ['retired-model'] },
+      labels: [['default'], ['vip'], ['trial']],
+      models: [['gpt-4o-mini', 'gpt-4o'], ['gpt-4o'], []],
+    },
+    {
+      name: 'equal empty sets share All without widening to channel models',
+      group: 'vip,trial',
+      groupModels: { vip: ['retired-model'], trial: ['another-retired-model'] },
+      labels: [['All']],
+      models: [[]],
+    },
+    {
+      name: 'single group retains its own name',
+      group: 'vip',
+      groupModels: {},
+      labels: [['vip']],
+      models: [['gpt-4o-mini', 'gpt-4o']],
+    },
+  ])('$name', async (fixture) => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: fixture.group,
+        models: 'gpt-4o-mini,gpt-4o,gpt-4o-mini',
+        settings: JSON.stringify({ group_models: fixture.groupModels }),
+      },
+    })
+    const groups = await screen.findByRole('region', { name: 'Groups' })
+    const labels = within(groups).getAllByRole('term')
+    const lists = within(groups).getAllByRole('definition')
+    expect(labels).toHaveLength(fixture.labels.length)
+    for (const [index, names] of fixture.labels.entries()) {
+      for (const name of names) {
+        expect(
+          within(labels[index]).getByText(name, { exact: true })
+        ).toBeVisible()
+      }
+      expect(
+        within(lists[index])
+          .queryAllByRole('listitem')
+          .map((item) => item.textContent)
+      ).toEqual(fixture.models[index])
+      if (!fixture.models[index].length) {
+        expect(within(lists[index]).getByText('-')).toBeVisible()
+      }
+    }
+  })
+
+  it('buckets only public effective models for a read-only administrator and retains full long labels', async () => {
+    const longGroup = '组'.repeat(255)
+    const longModel = 'm'.repeat(255)
+    const chineseModel = '模'.repeat(255)
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'reader',
+      role: ROLE.ADMIN,
+      permissions: { admin_permissions: { channel: { read: true } } },
+    })
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: `${longGroup},vip,private`,
+        models: `${longModel},${chineseModel},private-model`,
+        settings: JSON.stringify({
+          group_models: { private: ['private-model'] },
+        }),
+        channel_info: {
+          ...channel.channel_info,
+          is_multi_key: true,
+          multi_key_size: 2,
+          multi_key_models: {
+            '0': [longModel, chineseModel],
+            '1': ['private-model'],
+          },
+          multi_key_users: { '1': 8 },
+        },
+      },
+    })
+    const groups = await screen.findByRole('region', { name: 'Groups' })
+    expect(within(groups).getAllByRole('definition')).toHaveLength(2)
+    expect(within(groups).getByText(longGroup, { exact: true })).toBeVisible()
+    expect(within(groups).getByText('vip', { exact: true })).toBeVisible()
+    expect(within(groups).getByText(longModel, { exact: true })).toBeVisible()
+    expect(
+      within(groups).getByText(chineseModel, { exact: true })
+    ).toBeVisible()
+    expect(within(groups).queryByText('private-model')).not.toBeInTheDocument()
+    expect(within(groups).queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('does not list a model the restricted group cannot reach', async () => {
@@ -1098,6 +1235,66 @@ describe('ChannelDetailsDrawer', () => {
     const groups = screen.getByRole('region', { name: 'Groups' })
     expect(within(groups).getByText('vip')).toBeVisible()
     expect(within(groups).getByText('gpt-4o')).toBeVisible()
+  })
+
+  it('shows deleted-group warnings for missing configured groups and masks them when hidden', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: {
+        ...channel,
+        group: ' default, retired, vip, retired, VIP ',
+      },
+      configuredGroups: new Set(['default', 'vip']),
+    })
+
+    const warning = await screen.findByRole('note', {
+      name: 'Group no longer exists',
+    })
+    expect(within(warning).getByText('retired', { exact: true })).toBeVisible()
+    expect(within(warning).getByText('VIP', { exact: true })).toBeVisible()
+    expect(
+      within(warning).queryByText('default', { exact: true })
+    ).not.toBeInTheDocument()
+    expect(
+      within(warning).queryByText('vip', { exact: true })
+    ).not.toBeInTheDocument()
+
+    cleanup()
+    renderDrawer({
+      channel: { ...channel, group: 'default,retired' },
+      configuredGroups: new Set(['default']),
+      sensitiveVisible: false,
+    })
+
+    const maskedWarning = await screen.findByRole('note', {
+      name: 'Group no longer exists',
+    })
+    expect(within(maskedWarning).getByText('••••')).toBeVisible()
+    expect(
+      within(maskedWarning).queryByText('retired', { exact: true })
+    ).not.toBeInTheDocument()
+  })
+
+  it('omits deleted-group warnings when all groups exist or the catalog is unavailable', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({
+      channel: { ...channel, group: 'default,vip' },
+      configuredGroups: new Set(['default', 'vip']),
+    })
+    await screen.findByRole('list', { name: 'Model status' })
+    expect(
+      screen.queryByRole('note', { name: 'Group no longer exists' })
+    ).not.toBeInTheDocument()
+
+    cleanup()
+    renderDrawer({
+      channel: { ...channel, group: 'default,retired' },
+      configuredGroups: undefined,
+    })
+    await screen.findByRole('list', { name: 'Model status' })
+    expect(
+      screen.queryByRole('note', { name: 'Group no longer exists' })
+    ).not.toBeInTheDocument()
   })
 })
 

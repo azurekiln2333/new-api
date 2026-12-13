@@ -4,9 +4,13 @@
 package model
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
+	"maps"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -57,6 +62,81 @@ type Account struct {
 	DeletedAt               gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
+// AccountProxyEscrow retains unlinked imported proxies independently of account
+// lifetime until proxy management consumes them. The payload is never API JSON.
+type AccountProxyEscrow struct {
+	Id             int    `gorm:"primaryKey" json:"id"`
+	KeyFingerprint string `gorm:"type:char(64);not null;uniqueIndex" json:"-"`
+	Payload        string `gorm:"type:text" json:"-"`
+	CreatedTime    int64  `json:"created_time"`
+}
+
+func (escrow *AccountProxyEscrow) OpenPayload() ([]byte, error) {
+	return common.OpenSecret(escrow.Payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+}
+
+func StoreAccountProxyEscrow(ctx context.Context, proxyKey string, payload []byte) (*AccountProxyEscrow, bool, error) {
+	// Base64 plus GCM overhead must remain within MySQL's TEXT byte capacity.
+	if proxyKey == "" || len(payload) == 0 || len(payload) > 48000 {
+		return nil, false, ErrAccountInvalid
+	}
+	secret := os.Getenv("CRYPTO_SECRET")
+	if secret == "" {
+		secret = os.Getenv("SESSION_SECRET")
+	}
+	if secret == "" {
+		return nil, false, common.ErrSecretBoxUnconfigured
+	}
+	fingerprint := common.GenerateHMACWithKey([]byte(secret), "new-api/account-proxy-escrow/key-fingerprint/v1/"+proxyKey)
+	var escrow AccountProxyEscrow
+	created := false
+	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		escrow = AccountProxyEscrow{KeyFingerprint: fingerprint, CreatedTime: time.Now().Unix()}
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if tx.Model(&AccountProxyEscrow{}).Where("key_fingerprint = ?", fingerprint).
+				UpdateColumn("created_time", gorm.Expr("created_time")).Error != nil {
+				return ErrAccountStorage
+			}
+		}
+		result := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "key_fingerprint"}},
+			DoNothing: true,
+		}).Create(&escrow)
+		if result.Error != nil {
+			return ErrAccountStorage
+		}
+		// The insert establishes a write lock even for SQLite. Read the actual
+		// row instead of interpreting MySQL affected-row/clientFoundRows rules.
+		escrow = AccountProxyEscrow{}
+		if lockForUpdate(tx).Where("key_fingerprint = ?", fingerprint).First(&escrow).Error != nil {
+			return ErrAccountStorage
+		}
+		created = escrow.Payload == ""
+		sealed, err := common.SealSecret(payload, "account_proxy_escrows/payload/"+strconv.Itoa(escrow.Id))
+		if err != nil {
+			return err
+		}
+		if tx.Model(&escrow).Update("payload", sealed).Error != nil {
+			return ErrAccountStorage
+		}
+		escrow.Payload = sealed
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return &escrow, created, nil
+}
+
+func ListAccountProxyEscrows(ctx context.Context, afterID, limit int) ([]AccountProxyEscrow, error) {
+	rows := make([]AccountProxyEscrow, 0)
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Where("id > ?", max(0, afterID)).
+		Order("id").Limit(max(1, min(limit, 1000))).Find(&rows).Error != nil {
+		return nil, ErrAccountStorage
+	}
+	return rows, nil
+}
+
 // AccountInput uses pointers for optional settings so explicit zero and false
 // survive create/import/update. Credentials and Extra retain raw JSON numbers.
 type AccountInput struct {
@@ -67,6 +147,7 @@ type AccountInput struct {
 	Credentials        map[string]common.RawMessage `json:"credentials"`
 	ClearCredentials   []string                     `json:"clear_credentials"`
 	Extra              map[string]common.RawMessage `json:"extra"`
+	ExtraJSON          *string                      `json:"extra_json"`
 	ProxyId            *int                         `json:"proxy_id"`
 	Concurrency        *int                         `json:"concurrency"`
 	Priority           *int                         `json:"priority"`
@@ -149,6 +230,20 @@ func (account *Account) applyInput(input AccountInput) error {
 	if input.ProxyId != nil {
 		account.ProxyId = nil
 	}
+	if input.ExtraJSON != nil {
+		if input.Extra != nil || len(*input.ExtraJSON) > 24000 {
+			return ErrAccountInvalid
+		}
+		var extra map[string]common.RawMessage
+		if common.UnmarshalJsonStr(*input.ExtraJSON, &extra) != nil || extra == nil {
+			return ErrAccountInvalid
+		}
+		raw, err := common.Marshal(extra)
+		if err != nil || len(raw) > 24000 {
+			return ErrAccountInvalid
+		}
+		account.Extra = string(raw)
+	}
 	if input.Extra != nil {
 		raw, err := common.Marshal(input.Extra)
 		if err != nil || len(raw) > 24000 {
@@ -173,7 +268,7 @@ func (account *Account) applyInput(input AccountInput) error {
 	return nil
 }
 
-func CreateAccount(ctx context.Context, input AccountInput) (*Account, error) {
+func CreateAccount(ctx context.Context, input AccountInput, databases ...*gorm.DB) (*Account, error) {
 	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
 		return nil, ErrAccountInvalid
 	}
@@ -195,7 +290,14 @@ func CreateAccount(ctx context.Context, input AccountInput) (*Account, error) {
 	}
 	account.CreatedTime = time.Now().Unix()
 	account.UpdatedTime = account.CreatedTime
-	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+	database := DB
+	if len(databases) > 0 {
+		database = databases[0]
+	}
+	if database == nil {
+		return nil, ErrAccountStorage
+	}
+	err = database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(account).Error; err != nil {
 			return ErrAccountStorage
 		}
@@ -278,6 +380,7 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			if err != nil {
 				return err
 			}
+			previous := maps.Clone(values)
 			for key, value := range input.Credentials {
 				var text string
 				if common.Unmarshal(value, &text) == nil && text == "" {
@@ -287,6 +390,9 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			}
 			for _, key := range input.ClearCredentials {
 				delete(values, key)
+			}
+			if err := account.redactCredentialEchoes(previous, values); err != nil {
+				return err
 			}
 			raw, err := common.Marshal(values)
 			if err != nil || len(raw) > 24000 {
@@ -309,6 +415,135 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 		return nil, err
 	}
 	return &account, nil
+}
+
+// Retiring a credential must not reveal its copies in ordinary metadata when
+// the management projection starts masking only the replacement credential.
+// Redact while the old document is still available under the same row lock.
+func (account *Account) redactCredentialEchoes(previous, current map[string]common.RawMessage) error {
+	secrets := []string{}
+	for _, value := range previous {
+		secrets = append(secrets, accountCredentialEchoValues(value)...)
+	}
+	retained := []string{}
+	for _, value := range current {
+		retained = append(retained, accountCredentialEchoValues(value)...)
+	}
+	secrets = slices.DeleteFunc(secrets, func(secret string) bool { return slices.Contains(retained, secret) })
+	if len(secrets) == 0 {
+		return nil
+	}
+	slices.SortFunc(secrets, func(left, right string) int {
+		if len(left) != len(right) {
+			return len(right) - len(left)
+		}
+		return strings.Compare(left, right)
+	})
+	secrets = slices.Compact(secrets)
+	raw, err := redactAccountCredentialMetadata(common.RawMessage(account.Extra), secrets)
+	if err != nil {
+		return common.ErrSecretBoxInvalid
+	}
+	if len(raw) > 24000 {
+		return ErrAccountInvalid
+	}
+	account.Extra = string(raw)
+	for _, field := range []*string{&account.Name, &account.Notes, &account.ErrorMessage, &account.TempUnschedulableReason} {
+		for _, secret := range secrets {
+			*field = strings.ReplaceAll(*field, secret, "[redacted]")
+		}
+	}
+	return nil
+}
+
+func accountCredentialEchoValues(raw common.RawMessage) []string {
+	switch common.GetJsonType(raw) {
+	case "string":
+		var value string
+		if common.Unmarshal(raw, &value) == nil && value != "" {
+			return []string{value}
+		}
+	case "number":
+		return []string{string(bytes.TrimSpace(raw))}
+	case "object":
+		var object map[string]common.RawMessage
+		if common.Unmarshal(raw, &object) == nil {
+			values := []string{}
+			for _, value := range object {
+				values = append(values, accountCredentialEchoValues(value)...)
+			}
+			return values
+		}
+	case "array":
+		var items []common.RawMessage
+		if common.Unmarshal(raw, &items) == nil {
+			values := []string{}
+			for _, value := range items {
+				values = append(values, accountCredentialEchoValues(value)...)
+			}
+			return values
+		}
+	}
+	return nil
+}
+
+func redactAccountCredentialMetadata(raw common.RawMessage, secrets []string) (common.RawMessage, error) {
+	switch common.GetJsonType(raw) {
+	case "string":
+		var value string
+		if err := common.Unmarshal(raw, &value); err != nil {
+			return nil, err
+		}
+		for _, secret := range secrets {
+			value = strings.ReplaceAll(value, secret, "[redacted]")
+		}
+		return common.Marshal(value)
+	case "number":
+		if slices.Contains(secrets, string(bytes.TrimSpace(raw))) {
+			return common.RawMessage(`"[redacted]"`), nil
+		}
+	case "object":
+		var object map[string]common.RawMessage
+		if err := common.Unmarshal(raw, &object); err != nil {
+			return nil, err
+		}
+		redacted := make(map[string]common.RawMessage, len(object))
+		for _, key := range slices.Sorted(maps.Keys(object)) {
+			name := key
+			for _, secret := range secrets {
+				name = strings.ReplaceAll(name, secret, "[redacted]")
+			}
+			base := name
+			for suffix := 2; ; suffix++ {
+				_, used := redacted[name]
+				_, reserved := object[name]
+				if !used && (!reserved || name == key) {
+					break
+				}
+				name = base + " (" + strconv.Itoa(suffix) + ")"
+			}
+			value, err := redactAccountCredentialMetadata(object[key], secrets)
+			if err != nil {
+				return nil, err
+			}
+			redacted[name] = value
+		}
+		return common.Marshal(redacted)
+	case "array":
+		var items []common.RawMessage
+		if err := common.Unmarshal(raw, &items); err != nil {
+			return nil, err
+		}
+		for i := range items {
+			value, err := redactAccountCredentialMetadata(items[i], secrets)
+			if err != nil {
+				return nil, err
+			}
+			items[i] = value
+		}
+		return common.Marshal(items)
+	}
+	return raw, nil
 }
 
 func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
@@ -341,10 +576,41 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		return nil, ErrAccountInvalid
 	}
 	raw, err := common.Marshal(credentials)
-	if err != nil || len(raw) > 24000 {
+	if err != nil {
 		return nil, ErrAccountInvalid
 	}
 	defer clear(raw)
+	if len(raw) > 24000 {
+		// Internal refresh ownership is not user credential capacity. Reserve a
+		// small typed intent budget while retaining every public credential byte.
+		intentRaw := credentials["_new_api_refresh"]
+		var fields map[string]common.RawMessage
+		var intent struct {
+			Owner       string `json:"owner"`
+			Fingerprint string `json:"token_fingerprint"`
+		}
+		if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
+			common.Unmarshal(intentRaw, &fields) != nil || len(fields) != 2 || fields["owner"] == nil || fields["token_fingerprint"] == nil ||
+			common.Unmarshal(intentRaw, &intent) != nil || intent.Owner == "" || len(intent.Owner) > 128 || len(intent.Fingerprint) != 64 {
+			return nil, ErrAccountInvalid
+		}
+		fingerprint, decodeErr := hex.DecodeString(intent.Fingerprint)
+		if decodeErr != nil || len(fingerprint) != 32 {
+			return nil, ErrAccountInvalid
+		}
+		public := make(map[string]common.RawMessage, len(credentials)-1)
+		for key, value := range credentials {
+			if key != "_new_api_refresh" {
+				public[key] = value
+			}
+		}
+		publicRaw, marshalErr := common.Marshal(public)
+		publicSize := len(publicRaw)
+		clear(publicRaw)
+		if marshalErr != nil || publicSize > 24000 {
+			return nil, ErrAccountInvalid
+		}
+	}
 	var current Account
 	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
@@ -362,6 +628,13 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		if current.Credentials != expected.Credentials || current.Platform != expected.Platform || current.Type != expected.Type {
 			return ErrAccountConflict
 		}
+		previous, err := current.OpenCredentials()
+		if err != nil {
+			return err
+		}
+		if err := current.redactCredentialEchoes(previous, credentials); err != nil {
+			return err
+		}
 		current.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(current.Id))
 		if err != nil {
 			return err
@@ -369,7 +642,9 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		current.UsageSnapshot, current.UsageFetchedAt = "", 0
 		current.UpdatedTime = time.Now().Unix()
 		if tx.Model(&current).Updates(map[string]any{
-			"credentials": current.Credentials, "usage_snapshot": "", "usage_fetched_at": 0, "updated_time": current.UpdatedTime,
+			"credentials": current.Credentials, "extra": current.Extra, "name": current.Name, "notes": current.Notes,
+			"error_message": current.ErrorMessage, "temp_unschedulable_reason": current.TempUnschedulableReason,
+			"usage_snapshot": "", "usage_fetched_at": 0, "updated_time": current.UpdatedTime,
 		}).Error != nil {
 			return ErrAccountStorage
 		}

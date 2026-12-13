@@ -5,7 +5,6 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -35,11 +34,8 @@ import (
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
-
-	_ "net/http/pprof"
 )
 
 //go:embed web/dist
@@ -181,6 +177,15 @@ func main() {
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
 
+	// Revoke login sessions the active SESSION_SECRET can no longer verify. A
+	// rotated secret leaves every already-issued session unusable while its row
+	// still counts as active in the session list. This never touches audit_logs.
+	if revoked, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
+		common.SysError(common.LogText("failed to revoke sessions of a previous signing key: %s", err.Error()))
+	} else if revoked > 0 {
+		common.SysLog(common.LogText("revoked %d login sessions that an earlier session signing key issued", revoked))
+	}
+
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler
 	// calls service.RunTaskPollingOnce, which needs this factory set.
@@ -207,13 +212,14 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
-	host := os.Getenv("HOST")
-	if os.Getenv("ENABLE_PPROF") == "true" {
-		gopool.Go(func() {
-			log.Println(http.ListenAndServe(net.JoinHostPort(host, "8005"), nil))
-		})
-		go common.Monitor()
-		common.SysLog(common.LogText("pprof enabled"))
+	// The legacy ENABLE_PPROF listener on :8005 is gone: it served the default
+	// http mux without authentication. ENABLE_PPROF=true is now a compatibility
+	// alias for the root-only, default-off /api/performance/profile endpoint
+	// (ENABLE_PPROF_DIAGNOSTICS=true takes priority). Enabling diagnostics never
+	// starts a background sampler; sampling only runs when a root request asks
+	// for it, and no unauthenticated listener is opened.
+	if common.ProfileDiagnosticsEnabled() {
+		common.SysLog(common.LogText("pprof diagnostics enabled"))
 	}
 
 	err = common.StartPyroScope()
@@ -252,6 +258,7 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
+	host := os.Getenv("HOST")
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
 		Handler: server,

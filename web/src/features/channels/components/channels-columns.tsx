@@ -97,6 +97,10 @@ import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelBudgetCell } from './channel-budget-cell'
+import {
+  ChannelConfiguredGroupsContext,
+  ChannelGroupWarning,
+} from './channel-group-warning'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { ChannelUsedTokens } from './channel-usage-context'
@@ -109,6 +113,8 @@ import {
   type CodexUsageDialogData,
 } from './dialogs/codex-usage-dialog'
 import { NumericSpinnerInput } from './numeric-spinner-input'
+
+export { ChannelConfiguredGroupsContext }
 
 function parseIonetMeta(otherInfo: string | null | undefined): null | {
   source?: string
@@ -835,6 +841,10 @@ export function useChannelsColumns(
                   )}
                   <UpstreamUpdateTags channel={channel} />
                 </div>
+                <ChannelGroupWarning
+                  group={channel.group}
+                  sensitiveVisible={sensitiveVisible}
+                />
                 {channel.remark && (
                   <TooltipProvider delay={200}>
                     <Tooltip>
@@ -1132,8 +1142,15 @@ export function useChannelsColumns(
           )
         },
         filterFn: (row, id, value) => {
+          const hidden = row.original.hidden === true
           if (!value || value.length === 0 || value.includes('all')) {
-            return true
+            return !hidden
+          }
+          if (value.includes('hidden')) {
+            return hidden
+          }
+          if (hidden) {
+            return false
           }
           const status = row.getValue(id) as number
           if (value.includes('enabled')) {
@@ -1141,12 +1158,6 @@ export function useChannelsColumns(
           }
           if (value.includes('disabled')) {
             return status !== 1
-          }
-          if (value.includes('hidden')) {
-            return row.original.hidden === true
-          }
-          if (value.includes('not-hidden')) {
-            return row.original.hidden !== true
           }
           return false
         },

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -102,6 +103,213 @@ func TestJSONModelRoutingUsesReadersForDiskBodies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	_, channel, _ := setupDistributorModelKeyRoute(t, false, false)
+	previousOptions := common.OptionMap
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap = map[string]string{
+		"log_setting.request_content_enabled":   "true",
+		"log_setting.request_content_max_bytes": "262144",
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	previousLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = previousLogConsume })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
+	t.Setenv("LOG_SQL_DSN", "")
+	require.NoError(t, model.MigrateLogRequestDetails())
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}), "the shared SQLite fixture must include the log row linked to raw content")
+
+	original := []byte(fmt.Sprintf(`{"model":"key-route-model","group":"default","channel_id":%d,"messages":[{"role":"user","content":"playground raw identity"}]}`, channel.Id))
+	var captured common.RequestContentSnapshot
+	var rewritten []byte
+	router := gin.New()
+	router.POST("/pg/chat/completions",
+		BodyStorageCleanup(),
+		RequestId(),
+		func(c *gin.Context) {
+			c.Set("id", 77)
+			c.Set("role", common.RoleRootUser)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		},
+		RequestLogDiagnostics(),
+		Distribute(),
+		func(c *gin.Context) {
+			snapshot := common.RequestContent(c)
+			require.NotNil(t, snapshot)
+			require.NotNil(t, snapshot.Raw, "channel_id rewrite must preserve the original raw capture")
+			assert.Equal(t, 0, snapshot.TokenID, "Playground has an exact tokenless identity")
+			assert.Equal(t, 0, snapshot.Raw.TokenID)
+			assert.EqualValues(t, len(original), snapshot.Raw.TotalBytes)
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			rewritten, err = io.ReadAll(storage)
+			require.NoError(t, err)
+			assert.NotContains(t, string(rewritten), "channel_id")
+			assert.Contains(t, string(rewritten), "playground raw identity")
+			captured = *snapshot
+			other := model.NewLogOther()
+			other.SetAdmin("request_content", common.RequestContentMetadata{Ref: snapshot.Ref, Status: snapshot.Status})
+			require.NoError(t, model.WithLogRequestDetail(c.Request.Context(), snapshot, func(logDB *gorm.DB, detailErr error) error {
+				if detailErr != nil {
+					return detailErr
+				}
+				return logDB.Create(&model.Log{UserId: snapshot.UserID, TokenId: snapshot.TokenID, RequestId: snapshot.RequestID,
+					CreatedAt: snapshot.CreatedAt, Type: model.LogTypeConsume, Other: other.JSONString()}).Error
+			}))
+			c.Status(http.StatusOK)
+		})
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(string(original)))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.NotEmpty(t, captured.Ref)
+	require.Eventually(t, func() bool {
+		detail, err := model.GetLogRequestDetail(t.Context(), captured.Ref)
+		return err == nil && detail.StorageVersion == 2
+	}, 10*time.Second, 20*time.Millisecond, "the raw writer must persist the original lease after request-body replacement")
+	detail, err := model.GetLogRequestDetail(t.Context(), captured.Ref)
+	require.NoError(t, err)
+	assert.Equal(t, 0, detail.TokenID)
+	assert.NotEmpty(t, detail.SessionID)
+	rawReader, size, digest, err := model.OpenLogRequestRaw(t.Context(), captured.Ref)
+	require.NoError(t, err)
+	defer rawReader.Close()
+	actual, err := io.ReadAll(rawReader)
+	require.NoError(t, err)
+	assert.Equal(t, original, actual)
+	assert.EqualValues(t, len(original), size)
+	assert.NotEmpty(t, digest)
+}
+
+// TestGoalTurnMetadataScanDecision covers the routing scan's own decision: when
+// the descriptor it located may stand in for the full decode channel selection
+// used to perform, and when the body must still be decoded. The oracle is the
+// plain decode of the same body plus the goal-turn filter it produces.
+func TestGoalTurnMetadataScanDecision(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previous := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+	large := strings.Repeat("x", 200)
+	for _, tc := range []struct {
+		name   string
+		body   string
+		header string
+		goal   bool
+	}{
+		{
+			name: "descriptor located by the scan",
+			body: `{"model":"model-a","client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			name: "metadata present without the descriptor",
+			body: `{"model":"model-a","client_metadata":{"other":1}}`,
+		},
+		{
+			name: "body without any metadata",
+			body: `{"model":"model-a","input":"` + large + `"}`,
+		},
+		{
+			name:   "header decides when the body has no descriptor",
+			body:   `{"model":"model-a"}`,
+			header: `{"turn_trigger":"goal"}`,
+			goal:   true,
+		},
+		{
+			name: "escaped client_metadata spelling still resolves",
+			body: `{"model":"model-a","\u0063lient_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			// The host JSON decoder matches struct field names ignoring case, so
+			// this spelling still reaches the client_metadata field.
+			name: "client_Metadata is the same field as client_metadata",
+			body: `{"model":"model-a","client_Metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			// client_metadata decodes into a map, and map keys are matched
+			// exactly, so a re-cased descriptor is genuinely absent for the full
+			// decode as well. The scan must not be more permissive than it.
+			name: "a re-cased key inside the metadata object stays absent",
+			body: `{"model":"model-a","client_metadata":{"X-Codex-Turn-Metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+		},
+		{
+			name: "duplicate client_metadata is a decode decision",
+			body: `{"model":"model-a","client_metadata":{"a":1},"client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`,
+			goal: true,
+		},
+		{
+			name: "a non-object client_metadata is a decode decision",
+			body: `{"model":"model-a","client_metadata":"not-an-object"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, disk := range []bool{false, true} {
+				storageName := "memory"
+				if disk {
+					storageName = "file"
+				}
+				t.Run(storageName, func(t *testing.T) {
+					common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					if tc.header != "" {
+						c.Request.Header.Set("x-codex-turn-metadata", tc.header)
+					}
+					storage, err := common.CreateBodyStorage([]byte(tc.body))
+					require.NoError(t, err)
+					defer common.CleanupBodyStorage(c)
+					if disk {
+						c.Set(common.KeyBodyStorage, streamedBodyStorage{storage})
+					} else {
+						c.Set(common.KeyBodyStorage, storage)
+					}
+					_, err = getModelFromJSONBody(c)
+					require.NoError(t, err)
+					service.ApplyGoalTurnConstraintFromRequest(c)
+
+					// Oracle: the full decode of the same body decides the same turn.
+					oracle, _ := gin.CreateTestContext(httptest.NewRecorder())
+					oracle.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+					oracle.Request.Header.Set("Content-Type", "application/json")
+					if tc.header != "" {
+						oracle.Request.Header.Set("x-codex-turn-metadata", tc.header)
+					}
+					service.ApplyGoalTurnConstraintFromRequest(oracle)
+
+					assert.Equal(t, goalTurnFilterPresent(oracle), goalTurnFilterPresent(c), "classification must match the full decode")
+					assert.Equal(t, tc.goal, goalTurnFilterPresent(c))
+					// The routing scan must still replay the body for later readers.
+					replayed, err := io.ReadAll(c.Request.Body)
+					require.NoError(t, err)
+					assert.Equal(t, tc.body, string(replayed))
+				})
+			}
+		})
+	}
+}
+
+func goalTurnFilterPresent(c *gin.Context) bool {
+	for _, filter := range service.GetChannelConstraints(c).Filters {
+		if filter.Kind == filterdto.FilterGoalTurn {
+			return true
+		}
+	}
+	return false
 }
 
 func TestChannelMatchesExpectedTaskPluginUsesGenericChannelSetting(t *testing.T) {
@@ -1125,6 +1333,37 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
 				require.Len(t, service.RequestPolicy(c).TriedKeyEntryIDs, 2)
 				assert.Equal(t, first.KeyEntryIDs[0], service.RequestPolicy(c).TriedKeyEntryIDs[1])
+			})
+
+			t.Run("hidden saved and appended Keys still forward through the runtime", func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, true)
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", second.Id).UpdateColumn("hidden", true).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				console, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				for _, item := range console.Items {
+					assert.NotEqual(t, second.Id, item.ChannelID, "the management projection hides the source")
+				}
+				c := newDistributorModelKeyRouteContext()
+				selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				assert.Equal(t, second.Id, selected.Id, "saved routing still starts with the hidden source")
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, "key-3", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+				state := service.RequestPolicy(c)
+				state.TriedKeyEntryIDs = append(append([]int64{}, first.KeyEntryIDs...), second.KeyEntryIDs...)
+				updated, err := model.UpdateChannelKeyAllocations(second.Id, second.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					return append(entries, model.ChannelKeyEntry{Key: "new-hidden-forward-key", Status: common.ChannelStatusEnabled}), nil, nil
+				})
+				require.NoError(t, err)
+				selected, _, err = service.CacheGetRandomSatisfiedChannel(&service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				assert.Equal(t, second.Id, selected.Id)
+				assert.Equal(t, updated.KeyEntryIDs[2], state.KeyRouteEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, "new-hidden-forward-key", common.GetContextKeyString(c, constant.ContextKeyChannelKey), "appended hidden Keys retain exact selected allocation identity")
 			})
 
 			t.Run("setup retains eligibility and consumes forced ID", func(t *testing.T) {

@@ -77,6 +77,17 @@ func DrainAuditOutbox(ctx context.Context) (delivered int) {
 		}
 		// The row is never deleted: it is rescheduled with bounded backoff and
 		// stays pending until a delivery succeeds.
+		if errors.Is(deliveryErr, ErrAuditEventCleared) {
+			// The clear owns this obligation. Retire it instead of retrying a
+			// delivery the waterline will refuse forever, and do not count it as a
+			// delivery: nothing was written to the sink. The retire keeps the
+			// category, because a plain acknowledgement clears last_error and would
+			// erase the only record of why the row never reached the sink.
+			if retireErr := retireClearedWithBoundedContext(ctx, event); retireErr != nil {
+				logger.LogError(ctx, common.LogText("audit outbox cleared ack failed: %s", ClassifyAuditDeliveryError(retireErr)))
+			}
+			continue
+		}
 		attempts := event.Attempts + 1
 		next := common.GetTimestamp() + AuditOutboxBackoff(attempts)
 		if rescheduleErr := rescheduleWithBoundedContext(ctx, event, attempts, next, ClassifyAuditDeliveryError(deliveryErr)); rescheduleErr != nil {
@@ -111,6 +122,19 @@ func releaseWithBoundedContext(ctx context.Context, event *AuditEventOutbox) err
 	return ReleaseAuditEventLease(writeCtx, event.Id, event.LeaseToken)
 }
 
+func retireClearedWithBoundedContext(ctx context.Context, event *AuditEventOutbox) error {
+	writeCtx, cancel := outboxWriteContext()
+	defer cancel()
+	// Same lease guard as a normal acknowledgement, and the category replaces
+	// the plain acknowledgement's empty last_error so the reason survives.
+	return DB.WithContext(writeCtx).Model(&AuditEventOutbox{}).
+		Where("id = ? AND delivered_at = 0 AND lease_token = ?", event.Id, event.LeaseToken).
+		Updates(map[string]any{
+			"delivered_at": common.GetTimestamp(), "last_error": SecurityAuditOutboxCleared,
+			"lease_token": "", "lease_until": 0,
+		}).Error
+}
+
 // auditLeaseCoversAttempt reports whether the current lease still extends far
 // enough past now to cover one bounded delivery attempt.
 func auditLeaseCoversAttempt(event *AuditEventOutbox) bool {
@@ -128,24 +152,27 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		return errors.New("log database unavailable")
 	}
 	entry := AuditLog{
-		EventId:    event.EventId,
-		UserId:     event.ActorUserId,
-		Username:   event.ActorUsername,
-		ActorRole:  event.ActorRole,
-		CreatedAt:  event.CreatedAt,
-		Category:   event.Category,
-		Action:     event.Action,
-		TokenRef:   event.TokenRef,
-		AuthMethod: event.AuthMethod,
-		Ip:         event.Ip,
-		UserAgent:  event.UserAgent,
-		Method:     event.Method,
-		Route:      event.Route,
-		Status:     event.Status,
-		Success:    event.Success,
-		RequestId:  event.RequestId,
-		Content:    event.Content,
-		Other:      AuditOther{},
+		EventId:          event.EventId,
+		UserId:           event.ActorUserId,
+		Username:         event.ActorUsername,
+		ActorRole:        event.ActorRole,
+		CreatedAt:        event.CreatedAt,
+		Category:         event.Category,
+		Action:           event.Action,
+		TokenRef:         event.TokenRef,
+		AuthMethod:       event.AuthMethod,
+		Ip:               event.Ip,
+		UserAgent:        event.UserAgent,
+		Method:           event.Method,
+		Route:            event.Route,
+		Status:           event.Status,
+		Success:          event.Success,
+		RequestId:        event.RequestId,
+		Content:          event.Content,
+		ActorEmail:       event.ActorEmail,
+		CredentialMasked: event.CredentialMasked,
+		LatencyMs:        event.LatencyMs,
+		Other:            AuditOther{},
 	}
 	var params AuditFields
 	if event.ParamsJson != "" {
@@ -155,7 +182,9 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		// not block the drain of every later audit event.
 		var payload map[string]json.RawMessage
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &payload); err != nil {
-			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them: %s", event.EventId, err))
+			// The stored params are durable bytes and may themselves contain
+			// credentials, so the decode cause is not a process-log field.
+			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them", event.EventId))
 			payload = nil
 		}
 		if _, versioned := payload["_audit_outbox_format"]; versioned {
@@ -170,10 +199,11 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 			if entry.Other.AuditInfo == nil {
 				entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
 			}
-			return WriteAuditLogEntry(ctx, entry)
+			trustAuditSnapshotReference(&entry)
+			return WriteAuditLogEntry(WithAuditOutboxId(ctx, event.Id), entry)
 		}
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &params); err != nil {
-			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them: %s", event.EventId, err))
+			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them", event.EventId))
 			params = AuditFields{}
 		}
 	}
@@ -187,7 +217,8 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		}
 	}
 	entry.Other.AuditInfo = auditRequestInfoFromEvent(event)
-	return WriteAuditLogEntry(ctx, entry)
+	trustAuditSnapshotReference(&entry)
+	return WriteAuditLogEntry(WithAuditOutboxId(ctx, event.Id), entry)
 }
 
 // auditRequestInfoFromEvent reconstructs the request record for a row enqueued

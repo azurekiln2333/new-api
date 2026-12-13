@@ -31,7 +31,7 @@ import {
 } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Switch } from '@/components/ui/switch'
-import { parseSidebarModulesAdmin } from '@/features/system-settings/maintenance/config'
+import { parseSidebarModules } from '@/features/system-settings/maintenance/config'
 import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -61,29 +61,12 @@ export function SidebarModulesCard() {
 
   const sectionDefs: SectionDef[] = [
     {
-      key: 'chat',
-      title: t('Chat Area'),
-      description: t('Playground and chat functions'),
+      key: 'general',
+      title: t('General Area'),
+      description: t('Dashboard, API keys, and Playground'),
       modules: [
         {
-          key: 'playground',
-          title: t('Playground'),
-          description: t('AI model testing environment'),
-        },
-        {
-          key: 'chat',
-          title: t('Chat'),
-          description: t('Chat session management'),
-        },
-      ],
-    },
-    {
-      key: 'console',
-      title: t('Console Area'),
-      description: t('Data management and log viewing'),
-      modules: [
-        {
-          key: 'detail',
+          key: 'dashboard',
           title: t('Dashboard'),
           description: t('System data statistics'),
         },
@@ -92,6 +75,18 @@ export function SidebarModulesCard() {
           title: t('Token Management'),
           description: t('API token management'),
         },
+        {
+          key: 'playground',
+          title: t('Playground'),
+          description: t('AI model testing environment'),
+        },
+      ],
+    },
+    {
+      key: 'console',
+      title: t('Console Area'),
+      description: t('Data management and log viewing'),
+      modules: [
         {
           key: 'log',
           title: t('Usage Logs'),
@@ -111,6 +106,23 @@ export function SidebarModulesCard() {
           key: 'task',
           title: t('Task Logs'),
           description: t('System task records'),
+        },
+      ],
+    },
+    {
+      key: 'service-status',
+      title: t('Service status'),
+      description: t('Official status and channel fingerprint'),
+      modules: [
+        {
+          key: 'official',
+          title: t('Official status'),
+          description: t('Official provider status and availability'),
+        },
+        {
+          key: 'fingerprint',
+          title: t('Channel fingerprint'),
+          description: t('Check channel model identity'),
         },
       ],
     },
@@ -138,7 +150,7 @@ export function SidebarModulesCard() {
     },
   ]
 
-  const adminConfig = parseSidebarModulesAdmin(
+  const adminConfig = parseSidebarModules(
     status?.SidebarModulesAdmin as string | null | undefined
   )
   const visibleSectionDefs = status
@@ -158,8 +170,10 @@ export function SidebarModulesCard() {
       const res = await api.get('/api/user/self')
       if (res.data.success && res.data.data?.sidebar_modules) {
         const raw = res.data.data.sidebar_modules
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
-        setConfig(parsed)
+        // Saved user settings can still carry the retired Access
+        // configuration section; read them through the same migration the
+        // sidebar uses so only current sections are written back.
+        setConfig(parseSidebarModules(raw))
       } else {
         setConfig({})
       }

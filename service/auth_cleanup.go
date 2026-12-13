@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -45,6 +46,11 @@ func cleanupAuthArtifacts() {
 	if err := model.DeleteOldRevokedUserSessions(now.Unix()); err != nil {
 		common.SysError(common.LogText("failed to delete old revoked user sessions: %s", err.Error()))
 	}
+	cleanupContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := model.DeleteExpiredAccountOAuthSecrets(cleanupContext, now); err != nil {
+		common.SysError(common.LogText("failed to scrub expired account authorization secrets"))
+	}
+	cancel()
 	if err := model.DeleteExpiredAuthFlows(now); err != nil {
 		common.SysError(common.LogText("failed to delete expired authentication flows: %s", err.Error()))
 	}

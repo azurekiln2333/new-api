@@ -45,7 +45,16 @@ import {
   type MessageStateUpdater,
   type StorageSaveResult,
 } from '../lib'
+import {
+  ArchiveError,
+  parseSessionArchive,
+} from '../lib/conversation/session-archive'
 import { downloadPlaygroundSessions } from '../lib/conversation/session-export'
+import {
+  planSessionImport,
+  type SessionImportPlan,
+} from '../lib/conversation/session-import'
+import { ZIP_MAX_FILE_BYTES } from '../lib/conversation/zip'
 import type {
   Message,
   PlaygroundConfig,
@@ -58,6 +67,23 @@ import type {
 } from '../types'
 
 const MESSAGE_SAVE_DEBOUNCE_MS = 500
+
+/** Accepted size of a single exported archive before it is read. */
+export const MAX_IMPORT_FILE_BYTES = ZIP_MAX_FILE_BYTES
+
+export type SessionImportErrorCode =
+  | 'loading'
+  | 'unreadable-file'
+  | 'too-large'
+  | 'unsupported-version'
+  | 'unsupported-compression'
+  | 'invalid-archive'
+  | 'storage'
+
+export type SessionImportOutcome =
+  | { status: 'ok'; imported: number; projectsCreated: number }
+  | { status: 'cancelled' }
+  | { status: 'error'; code: SessionImportErrorCode }
 
 function toStorageFailure(result: StorageSaveResult): PlaygroundStorageFailure {
   return result === 'quota' || result === 'error' ? result : null
@@ -116,7 +142,26 @@ export function usePlaygroundState() {
   const pendingMigrationRef = useRef(false)
   const saveTimerRef = useRef<number | null>(null)
   const hasLoadedRef = useRef(false)
+  const importGenerationRef = useRef(0)
+  const importMountedRef = useRef(false)
   const storageFailureDismissedRef = useRef(false)
+
+  useEffect(() => {
+    importMountedRef.current = true
+    const unsubscribe = useAuthStore.subscribe((next, previous) => {
+      if (
+        next.auth.user?.id !== previous.auth.user?.id ||
+        next.auth.session?.sid !== previous.auth.session?.sid
+      ) {
+        importGenerationRef.current += 1
+      }
+    })
+    return () => {
+      importMountedRef.current = false
+      importGenerationRef.current += 1
+      unsubscribe()
+    }
+  }, [])
 
   useEffect(() => {
     messagesRef.current = messages
@@ -140,7 +185,13 @@ export function usePlaygroundState() {
     setActiveConversationId(conversationId)
     const loadedMessages =
       pendingSavesRef.current.get(conversationId) ??
-      loadConversationMessages(conversationId) ??
+      loadConversationMessages(
+        conversationId,
+        Boolean(
+          conversationsRef.current.find((item) => item.id === conversationId)
+            ?.configurationSnapshot
+        )
+      ) ??
       []
     messagesRef.current = loadedMessages
     setMessages(loadedMessages)
@@ -179,7 +230,15 @@ export function usePlaygroundState() {
         conversationId,
         pendingMessages
       )
-      const result = saveConversationMessages(conversationId, pendingMessages)
+      const preserveHistory = conversationsRef.current.some(
+        (item) =>
+          item.id === conversationId && item.configurationSnapshot !== undefined
+      )
+      const result = saveConversationMessages(
+        conversationId,
+        pendingMessages,
+        preserveHistory
+      )
       reportStorageFailure(result)
       if (result !== 'ok') messageFailure = true
     }
@@ -235,7 +294,15 @@ export function usePlaygroundState() {
       setProjects(index.projects ?? [])
       const loadedMessages =
         index.pendingMessages ??
-        (index.activeId ? (loadConversationMessages(index.activeId) ?? []) : [])
+        (index.activeId
+          ? (loadConversationMessages(
+              index.activeId,
+              Boolean(
+                index.conversations.find((item) => item.id === index.activeId)
+                  ?.configurationSnapshot
+              )
+            ) ?? [])
+          : [])
       if (index.pendingMessages && index.activeId) {
         pendingSavesRef.current.set(index.activeId, index.pendingMessages)
         pendingMigrationRef.current = true
@@ -335,29 +402,36 @@ export function usePlaygroundState() {
     [reportStorageFailure]
   )
 
-  // Start a new chat; reuse the current one when it is still empty
-  const createConversation = useCallback(() => {
-    const current = conversationsRef.current.find(
-      (conversation) => conversation.id === activeConversationIdRef.current
-    )
-    if (current && messagesRef.current.length === 0) {
-      return current.id
-    }
+  // Start a new chat. The toolbar action reuses the current chat while it is
+  // still empty; creating inside a project always makes a fresh grouped chat so
+  // the request can never land in an unrelated ungrouped draft.
+  const createConversation = useCallback(
+    (projectId: string | null = null) => {
+      if (projectId === null) {
+        const current = conversationsRef.current.find(
+          (conversation) => conversation.id === activeConversationIdRef.current
+        )
+        if (current && messagesRef.current.length === 0) {
+          return current.id
+        }
+      }
 
-    flushPendingSave()
-    const conversation = createConversationMeta()
-    const nextConversations = [conversation, ...conversationsRef.current]
-    applyConversations(nextConversations)
-    applyActiveConversation(conversation.id)
-    persistIndex(nextConversations, conversation.id)
+      flushPendingSave()
+      const conversation = createConversationMeta(Date.now(), projectId)
+      const nextConversations = [conversation, ...conversationsRef.current]
+      applyConversations(nextConversations)
+      applyActiveConversation(conversation.id)
+      persistIndex(nextConversations, conversation.id)
 
-    return conversation.id
-  }, [
-    applyActiveConversation,
-    applyConversations,
-    flushPendingSave,
-    persistIndex,
-  ])
+      return conversation.id
+    },
+    [
+      applyActiveConversation,
+      applyConversations,
+      flushPendingSave,
+      persistIndex,
+    ]
+  )
 
   const switchConversation = useCallback(
     (conversationId: string) => {
@@ -482,6 +556,7 @@ export function usePlaygroundState() {
           }
           return loadConversationMessagesForExport(conversationId)
         },
+        projectsRef.current,
         config,
         parameterEnabled
       )
@@ -493,6 +568,102 @@ export function usePlaygroundState() {
     storageFailureDismissedRef.current = true
     setStorageFailure(null)
   }, [])
+
+  // Import a ZIP or legacy JSON export. Every record gets a fresh id, new
+  // message keys are written first, and the index is only published after all
+  // writes succeed so a failed import cannot leave a half-merged state.
+  const importConversations = useCallback(
+    async (file: File): Promise<SessionImportOutcome> => {
+      const owner = useAuthStore.getState().auth.user?.id
+      const sessionId = useAuthStore.getState().auth.session?.sid
+      const generation = ++importGenerationRef.current
+      const isCurrentImport = () =>
+        importMountedRef.current &&
+        importGenerationRef.current === generation &&
+        owner !== undefined &&
+        useAuthStore.getState().auth.user?.id === owner &&
+        useAuthStore.getState().auth.session?.sid === sessionId
+      if (!hasLoadedRef.current) {
+        return { status: 'error', code: 'loading' }
+      }
+      if (!isCurrentImport()) return { status: 'cancelled' }
+      if (file.size > MAX_IMPORT_FILE_BYTES) {
+        return { status: 'error', code: 'too-large' }
+      }
+      if (file.size === 0) {
+        return { status: 'error', code: 'unreadable-file' }
+      }
+
+      let bytes: Uint8Array
+      try {
+        bytes = new Uint8Array(await file.arrayBuffer())
+      } catch {
+        if (!isCurrentImport()) return { status: 'cancelled' }
+        return { status: 'error', code: 'unreadable-file' }
+      }
+      if (!isCurrentImport()) return { status: 'cancelled' }
+
+      let plan: SessionImportPlan
+      try {
+        const archive = await parseSessionArchive(bytes)
+        if (!isCurrentImport()) return { status: 'cancelled' }
+        plan = planSessionImport(archive, projectsRef.current)
+      } catch (error) {
+        if (!isCurrentImport()) return { status: 'cancelled' }
+        if (error instanceof ArchiveError) {
+          let code: SessionImportErrorCode = 'invalid-archive'
+          if (error.code === 'too-large') code = 'too-large'
+          else if (error.code === 'unsupported') code = 'unsupported-version'
+          else if (error.code === 'unsupported-compression') {
+            code = 'unsupported-compression'
+          }
+          return { status: 'error', code }
+        }
+        return { status: 'error', code: 'invalid-archive' }
+      }
+
+      flushPendingSave()
+      if (!isCurrentImport()) return { status: 'cancelled' }
+      if (pendingSavesRef.current.size > 0) {
+        return { status: 'error', code: 'storage' }
+      }
+
+      const written: string[] = []
+      for (const [conversationId, history] of plan.messages) {
+        const result = saveConversationMessages(conversationId, history, true)
+        if (result !== 'ok') {
+          for (const key of written) deleteConversationMessages(key)
+          reportStorageFailure(result)
+          return { status: 'error', code: 'storage' }
+        }
+        written.push(conversationId)
+      }
+
+      const nextConversations = [
+        ...plan.conversations,
+        ...conversationsRef.current,
+      ]
+      const indexResult = saveConversationIndex({
+        conversations: nextConversations,
+        activeId: activeConversationIdRef.current,
+        projects: plan.projects,
+      })
+      if (indexResult !== 'ok') {
+        for (const key of written) deleteConversationMessages(key)
+        reportStorageFailure(indexResult)
+        return { status: 'error', code: 'storage' }
+      }
+
+      applyProjects(plan.projects)
+      applyConversations(nextConversations)
+      return {
+        status: 'ok',
+        imported: plan.imported,
+        projectsCreated: plan.projectsCreated,
+      }
+    },
+    [applyConversations, applyProjects, flushPendingSave, reportStorageFailure]
+  )
 
   // Projects group chats; deleting a project only ungroups its chats.
   const createProject = useCallback(
@@ -620,6 +791,7 @@ export function usePlaygroundState() {
     deleteProject,
     moveConversationToProject,
     exportConversations,
+    importConversations,
     dismissStorageFailure,
   }
 }

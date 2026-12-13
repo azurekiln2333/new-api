@@ -356,9 +356,14 @@ for i=4,#KEYS,5 do
     redis.call('HSET',KEYS[i+3],field..':generation',ARGV[a+1],field..':count',0)
   end
   local count=tonumber(redis.call('HGET',KEYS[i+3],field..':count') or '0')
-  if redis.call('EXISTS',KEYS[i+1])==0 and count>0 then return {-2,index} end
-  if redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)>0 then return {-2,index} end
-  if redis.call('ZCARD',KEYS[i+1])~=count then return {-2,index} end
+  if redis.call('EXISTS',KEYS[i+1])==0 and count>0 and ARGV[a+2]~='1' then return {-2,index} end
+  local removed=redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
+  local current=redis.call('ZCARD',KEYS[i+1])
+  if removed>0 or current~=count then
+    if ARGV[a+2]~='1' then return {-2,index} end
+    count=current
+    redis.call('HSET',KEYS[i+3],field..':count',count)
+  end
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do
     local alive=redis.call('ZSCORE',KEYS[1],head)

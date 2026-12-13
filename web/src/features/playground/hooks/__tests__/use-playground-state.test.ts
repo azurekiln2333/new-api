@@ -87,6 +87,36 @@ describe('usePlaygroundState conversations', () => {
     reloaded.unmount()
   })
 
+  test('createConversation(projectId) starts a fresh grouped chat instead of reusing the empty draft', async () => {
+    const view = await renderPlaygroundState()
+    const before = view.result.current.conversations
+    let projectId: string | null = null
+    act(() => {
+      projectId = view.result.current.createProject('Research')
+    })
+
+    let createdId = ''
+    act(() => {
+      createdId = view.result.current.createConversation(projectId)
+    })
+
+    const created = view.result.current.conversations.find(
+      (conversation) => conversation.id === createdId
+    )
+    expect(created).toMatchObject({ id: createdId, projectId })
+    expect(view.result.current.activeConversationId).toBe(createdId)
+    expect(view.result.current.conversations).toHaveLength(before.length + 1)
+    view.unmount()
+
+    const reloaded = await renderPlaygroundState()
+    expect(
+      reloaded.result.current.conversations.find(
+        (conversation) => conversation.id === createdId
+      )?.projectId
+    ).toBe(projectId)
+    reloaded.unmount()
+  })
+
   test('deleting a project ungroups its chat and preserves saved messages', async () => {
     const view = await renderPlaygroundState()
     const conversationId = view.result.current.activeConversationId ?? ''

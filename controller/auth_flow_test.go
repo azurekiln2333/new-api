@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -69,6 +70,7 @@ func newConsoleForwardedAuthRouter(t *testing.T) *gin.Engine {
 		DialTimeoutMillis: 1000, HeaderTimeoutSecond: 5, RequestTimeoutSecond: 10,
 	}
 	common.ConsoleForwardSettings, common.NodeName = settings, "auth-forward-test"
+	testutil.PrepareSessionSigningKey(t, model.DB)
 	master := gin.New()
 	require.NoError(t, master.SetTrustedProxies(nil))
 	master.Use(middleware.ConsoleIngress(), middleware.RequestId(), func(c *gin.Context) {
@@ -1152,7 +1154,7 @@ func setupAuthFlowControllerTest(t *testing.T) *authFlowTestOAuthProvider {
 	if dialect != "sqlite" {
 		logDB, _ = newAuditTestDatabase(t, dialect, os.Getenv("TEST_"+strings.ToUpper(dialect)+"_DSN"))
 	}
-	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.TwoFA{}, &model.PasskeyCredential{}))
+	require.NoError(t, db.AutoMigrate(&model.AuthFlow{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.AuditLog{}, &model.TwoFA{}, &model.PasskeyCredential{}))
 	if logDB != db {
 		require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
 	}
@@ -1165,6 +1167,7 @@ func setupAuthFlowControllerTest(t *testing.T) *authFlowTestOAuthProvider {
 		dbType = common.DatabaseTypePostgreSQL
 	}
 	common.SetDatabaseTypes(dbType, dbType)
+	testutil.PrepareSessionSigningKey(t, db)
 	provider := &authFlowTestOAuthProvider{}
 	oauth.Register("auth-flow-test", provider)
 	t.Cleanup(func() {
@@ -2391,7 +2394,7 @@ func legacyGitHubOAuthLogin(t *testing.T, provider *legacyGitHubOAuthProvider) *
 func legacyGitHubBindingAudits(t *testing.T) ([]model.AuditLog, []string) {
 	t.Helper()
 	var audits []model.AuditLog
-	require.NoError(t, model.LOG_DB.Where("action = ?", "user.binding_bind").Order("id").Find(&audits).Error)
+	require.NoError(t, model.LOG_DB.Where("action = ? AND event_id <> ?", "user.binding_bind", model.AuditChainCheckpointEventId).Order("id").Find(&audits).Error)
 	params := make([]string, 0, len(audits))
 	for _, audit := range audits {
 		require.NotNil(t, audit.Other.Op)

@@ -46,6 +46,7 @@ var responsesWSTestUserSequence atomic.Int64
 
 func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	t.Helper()
+	responsesTestDir := t.TempDir()
 	require.NoError(t, i18n.Init())
 	previousDB := model.DB
 	previousLogDB := model.LOG_DB
@@ -55,7 +56,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	previousRDB := common.RDB
 	previousMaster, previousMemory, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath
 	// Register TempDir cleanup before the cleanup that closes the SQL pools.
-	sqlitePath := filepath.Join(t.TempDir(), "responses.db")
+	sqlitePath := filepath.Join(responsesTestDir, "responses.db")
 	previousEnabled := setting.ModelRequestRateLimitEnabled
 	previousDuration := setting.ModelRequestRateLimitDurationMinutes
 	previousTotal := setting.ModelRequestRateLimitCount
