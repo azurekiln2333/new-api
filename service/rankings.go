@@ -256,8 +256,14 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 	if err != nil {
 		return nil, err
 	}
-	var dayStarts []int64
-	if config.id == "calendar_week" || config.id == "calendar_month" {
+	var bucketStarts []int64
+	switch config.id {
+	case "calendar_today":
+		// Count elapsed hours from local midnight, including repeated hours.
+		for start := startTime; start <= endTime; start += config.bucketSize {
+			bucketStarts = append(bucketStarts, start)
+		}
+	case "calendar_week", "calendar_month":
 		location := config.location
 		if location == nil {
 			location = time.Local
@@ -265,18 +271,18 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 		// Walk civil dates, since local days can be shorter or longer than 24h.
 		year, month, date := time.Unix(startTime, 0).In(location).Date()
 		day := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
-		dayStarts = append(dayStarts, startTime)
+		bucketStarts = append(bucketStarts, startTime)
 		for day = day.AddDate(0, 0, 1); ; day = day.AddDate(0, 0, 1) {
 			start := rankingCalendarDayStart(day, location).Unix()
 			if start > endTime {
 				break
 			}
-			if start > dayStarts[len(dayStarts)-1] {
-				dayStarts = append(dayStarts, start)
+			if start > bucketStarts[len(bucketStarts)-1] {
+				bucketStarts = append(bucketStarts, start)
 			}
 		}
 	}
-	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, dayStarts...)
+	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, bucketStarts...)
 	if err != nil {
 		return nil, err
 	}
