@@ -1079,7 +1079,12 @@ test.describe('security audit console', () => {
             await currentPage.goto(`/usage-logs/common?${query}`)
             if (admin) await setTheme(currentPage, theme)
             await expect(currentPage.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
-            const log = currentPage.getByRole(width === 375 ? 'group' : 'row', { name: `Log Details #${row.id}`, exact: true })
+            // formatUserLogs gives a user display IDs (assignDisplayLogIds), so only the admin view
+            // carries the real log ID. The exact requestId query leaves one row.
+            const log = currentPage.getByRole(width === 375 ? 'group' : 'row', admin
+              ? { name: `Log Details #${row.id}`, exact: true }
+              : { name: /^Log Details #\d+$/ })
+            await expect(log).toHaveCount(1)
             await expect(log).toBeVisible()
             if (width === 375) {
               await expect(log.locator('[data-slot="mobile-log-row"] button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false')
