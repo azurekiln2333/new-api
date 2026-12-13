@@ -52,6 +52,9 @@ func SetApiRouter(router *gin.Engine) {
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
 		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		// The per-group fingerprint indicator is part of the public model plaza, so
+		// it shares the pricing module policy and optional viewer resolution.
+		apiRouter.GET("/model-fingerprints", middleware.HeaderNavModuleAuth("pricing"), controller.GetPublicModelFingerprints)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
@@ -245,6 +248,9 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/request_policy", controller.GetRequestPolicy)
 			optionRoute.PATCH("/request_policy", controller.UpdateRequestPolicy)
 			optionRoute.PUT("/", controller.UpdateOption)
+			// Scheduled channel fingerprints are root-only and off by default.
+			optionRoute.GET("/channel_fingerprints", middleware.DisableCache(), controller.GetChannelFingerprintSettings)
+			optionRoute.PUT("/channel_fingerprints", controller.UpdateChannelFingerprintSettings)
 			optionRoute.PUT("/batch", controller.UpdateOptionsBatch)
 			optionRoute.PUT("/passkey/domains", controller.UpdatePasskeyDomains)
 			optionRoute.GET("/model_pricing", controller.GetModelPricingConfig)
