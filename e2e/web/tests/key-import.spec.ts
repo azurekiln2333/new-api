@@ -68,7 +68,8 @@ for (const width of [1440, 375]) {
           method: 'POST',
           data: { name: prefix, expired_time: -1, unlimited_quota: true, model_limits_enabled: false, group: 'default' },
         })
-        const tokens = await apiRequest<TokenList>(page, '/api/token/search', { params: { keyword: prefix, p: 1, size: 10 } })
+        // Fixture lookup must not consume the real UI's per-user search quota.
+        const tokens = await apiRequest<TokenList>(page, '/api/token/', { params: { p: 1, size: 100 } })
         tokenId = tokens.data?.items.find((token) => token.name === prefix)?.id
         if (!tokenId) throw new Error('The import fixture Key was not created')
         const revealed = await apiRequest<{ key: string }>(page, `/api/token/${tokenId}/key`, { method: 'POST' })
@@ -79,7 +80,7 @@ for (const width of [1440, 375]) {
         await page.addInitScript((color) => {
           localStorage.setItem('newapi:theme:v1:mode', color)
           window.open = ((url?: string | URL) => {
-            const imports = window as Window & { importUrls?: string[] }
+            const imports = window as unknown as Window & { importUrls?: string[] }
             imports.importUrls ??= []
             imports.importUrls.push(String(url))
             return null
@@ -101,10 +102,10 @@ for (const width of [1440, 375]) {
           await page.getByRole('option', { name: label, exact: true }).click()
           const modelInput = dialog.getByRole('combobox', { name: 'Primary Model', exact: true })
           if (['pi', 'mcode', 'kimi', 'dsh', 'omp'].includes(app)) {
-            const count = await page.evaluate(() => (window as Window & { importUrls?: string[] }).importUrls?.length ?? 0)
+            const count = await page.evaluate(() => (window as unknown as Window & { importUrls?: string[] }).importUrls?.length ?? 0)
             await dialog.getByRole('button', { name: 'Open CC Switch', exact: true }).click()
             await expect(dialog).toBeVisible()
-            expect(await page.evaluate(() => (window as Window & { importUrls?: string[] }).importUrls?.length ?? 0)).toBe(count)
+            expect(await page.evaluate(() => (window as unknown as Window & { importUrls?: string[] }).importUrls?.length ?? 0)).toBe(count)
           }
           await modelInput.click()
           await modelInput.fill(model)
@@ -122,7 +123,7 @@ for (const width of [1440, 375]) {
           }
           await dialog.getByRole('button', { name: 'Open CC Switch', exact: true }).click()
           await expect(dialog).toHaveCount(0)
-          const imported = new URL(await page.evaluate(() => (window as Window & { importUrls: string[] }).importUrls.at(-1)!))
+          const imported = new URL(await page.evaluate(() => (window as unknown as Window & { importUrls: string[] }).importUrls.at(-1)!))
           expect(imported.protocol).toBe('ccswitch:')
           expect(imported.searchParams.get('resource')).toBe('provider')
           expect(imported.searchParams.get('app')).toBe(app)
@@ -138,7 +139,7 @@ for (const width of [1440, 375]) {
         await expect(dialog.getByRole('combobox')).toHaveCount(1)
         await dialog.getByRole('button', { name: 'Import', exact: true }).click()
         await expect(dialog).toHaveCount(0)
-        const cherry = new URL(await page.evaluate(() => (window as Window & { importUrls: string[] }).importUrls.at(-1)!))
+        const cherry = new URL(await page.evaluate(() => (window as unknown as Window & { importUrls: string[] }).importUrls.at(-1)!))
         expect(cherry.protocol).toBe('cherrystudio:')
         expect(JSON.parse(Buffer.from(cherry.searchParams.get('config')!, 'base64').toString('utf8')).apiKey).toBe(realKey)
         await row.getByRole('button', { name: 'Open menu', exact: true }).click()

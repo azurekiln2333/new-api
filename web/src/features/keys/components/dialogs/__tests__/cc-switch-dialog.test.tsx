@@ -382,7 +382,10 @@ describe('unified Key import targets', () => {
   )
 
   it.each([
-    ['https://api.example.test/gateway/', 'https://api.example.test/gateway/v1'],
+    [
+      'https://api.example.test/gateway/',
+      'https://api.example.test/gateway/v1',
+    ],
     [
       'https://api.example.test/gateway/v1/',
       'https://api.example.test/gateway/v1',
@@ -450,7 +453,11 @@ describe('unified Key import targets', () => {
     )
   })
 
-  it.each(['javascript:alert(1)', 'data:text/html,unsafe', 'file:///tmp/unsafe'])(
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,unsafe',
+    'file:///tmp/unsafe',
+  ])(
     'rejects executable preset %s without launching or displaying a credential',
     async (url) => {
       renderDialog()

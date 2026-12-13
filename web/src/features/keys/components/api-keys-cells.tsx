@@ -73,7 +73,13 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
 
     const ok = await copyToClipboard(realKey)
     if (ok) markKeyCopied(apiKey.id)
-  }, [resolvedFullKey, resolveRealKey, isCurrentSession, apiKey.id, markKeyCopied])
+  }, [
+    resolvedFullKey,
+    resolveRealKey,
+    isCurrentSession,
+    apiKey.id,
+    markKeyCopied,
+  ])
 
   let copyIcon = <Copy className='size-3.5' />
   let copyTooltip = t('Copy API key')

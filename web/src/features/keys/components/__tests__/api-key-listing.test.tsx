@@ -255,7 +255,10 @@ it('recalculates the progress when remaining quota is edited', () => {
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
   rerender(
     <I18nextProvider i18n={i18n}>
-      <ApiKeyQuotaCell apiKey={{ ...key, remain_quota: 90_000_000 }} now={now} />
+      <ApiKeyQuotaCell
+        apiKey={{ ...key, remain_quota: 90_000_000 }}
+        now={now}
+      />
     </I18nextProvider>
   )
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '60')
@@ -570,7 +573,9 @@ it('moves all configured clients to the unified dialog without removing existing
     {
       system_name: 'New API',
       chats: [
-        { CherryStudio: 'cherrystudio://providers/import?config={cherryConfig}' },
+        {
+          CherryStudio: 'cherrystudio://providers/import?config={cherryConfig}',
+        },
       ],
     }
   )
@@ -578,7 +583,12 @@ it('moves all configured clients to the unified dialog without removing existing
   expect(
     screen.queryByRole('menuitem', { name: 'Chat' })
   ).not.toBeInTheDocument()
-  for (const name of ['Copy Key', 'Copy Connection Info', 'Rotate Key', 'Delete']) {
+  for (const name of [
+    'Copy Key',
+    'Copy Connection Info',
+    'Rotate Key',
+    'Delete',
+  ]) {
     expect(screen.getByRole('menuitem', { name })).toBeVisible()
   }
   expect(post).not.toHaveBeenCalled()

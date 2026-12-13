@@ -171,7 +171,9 @@ it('accepts a Claude Desktop family model without inventing a primary model', as
   const launch = renderImport()
   const user = userEvent.setup()
   await user.click(screen.getByRole('combobox', { name: 'Target application' }))
-  await user.click(await screen.findByRole('option', { name: 'Claude Desktop' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Claude Desktop' })
+  )
   await user.click(screen.getByRole('combobox', { name: 'API format' }))
   await user.click(
     await screen.findByRole('option', { name: 'OpenAI Chat Completions' })
@@ -404,7 +406,9 @@ it('does not reuse the previous session Key list during a pending replacement re
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url.startsWith('/api/token/')) {
-      if (useAuthStore.getState().auth.session?.sid === 'second') return response
+      if (useAuthStore.getState().auth.session?.sid === 'second') {
+        return response
+      }
       return { data: { success: true, data: { items: [token], total: 1 } } }
     }
     return { data: { success: true, data: {} } }

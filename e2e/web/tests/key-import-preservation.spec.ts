@@ -38,7 +38,7 @@ async function openKeyMenu(page: Page, row: Locator, action: string) {
 
 async function lastLaunch(page: Page): Promise<string> {
   const url = await page.evaluate(() => {
-    const state = window as Window & { keyImportCapture: ClientCapture }
+    const state = window as unknown as Window & { keyImportCapture: ClientCapture }
     return state.keyImportCapture.urls.at(-1)
   })
   if (!url) throw new Error('The explicit import did not produce a client URL')
@@ -137,8 +137,10 @@ for (const width of [1440, 375]) {
             group: 'default',
           },
         })
-        const tokens = await apiRequest<{ items: Token[] }>(page, '/api/token/search', {
-          params: { keyword: initialName, p: 1, size: 10 },
+        // Fixture discovery uses the ordinary list; preserve the search budget
+        // for the real UI operations exercised below. Newly created Keys sort first.
+        const tokens = await apiRequest<{ items: Token[] }>(page, '/api/token/', {
+          params: { p: 1, size: 100 },
         })
         tokenId = tokens.data?.items.find((token) => token.name === initialName)?.id
         if (!tokenId) throw new Error('The Key fixture was not created')
@@ -169,7 +171,7 @@ for (const width of [1440, 375]) {
 
         await page.addInitScript((color) => {
           localStorage.setItem('newapi:theme:v1:mode', color)
-          const state = window as Window & { keyImportCapture: ClientCapture }
+          const state = window as unknown as Window & { keyImportCapture: ClientCapture }
           state.keyImportCapture = { urls: [], fluent: [] }
           window.open = ((url?: string | URL) => {
             state.keyImportCapture.urls.push(String(url))
@@ -194,7 +196,7 @@ for (const width of [1440, 375]) {
         await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(`${siteName}_${initialName}`)
         await expect.poll(() => reveals).toBe(1)
         expect(await page.content()).not.toContain(originalKey)
-        expect(await page.evaluate(() => (window as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls)).toEqual([])
+        expect(await page.evaluate(() => (window as unknown as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls)).toEqual([])
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
         await expect(dialog).toHaveCount(0)
 
@@ -206,7 +208,7 @@ for (const width of [1440, 375]) {
         await page.getByRole('option', { name: 'Anthropic Messages', exact: true }).click()
         await dialog.getByRole('button', { name: 'Open CC Switch', exact: true }).click()
         await expect(dialog).toBeVisible()
-        expect(await page.evaluate(() => (window as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls)).toEqual([])
+        expect(await page.evaluate(() => (window as unknown as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls)).toEqual([])
         const primary = dialog.getByRole('combobox', { name: 'Primary Model', exact: true })
         await primary.click()
         await primary.fill(model)
@@ -250,7 +252,7 @@ for (const width of [1440, 375]) {
           const container = document.createElement('div')
           container.id = 'fluent-new-api-container'
           container.addEventListener('fluent:prefill', (event) => {
-            const state = window as Window & { keyImportCapture: ClientCapture }
+            const state = window as unknown as Window & { keyImportCapture: ClientCapture }
             state.keyImportCapture.fluent.push((event as CustomEvent).detail)
           })
           document.body.appendChild(container)
@@ -262,10 +264,10 @@ for (const width of [1440, 375]) {
         await expect(dialog.getByRole('combobox')).toHaveCount(1)
         await dialog.getByRole('button', { name: 'Import', exact: true }).click()
         await expect(dialog).toHaveCount(0)
-        expect(await page.evaluate(() => (window as Window & { keyImportCapture: ClientCapture }).keyImportCapture.fluent)).toEqual([
+        expect(await page.evaluate(() => (window as unknown as Window & { keyImportCapture: ClientCapture }).keyImportCapture.fluent)).toEqual([
           { id: 'new-api', baseUrl: serverAddress, apiKey: originalKey },
         ])
-        expect(await page.evaluate(() => (window as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls.length)).toBe(2)
+        expect(await page.evaluate(() => (window as unknown as Window & { keyImportCapture: ClientCapture }).keyImportCapture.urls.length)).toBe(2)
 
         await openKeyMenu(page, row, 'Copy Key')
         await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(originalKey)
@@ -364,22 +366,24 @@ for (const width of [1440, 375]) {
         await page.reload()
         await page.getByPlaceholder('Filter by name...', { exact: true }).fill(`${prefix}%`)
         await expect(keyRow(page, width, editedName)).toHaveCount(0)
-        const remaining = await apiRequest<{ items: Token[] }>(page, '/api/token/search', {
-          params: { keyword: `${prefix}%`, p: 1, size: 10 },
+        const remaining = await apiRequest<{ items: Token[] }>(page, '/api/token/', {
+          params: { p: 1, size: 100 },
         })
-        expect(remaining.data?.items).toEqual([])
+        expect(remaining.data?.items.filter((token) => token.name.startsWith(prefix))).toEqual([])
       } finally {
         try {
           if (tokenId && !tokenDeleted) {
             await apiRequest(page, `/api/token/${tokenId}`, { method: 'DELETE' })
           } else if (!tokenId) {
-            // Creation can succeed before the follow-up search rejects. Recover
+            // Creation can succeed before the follow-up list rejects. Recover
             // the uniquely named fixture so that failure cannot orphan a Key.
-            const leftovers = await apiRequest<{ items: Token[] }>(page, '/api/token/search', {
-              params: { keyword: `${prefix}%`, p: 1, size: 10 },
+            const leftovers = await apiRequest<{ items: Token[] }>(page, '/api/token/', {
+              params: { p: 1, size: 100 },
             })
             for (const token of leftovers.data?.items ?? []) {
-              await apiRequest(page, `/api/token/${token.id}`, { method: 'DELETE' })
+              if (token.name.startsWith(prefix)) {
+                await apiRequest(page, `/api/token/${token.id}`, { method: 'DELETE' })
+              }
             }
           }
         } finally {
