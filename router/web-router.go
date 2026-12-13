@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"embed"
 	"net/http"
 	"strings"
@@ -20,6 +21,11 @@ type WebAssets struct {
 }
 
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
+	// Keep both variants immutable. Runtime changes need no rebuild and the
+	// public HTML never embeds administrator-supplied homepage content.
+	marker := []byte("__CUSTOM_HOME_PAGE__")
+	defaultPage := bytes.Replace(assets.IndexPage, marker, []byte("false"), 1)
+	customPage := bytes.Replace(assets.IndexPage, marker, []byte("true"), 1)
 	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
@@ -51,7 +57,14 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 				return
 			}
 			c.Header("Cache-Control", "no-cache")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+			common.OptionMapRWMutex.RLock()
+			custom := common.OptionMap["HomePageContent"] != ""
+			common.OptionMapRWMutex.RUnlock()
+			page := defaultPage
+			if custom {
+				page = customPage
+			}
+			c.Data(http.StatusOK, "text/html; charset=utf-8", page)
 		},
 	)
 }

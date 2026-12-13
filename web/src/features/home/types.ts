@@ -33,6 +33,7 @@ export interface HomePageContentResponse {
  * Home page content result from hook
  */
 export interface HomePageContentResult {
+  isLoaded: boolean
   content: string
   isUrl: boolean
 }

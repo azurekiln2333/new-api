@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
+import { LoadingState } from '@/components/loading-state'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
 import { useSystemConfig } from '@/hooks/use-system-config'
@@ -39,7 +40,7 @@ export function Home() {
   const { auth } = useAuthStore()
   // The dashboard guard resolves the same pending session before granting access.
   const showGuestActions = !auth.user && auth.bootstrapState !== 'checking'
-  const { content, isUrl } = useHomePageContent()
+  const { content, isUrl, isLoaded } = useHomePageContent()
 
   const syncIframePreferences = useCallback(() => {
     try {
@@ -61,6 +62,18 @@ export function Home() {
       syncIframePreferences()
     }
   }, [isUrl, syncIframePreferences])
+
+  if (
+    !content &&
+    !isLoaded &&
+    document.documentElement.dataset.customHomePage === 'true'
+  ) {
+    return (
+      <main data-home-pending>
+        <LoadingState className='min-h-screen' />
+      </main>
+    )
+  }
 
   if (content) {
     if (isUrl) {

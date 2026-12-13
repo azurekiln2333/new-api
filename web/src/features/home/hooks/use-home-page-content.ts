@@ -40,6 +40,8 @@ export function useHomePageContent(): HomePageContentResult {
     }
   })
 
+  const [isLoaded, setIsLoaded] = useState(false)
+
   useEffect(() => {
     let mounted = true
 
@@ -61,6 +63,8 @@ export function useHomePageContent(): HomePageContentResult {
       } catch (error) {
         if (!mounted) return
         handleServerError(error, i18next.t('Failed to load home page content'))
+      } finally {
+        if (mounted) setIsLoaded(true)
       }
     }
 
@@ -73,5 +77,5 @@ export function useHomePageContent(): HomePageContentResult {
 
   const isUrl = isHttpUrl(content)
 
-  return { content, isUrl }
+  return { content, isUrl, isLoaded }
 }
