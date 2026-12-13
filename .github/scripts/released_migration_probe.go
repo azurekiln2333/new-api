@@ -157,6 +157,14 @@ type responsesAffinityMigrationManifest struct {
 	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
 }
 
+type noticeInteractionMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -237,6 +245,8 @@ func main() {
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
+	verifySessionSigningKeyMigration(phase)
+	verifyNoticeInteractionMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -266,6 +276,196 @@ func main() {
 	}
 	verifyAuditLogMigration(phase, shared, logTables)
 	verifyAuditOutboxMigration(phase)
+}
+
+func verifySessionSigningKeyMigration(phase string) {
+	// This probe also compiles inside the actual previous release. Inspect
+	// physical tables/columns rather than referring to new model symbols.
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".session-signing-key.json"
+	tables := []string{"user_sessions", "session_signing_key_epochs", "system_instances"}
+	var previous []migrationTableSnapshot
+	first := phase == "seed" || phase == "fresh-first"
+	if !first {
+		encoded, err := os.ReadFile(manifestPath)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read session signing-key migration manifest")
+		}
+	}
+	var current []migrationTableSnapshot
+	for _, table := range tables {
+		if !model.DB.Migrator().HasTable(table) {
+			if phase != "seed" {
+				fail("session signing-key startup did not create %s", table)
+			}
+			continue
+		}
+		// A released schema can predate this table entirely. Seed it once on
+		// the first current startup, never when a retained baseline lost rows.
+		newTable := phase == "upgrade-first" && !slices.ContainsFunc(previous, func(baseline migrationTableSnapshot) bool {
+			return baseline.Table == table
+		})
+		if first || newTable {
+			row := map[string]any{}
+			switch table {
+			case "user_sessions":
+				row = map[string]any{"sid": "released-session-signing", "user_id": 41, "version": 1, "user_auth_version": 1,
+					"status": "active", "refresh_hash": strings.Repeat("a", 64), "login_method": "password",
+					"created_at": int64(1_700_000_010), "last_active_at": int64(1_700_000_010), "expires_at": int64(4_000_000_000)}
+			case "system_instances":
+				row = map[string]any{"node_name": "released-session-node", "info": "{\"fixture\":true}", "started_at": int64(1_700_000_010),
+					"last_seen_at": int64(1_700_000_010), "created_at": int64(1_700_000_010), "updated_at": int64(1_700_000_010)}
+			case "session_signing_key_epochs":
+				row = map[string]any{"fingerprint": strings.Repeat("b", 64), "introduced_at": int64(1_700_000_010), "retired_at": 0}
+			}
+			if err := model.DB.Table(table).Create(&row).Error; err != nil {
+				fail("seed session signing-key migration row: %s", table)
+			}
+		}
+		primary := []string{"id"}
+		switch table {
+		case "user_sessions":
+			primary = []string{"sid"}
+		case "session_signing_key_epochs":
+			primary = []string{"fingerprint"}
+		case "system_instances":
+			primary = []string{"node_name"}
+		}
+		snapshot := readMigrationTable(table, primary...)
+		for _, baseline := range previous {
+			if baseline.Table == table {
+				assertMigrationTable(baseline, snapshot, 0)
+				if strings.HasSuffix(phase, "-second") && !reflect.DeepEqual(baseline, snapshot) {
+					fail("second session signing-key startup changed %s", table)
+				}
+			}
+		}
+		if phase != "seed" {
+			required := map[string][]string{"user_sessions": {"signing_key"}, "system_instances": {"session_signing_key", "session_signing_key_heartbeat_at"},
+				"session_signing_key_epochs": {"fingerprint", "current_fingerprint", "introduced_at", "retired_at", "retired_reason", "epoch", "lease_fingerprint", "lease_node_name", "lease_until"}}
+			for _, column := range required[table] {
+				if !slices.Contains(snapshot.Columns, column) {
+					fail("session signing-key startup missing %s.%s", table, column)
+				}
+			}
+			if table == "session_signing_key_epochs" && !slices.Contains(snapshot.PrimaryKeys, "fingerprint") {
+				fail("session signing-key fingerprint primary key is missing")
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		current = append(current, snapshot)
+	}
+	if first || strings.HasSuffix(phase, "-first") {
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(manifestPath, encoded, 0o600) != nil {
+			fail("write session signing-key migration manifest")
+		}
+	}
+	fmt.Printf("verified session signing-key phase=%s database=%s rows_schema_indexes_and_constraints=true\n", phase, model.DB.Dialector.Name())
+}
+
+// Physical table checks keep this probe compilable against releases before the
+// Notice model existed. Every phase verifies exact rows, indexes and metadata.
+func verifyNoticeInteractionMigration(phase string, shared bool, logTables []string) {
+	const table = "notice_interactions"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if path == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	path += ".notice-interactions.json"
+	initial := phase == "seed" || phase == "fresh-first"
+	first := strings.HasSuffix(phase, "-first")
+	var previous noticeInteractionMigrationManifest
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("Notice first phase requires a new manifest: %v", err)
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read Notice migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode Notice migration manifest: %v", err)
+		}
+		stage := "first_verified"
+		if phase == "upgrade-first" {
+			stage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != stage ||
+			(stage == "first_verified" && previous.Table == nil) || (previous.Table == nil && len(previous.Columns) != 0) {
+			fail("invalid Notice migration identity or stage")
+		}
+	}
+	if !shared && slices.Contains(logTables, table) {
+		fail("Notice interactions must remain primary-only")
+	}
+	current := noticeInteractionMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified"}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if !exists && phase != "seed" {
+		fail("startup did not create notice_interactions")
+	}
+	if exists {
+		snapshot := readMigrationTable(table, "id")
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(snapshot.Columns, []string{"id", "liked", "notice_hash", "read_at", "updated_at", "user_id"}) ||
+			!slices.Equal(readPrimaryKey(table), []string{"id"}) {
+			fail("Notice interaction schema or primary identity differs")
+		}
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"notice_hash", "user_id"})
+		}) {
+			fail("Notice revision/user unique index is missing")
+		}
+		for _, column := range columns {
+			if column.Name != "id" && (!column.NullableKnown || column.Nullable) {
+				fail("Notice interaction %s must be NOT NULL", column.Name)
+			}
+		}
+		if previous.Table != nil {
+			if !reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, columns) {
+				fail("startup changed Notice interaction rows, schema or indexes")
+			}
+		} else {
+			if len(snapshot.Rows) != 0 {
+				fail("first startup invented Notice engagement")
+			}
+			rows := []map[string]any{
+				{"notice_hash": strings.Repeat("a", 64), "user_id": 17, "read_at": int64(1700000001), "liked": true, "updated_at": int64(1700000002)},
+				{"notice_hash": strings.Repeat("a", 64), "user_id": 18, "read_at": int64(0), "liked": true, "updated_at": int64(1700000003)},
+				{"notice_hash": strings.Repeat("b", 64), "user_id": 17, "read_at": int64(1700000004), "liked": false, "updated_at": int64(1700000004)},
+			}
+			for _, row := range rows {
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed Notice retained interactions: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, "id")
+			if len(snapshot.Rows) != 3 {
+				fail("Notice migration lost independent revision/user rows")
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table, "id")) || !slices.Equal(columns, readRequestErrorMonitorMigrationColumns(table)) {
+			fail("Notice constraint checks changed retained state")
+		}
+		current.Table, current.Columns = &snapshot, columns
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode Notice migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			fail("write Notice migration manifest: %v", err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			fail("publish Notice migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified Notice interactions migration phase=%s table_present=%t primary_only=%t rows_schema_indexes_preserved=true\n", phase, exists, !shared)
 }
 
 // Inspect the actual log handle in shared and independent stores. The released

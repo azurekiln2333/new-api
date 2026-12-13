@@ -40,7 +40,7 @@ func accountCredentialSource(c *gin.Context) (string, url.Values, bool) {
 
 // Credential archives stay in bounded memory; no upload is written to disk.
 func ImportAccountCredentials(c *gin.Context) {
-	if !accountSession(c) || !accountProof(c, "import-credentials", []int{}) {
+	if !accountSession(c) {
 		return
 	}
 	source, _, ok := accountCredentialSource(c)

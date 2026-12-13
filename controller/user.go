@@ -93,6 +93,10 @@ func Login(c *gin.Context) {
 		case errors.Is(err, model.ErrUserEmptyCredentials):
 			common.ApiErrorT(c, "Invalid parameters")
 		default:
+			// The reason is the same for an unknown account and a wrong
+			// password, so the event cannot be used to enumerate accounts.
+			recordSecurityAuditAuthFailure(c, "auth.login.failure", "password", username, 0,
+				securityAuditLoginFailureReason(false), http.StatusUnauthorized)
 			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
