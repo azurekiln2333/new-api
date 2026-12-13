@@ -2322,6 +2322,46 @@ func TestRequestPluginReviewEncryptedSettingsRejectsUnavailableSecretAndTransact
 	assert.Empty(t, request_plugin_setting.GetInstances())
 }
 
+func TestRequestPluginReviewTokenIDCanBeSavedWithoutServerSecret(t *testing.T) {
+	operator, identity, _ := setupAdminUserTest(t)
+	t.Setenv("CRYPTO_SECRET", "")
+	t.Setenv("SESSION_SECRET", "")
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Option{}))
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = originalOptions
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+
+	token := &model.Token{
+		UserId: operator.Id, Name: "site review token", Key: "SyntheticReviewTokenIDFixture1234567890",
+		Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100, Group: "default",
+	}
+	require.NoError(t, token.Insert())
+	const instanceID = "rp_review_token_id"
+	operation := service.VerificationOperation{
+		Scope:   service.VerificationScopeRequestPluginReviewUpdate,
+		Context: []byte(`{"instance_ids":["` + instanceID + `"]}`),
+	}
+	binding, err := service.BindVerificationOperation(operation)
+	require.NoError(t, err)
+	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+	require.NoError(t, err)
+	payload := `{"instances":[{"id":"` + instanceID + `","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":` + fmt.Sprint(token.Id) + `}}]}`
+
+	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.NotContains(t, response.Body.String(), token.Key)
+	var stored model.Option
+	require.NoError(t, model.DB.Where("key = ?", request_plugin_setting.InstancesOption).First(&stored).Error)
+	assert.Equal(t, token.Id, int(gjson.Get(stored.Value, "0.config.reviewTokenId").Int()))
+	assert.NotContains(t, stored.Value, token.Key)
+	assert.NotContains(t, stored.Value, "reviewApiKey")
+	assert.NotContains(t, stored.Value, "_review_secret")
+}
+
 func TestRequestPluginInstancesAPI(t *testing.T) {
 	setupTaskPluginControllerTest(t)
 	originalOptions := common.OptionMap
