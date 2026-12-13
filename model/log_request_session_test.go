@@ -586,7 +586,7 @@ func testRequestRawWriteBatches(t *testing.T) {
 		reader := &requestRawBoundedReader{Reader: bytes.NewReader(body)}
 		token, err := acquireRequestBlobGate(t.Context(), false)
 		require.NoError(t, err)
-		manifest, chunks, hashes, buildErr := buildRequestContentManifest(t.Context(), second.Raw, reader)
+		manifest, chunks, hashes, _, buildErr := buildRequestContentManifest(t.Context(), second.Raw, reader)
 		releaseRequestBlobGate(token, false)
 		require.NoError(t, buildErr)
 		assert.Equal(t, second.Raw.SHA256, manifest.BodySHA256)

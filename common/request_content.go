@@ -317,7 +317,7 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 			// Readable invalid JSON still has raw evidence. The shared scan's
 			// failure falls back to one exact body chunk, not partial spans.
 			primeRequestMessageScan(c, storage)
-			captureRequestContentRaw(c, storage, &state.snapshot)
+			captureRequestContentRaw(c, storage, state.maxBytes, &state.snapshot)
 		}
 		return
 	}

@@ -391,7 +391,7 @@ func inferRequestSessionPrefix(ctx context.Context, raw *common.RequestContentRa
 		if candidate.SessionID == "" {
 			continue
 		}
-		hashes, err := manifestSegmentHashes(ctx, candidate.Ref)
+		hashes, err := manifestSegmentHashes(ctx, candidate.Ref, raw.UserID, raw.TokenID)
 		if err != nil {
 			continue
 		}
@@ -421,17 +421,36 @@ func inferRequestSessionPrefix(ctx context.Context, raw *common.RequestContentRa
 	return matched, true, nil
 }
 
-// manifestSegmentHashes returns the ordered chunk hashes of a manifest. With the
-// shared extractor every message is its own chunk, so this is the segment list.
-func manifestSegmentHashes(ctx context.Context, ref string) ([]string, error) {
-	var refs []LogRequestChunkRef
-	if err := requestContentStore(LOG_DB, ctx).Select("hash", "seq").Where("ref = ?", ref).
-		Order("seq").Find(&refs).Error; err != nil {
+// manifestSegmentHashes returns the ordered message hashes from the captured
+// segment metadata. Chunk refs describe storage and can also contain literals.
+func manifestSegmentHashes(ctx context.Context, ref string, userID, tokenID int) ([]string, error) {
+	var manifest LogRequestManifest
+	if err := requestContentStore(LOG_DB, ctx).Select("user_id", "token_id", "segment_count", "total_bytes", "segments").
+		Where("ref = ? AND user_id = ? AND token_id = ?", ref, userID, tokenID).Take(&manifest).Error; err != nil {
 		return nil, errRequestContentBinding
 	}
-	hashes := make([]string, 0, len(refs))
-	for _, reference := range refs {
-		hashes = append(hashes, reference.Hash)
+	if manifest.UserID != userID || manifest.TokenID != tokenID || manifest.TotalBytes <= 0 || manifest.TotalBytes > common.RequestContentMaxMaxBytes ||
+		manifest.SegmentCount <= 0 || len(manifest.Segments) > common.RequestContentMaxMaxBytes {
+		return nil, errRequestContentBinding
+	}
+	var segments []common.RequestContentSegment
+	if common.Unmarshal([]byte(manifest.Segments), &segments) != nil || len(segments) != manifest.SegmentCount {
+		return nil, errRequestContentBinding
+	}
+	hashes := make([]string, 0, len(segments))
+	last := 0
+	for index, segment := range segments {
+		if segment.Index != index || segment.Start < last || segment.End <= segment.Start || int64(segment.End) > manifest.TotalBytes ||
+			len(segment.RawSHA256) != sha256.Size*2 {
+			return nil, errRequestContentBinding
+		}
+		for _, character := range segment.RawSHA256 {
+			if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
+				return nil, errRequestContentBinding
+			}
+		}
+		last = segment.End
+		hashes = append(hashes, segment.RawSHA256)
 	}
 	return hashes, nil
 }

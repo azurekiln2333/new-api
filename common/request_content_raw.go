@@ -21,12 +21,15 @@ var rawCaptureSessionFields = []string{"previous_response_id", "prompt_cache_key
 // is already part of the scan R9 conversion consumes. It does not decode the
 // prompt into `any` and re-marshal it, because a re-marshal would not be the
 // client's bytes and the store's contract is byte-exact reconstruction.
-func captureRequestContentRaw(c *gin.Context, storage BodyStorage, snapshot *RequestContentSnapshot) {
+// The configured request-content limit applies to the original body before
+// publishing this full-byte source; the legacy whitelist projection can still
+// be retained with its own truncation status when the body exceeds that limit.
+func captureRequestContentRaw(c *gin.Context, storage BodyStorage, maxBytes int, snapshot *RequestContentSnapshot) {
 	if c == nil || storage == nil || snapshot == nil || snapshot.UserID <= 0 {
 		return
 	}
 	size := storage.Size()
-	if size <= 0 || size > RequestContentMaxMaxBytes {
+	if size <= 0 || size > RequestContentMaxMaxBytes || maxBytes <= 0 || size > int64(maxBytes) {
 		return
 	}
 	scan, scanErr := GetRequestMessageScan(c, nil)

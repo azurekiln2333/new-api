@@ -34,10 +34,11 @@ const (
 
 	requestManifestLiteralsPrefix = "newapi-request-literals:v1:"
 	requestManifestItemsPrefix    = "newapi-request-items:v1:"
+	requestManifestLiteralChunk   = 64 << 10
 
 	// requestManifestLiteralsMax bounds the interstitial bytes a manifest keeps
-	// inline. A body with more is stored as one whole-body chunk instead, so a
-	// manifest can never hold a multi-megabyte copy.
+	// inline. Larger literals use bounded chunks while message chunks retain
+	// their identities, so a manifest never holds a multi-megabyte literal copy.
 	requestManifestLiteralsMax = 256 << 10
 
 	// requestBlobOrphanGrace keeps ordinary orphan cleanup conservative. Capacity
@@ -331,9 +332,10 @@ func requestManifestLiterals(manifest *LogRequestManifest) ([]byte, error) {
 }
 
 // buildRequestContentManifest reads the owned body once and produces the
-// manifest, the distinct chunks it needs and their ordered hashes. Bytes are
-// hashed while they are read, so a body that no longer matches the capture-time
-// digest fails instead of storing a wrong reconstruction.
+// manifest, the distinct chunks it needs, ordered message hashes for session
+// inference and ordered storage hashes for chunk refs. Bytes are hashed while
+// they are read, so a body that no longer matches the capture-time digest fails
+// instead of storing a wrong reconstruction.
 //
 // Capture budget: the shared extractor already enforces
 // log_setting.request_content_max_bytes on the request body, so the manifest
@@ -343,12 +345,12 @@ func requestManifestLiterals(manifest *LogRequestManifest) ([]byte, error) {
 // log_setting.request_content_capacity_bytes is the physical ceiling and counts
 // each distinct chunk once plus each manifest's own literals/items, so history
 // shared between turns is not charged again.
-func buildRequestContentManifest(ctx context.Context, raw *common.RequestContentRaw, body io.Reader) (*LogRequestManifest, []*LogRequestBlob, []string, error) {
+func buildRequestContentManifest(ctx context.Context, raw *common.RequestContentRaw, body io.Reader) (*LogRequestManifest, []*LogRequestBlob, []string, []string, error) {
 	if raw == nil || raw.TotalBytes <= 0 || raw.TotalBytes > common.RequestContentMaxMaxBytes || body == nil {
-		return nil, nil, nil, errRequestContentStorage
+		return nil, nil, nil, nil, errRequestContentStorage
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	var segmentBytes int64
 	last := 0
@@ -357,18 +359,18 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 	prefixHasher := sha256.New()
 	for _, segment := range raw.Segments {
 		if segment.Start < last || segment.End <= segment.Start || int64(segment.End) > raw.TotalBytes || len(segment.RawSHA256) != sha256.Size*2 {
-			return nil, nil, nil, errRequestContentStorage
+			return nil, nil, nil, nil, errRequestContentStorage
 		}
 		for _, char := range segment.RawSHA256 {
 			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-				return nil, nil, nil, errRequestContentStorage
+				return nil, nil, nil, nil, errRequestContentStorage
 			}
 		}
 		last = segment.End
 		size := int64(segment.End - segment.Start)
 		segmentBytes += size
 		if previous, exists := lengths[segment.RawSHA256]; exists && previous != size {
-			return nil, nil, nil, errRequestContentStorage
+			return nil, nil, nil, nil, errRequestContentStorage
 		}
 		lengths[segment.RawSHA256] = size
 		hashes = append(hashes, segment.RawSHA256)
@@ -382,18 +384,14 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 		PrefixDigest: hex.EncodeToString(prefixHasher.Sum(nil)),
 	}
 	literalBytes := raw.TotalBytes - segmentBytes
-	requested := lengths
-	if literalBytes > requestManifestLiteralsMax {
-		requested = map[string]int64{raw.SHA256: raw.TotalBytes}
-	}
 	// The caller holds the writer registration from this lookup through log
 	// publication. GC therefore cannot remove a hit before its new refs commit.
-	chunks, err := probeRequestContentBlobs(requestContentStore(LOG_DB, ctx), requested)
+	chunks, err := probeRequestContentBlobs(requestContentStore(LOG_DB, ctx), lengths)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if literalBytes > requestManifestLiteralsMax {
-		return buildWholeBodyManifest(ctx, manifest, raw, body, chunks[raw.SHA256])
+		return buildChunkedLiteralManifest(ctx, manifest, raw, body, chunks, hashes)
 	}
 
 	// Hits and in-body repeats share one bounded read window. In particular a
@@ -408,16 +406,17 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 	items := make([]ManifestItem, 0, len(raw.Segments)*2+1)
 	blobs := make([]*LogRequestBlob, 0, len(lengths))
 	emitted := make(map[string]bool, len(lengths))
+	storageHashes := make([]string, 0, len(hashes))
 	position := int64(0)
 	for _, segment := range raw.Segments {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if gap := int64(segment.Start) - position; gap > 0 {
 			gapStart := len(literals)
 			literals = append(literals, make([]byte, gap)...)
 			if _, err := io.ReadFull(body, literals[gapStart:]); err != nil {
-				return nil, nil, nil, errRequestContentStorage
+				return nil, nil, nil, nil, errRequestContentStorage
 			}
 			digest.Write(literals[gapStart:])
 			items = append(items, ManifestItem{Kind: "l", Src: "literals", Off: int64(gapStart), Len: int(gap)})
@@ -430,17 +429,17 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 			// Borrowed hit bytes are hashed before Discard/refill, never copied
 			// into a chunk-sized buffer or retained past this source window.
 			if err := verifyRequestContentSpan(ctx, buffered, size, hash, digest); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		} else {
 			data := make([]byte, size)
 			if _, err := io.ReadFull(body, data); err != nil {
-				return nil, nil, nil, errRequestContentStorage
+				return nil, nil, nil, nil, errRequestContentStorage
 			}
 			digest.Write(data)
 			sum := sha256.Sum256(data)
 			if hex.EncodeToString(sum[:]) != hash {
-				return nil, nil, nil, errRequestContentStorage
+				return nil, nil, nil, nil, errRequestContentStorage
 			}
 			payload, codec, stored := encodeRequestBlobPayload(data)
 			blob = &LogRequestBlob{Hash: hash, Codec: codec, RawBytes: size, StoredBytes: stored, Payload: payload}
@@ -451,87 +450,134 @@ func buildRequestContentManifest(ctx context.Context, raw *common.RequestContent
 			emitted[hash] = true
 		}
 		items = append(items, ManifestItem{Kind: "c", Hash: hash, Len: int(size)})
+		storageHashes = append(storageHashes, hash)
 		position += size
 	}
 	if tail := raw.TotalBytes - position; tail > 0 {
 		tailStart := len(literals)
 		literals = append(literals, make([]byte, tail)...)
 		if _, err := io.ReadFull(body, literals[tailStart:]); err != nil {
-			return nil, nil, nil, errRequestContentStorage
+			return nil, nil, nil, nil, errRequestContentStorage
 		}
 		digest.Write(literals[tailStart:])
 		items = append(items, ManifestItem{Kind: "l", Src: "literals", Off: int64(tailStart), Len: int(tail)})
 	}
 	var extra [1]byte
 	if _, err := io.ReadFull(body, extra[:]); err != io.EOF || hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
-		return nil, nil, nil, errRequestContentStorage
+		return nil, nil, nil, nil, errRequestContentStorage
 	}
 	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems(items))
 	literalsPayload, literalsStored := encodeRequestContentField(requestManifestLiteralsPrefix, literals)
 	manifest.Items, manifest.Literals = itemsPayload, literalsPayload
 	segmentJSON, err := common.Marshal(raw.Segments)
 	if err != nil {
-		return nil, nil, nil, errRequestContentStorage
+		return nil, nil, nil, nil, errRequestContentStorage
 	}
 	manifest.Segments = LogRequestPayload(segmentJSON)
 	manifest.StoredBytes = itemsStored + literalsStored + int64(len(segmentJSON))
-	return manifest, blobs, hashes, nil
+	return manifest, blobs, hashes, storageHashes, nil
 }
 
-func buildWholeBodyManifest(ctx context.Context, manifest *LogRequestManifest, raw *common.RequestContentRaw, body io.Reader, blob *LogRequestBlob) (*LogRequestManifest, []*LogRequestBlob, []string, error) {
-	if blob == nil {
-		data := make([]byte, raw.TotalBytes)
-		if _, err := io.ReadFull(body, data); err != nil {
-			return nil, nil, nil, errRequestContentStorage
+func buildChunkedLiteralManifest(ctx context.Context, manifest *LogRequestManifest, raw *common.RequestContentRaw, body io.Reader, chunks map[string]*LogRequestBlob, messageHashes []string) (*LogRequestManifest, []*LogRequestBlob, []string, []string, error) {
+	buffered := bufio.NewReaderSize(body, 64<<10)
+	digest := sha256.New()
+	items := make([]ManifestItem, 0, len(raw.Segments)*2+int((raw.TotalBytes+requestManifestLiteralChunk-1)/requestManifestLiteralChunk))
+	blobs := make([]*LogRequestBlob, 0, len(chunks))
+	emitted := make(map[string]bool, len(chunks))
+	storageHashes := make([]string, 0, len(raw.Segments)+int((raw.TotalBytes+requestManifestLiteralChunk-1)/requestManifestLiteralChunk))
+	literalLengths := make(map[string]int64)
+	position := int64(0)
+	for index := 0; index <= len(raw.Segments); index++ {
+		end := raw.TotalBytes
+		if index < len(raw.Segments) {
+			end = int64(raw.Segments[index].Start)
 		}
-		for _, segment := range raw.Segments {
-			sum := sha256.Sum256(data[segment.Start:segment.End])
-			if hex.EncodeToString(sum[:]) != segment.RawSHA256 {
-				return nil, nil, nil, errRequestContentStorage
+		for gap := end - position; gap > 0; {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, nil, err
 			}
-		}
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != raw.SHA256 {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		payload, codec, stored := encodeRequestBlobPayload(data)
-		blob = &LogRequestBlob{Hash: raw.SHA256, Codec: codec, RawBytes: raw.TotalBytes, StoredBytes: stored, Payload: payload}
-	} else {
-		digest := sha256.New()
-		buffered := bufio.NewReaderSize(body, int(min(raw.TotalBytes+1, 64<<10)))
-		position := int64(0)
-		for _, segment := range raw.Segments {
-			if err := verifyRequestContentSpan(ctx, buffered, int64(segment.Start)-position, "", digest); err != nil {
-				return nil, nil, nil, err
+			size := min(gap, int64(requestManifestLiteralChunk))
+			data := make([]byte, int(size))
+			if _, err := io.ReadFull(buffered, data); err != nil {
+				return nil, nil, nil, nil, errRequestContentStorage
 			}
-			if err := verifyRequestContentSpan(ctx, buffered, int64(segment.End-segment.Start), segment.RawSHA256, digest); err != nil {
-				return nil, nil, nil, err
+			digest.Write(data)
+			sum := sha256.Sum256(data)
+			hash := hex.EncodeToString(sum[:])
+			blob := chunks[hash]
+			if blob == nil {
+				payload, codec, stored := encodeRequestBlobPayload(data)
+				blob = &LogRequestBlob{Hash: hash, Codec: codec, RawBytes: size, StoredBytes: stored, Payload: payload}
+				chunks[hash] = blob
+				literalLengths[hash] = size
 			}
-			position = int64(segment.End)
+			if !emitted[hash] {
+				blobs = append(blobs, blob)
+				emitted[hash] = true
+			}
+			items = append(items, ManifestItem{Kind: "c", Hash: hash, Len: int(size)})
+			storageHashes = append(storageHashes, hash)
+			position += size
+			gap -= size
 		}
-		if err := verifyRequestContentSpan(ctx, buffered, raw.TotalBytes-position, "", digest); err != nil {
-			return nil, nil, nil, err
+		if index < len(raw.Segments) {
+			segment := raw.Segments[index]
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			size := int64(segment.End - segment.Start)
+			hash := segment.RawSHA256
+			blob := chunks[hash]
+			if blob != nil {
+				if err := verifyRequestContentSpan(ctx, buffered, size, hash, digest); err != nil {
+					return nil, nil, nil, nil, err
+				}
+			} else {
+				data := make([]byte, int(size))
+				if _, err := io.ReadFull(buffered, data); err != nil {
+					return nil, nil, nil, nil, errRequestContentStorage
+				}
+				digest.Write(data)
+				sum := sha256.Sum256(data)
+				if hex.EncodeToString(sum[:]) != hash {
+					return nil, nil, nil, nil, errRequestContentStorage
+				}
+				payload, codec, stored := encodeRequestBlobPayload(data)
+				blob = &LogRequestBlob{Hash: hash, Codec: codec, RawBytes: size, StoredBytes: stored, Payload: payload}
+				chunks[hash] = blob
+			}
+			if !emitted[hash] {
+				blobs = append(blobs, blob)
+				emitted[hash] = true
+			}
+			items = append(items, ManifestItem{Kind: "c", Hash: hash, Len: int(size)})
+			storageHashes = append(storageHashes, hash)
+			position += size
 		}
-		if hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
-			return nil, nil, nil, errRequestContentStorage
-		}
-		body = buffered
 	}
 	var extra [1]byte
-	if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
-		return nil, nil, nil, errRequestContentStorage
+	if _, err := io.ReadFull(buffered, extra[:]); err != io.EOF || hex.EncodeToString(digest.Sum(nil)) != raw.SHA256 {
+		return nil, nil, nil, nil, errRequestContentStorage
+	}
+	if len(literalLengths) > 0 {
+		found, err := probeRequestContentBlobs(requestContentStore(LOG_DB, ctx), literalLengths)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		for hash, existing := range found {
+			*chunks[hash] = *existing
+		}
 	}
 	segmentJSON, err := common.Marshal(raw.Segments)
 	if err != nil {
-		return nil, nil, nil, errRequestContentStorage
+		return nil, nil, nil, nil, errRequestContentStorage
 	}
-	manifest.Segments = LogRequestPayload(segmentJSON)
-	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix,
-		mustMarshalManifestItems([]ManifestItem{{Kind: "c", Hash: raw.SHA256, Len: int(raw.TotalBytes)}}))
+	itemsPayload, itemsStored := encodeRequestContentField(requestManifestItemsPrefix, mustMarshalManifestItems(items))
 	manifest.Items = itemsPayload
-	manifest.PrefixDigest = sha256HexString(raw.SHA256)
+	manifest.Literals = ""
+	manifest.Segments = LogRequestPayload(segmentJSON)
 	manifest.StoredBytes = itemsStored + int64(len(segmentJSON))
-	return manifest, []*LogRequestBlob{blob}, []string{raw.SHA256}, nil
+	return manifest, blobs, messageHashes, storageHashes, nil
 }
 
 // probeRequestContentBlobs returns metadata only. Grouped min/max lengths reject
@@ -1866,11 +1912,11 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 		return err
 	}
 	defer releaseRequestBlobGate(writerToken, false)
-	manifest, blobs, hashes, err := buildRequestContentManifest(ctx, raw, body)
+	manifest, blobs, messageHashes, storageHashes, err := buildRequestContentManifest(ctx, raw, body)
 	if err != nil {
 		return err
 	}
-	binding, err := resolveRequestSession(ctx, raw, hashes)
+	binding, err := resolveRequestSession(ctx, raw, messageHashes)
 	if err != nil {
 		return err
 	}
@@ -1891,7 +1937,7 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 		status = common.RequestContentStatusInvalid
 	}
 	write := func(tx *gorm.DB) error {
-		if err := writeRequestContentManifest(tx, manifest, blobs, hashes); err != nil {
+		if err := writeRequestContentManifest(tx, manifest, blobs, storageHashes); err != nil {
 			return err
 		}
 		return tx.Model(&LogRequestDetail{}).Where("ref = ? AND request_id = ? AND user_id = ?", raw.Ref, raw.RequestID, raw.UserID).
@@ -1899,7 +1945,7 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 				"body_sha256": raw.SHA256, "captured_bytes": raw.TotalBytes, "storage_version": 2, "payload": "", "status": status}).Error
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		err = writeRequestContentManifest(store, manifest, blobs, hashes)
+		err = writeRequestContentManifest(store, manifest, blobs, storageHashes)
 		if err == nil {
 			err = store.Exec(`ALTER TABLE log_request_details UPDATE token_id = ?, session_id = ?, turn = ?,
 				body_sha256 = ?, captured_bytes = ?, truncated = 0, storage_version = 2, payload = '', status = ?
