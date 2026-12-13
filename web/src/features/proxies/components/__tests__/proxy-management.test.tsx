@@ -200,7 +200,7 @@ beforeEach(() => {
       },
     }
   })
-  vi.mocked(api.post).mockImplementation(async (url, data) => {
+  vi.spyOn(api, 'post').mockImplementation(async (url, data) => {
     const path = String(url)
     if (path === '/api/verify') {
       const action = (data as { context?: { action?: string } }).context?.action
@@ -291,7 +291,7 @@ async function verifyProxyAction(
     name: 'Security verification',
   })
   await user.type(
-    within(verification).getByLabelText('Password', { exact: true }),
+    within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
     'synthetic-root-password'
   )
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
@@ -560,7 +560,7 @@ test('edit retains write-only credentials and uses a single update-bound proof',
     expect.anything()
   )
   await user.type(
-    within(verification).getByLabelText('Password', { exact: true }),
+    within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
     'synthetic-root-password'
   )
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
@@ -714,7 +714,7 @@ test('test and quality each require their matching action-and-id bound proof', a
       name: 'Security verification',
     })
     await user.type(
-      within(verification).getByLabelText('Password', { exact: true }),
+      within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
       'synthetic-root-password'
     )
     await user.click(
@@ -752,7 +752,7 @@ test('test and quality each require their matching action-and-id bound proof', a
     else await within(dialog).findByText('B', { exact: true })
     expect(dialog).not.toHaveTextContent('synthetic-single-use-proof')
     await user.click(
-      within(dialog).getByRole('button', { name: /^Close$/ })
+      within(dialog).getByText('Close', { selector: 'button' })
     )
   }
 })
