@@ -211,7 +211,9 @@ export async function getLogRequestRaw(
     }
   )
   const bytes = response.data
-  const sha256 = String(response.headers['x-content-sha256'] ?? '').toLowerCase()
+  const sha256 = String(
+    response.headers['x-content-sha256'] ?? ''
+  ).toLowerCase()
   const contentEncoding = String(response.headers['content-encoding'] ?? '')
   const lengthHeader = response.headers['content-length']
   const length = lengthHeader == null ? undefined : Number(lengthHeader)
@@ -241,9 +243,15 @@ export async function getLogRequestRaw(
     const forge = await import('node-forge')
     const digest = forge.md.sha256.create()
     for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
-      digest.update(String.fromCharCode(
-        ...new Uint8Array(bytes, offset, Math.min(0x8000, bytes.byteLength - offset))
-      ))
+      digest.update(
+        String.fromCharCode(
+          ...new Uint8Array(
+            bytes,
+            offset,
+            Math.min(0x8000, bytes.byteLength - offset)
+          )
+        )
+      )
     }
     actualHash = digest.digest().toHex()
   }

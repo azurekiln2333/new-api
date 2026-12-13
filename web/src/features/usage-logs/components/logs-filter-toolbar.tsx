@@ -98,8 +98,10 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const isMobile = useMediaQuery('(max-width: 640px)')
-  const setDetailDialogCount = useOptionalUsageLogsContext()?.setDetailDialogCount
-  const drawerVisible = isMobile && props.mobilePinnedFilters != null && mobileFiltersOpen
+  const setDetailDialogCount =
+    useOptionalUsageLogsContext()?.setDetailDialogCount
+  const drawerVisible =
+    isMobile && props.mobilePinnedFilters != null && mobileFiltersOpen
   useEffect(() => {
     if (!drawerVisible || !setDetailDialogCount) return
     setDetailDialogCount((count) => count + 1)

@@ -362,36 +362,64 @@ describe('security audit center', () => {
     const get = mockApi({
       '/api/security-audit/logs/evt-91': {
         ...auditRow,
-        raw_request: { ref: 'raw-session-91', status: 'recorded', captured_bytes: 32, truncated: false },
+        raw_request: {
+          ref: 'raw-session-91',
+          status: 'recorded',
+          captured_bytes: 32,
+          truncated: false,
+        },
       },
       '/api/log/request/raw-session-91': {
-        ref: 'raw-session-91', request_id: 'req-91', status: 'recorded', session_id: 'server-session-91',
-        payload: { messages: [{ role: 'user', content: 'audit session evidence' }] },
+        ref: 'raw-session-91',
+        request_id: 'req-91',
+        status: 'recorded',
+        session_id: 'server-session-91',
+        payload: {
+          messages: [{ role: 'user', content: 'audit session evidence' }],
+        },
       },
       '/api/log/session/server-session-91': {
-        turns: [], context: { turns: [] }, has_more: false, next_cursor: '',
+        turns: [],
+        context: { turns: [] },
+        has_more: false,
+        next_cursor: '',
       },
     })
     renderPage()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: 'Details' }))
     const detail = await screen.findByRole('dialog', { name: 'Audit event' })
-    await user.click(await within(detail).findByRole('button', { name: /^Original Request/ }))
-    expect(await within(detail).findByText('audit session evidence')).toBeVisible()
+    await user.click(
+      await within(detail).findByRole('button', { name: /^Original Request/ })
+    )
+    expect(
+      await within(detail).findByText('audit session evidence')
+    ).toBeVisible()
     await user.click(within(detail).getByRole('button', { name: /^Session$/ }))
     const session = await screen.findByRole('dialog', { name: /^Session$/ })
     expect(within(session).getByText('No session turns')).toBeVisible()
-    expect(get.mock.calls.some(([url]) => url.includes('/request-id/'))).toBe(false)
+    expect(get.mock.calls.some(([url]) => url.includes('/request-id/'))).toBe(
+      false
+    )
   })
 
   it('mounts a bookmarked session without treating its session id as a request id', async () => {
     const get = mockApi({
-      '/api/log/session/bookmarked-session': { turns: [], context: { turns: [] }, has_more: false, next_cursor: '' },
+      '/api/log/session/bookmarked-session': {
+        turns: [],
+        context: { turns: [] },
+        has_more: false,
+        next_cursor: '',
+      },
     })
     renderPage({ search: { session_id: 'bookmarked-session' } })
-    expect(await screen.findByRole('dialog', { name: /^Session$/ })).toBeVisible()
+    expect(
+      await screen.findByRole('dialog', { name: /^Session$/ })
+    ).toBeVisible()
     expect(await screen.findByText('No session turns')).toBeVisible()
-    expect(get.mock.calls.some(([url]) => url.startsWith('/api/log?'))).toBe(false)
+    expect(get.mock.calls.some(([url]) => url.startsWith('/api/log?'))).toBe(
+      false
+    )
   })
 
   it('opens the detail by event id and reuses the shared raw request viewer', async () => {

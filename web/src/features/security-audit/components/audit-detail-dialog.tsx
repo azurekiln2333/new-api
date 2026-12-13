@@ -61,7 +61,13 @@ export function AuditDetailDialog(props: {
   const canReadRawRequest =
     !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
   const query = useQuery({
-    queryKey: ['security-audit-detail', user?.id, user?.role, eventId, canReadRawRequest],
+    queryKey: [
+      'security-audit-detail',
+      user?.id,
+      user?.role,
+      eventId,
+      canReadRawRequest,
+    ],
     queryFn: ({ signal }) =>
       getAuditDetail(eventId ?? '', { includeRaw: canReadRawRequest, signal }),
     enabled: eventId != null,

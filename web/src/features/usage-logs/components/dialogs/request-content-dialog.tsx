@@ -138,7 +138,12 @@ export function RequestContentDialog(props: {
     return () => setDetailDialogCount((count) => Math.max(0, count - 1))
   }, [props.open, setDetailDialogCount])
   const request = useQuery({
-    queryKey: ['request-content-link', ...viewerKey, props.open, props.requestId],
+    queryKey: [
+      'request-content-link',
+      ...viewerKey,
+      props.open,
+      props.requestId,
+    ],
     queryFn: ({ signal }) =>
       requestLogLink(props.requestId ?? '', props.userScope ?? 'all', signal),
     enabled: props.open && canRead && !!props.requestId && !sessionId,
@@ -201,9 +206,7 @@ export function RequestContentDialog(props: {
   }, [session.data])
   const contextTurns = session.data?.pages[0]?.context?.turns ?? []
   const loading = sessionId ? session.isPending : request.isPending
-  const failed = sessionId
-    ? session.isError && !session.data
-    : request.isError
+  const failed = sessionId ? session.isError && !session.data : request.isError
   const retry = sessionId
     ? () => void session.refetch()
     : () => void request.refetch()

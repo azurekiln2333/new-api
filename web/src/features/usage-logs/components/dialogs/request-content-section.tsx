@@ -73,15 +73,26 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   ]
   const [session, setSession] = useState<{ identity: string; id: string }>()
   const sessionIdentity = JSON.stringify([...viewerKey, props.metadata?.ref])
-  const sessionId = session?.identity === sessionIdentity ? session.id : undefined
+  const sessionId =
+    session?.identity === sessionIdentity ? session.id : undefined
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   const retrievable = canLoadRequestContent(props.metadata)
   const request = useQuery({
-    queryKey: ['log-request-content-metadata', ...viewerKey, open, props.metadata?.ref],
+    queryKey: [
+      'log-request-content-metadata',
+      ...viewerKey,
+      open,
+      props.metadata?.ref,
+    ],
     queryFn: ({ signal }) =>
       getLogRequestContent(props.metadata?.ref ?? '', signal),
-    enabled: canRead && retrievable && open && !props.rawOnly && props.metadata?.status !== 'invalid',
+    enabled:
+      canRead &&
+      retrievable &&
+      open &&
+      !props.rawOnly &&
+      props.metadata?.status !== 'invalid',
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -128,8 +139,10 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   const integrityMismatch =
     !!raw.data &&
     ((capturedBytes > 0 && raw.data.bytes.byteLength !== capturedBytes) ||
-      (!!metadata?.body_sha256 && raw.data.sha256 !== metadata.body_sha256.toLowerCase()))
-  const failed = (shouldReadRaw ? raw.isError : request.isError) || integrityMismatch
+      (!!metadata?.body_sha256 &&
+        raw.data.sha256 !== metadata.body_sha256.toLowerCase()))
+  const failed =
+    (shouldReadRaw ? raw.isError : request.isError) || integrityMismatch
   let body: ReactNode = null
   if (!canRead) {
     body = (
