@@ -137,7 +137,7 @@ beforeEach(() => {
   signIn()
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     const path = String(url)
-    if (path.includes('/api/verify/methods'))
+    if (path.includes('/api/verify/methods')) {
       return {
         data: {
           success: true,
@@ -149,9 +149,11 @@ beforeEach(() => {
           },
         },
       }
-    if (path.includes('/api/proxy/mihomo'))
+    }
+    if (path.includes('/api/proxy/mihomo')) {
       return { data: { success: true, data: mihomoSettings } }
-    if (path.includes('/nodes'))
+    }
+    if (path.includes('/nodes')) {
       return {
         data: {
           success: true,
@@ -173,7 +175,8 @@ beforeEach(() => {
           },
         },
       }
-    if (path.includes('/subscriptions'))
+    }
+    if (path.includes('/subscriptions')) {
       return {
         data: {
           success: true,
@@ -191,8 +194,10 @@ beforeEach(() => {
           },
         },
       }
-    if (/\/api\/proxy\/\d+$/.test(path))
+    }
+    if (/\/api\/proxy\/\d+$/.test(path)) {
       return { data: { success: true, data: proxy } }
+    }
     return {
       data: {
         success: true,
@@ -216,7 +221,7 @@ beforeEach(() => {
         },
       }
     }
-    if (path.endsWith('/test'))
+    if (path.endsWith('/test')) {
       return {
         data: {
           success: true,
@@ -229,9 +234,11 @@ beforeEach(() => {
           },
         },
       }
-    if (path.endsWith('/quality'))
+    }
+    if (path.endsWith('/quality')) {
       return { data: { success: true, data: qualityResult } }
-    if (path.endsWith('/enable'))
+    }
+    if (path.endsWith('/enable')) {
       return {
         data: {
           success: true,
@@ -248,29 +255,35 @@ beforeEach(() => {
           },
         },
       }
-    if (path.endsWith('/subscriptions/import'))
+    }
+    if (path.endsWith('/subscriptions/import')) {
       return {
         data: {
           success: true,
           data: { subscription_id: 3, created: 1, updated: 0, unsupported: [] },
         },
       }
-    if (path.endsWith('/batch/delete'))
+    }
+    if (path.endsWith('/batch/delete')) {
       return { data: { success: true, data: 1 } }
-    if (path.endsWith('/batch/create'))
+    }
+    if (path.endsWith('/batch/create')) {
       return { data: { success: true, data: { created: 1, skipped: 0 } } }
-    if (path.endsWith('/import'))
+    }
+    if (path.endsWith('/import')) {
       return {
         data: {
           success: true,
           data: { proxy_created: 1, proxy_reused: 0, proxy_failed: 0 },
         },
       }
+    }
     return { data: { success: true, data: { enabled: true, applied: 1 } } }
   })
   vi.spyOn(api, 'put').mockImplementation(async (url) => {
-    if (String(url).endsWith('/mihomo'))
+    if (String(url).endsWith('/mihomo')) {
       return { data: { success: true, data: mihomoSettings } }
+    }
     return { data: { success: true, data: proxy } }
   })
   vi.spyOn(api, 'delete').mockResolvedValue({ data: { success: true } })
@@ -291,7 +304,10 @@ async function verifyProxyAction(
     name: 'Security verification',
   })
   await user.type(
-    within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
+    within(verification).getByLabelText('Password', {
+      exact: true,
+      selector: 'input',
+    }),
     'synthetic-root-password'
   )
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
@@ -560,7 +576,10 @@ test('edit retains write-only credentials and uses a single update-bound proof',
     expect.anything()
   )
   await user.type(
-    within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
+    within(verification).getByLabelText('Password', {
+      exact: true,
+      selector: 'input',
+    }),
     'synthetic-root-password'
   )
   await user.click(within(verification).getByRole('button', { name: 'Verify' }))
@@ -714,7 +733,10 @@ test('test and quality each require their matching action-and-id bound proof', a
       name: 'Security verification',
     })
     await user.type(
-      within(verification).getByLabelText('Password', { exact: true, selector: 'input' }),
+      within(verification).getByLabelText('Password', {
+        exact: true,
+        selector: 'input',
+      }),
       'synthetic-root-password'
     )
     await user.click(
@@ -751,9 +773,7 @@ test('test and quality each require their matching action-and-id bound proof', a
     if (action === 'test') await within(dialog).findByText('0 ms')
     else await within(dialog).findByText('B', { exact: true })
     expect(dialog).not.toHaveTextContent('synthetic-single-use-proof')
-    await user.click(
-      within(dialog).getByText('Close', { selector: 'button' })
-    )
+    await user.click(within(dialog).getByText('Close', { selector: 'button' }))
   }
 })
 
@@ -764,7 +784,7 @@ test('enabled mihomo node can be disabled after controller settings are empty', 
     throw new Error('Proxy API fixture is not initialized')
   }
   vi.mocked(api.get).mockImplementation(async (url, options) => {
-    if (String(url).endsWith('/nodes'))
+    if (String(url).endsWith('/nodes')) {
       return {
         data: {
           success: true,
@@ -786,6 +806,7 @@ test('enabled mihomo node can be disabled after controller settings are empty', 
           },
         },
       }
+    }
     return originalGet(url, options)
   })
   await screen.findByText('Synthetic proxy')
