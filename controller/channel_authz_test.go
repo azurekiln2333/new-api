@@ -24,7 +24,7 @@ import (
 func TestScopedAccessTokenRequiresSensitiveChannelPermission(t *testing.T) {
 	user, _ := setupAccessTokenAudit(t)
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.SystemTask{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.SystemTask{}, &model.ChannelModelFingerprint{}))
 	channel := &model.Channel{
 		Type: constant.ChannelTypeOpenAI, Name: "scoped channel", Key: "first\nsecond", Group: "default", Models: "gpt-4o-mini",
 		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},

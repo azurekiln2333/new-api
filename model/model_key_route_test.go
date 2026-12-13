@@ -86,7 +86,7 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 			common.MemoryCacheEnabled, common.RedisEnabled = false, false
 			t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
 			initCol()
-			tables := []any{&ModelKeyRoute{}, &ModelChannelPriority{}, &ChannelKeyEntry{}, &Ability{}, &Channel{}, &Option{}, &SystemTask{}}
+			tables := []any{&ModelKeyRoute{}, &ModelChannelPriority{}, &ChannelKeyEntry{}, &ChannelModelFingerprint{}, &Ability{}, &Channel{}, &Option{}, &SystemTask{}}
 			t.Cleanup(func() {
 				assert.NoError(t, db.Migrator().DropTable(tables...))
 				DB = previousDB
@@ -103,8 +103,7 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				taskAliasViewPtr.Store(previousAliases)
 				require.NoError(t, pool.Close())
 			})
-			// ChannelKeyEntry has a fixed physical table name, so isolate it
-			// explicitly even though the other fixture tables have a prefix.
+			// Allocation and snapshot tables have fixed names outside the fixture prefix.
 			require.NoError(t, db.Migrator().DropTable(tables...))
 			for range 2 {
 				require.NoError(t, db.AutoMigrate(tables...))
@@ -667,6 +666,7 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 					t.Run(path, func(t *testing.T) {
 						modelName := "prune-" + path
 						channel := newModelKeyRouteTestChannel(t, modelName, modelName, "default", 100, 1, 1)
+						seedPublicFingerprint(t, &channel, modelName, 0.8)
 						for _, group := range []string{"", "default"} {
 							order, err := GetModelKeyRouteOrder(modelName, group)
 							require.NoError(t, err)
@@ -691,6 +691,8 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 							_, err := DeleteDisabledChannel()
 							require.NoError(t, err)
 						}
+						_, err := GetChannelModelFingerprint(t.Context(), channel.Id, modelName)
+						require.ErrorIs(t, err, ErrChannelModelFingerprintNotFound, "deletion must prune the stored measurement")
 						var count int64
 						require.NoError(t, db.Model(&ModelKeyRoute{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
 						assert.Zero(t, count)
