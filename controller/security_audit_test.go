@@ -1223,3 +1223,139 @@ func TestSecurityAuditExportWritesRedactedNDJSON(t *testing.T) {
 		assert.True(t, hasEvent, line)
 	}
 }
+
+// Storage failures reach three more process-log boundaries than the protected
+// action handlers: the post-commit outbox retirement of a committed clear, the
+// chain verification read, and the direct audit writer. Each keeps its existing
+// return value and durable state, and each must describe the failed operation
+// without republishing the private driver error.
+func TestSecurityAuditStorageErrorPropagationKeepsLogsPrivate(t *testing.T) {
+	for _, failure := range []string{"clear retirement", "chain verification", "direct audit writer"} {
+		t.Run(failure, func(t *testing.T) {
+			browserJWT, identity := setupSecurityAuditController(t)
+			seedSecurityAuditRows(t)
+			router := newSecurityAuditRouter()
+			originalDB, originalLogDB := model.DB, model.LOG_DB
+			privateFailure := errors.New("private audit storage error SELECT secret_column private-db-host secret-storage-value")
+			const callback = "security-audit:storage-error-propagation"
+			var failureHits atomic.Int32
+			var proof string
+			var before []model.AuditLog
+			require.NoError(t, originalLogDB.Order("id").Find(&before).Error)
+			switch failure {
+			case "clear retirement":
+				proof = securityAuditReportProof(t, router, browserJWT, service.VerificationOperation{Scope: service.VerificationScopeAuditClear})
+				require.NoError(t, originalDB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table != "audit_event_outbox" {
+						return
+					}
+					updates, ok := tx.Statement.Dest.(map[string]any)
+					if ok && updates["last_error"] == model.SecurityAuditOutboxCleared {
+						failureHits.Add(1)
+						tx.AddError(privateFailure)
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, originalDB.Callback().Update().Remove(callback)) })
+			case "chain verification":
+				require.NoError(t, originalLogDB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					// The checkpoint snapshot is the bounded read this case
+					// targets; the schema probe runs without a WHERE clause and
+					// must stay unaffected so the real verification path runs.
+					if tx.Statement.Table != "audit_logs" {
+						return
+					}
+					if _, bounded := tx.Statement.Clauses["WHERE"]; !bounded {
+						return
+					}
+					failureHits.Add(1)
+					tx.AddError(privateFailure)
+				}))
+				t.Cleanup(func() { require.NoError(t, originalLogDB.Callback().Query().Remove(callback)) })
+			case "direct audit writer":
+				require.NoError(t, originalLogDB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					entry, ok := tx.Statement.Dest.(*model.AuditLog)
+					if ok && entry.EventId == "direct-audit-private-error" {
+						failureHits.Add(1)
+						tx.AddError(privateFailure)
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, originalLogDB.Callback().Create().Remove(callback)) })
+			}
+			var output bytes.Buffer
+			common.LogWriterMu.Lock()
+			previousWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &output
+			common.LogWriterMu.Unlock()
+			t.Cleanup(func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = previousWriter
+				common.LogWriterMu.Unlock()
+			})
+			var diagnostic string
+			switch failure {
+			case "clear retirement":
+				response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", browserJWT, proof, "")
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				envelope := decodeSecurityAuditEnvelope(t, response)
+				require.True(t, envelope.Success)
+				assert.EqualValues(t, 6, envelope.Data["deleted"], "post-commit bookkeeping failure does not turn a committed clear into rollback")
+				require.EqualValues(t, 1, failureHits.Load(), "the real post-commit retirement update must receive the storage error")
+				var checkpoint model.AuditLog
+				require.NoError(t, originalLogDB.Where("event_id = ?", model.AuditChainCheckpointEventId).Take(&checkpoint).Error)
+				require.NotNil(t, checkpoint.Other.Chain)
+				assert.Positive(t, checkpoint.Other.Chain.OutboxFenceSeq)
+				var rows []model.AuditLog
+				require.NoError(t, originalLogDB.Where("event_id <> ?", model.AuditChainCheckpointEventId).Find(&rows).Error)
+				require.Len(t, rows, 1)
+				assert.Equal(t, model.SecurityAuditActionClear, rows[0].Action)
+				assert.Equal(t, envelope.Data["tombstone_event_id"], rows[0].EventId)
+				verification, err := model.VerifyAuditChain(t.Context())
+				require.NoError(t, err)
+				assert.True(t, verification.Verifiable)
+				var pending int64
+				require.NoError(t, originalDB.Model(&model.AuditEventOutbox{}).
+					Where("id <= ? AND delivered_at = 0", checkpoint.Other.Chain.OutboxFenceSeq).Count(&pending).Error)
+				assert.Positive(t, pending, "failed bookkeeping leaves the signed fence authoritative for pending delivery")
+				replay := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", browserJWT, proof, "")
+				assert.Equal(t, http.StatusForbidden, replay.Code)
+				assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, replay))
+				diagnostic = common.LogText("audit clear could not retire pending events")
+			case "chain verification":
+				response := securityAuditCall(router, http.MethodGet, "/api/security-audit/chain", browserJWT, "", "")
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				envelope := decodeSecurityAuditEnvelope(t, response)
+				assert.True(t, envelope.Success)
+				assert.Equal(t, false, envelope.Data["verifiable"], "storage failure never invents a verified chain")
+				assert.EqualValues(t, 0, envelope.Data["verified_rows"])
+				require.EqualValues(t, 1, failureHits.Load(), "the actual chain snapshot query must receive the private storage error")
+				require.NoError(t, originalLogDB.Callback().Query().Remove(callback))
+				var after []model.AuditLog
+				require.NoError(t, originalLogDB.Order("id").Find(&after).Error)
+				assert.Equal(t, before, after)
+				diagnostic = common.LogText("audit chain verification failed")
+			case "direct audit writer":
+				model.RecordAuditLog(nil, model.AuditLog{
+					EventId: "direct-audit-private-error", RequestId: "direct-audit-correlation",
+					UserId: identity.UserID, Username: "audit-root", ActorRole: common.RoleRootUser,
+					Category: model.AuditCategorySecurity, Action: "audit.write", Content: "safe audit event",
+				})
+				require.EqualValues(t, 1, failureHits.Load())
+				var after []model.AuditLog
+				require.NoError(t, originalLogDB.Order("id").Find(&after).Error)
+				assert.Equal(t, before, after, "failed direct append leaves the existing chain intact")
+				diagnostic = common.LogText("audit log write failed (request_id=%s): %v", "direct-audit-correlation", "delivery_failed")
+			}
+			common.LogWriterMu.Lock()
+			logOutput := output.String()
+			common.LogWriterMu.Unlock()
+			assert.Contains(t, logOutput, diagnostic, "sanitization must retain the failed operation and its existing correlation")
+			assert.Contains(t, logOutput, "[ERR]")
+			for _, secret := range []string{"private audit storage", "SELECT", "secret_column", "private-db-host", "secret-storage-value", browserJWT} {
+				assert.NotContains(t, logOutput, secret)
+			}
+			if proof != "" {
+				assert.NotContains(t, logOutput, proof)
+			}
+		})
+	}
+}

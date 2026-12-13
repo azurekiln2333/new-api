@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	sqlmysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
@@ -1204,4 +1206,59 @@ func TestAuditChainOutboxFenceDatabaseMatrix(t *testing.T) {
 			assert.Error(t, err, "a forged fence cannot be re-signed by the next writer")
 		})
 	}
+}
+
+// A malformed outbox payload must still deliver the event, but the decode failure
+// is a durable-storage log boundary too: the private bytes of the stored params
+// (and the driver detail of a failed decode) must not reach application logs.
+func TestAuditOutboxUnreadableParamsLogStaysPrivate(t *testing.T) {
+	db := useAuditChainStore(t, "sqlite")
+	previousDB := DB
+	DB = db
+	t.Cleanup(func() { DB = previousDB })
+	require.NoError(t, MigrateAuditLogs())
+	require.NoError(t, db.AutoMigrate(&AuditEventOutbox{}))
+
+	// Syntactically invalid JSON that embeds private-looking material. A real
+	// producer can reach this row when a historical encoder was interrupted or a
+	// released release stored a truncated payload.
+	privateParams := `{"password":"secret-storage-value","port":5432,"host":"private-db-host"`
+	queued := AuditEventOutbox{
+		EventId: "outbox-unreadable-params", Category: AuditCategoryOperation,
+		Action: "channel.update", CreatedAt: common.GetTimestamp(), Success: true,
+		Route: "/api/channel/", Content: "channel update", ParamsJson: privateParams,
+	}
+	require.NoError(t, db.Create(&queued).Error)
+
+	var output bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &output
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+
+	require.NoError(t, deliverAuditEvent(t.Context(), &queued))
+
+	common.LogWriterMu.Lock()
+	logOutput := output.String()
+	common.LogWriterMu.Unlock()
+	assert.Contains(t, logOutput, queued.EventId, "the correlation of the malformed row is retained")
+	assert.Contains(t, logOutput, "[ERR]")
+	assert.Contains(t, logOutput, common.LogText("audit outbox %s parameters unreadable, delivering without them", queued.EventId),
+		"a decode failure keeps a fixed operation diagnostic")
+	assert.NotContains(t, logOutput, "unexpected end of JSON input",
+		"the raw decoder cause is not a process-log field")
+	for _, secret := range []string{"secret-storage-value", "private-db-host"} {
+		assert.NotContains(t, logOutput, secret, "stored payload bytes must not be echoed into the process log")
+	}
+
+	// The event is still delivered without operation params rather than staying
+	// permanently undeliverable.
+	var stored AuditLog
+	require.NoError(t, db.Where("event_id = ?", queued.EventId).Take(&stored).Error)
+	assert.Equal(t, queued.Action, stored.Action)
 }
