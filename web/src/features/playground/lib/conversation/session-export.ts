@@ -25,12 +25,21 @@ import type {
   ParameterEnabled,
   PlaygroundConfig,
   PlaygroundConversation,
+  PlaygroundProject,
 } from '../../types'
+import {
+  createSessionArchiveBlob,
+  type ArchiveSession,
+} from './session-archive'
 
-/** Export history without switching chats or flushing pending saves. */
+/**
+ * Download the selected conversations as a single ZIP archive without
+ * switching chats or flushing pending saves.
+ */
 export function downloadPlaygroundSessions(
   conversations: PlaygroundConversation[],
   getMessages: (conversationId: string) => Message[],
+  projects: PlaygroundProject[],
   config: PlaygroundConfig,
   parameterEnabled: ParameterEnabled
 ): void {
@@ -39,24 +48,20 @@ export function downloadPlaygroundSessions(
   const { model, ...parameters } = config
   // Channel pins are ephemeral and are not part of the saved configuration.
   delete parameters.channel_id
+
+  // The playground stores one shared configuration, not historical settings
+  // per chat, so the archive marks that scope instead of claiming historical
+  // request values.
+  const sessions: ArchiveSession[] = conversations.map((conversation) => ({
+    conversation,
+    messages: getMessages(conversation.id),
+    model: conversation.configurationSnapshot?.model ?? model,
+    parameters: conversation.configurationSnapshot?.parameters ?? parameters,
+    parameterEnabled:
+      conversation.configurationSnapshot?.parameterEnabled ?? parameterEnabled,
+  }))
+
   const now = dayjs()
-  const payload = {
-    version: 1,
-    exportedAt: now.toISOString(),
-    // The playground stores one shared configuration, not historical settings
-    // per chat. Mark its scope rather than claiming historical request values.
-    configurationScope: 'playground',
-    sessions: conversations.map((conversation) => ({
-      ...conversation,
-      messages: getMessages(conversation.id),
-      model,
-      parameters,
-      parameterEnabled,
-    })),
-  }
-  const filename = `playground-sessions-${now.format('YYYYMMDD-HHmmss')}.json`
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {
-    type: 'application/json;charset=utf-8',
-  })
-  downloadBlob(filename, blob)
+  const filename = `playground-sessions-${now.format('YYYYMMDD-HHmmss')}.zip`
+  downloadBlob(filename, createSessionArchiveBlob(sessions, projects))
 }
