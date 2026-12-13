@@ -3,6 +3,14 @@ set -euo pipefail
 
 # Exercise the final step with a complete asset list and simulated API replies.
 workflow=.github/workflows/fork-release-assets.yml
+# A main image must not finish between the successful-image lookup and
+# --latest. Resolve both queue names as Actions does for a main image run.
+image_queue=$(sed -n '/^concurrency:$/,/^$/s/^  group: //p' .github/workflows/docker-fork.yml | sed 's|${{ github.ref }}|refs/heads/main|g')
+release_queue=$(sed -n '/^  publish_release:$/,$s/^      group: //p' "$workflow")
+if [[ -z "$image_queue" || "$release_queue" != "$image_queue" ]]; then
+  echo 'Image publication can race the downloads latest check' >&2
+  exit 1
+fi
 script=$(sed -n '/^          ASSETS=$(gh release view/,$p' "$workflow" | sed 's/^          //')
 [[ -n "$script" ]]
 export CUSTOM_VERSION=custom-20261214-abcdef0 RELEASE_SOURCE_SHA=abcdef0123456789abcdef0123456789abcdef01
