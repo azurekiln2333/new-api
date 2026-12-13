@@ -343,7 +343,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, price, message string
 		status, code, calls        int
-		stored                    bool
+		stored                     bool
 	}{
 		{name: "parsed rate limit", status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
 			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
@@ -396,9 +396,16 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			assert.False(t, service.RequestPolicy(c).Successful)
 			if tc.calls > 0 {
 				events := service.RequestPolicy(c).Events()
-				require.NotEmpty(t, events)
-				assert.Equal(t, tc.status, events[0].Status)
-				assert.Equal(t, fmt.Sprint(tc.code), events[0].ErrorCode, "policy keeps the original upstream failure")
+				var failure *service.PolicyEvent
+				for i := range events {
+					if events[i].Decision.Action == "failure" && events[i].ErrorSource == "upstream" {
+						failure = &events[i]
+						break
+					}
+				}
+				require.NotNil(t, failure)
+				assert.Equal(t, tc.status, failure.Status)
+				assert.Equal(t, fmt.Sprint(tc.code), failure.ErrorCode, "policy keeps the original upstream failure")
 			}
 			var persisted model.User
 			require.NoError(t, db.First(&persisted, user.Id).Error)
