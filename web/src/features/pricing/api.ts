@@ -18,14 +18,35 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type { PricingData } from './types'
+import type { ModelFingerprintItem, PricingData } from './types'
 
-// ----------------------------------------------------------------------------
-// Pricing APIs
-// ----------------------------------------------------------------------------
+export interface ModelFingerprintsData {
+  items: ModelFingerprintItem[]
+}
 
-// Get model pricing data
+export interface ModelFingerprintsEnvelope {
+  success: boolean
+  message?: string
+  data: ModelFingerprintsData
+}
+
 export async function getPricing(): Promise<PricingData> {
   const res = await api.get('/api/pricing')
+  return res.data
+}
+
+export async function getModelFingerprints(
+  group: string,
+  model?: string,
+  signal?: AbortSignal
+): Promise<ModelFingerprintsEnvelope> {
+  const res = await api.get<ModelFingerprintsEnvelope>(
+    '/api/model-fingerprints',
+    {
+      params: model ? { group, model } : { group },
+      ...(signal ? { signal } : {}),
+      skipErrorHandler: true,
+    }
+  )
   return res.data
 }
