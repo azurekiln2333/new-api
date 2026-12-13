@@ -291,3 +291,26 @@ test('hovering a node lists each topic with its state and failures', async () =>
     'search_indexUpdate failedindex busy',
   ])
 })
+
+test('a reported public IPv4 address stays with its instance and hostname', async () => {
+  const worker = instance('node-a', 'online')
+  worker.info = {
+    ...worker.info,
+    host: { hostname: 'worker-a', public_ip: '203.0.113.19' },
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      message: '',
+      data:
+        url === '/api/system-info/instances' ? [worker, instances[1]] : sync,
+    },
+  }))
+  renderPanel()
+  const row = await screen.findByRole('row', { name: /node-a/ })
+  expect(row).toHaveTextContent('worker-a')
+  expect(row).toHaveTextContent('203.0.113.19')
+  expect(screen.getByRole('row', { name: /node-b/ })).not.toHaveTextContent(
+    '203.0.113.19'
+  )
+})
