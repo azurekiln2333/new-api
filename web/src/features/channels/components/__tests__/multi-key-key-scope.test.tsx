@@ -3165,8 +3165,14 @@ test('the global Select all and Clear apply to every Key only for its visible fi
   const { post, user, first, second } = await openSyncPreview()
   const searchName = 'Search models...'
   const toolbar = screen.getByRole('group', { name: 'All Keys' })
-  await user.type(within(first).getByRole('textbox', { name: searchName }), 'alpha')
-  await user.type(within(second).getByRole('textbox', { name: searchName }), 'beta')
+  await user.type(
+    within(first).getByRole('textbox', { name: searchName }),
+    'alpha'
+  )
+  await user.type(
+    within(second).getByRole('textbox', { name: searchName }),
+    'beta'
+  )
 
   await user.click(within(toolbar).getByRole('button', { name: 'Select all' }))
   expect(
@@ -3246,9 +3252,7 @@ test('a failed Apply keeps the sync dialog open with the error and the chosen mo
   await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
   await user.click(screen.getByRole('button', { name: 'Apply' }))
 
-  expect(
-    await screen.findByText('Key scope update failed')
-  ).toBeVisible()
+  expect(await screen.findByText('Key scope update failed')).toBeVisible()
   expect(
     screen.getByRole('dialog', { name: 'Sync models from upstream' })
   ).toBeVisible()
