@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
@@ -434,10 +435,14 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	previousOptions := common.OptionMap
 	common.OptionMap = make(map[string]string)
 	common.OptionMapRWMutex.Unlock()
-	// One cleanup restores the globals first and only then closes the temp
-	// handle, so no later test can observe a closed database.
+	// Drain asynchronous raw writes before restoring globals or closing the
+	// temp handle, so their final SQL cannot escape into the next fixture.
 	var tempDB *gorm.DB
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		err := model.FlushLogRequestRawWriter(ctx)
+		cancel()
+		require.NoError(t, err, "raw request writers must finish before database restoration")
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetMainDatabaseType(previousMainType)
 		common.SetLogDatabaseType(previousLogType)
@@ -475,6 +480,7 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	database := model.DB
 	tempDB = database
 	model.LOG_DB = database
+	testutil.PrepareSessionSigningKey(t, database)
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{},
 		&model.CasbinRule{}, &model.AuthzRole{}, &model.Channel{}, &model.Ability{}, &model.AuditLog{}, &model.Log{}, &model.Token{}))
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
