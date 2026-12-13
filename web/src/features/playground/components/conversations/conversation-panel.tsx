@@ -16,12 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { PlusIcon } from 'lucide-react'
-import { useState } from 'react'
+import { FolderPlusIcon, PlusIcon, UploadIcon } from 'lucide-react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 import type { PlaygroundConversation, PlaygroundProject } from '../../types'
 import { ConversationList } from './conversation-list'
@@ -33,6 +38,7 @@ interface ConversationPanelProps {
   activeConversationId: string | null
   onSelect: (conversationId: string) => void
   onCreate: () => void
+  onCreateInProject?: (projectId: string) => void
   onRename: (conversationId: string, title: string) => void
   onDelete: (conversationId: string) => void
   onArchive: (conversationId: string, archived: boolean) => void
@@ -41,11 +47,20 @@ interface ConversationPanelProps {
   onRenameProject: (projectId: string, name: string) => void
   onDeleteProject: (projectId: string) => void
   onExport?: (conversationIds: string[]) => void
+  onImport?: (file: File) => void
 }
 
 export function ConversationPanel(props: ConversationPanelProps) {
   const { t } = useTranslation()
   const [creatingProject, setCreatingProject] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (file) props.onImport?.(file)
+    // Allow importing the same file again after a failure.
+    event.target.value = ''
+  }
 
   return (
     <div className='flex min-h-0 flex-1 flex-col'>
@@ -53,27 +68,64 @@ export function ConversationPanel(props: ConversationPanelProps) {
         <h2 className='truncate text-sm font-medium'>{t('Chats')}</h2>
       </div>
 
-      <div className='flex shrink-0 flex-col gap-1.5 px-2 pb-2'>
+      <div className='flex shrink-0 items-center gap-1.5 px-2 pb-2'>
         <Button
-          className='w-full justify-start gap-1.5'
+          className='min-w-0 flex-1 justify-start gap-1.5'
           size='sm'
           type='button'
           variant='outline'
-          onClick={() => setCreatingProject(true)}
+          onClick={() => props.onCreate()}
         >
           <PlusIcon aria-hidden='true' data-icon='inline-start' />
-          {t('New project')}
+          <span className='truncate'>{t('New chat')}</span>
         </Button>
-        <Button
-          className='w-full justify-start gap-1.5'
-          size='sm'
-          type='button'
-          variant='outline'
-          onClick={props.onCreate}
-        >
-          <PlusIcon aria-hidden='true' data-icon='inline-start' />
-          {t('New chat')}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                aria-label={t('New project')}
+                className='shrink-0'
+                size='icon-sm'
+                type='button'
+                variant='outline'
+                onClick={() => setCreatingProject(true)}
+              >
+                <FolderPlusIcon className='size-4' />
+              </Button>
+            }
+          />
+          <TooltipContent>
+            <p>{t('New project')}</p>
+          </TooltipContent>
+        </Tooltip>
+        {props.onImport ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  aria-label={t('Import chats')}
+                  className='shrink-0'
+                  size='icon-sm'
+                  type='button'
+                  variant='outline'
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <UploadIcon className='size-4' />
+                </Button>
+              }
+            />
+            <TooltipContent>
+              <p>{t('Import chats')}</p>
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        <input
+          ref={fileInputRef}
+          accept='.zip,.json,application/zip,application/json'
+          className='hidden'
+          type='file'
+          onChange={handleFileChange}
+        />
       </div>
 
       <ScrollArea className='min-h-0 flex-1'>
@@ -83,6 +135,7 @@ export function ConversationPanel(props: ConversationPanelProps) {
             conversations={props.conversations}
             projects={props.projects}
             onArchive={props.onArchive}
+            onCreateInProject={props.onCreateInProject}
             onDelete={props.onDelete}
             onDeleteProject={props.onDeleteProject}
             onExport={props.onExport}

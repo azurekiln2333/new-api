@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   afterAll,
@@ -131,7 +131,7 @@ vi.mock('../components/chat/playground-chat', () => ({
 }))
 
 vi.mock('../components/input/playground-input', () => ({
-  PlaygroundInput: () => <div data-testid='playground-input' />,
+  PlaygroundInput: () => <textarea aria-label='Composer' />,
 }))
 
 function conversation(
@@ -150,6 +150,7 @@ function conversation(
 beforeEach(() => {
   chatState.conversations = [conversation('first'), conversation('second')]
   chatState.activeConversationId = 'first'
+  chatState.projects = []
   chatHandler.isGenerating = false
 })
 
@@ -183,6 +184,70 @@ describe('Playground conversation switching', () => {
 
     await user.click(screen.getByRole('button', { name: 'New chat' }))
 
-    expect(chatState.createConversation).toHaveBeenCalledTimes(1)
+    expect(chatState.createConversation).toHaveBeenCalledExactlyOnceWith(null)
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Composer' })).toHaveFocus()
+    )
   })
+
+  test.each([
+    { host: 'desktop', action: 'header' },
+    { host: 'mobile', action: 'header' },
+    { host: 'desktop', action: 'menu' },
+    { host: 'mobile', action: 'menu' },
+  ])(
+    'keyboard project $action creation closes the $host overlay and leaves composer focused',
+    async ({ host, action }) => {
+      const user = userEvent.setup()
+      chatState.projects = [
+        { id: 'research', name: 'Research', createdAt: 1, updatedAt: 1 },
+      ]
+      render(<Playground />)
+      let panel = within(document.body)
+      if (host === 'mobile') {
+        await user.click(screen.getByRole('button', { name: 'Open chat list' }))
+        panel = within(
+          await screen.findByRole('dialog', { name: 'Chat history' })
+        )
+      }
+      const header = panel.getByRole('button', { name: 'Research0' })
+      header.focus()
+      await user.keyboard(' ')
+      expect(header).toHaveAttribute('aria-expanded', 'false')
+      await user.tab()
+      // The project + is the focused New chat button; the toolbar remains a
+      // separate zero-argument action with the same accessible name.
+      const project = header.closest('[data-slot="collapsible"]')
+      if (!project) throw new Error('Project group is missing')
+      expect(
+        within(project as HTMLElement).getByRole('button', { name: 'New chat' })
+      ).toHaveFocus()
+      if (action === 'menu') {
+        await user.tab()
+        expect(
+          within(project as HTMLElement).getByRole('button', {
+            name: 'More options',
+          })
+        ).toHaveFocus()
+        await user.keyboard('{Enter}')
+        const create = await screen.findByRole('menuitem', { name: 'New chat' })
+        create.focus()
+        await user.keyboard(' ')
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      } else {
+        await user.keyboard('{Enter}')
+      }
+      expect(chatState.createConversation).toHaveBeenCalledExactlyOnceWith(
+        'research'
+      )
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: 'Chat history' })
+        ).toBeNull()
+      )
+      await waitFor(() =>
+        expect(screen.getByRole('textbox', { name: 'Composer' })).toHaveFocus()
+      )
+    }
+  )
 })

@@ -492,8 +492,8 @@ for (const viewport of [
           expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('kiln-hero'), { x, y })).toBe(true)
           await page.touchscreen.tap(x, y)
           await expect(glow).toHaveAttribute('data-active', 'true')
+          await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow')), { intervals: [50] }).toBeGreaterThan(1250)
           await expect(hero.locator('.kiln-state')).toHaveText('Kiln transformation · FORGING')
-          expect(Number(await meter.getAttribute('aria-valuenow'))).toBeGreaterThan(1250)
           expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('')
         }
         await expect.poll(async () => Number(await meter.getAttribute('aria-valuenow'))).toBeLessThan(1250)

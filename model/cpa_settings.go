@@ -63,6 +63,7 @@ type cpaDispatchState struct {
 }
 
 type CPARequestLease struct {
+	SourceID  int    `json:"-"`
 	BaseURL   string `json:"-"`
 	SealedKey string `json:"-"`
 	Revision  string `json:"-"`
@@ -123,7 +124,7 @@ func writeOptionWithAuditRetention(tx *gorm.DB, key, value string, allowAuditRet
 		// Explicit CONVERT/COLLATE prevents the connection's default collation
 		// from deciding equality differently from the actual unique key.
 		operand := "CONVERT(? USING " + column.CharacterSetName + ") COLLATE " + column.CollationName
-		reservedKeys := []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured", operation_setting.AuditRetentionDaysOptionKey}
+		reservedKeys := []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured", "cpa.sources_migrated", operation_setting.AuditRetentionDaysOptionKey}
 		// Only the dedicated proof-authorized writer may persist the canonical
 		// retention key. A collation-equivalent spelling is rejected even when
 		// the canonical row does not exist yet.
@@ -164,6 +165,10 @@ func NormalizeCPABaseURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
+	}
+	// A bare host such as "cpa.example.com" means HTTPS; only localhost may use HTTP.
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.Opaque != "" ||
@@ -370,13 +375,13 @@ func writeCPADispatchState(tx *gorm.DB, state cpaDispatchState) error {
 	return writeCPAOption(tx, "cpa.dispatch_state", string(encoded))
 }
 
-func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorization *AuthFlowAuthorization, audit AuditEventDraft) (*CPASettings, error) {
+func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, identity AuthSessionIdentity, audit AuditEventDraft) (*CPASettings, error) {
 	if err := ValidateCPASettingsUpdate(input); err != nil {
 		return nil, err
 	}
 	baseURL, _ := NormalizeCPABaseURL(input.BaseURL)
-	if authorization == nil || authorization.Scope != "cpa.settings.update" || authorization.ProofID <= 0 || audit.EventId == "" ||
-		strings.HasPrefix(authorization.SessionID, AccessTokenSessionPrefix) {
+	if identity.UserID <= 0 || identity.SessionID == "" || audit.EventId == "" ||
+		strings.HasPrefix(identity.SessionID, AccessTokenSessionPrefix) {
 		return nil, ErrUserSessionInactive
 	}
 	if DB == nil {
@@ -393,11 +398,11 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, authorizati
 		if settings.Revision != input.Revision {
 			return ErrCPASettingsChanged
 		}
-		if err := ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 			return ErrUserSessionInactive
 		}
 		var actor User
-		if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
+		if err := tx.Select("id", "role").First(&actor, identity.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
 			return ErrUserSessionInactive
 		}
 		if state.LeaseID != "" && (!state.OutcomeUnknown || state.ProbeInFlight) && state.LeaseUntil > time.Now().UnixMilli() {

@@ -45,6 +45,8 @@ type CPAQuotaObservation struct {
 }
 
 type CPACredential struct {
+	SourceID       int                            `json:"source_id,omitempty"`
+	SourceName     string                         `json:"source_name,omitempty"`
 	AuthIndex      string                         `json:"auth_index"`
 	Name           string                         `json:"name"`
 	Provider       string                         `json:"provider"`
@@ -73,7 +75,14 @@ type CPACredentialsResult struct {
 	FetchedAt int64           `json:"fetched_at"`
 }
 
+type CPASourceFailure struct {
+	SourceID   int
+	SourceName string
+	Err        error
+}
+
 type CPACredentialUsage struct {
+	SourceID  int                   `json:"source_id,omitempty"`
 	AuthIndex string                `json:"auth_index"`
 	Usage     *AccountUsageSnapshot `json:"usage"`
 }
@@ -82,6 +91,12 @@ type cpaCacheEntry struct {
 	encoded   []byte
 	err       error
 	expiresAt time.Time
+}
+
+type cpaSourceCache struct {
+	generation string
+	epoch      uint64
+	cache      map[string]cpaCacheEntry
 }
 
 // A client owns only bounded, non-secret display caches. Database state gates
@@ -93,11 +108,9 @@ type CPAClient struct {
 	HTTPClient *http.Client
 	Now        func() time.Time
 
-	mutex      sync.Mutex
-	generation string
-	epoch      uint64
-	cache      map[string]cpaCacheEntry
-	flight     singleflight.Group
+	mutex        sync.Mutex
+	sourceCaches map[int]*cpaSourceCache
+	flight       singleflight.Group
 }
 
 var DefaultCPAClient = &CPAClient{}
@@ -131,14 +144,34 @@ func (client *CPAClient) now() time.Time {
 	return time.Now()
 }
 
+func (client *CPAClient) cacheBucketLocked(sourceID int) *cpaSourceCache {
+	if client.sourceCaches == nil {
+		client.sourceCaches = make(map[int]*cpaSourceCache)
+	}
+	bucket, ok := client.sourceCaches[sourceID]
+	if !ok {
+		bucket = &cpaSourceCache{}
+		client.sourceCaches[sourceID] = bucket
+	}
+	return bucket
+}
+
+func (client *CPAClient) InvalidateSourceCache(sourceID int) {
+	client.mutex.Lock()
+	bucket := client.cacheBucketLocked(sourceID)
+	bucket.epoch++
+	bucket.generation, bucket.cache = "", nil
+	client.mutex.Unlock()
+}
+
 // ListCredentials and CredentialUsage have no polling timer or implicit retry.
 // Owner lifetime is independent of a single waiter's cancellation, bounded to
 // 50 seconds including list discovery, a bounded wait behind another usage
 // refresh, HTTP and final cache validation.
 func (client *CPAClient) ListCredentials(ctx context.Context) (*CPACredentialsResult, error) {
 	var result CPACredentialsResult
-	if err := client.cached(ctx, "list", time.Minute, &result, func(owner context.Context, revision string) (any, error) {
-		return client.fetchList(owner, revision, false)
+	if err := client.cached(ctx, 0, "list", time.Minute, &result, func(owner context.Context, revision, _ string) (any, error) {
+		return client.fetchList(owner, 0, "", revision, false)
 	}); err != nil {
 		return nil, err
 	}
@@ -150,14 +183,14 @@ func (client *CPAClient) CredentialUsage(ctx context.Context, authIndex string) 
 		return nil, ErrCPACredentialNotFound
 	}
 	var result CPACredentialUsage
-	if err := client.cached(ctx, "usage/"+authIndex, 5*time.Minute, &result, func(owner context.Context, revision string) (any, error) {
+	if err := client.cached(ctx, 0, "usage/"+authIndex, 5*time.Minute, &result, func(owner context.Context, revision, _ string) (any, error) {
 		list, err := client.ListCredentials(owner)
 		if err != nil {
 			return nil, err
 		}
 		for _, credential := range list.Items {
 			if credential.AuthIndex == authIndex {
-				return client.fetchUsage(owner, revision, credential)
+				return client.fetchUsage(owner, 0, revision, credential)
 			}
 		}
 		return nil, ErrCPACredentialNotFound
@@ -167,15 +200,135 @@ func (client *CPAClient) CredentialUsage(ctx context.Context, authIndex string) 
 	return &result, nil
 }
 
-func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Duration, output any, fetch func(context.Context, string) (any, error)) (resultErr error) {
+func (client *CPAClient) ListSourceCredentials(ctx context.Context, sourceID int) (*CPACredentialsResult, error) {
+	var result CPACredentialsResult
+	if err := client.cached(ctx, sourceID, "list", time.Minute, &result, func(owner context.Context, revision, sourceName string) (any, error) {
+		return client.fetchList(owner, sourceID, sourceName, revision, false)
+	}); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (client *CPAClient) SourceCredentialUsage(ctx context.Context, sourceID int, authIndex string) (*CPACredentialUsage, error) {
+	if sourceID <= 0 || authIndex == "" || len(authIndex) > 128 || strings.ContainsAny(authIndex, "/\\\x00\r\n") {
+		return nil, ErrCPACredentialNotFound
+	}
+	var result CPACredentialUsage
+	if err := client.cached(ctx, sourceID, "usage/"+authIndex, 5*time.Minute, &result, func(owner context.Context, revision, _ string) (any, error) {
+		list, err := client.ListSourceCredentials(owner, sourceID)
+		if err != nil {
+			return nil, err
+		}
+		for _, credential := range list.Items {
+			if credential.AuthIndex == authIndex {
+				return client.fetchUsage(owner, sourceID, revision, credential)
+			}
+		}
+		return nil, ErrCPACredentialNotFound
+	}); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (client *CPAClient) ListAllSourceCredentials(ctx context.Context, filterSourceID int) ([]CPACredential, []CPASourceFailure, int64, error) {
+	sources, err := model.ListCPASources(ctx, client.database())
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	targets := make([]model.CPASourceView, 0, len(sources))
+	if filterSourceID > 0 {
+		found := false
+		for _, source := range sources {
+			if source.Id == filterSourceID {
+				found = true
+				if !source.Enabled {
+					return nil, nil, 0, model.ErrCPASourceDisabled
+				}
+				targets = append(targets, source)
+				break
+			}
+		}
+		if !found {
+			return nil, nil, 0, model.ErrCPASourceNotFound
+		}
+	} else {
+		for _, source := range sources {
+			if source.Enabled && source.BaseURL != "" && source.KeyConfigured {
+				targets = append(targets, source)
+			}
+		}
+	}
+	fetchedAt := client.now().Unix()
+	if len(targets) == 0 {
+		return []CPACredential{}, []CPASourceFailure{}, fetchedAt, nil
+	}
+	type sourceResult struct {
+		items []CPACredential
+		err   error
+	}
+	results := make([]sourceResult, len(targets))
+	semaphore := make(chan struct{}, 4)
+	var workers sync.WaitGroup
+	for index, source := range targets {
+		workers.Go(func() {
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				results[index] = sourceResult{err: ctx.Err()}
+				return
+			}
+			listed, fetchErr := client.ListSourceCredentials(ctx, source.Id)
+			if fetchErr != nil {
+				results[index] = sourceResult{err: fetchErr}
+				return
+			}
+			results[index] = sourceResult{items: listed.Items}
+		})
+	}
+	workers.Wait()
+	items := make([]CPACredential, 0)
+	failures := make([]CPASourceFailure, 0)
+	for index, source := range targets {
+		if results[index].err != nil {
+			failures = append(failures, CPASourceFailure{
+				SourceID:   source.Id,
+				SourceName: source.Name,
+				Err:        results[index].err,
+			})
+			continue
+		}
+		items = append(items, results[index].items...)
+	}
+	return items, failures, fetchedAt, nil
+}
+
+func (client *CPAClient) checkGate(ctx context.Context, sourceID int) (revision, cacheGen, sourceName string, err error) {
+	if sourceID > 0 {
+		view, err := model.CheckCPASourceRequest(ctx, sourceID, client.database())
+		if err != nil {
+			return "", "", "", err
+		}
+		return view.Revision, view.CacheGeneration, view.Name, nil
+	}
 	settings, err := model.CheckCPARequest(ctx, client.database())
+	if err != nil {
+		return "", "", "", err
+	}
+	return settings.Revision, settings.CacheGeneration, "", nil
+}
+
+func (client *CPAClient) cached(ctx context.Context, sourceID int, key string, ttl time.Duration, output any, fetch func(context.Context, string, string) (any, error)) (resultErr error) {
+	revision, cacheGen, sourceName, err := client.checkGate(ctx, sourceID)
 	if err != nil {
 		return err
 	}
 	client.mutex.Lock()
-	epoch := client.epoch
+	epoch := client.cacheBucketLocked(sourceID).epoch
 	client.mutex.Unlock()
-	generation := fmt.Sprintf("%p/%s/%s/%d", client.database(), settings.Revision, settings.CacheGeneration, epoch)
+	generation := fmt.Sprintf("%p/%d/%s/%s/%d", client.database(), sourceID, revision, cacheGen, epoch)
 	// Recheck at the delivery boundary too: an existing cache hit or a
 	// single-flight waiter can be delayed across a different node's rejection
 	// or root's settings replacement after its initial admission read.
@@ -184,23 +337,23 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 			resultErr = beforePublication
 			return
 		}
-		current, err := model.CheckCPARequest(ctx, client.database())
+		curRev, curGen, _, err := client.checkGate(ctx, sourceID)
 		if err != nil {
 			resultErr = err
 			return
 		}
-		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
+		if curRev != revision || curGen != cacheGen {
 			resultErr = model.ErrCPASettingsChanged
 			return
 		}
 		client.mutex.Lock()
-		changed := client.epoch != epoch
+		changed := client.cacheBucketLocked(sourceID).epoch != epoch
 		client.mutex.Unlock()
 		if changed {
 			resultErr = model.ErrCPASettingsChanged
 		}
 	}()
-	if entry, ok := client.cacheEntry(generation, key, epoch); ok {
+	if entry, ok := client.cacheEntry(sourceID, generation, key, epoch); ok {
 		if entry.err != nil {
 			return entry.err
 		}
@@ -209,28 +362,31 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 	completed := client.flight.DoChan(generation+"/"+key, func() (any, error) {
 		owner, cancel := context.WithTimeout(context.WithoutCancel(ctx), 50*time.Second)
 		defer cancel()
-		if entry, ok := client.cacheEntry(generation, key, epoch); ok {
+		if entry, ok := client.cacheEntry(sourceID, generation, key, epoch); ok {
 			return entry.encoded, entry.err
 		}
-		current, err := model.CheckCPARequest(owner, client.database())
+		curRev, curGen, curName, err := client.checkGate(owner, sourceID)
 		if err != nil {
 			return nil, err
 		}
-		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
+		if curRev != revision || curGen != cacheGen {
 			return nil, model.ErrCPASettingsChanged
 		}
-		value, fetchErr := fetch(owner, settings.Revision)
+		if curName != "" {
+			sourceName = curName
+		}
+		value, fetchErr := fetch(owner, revision, sourceName)
 		var encoded []byte
 		if fetchErr == nil {
 			encoded, fetchErr = common.Marshal(value)
 		}
 		// Auth rejection and missing finalization always win over local data,
 		// even if another process filled a display cache earlier.
-		current, err = model.CheckCPARequest(owner, client.database())
+		curRev, curGen, _, err = client.checkGate(owner, sourceID)
 		if err != nil {
 			return nil, err
 		}
-		if current.Revision != settings.Revision || current.CacheGeneration != settings.CacheGeneration {
+		if curRev != revision || curGen != cacheGen {
 			return nil, model.ErrCPASettingsChanged
 		}
 		cacheTTL := ttl
@@ -238,19 +394,20 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 			cacheTTL = 30 * time.Second
 		}
 		client.mutex.Lock()
-		if client.epoch != epoch {
+		bucket := client.cacheBucketLocked(sourceID)
+		if bucket.epoch != epoch {
 			client.mutex.Unlock()
 			return nil, model.ErrCPASettingsChanged
 		}
 		cacheable := !errors.Is(fetchErr, model.ErrCPABusy) && !errors.Is(fetchErr, context.Canceled) && !errors.Is(fetchErr, context.DeadlineExceeded)
-		if client.generation == generation && cacheable {
-			for cacheKey, entry := range client.cache {
+		if bucket.generation == generation && cacheable {
+			for cacheKey, entry := range bucket.cache {
 				if !client.now().Before(entry.expiresAt) {
-					delete(client.cache, cacheKey)
+					delete(bucket.cache, cacheKey)
 				}
 			}
-			if len(client.cache) < 257 || key == "list" {
-				client.cache[key] = cpaCacheEntry{encoded: encoded, err: fetchErr, expiresAt: client.now().Add(cacheTTL)}
+			if len(bucket.cache) < 257 || key == "list" {
+				bucket.cache[key] = cpaCacheEntry{encoded: encoded, err: fetchErr, expiresAt: client.now().Add(cacheTTL)}
 			}
 		}
 		client.mutex.Unlock()
@@ -271,21 +428,22 @@ func (client *CPAClient) cached(ctx context.Context, key string, ttl time.Durati
 	}
 }
 
-func (client *CPAClient) cacheEntry(generation, key string, epoch uint64) (cpaCacheEntry, bool) {
+func (client *CPAClient) cacheEntry(sourceID int, generation, key string, epoch uint64) (cpaCacheEntry, bool) {
 	client.mutex.Lock()
 	defer client.mutex.Unlock()
-	if client.epoch != epoch {
+	bucket := client.cacheBucketLocked(sourceID)
+	if bucket.epoch != epoch {
 		return cpaCacheEntry{}, false
 	}
-	if client.generation != generation {
-		client.generation, client.cache = generation, make(map[string]cpaCacheEntry)
+	if bucket.generation != generation {
+		bucket.generation, bucket.cache = generation, make(map[string]cpaCacheEntry)
 	}
-	entry, ok := client.cache[key]
+	entry, ok := bucket.cache[key]
 	return entry, ok && client.now().Before(entry.expiresAt)
 }
 
 func (client *CPAClient) TestConnection(ctx context.Context, revision string) (*CPACredentialsResult, error) {
-	result, err := client.fetchList(ctx, revision, true)
+	result, err := client.fetchList(ctx, 0, "", revision, true)
 	if err != nil {
 		return nil, err
 	}
@@ -299,72 +457,162 @@ func (client *CPAClient) TestConnection(ctx context.Context, revision string) (*
 	if current.Revision != revision {
 		return nil, model.ErrCPASettingsChanged
 	}
-	// The successful completion also advances the database cache generation.
-	// Local epochs additionally fence this client's already-running owners.
-	client.mutex.Lock()
-	client.epoch++
-	client.generation, client.cache = "", nil
-	client.mutex.Unlock()
+	client.InvalidateSourceCache(0)
 	return result, nil
 }
 
-func (client *CPAClient) fetchList(ctx context.Context, revision string, probe bool) (*CPACredentialsResult, error) {
+// TestDraftConnection probes a candidate CPA base URL and management key
+// directly before persisting a source, using the exact same isolated transport
+// and response redaction rules.
+func (client *CPAClient) TestDraftConnection(ctx context.Context, rawBaseURL, managementKey string) (*CPACredentialsResult, error) {
+	baseURL, err := model.NormalizeCPABaseURL(rawBaseURL)
+	if err != nil || baseURL == "" || managementKey == "" || model.ValidateCPAManagementKey(managementKey) != nil {
+		return nil, model.ErrCPASettingsInvalid
+	}
+	callContext, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var result *CPACredentialsResult
-	err := client.dispatch(ctx, revision, probe, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
-		var payload struct {
-			Files []struct {
-				CPACredential
-				Claims struct {
-					AccountID string `json:"chatgpt_account_id"`
-					PlanType  string `json:"plan_type"`
-				} `json:"id_token"`
-			} `json:"files"`
+	_, err = client.executeHTTP(callContext, baseURL, managementKey, "/auth-files", nil, func(body []byte, key string, _ http.Header) (bool, error) {
+		parsed, parseErr := client.parseListBody(body, key, 0, "")
+		if parseErr != nil {
+			return false, parseErr
 		}
-		if common.Unmarshal(body, &payload) != nil || payload.Files == nil || len(payload.Files) > 2000 {
-			return false, ErrCPAResponse
+		result = parsed
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (client *CPAClient) TestSourceConnection(ctx context.Context, sourceID int, rawBaseURL, managementKey string) (*CPACredentialsResult, error) {
+	if sourceID <= 0 {
+		return client.TestDraftConnection(ctx, rawBaseURL, managementKey)
+	}
+	savedURL, sealedKey, err := model.GetCPASourceDraftTarget(ctx, sourceID, client.database())
+	if err != nil {
+		return nil, err
+	}
+	overrideURL := ""
+	if strings.TrimSpace(rawBaseURL) != "" {
+		overrideURL, err = model.NormalizeCPABaseURL(rawBaseURL)
+		if err != nil || overrideURL == "" {
+			return nil, model.ErrCPASettingsInvalid
 		}
-		result = &CPACredentialsResult{Items: make([]CPACredential, 0, len(payload.Files)), FetchedAt: client.now().Unix()}
-		seen := map[string]bool{}
-		for _, file := range payload.Files {
-			credential := file.CPACredential
-			if credential.AuthIndex == "" || len(credential.AuthIndex) > 128 || seen[credential.AuthIndex] ||
-				strings.Contains(credential.AuthIndex, managementKey) || strings.ContainsAny(credential.AuthIndex, "/\\\x00\r\n") {
-				return false, ErrCPAResponse
-			}
-			seen[credential.AuthIndex] = true
-			if credential.Provider == "" {
-				credential.Provider = credential.Type
-			}
-			if credential.PlanType == "" {
-				credential.PlanType = file.Claims.PlanType
-			}
-			credential.AccountID = cpaDisplayText(file.Claims.AccountID, managementKey, 128)
-			// CPA's account field is the usable API key for api_key records.
-			// Only OAuth records have a non-secret account/email projection.
-			if credential.AccountType != "oauth" {
-				credential.Account = ""
-			}
-			for _, field := range []*string{&credential.Name, &credential.Provider, &credential.Type, &credential.Label,
-				&credential.Status, &credential.StatusMessage, &credential.Email, &credential.AccountType, &credential.Account,
-				&credential.PlanType, &credential.Prefix} {
-				*field = cpaDisplayText(*field, managementKey, 512)
-			}
-			for _, timestamp := range []*string{&credential.LastRefresh, &credential.NextRetryAfter} {
-				if _, err := time.Parse(time.RFC3339, *timestamp); err != nil || strings.Contains(*timestamp, managementKey) {
-					*timestamp = ""
-				}
-			}
-			credential.Quota = sanitizeCPAQuota(credential.Quota, managementKey)
-			quotas := make(map[string]CPAQuotaObservation)
-			for _, name := range slices.Sorted(maps.Keys(credential.ModelQuotas)) {
-				if len(quotas) == 64 {
-					break
-				}
-				quotas[cpaDisplayText(name, managementKey, 128)] = sanitizeCPAQuota(credential.ModelQuotas[name], managementKey)
-			}
-			credential.ModelQuotas = quotas
-			result.Items = append(result.Items, credential)
+	}
+	hasOverride := managementKey != "" || (overrideURL != "" && overrideURL != savedURL)
+	if hasOverride {
+		targetURL := savedURL
+		if overrideURL != "" {
+			targetURL = overrideURL
 		}
+		if managementKey != "" {
+			return client.TestDraftConnection(ctx, targetURL, managementKey)
+		}
+		if sealedKey == "" {
+			return nil, model.ErrCPANotConfigured
+		}
+		opened, openErr := model.OpenCPASourceKey(sealedKey)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer clear(opened)
+		return client.TestDraftConnection(ctx, targetURL, string(opened))
+	}
+	source, err := model.GetCPASource(ctx, sourceID, client.database())
+	if err != nil {
+		return nil, err
+	}
+	result, err := client.fetchList(ctx, source.Id, source.Name, source.Revision, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	current, err := model.GetCPASource(ctx, source.Id, client.database())
+	if err != nil {
+		return nil, err
+	}
+	if current.Revision != source.Revision {
+		return nil, model.ErrCPASettingsChanged
+	}
+	if current.AuthFailedAt > 0 {
+		return nil, model.ErrCPAAuthFailed
+	}
+	client.InvalidateSourceCache(source.Id)
+	return result, nil
+}
+
+func (client *CPAClient) parseListBody(body []byte, managementKey string, sourceID int, sourceName string) (*CPACredentialsResult, error) {
+	var payload struct {
+		Files []struct {
+			CPACredential
+			Claims struct {
+				AccountID string `json:"chatgpt_account_id"`
+				PlanType  string `json:"plan_type"`
+			} `json:"id_token"`
+		} `json:"files"`
+	}
+	if common.Unmarshal(body, &payload) != nil || payload.Files == nil || len(payload.Files) > 2000 {
+		return nil, ErrCPAResponse
+	}
+	result := &CPACredentialsResult{Items: make([]CPACredential, 0, len(payload.Files)), FetchedAt: client.now().Unix()}
+	seen := map[string]bool{}
+	for _, file := range payload.Files {
+		credential := file.CPACredential
+		if credential.AuthIndex == "" || len(credential.AuthIndex) > 128 || seen[credential.AuthIndex] ||
+			strings.Contains(credential.AuthIndex, managementKey) || strings.ContainsAny(credential.AuthIndex, "/\\\x00\r\n") {
+			return nil, ErrCPAResponse
+		}
+		seen[credential.AuthIndex] = true
+		credential.SourceID = sourceID
+		credential.SourceName = sourceName
+		if credential.Provider == "" {
+			credential.Provider = credential.Type
+		}
+		if credential.PlanType == "" {
+			credential.PlanType = file.Claims.PlanType
+		}
+		credential.AccountID = cpaDisplayText(file.Claims.AccountID, managementKey, 128)
+		// CPA's account field is the usable API key for api_key records.
+		// Only OAuth records have a non-secret account/email projection.
+		if credential.AccountType != "oauth" {
+			credential.Account = ""
+		}
+		for _, field := range []*string{&credential.Name, &credential.Provider, &credential.Type, &credential.Label,
+			&credential.Status, &credential.StatusMessage, &credential.Email, &credential.AccountType, &credential.Account,
+			&credential.PlanType, &credential.Prefix} {
+			*field = cpaDisplayText(*field, managementKey, 512)
+		}
+		for _, timestamp := range []*string{&credential.LastRefresh, &credential.NextRetryAfter} {
+			if _, err := time.Parse(time.RFC3339, *timestamp); err != nil || strings.Contains(*timestamp, managementKey) {
+				*timestamp = ""
+			}
+		}
+		credential.Quota = sanitizeCPAQuota(credential.Quota, managementKey)
+		quotas := make(map[string]CPAQuotaObservation)
+		for _, name := range slices.Sorted(maps.Keys(credential.ModelQuotas)) {
+			if len(quotas) == 64 {
+				break
+			}
+			quotas[cpaDisplayText(name, managementKey, 128)] = sanitizeCPAQuota(credential.ModelQuotas[name], managementKey)
+		}
+		credential.ModelQuotas = quotas
+		result.Items = append(result.Items, credential)
+	}
+	return result, nil
+}
+
+func (client *CPAClient) fetchList(ctx context.Context, sourceID int, sourceName, revision string, probe bool) (*CPACredentialsResult, error) {
+	var result *CPACredentialsResult
+	err := client.dispatch(ctx, sourceID, revision, probe, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+		parsed, parseErr := client.parseListBody(body, managementKey, sourceID, sourceName)
+		if parseErr != nil {
+			return false, parseErr
+		}
+		result = parsed
 		return true, nil
 	})
 	return result, err
@@ -425,7 +673,7 @@ func sanitizeCPAQuota(input CPAQuotaObservation, managementKey string) CPAQuotaO
 	return result
 }
 
-func (client *CPAClient) fetchUsage(ctx context.Context, revision string, credential CPACredential) (*CPACredentialUsage, error) {
+func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision string, credential CPACredential) (*CPACredentialUsage, error) {
 	headers := map[string]string{"Authorization": "Bearer $TOKEN$"}
 	target := ""
 	switch strings.ToLower(credential.Provider) {
@@ -447,8 +695,8 @@ func (client *CPAClient) fetchUsage(ctx context.Context, revision string, creden
 		URL       string            `json:"url"`
 		Header    map[string]string `json:"header"`
 	}{AuthIndex: credential.AuthIndex, Method: http.MethodGet, URL: target, Header: headers}
-	result := &CPACredentialUsage{AuthIndex: credential.AuthIndex}
-	err := client.dispatch(ctx, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
+	result := &CPACredentialUsage{SourceID: sourceID, AuthIndex: credential.AuthIndex}
+	err := client.dispatch(ctx, sourceID, revision, false, "/api-call", request, func(body []byte, _ string, _ http.Header) (bool, error) {
 		var payload struct {
 			StatusCode *int    `json:"status_code"`
 			Body       *string `json:"body"`
@@ -552,7 +800,7 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 		Size        *int64 `json:"size"`
 	}
 	selected := make([]fileIdentity, 0, len(input.AuthIndexes))
-	err = client.dispatch(ctx, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+	err = client.dispatch(ctx, 0, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
 		var listing struct {
 			Files []fileIdentity `json:"files"`
 		}
@@ -609,7 +857,7 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 			return files, err
 		}
 		endpoint := "/auth-files/download?" + url.Values{"name": {identity.Name}}.Encode()
-		err := client.dispatch(ctx, input.Revision, false, endpoint, nil, func(body []byte, _ string, headers http.Header) (bool, error) {
+		err := client.dispatch(ctx, 0, input.Revision, false, endpoint, nil, func(body []byte, _ string, headers http.Header) (bool, error) {
 			mediaType, _, contentErr := mime.ParseMediaType(headers.Get("Content-Type"))
 			disposition, parameters, attachmentErr := mime.ParseMediaType(headers.Get("Content-Disposition"))
 			if contentErr != nil || mediaType != "application/json" || attachmentErr != nil || disposition != "attachment" || parameters["filename"] != identity.Name {
@@ -646,72 +894,36 @@ type cpaDispatchPolicy struct {
 	requireOK  bool
 }
 
-// consume reports a validated management response separately from any provider
-// business error. Unrecognized envelopes and incomplete responses stay unknown.
-func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bool, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (resultErr error) {
-	// Requests for distinct rows may arrive together from Refresh all. Keep
-	// one management request in flight across the cluster, but queue ordinary
-	// work while that admitted request finishes. Retry only local admission,
-	// never an HTTP send or an authentication refusal. Manual probes retain
-	// their immediate durable cooldown response.
-	admissionContext, cancelAdmission := context.WithTimeout(ctx, 35*time.Second)
-	defer cancelAdmission()
-	var lease *model.CPARequestLease
-	for {
-		var err error
-		lease, err = model.AcquireCPARequest(admissionContext, revision, probe, client.database())
-		if err == nil {
-			break
+// executeHTTP sends one admitted management request through the isolated,
+// non-retrying transport. It reports the transport outcome for lease
+// finalization separately from the validated business error.
+func (client *CPAClient) executeHTTP(callContext context.Context, baseURL, managementKey, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (outcome model.CPARequestOutcome, err error) {
+	policy := cpaDispatchPolicy{maxBytes: 4 << 20}
+	if len(policies) > 0 {
+		policy.beforeSend = policies[0].beforeSend
+		policy.requireOK = policies[0].requireOK
+		if policies[0].maxBytes > 0 && policies[0].maxBytes < policy.maxBytes {
+			policy.maxBytes = policies[0].maxBytes
 		}
-		if probe || !errors.Is(err, model.ErrCPABusy) {
-			return err
-		}
-		if err := model.WaitForCPARequest(admissionContext, revision, client.database()); err != nil {
-			return err
-		}
-	}
-	outcome := model.CPARequestNotSent
-	defer func() {
-		// Unknown sends and finalization failures stay closed across nodes,
-		// browser cancellation and restarts; absence of401 is not zero-send.
-		if err := model.CompleteCPARequest(context.WithoutCancel(ctx), lease, outcome, client.database()); err != nil {
-			resultErr = err
-		} else if outcome == model.CPARequestUnknown {
-			resultErr = model.ErrCPAUncertain
-		}
-	}()
-	key, err := common.OpenSecret(lease.SealedKey, "options/cpa.management_key")
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	if len(key) == 0 {
-		return model.ErrCPASettingsInvalid
 	}
 	var encoded []byte
 	method := http.MethodGet
 	if payload != nil {
-		encoded, err = common.Marshal(payload)
-		if err != nil {
-			return ErrCPAResponse
+		var marshalErr error
+		encoded, marshalErr = common.Marshal(payload)
+		if marshalErr != nil {
+			return model.CPARequestNotSent, ErrCPAResponse
 		}
 		method = http.MethodPost
 	}
-	deadline := min(time.Now().Add(15*time.Second).UnixMilli(), lease.Deadline-5000)
-	callContext, cancel := context.WithDeadline(ctx, time.UnixMilli(deadline))
-	defer cancel()
 	if callContext.Err() != nil {
-		return ErrCPATimeout
-	}
-	baseURL, err := model.NormalizeCPABaseURL(lease.BaseURL)
-	if err != nil || baseURL == "" {
-		return model.ErrCPASettingsInvalid
+		return model.CPARequestNotSent, ErrCPATimeout
 	}
 	request, err := http.NewRequestWithContext(callContext, method, baseURL+"/v0/management"+endpoint, bytes.NewReader(encoded))
 	if err != nil {
-		return ErrCPANetwork
+		return model.CPARequestNotSent, ErrCPANetwork
 	}
-	request.Header.Set("Authorization", "Bearer "+string(key))
+	request.Header.Set("Authorization", "Bearer "+managementKey)
 	request.Header.Set("Accept", "application/json")
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -741,17 +953,9 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { gotConnection.Store(true) },
 	}))
-	policy := cpaDispatchPolicy{maxBytes: 4 << 20}
-	if len(policies) > 0 {
-		policy.beforeSend = policies[0].beforeSend
-		policy.requireOK = policies[0].requireOK
-		if policies[0].maxBytes > 0 && policies[0].maxBytes < policy.maxBytes {
-			policy.maxBytes = policies[0].maxBytes
-		}
-	}
 	if policy.beforeSend != nil {
-		if err := policy.beforeSend(); err != nil {
-			return err
+		if beforeSendErr := policy.beforeSend(); beforeSendErr != nil {
+			return model.CPARequestNotSent, beforeSendErr
 		}
 	}
 	outcome = model.CPARequestUnknown
@@ -765,45 +969,119 @@ func (client *CPAClient) dispatch(ctx context.Context, revision string, probe bo
 		}
 		var timeout net.Error
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
-			return ErrCPATimeout
+			return outcome, ErrCPATimeout
 		}
-		return ErrCPANetwork
+		return outcome, ErrCPANetwork
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		outcome = model.CPARequestRejected
-		return model.ErrCPAAuthFailed
+		return model.CPARequestRejected, model.ErrCPAAuthFailed
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
-		return ErrCPARateLimited
+		return outcome, ErrCPARateLimited
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 || (endpoint == "/api-call" || policy.requireOK) && response.StatusCode != http.StatusOK {
-		return ErrCPAResponse
+		return outcome, ErrCPAResponse
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, policy.maxBytes+1))
 	defer clear(body)
 	if err != nil {
 		if callContext.Err() != nil {
-			return ErrCPATimeout
+			return outcome, ErrCPATimeout
 		}
-		return ErrCPANetwork
+		return outcome, ErrCPANetwork
 	}
 	if int64(len(body)) > policy.maxBytes {
-		return ErrCPAResponse
+		return outcome, ErrCPAResponse
 	}
-	authenticated, consumeErr := consume(body, string(key), response.Header)
+	authenticated, consumeErr := consume(body, managementKey, response.Header)
 	if authenticated {
 		outcome = model.CPARequestAuthenticated
 	}
 	if consumeErr != nil {
-		return consumeErr
+		return outcome, consumeErr
 	}
 	if !authenticated {
-		return ErrCPAResponse
+		return outcome, ErrCPAResponse
 	}
+	if callContext.Err() != nil {
+		return outcome, ErrCPATimeout
+	}
+	return model.CPARequestSucceeded, nil
+}
+
+// consume reports a validated management response separately from any provider
+// business error. Unrecognized envelopes and incomplete responses stay unknown.
+func (client *CPAClient) dispatch(ctx context.Context, sourceID int, revision string, probe bool, endpoint string, payload any, consume func([]byte, string, http.Header) (authenticated bool, err error), policies ...cpaDispatchPolicy) (resultErr error) {
+	// Requests for distinct rows may arrive together from Refresh all. Keep
+	// one management request in flight per source across the cluster, but queue
+	// ordinary work while that admitted request finishes. Retry only local
+	// admission, never an HTTP send or an authentication refusal.
+	admissionContext, cancelAdmission := context.WithTimeout(ctx, 35*time.Second)
+	defer cancelAdmission()
+	var lease *model.CPARequestLease
+	for {
+		var err error
+		if sourceID > 0 {
+			lease, err = model.AcquireCPASourceRequest(admissionContext, sourceID, revision, probe, client.database())
+		} else {
+			lease, err = model.AcquireCPARequest(admissionContext, revision, probe, client.database())
+		}
+		if err == nil {
+			break
+		}
+		if probe || !errors.Is(err, model.ErrCPABusy) {
+			return err
+		}
+		if sourceID > 0 {
+			err = model.WaitForCPASourceRequest(admissionContext, sourceID, revision, client.database())
+		} else {
+			err = model.WaitForCPARequest(admissionContext, revision, client.database())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	outcome := model.CPARequestNotSent
+	defer func() {
+		// Unknown sends and finalization failures stay closed across nodes,
+		// browser cancellation and restarts; absence of 401 is not zero-send.
+		var completeErr error
+		if sourceID > 0 {
+			completeErr = model.CompleteCPASourceRequest(context.WithoutCancel(ctx), lease, outcome, client.database())
+		} else {
+			completeErr = model.CompleteCPARequest(context.WithoutCancel(ctx), lease, outcome, client.database())
+		}
+		if completeErr != nil {
+			resultErr = completeErr
+		} else if outcome == model.CPARequestUnknown {
+			resultErr = model.ErrCPAUncertain
+		}
+	}()
+	var key []byte
+	var err error
+	if sourceID > 0 {
+		key, err = model.OpenCPASourceKey(lease.SealedKey)
+	} else {
+		key, err = common.OpenSecret(lease.SealedKey, "options/cpa.management_key")
+	}
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	if len(key) == 0 {
+		return model.ErrCPASettingsInvalid
+	}
+	deadline := min(time.Now().Add(15*time.Second).UnixMilli(), lease.Deadline-5000)
+	callContext, cancel := context.WithDeadline(ctx, time.UnixMilli(deadline))
+	defer cancel()
 	if callContext.Err() != nil {
 		return ErrCPATimeout
 	}
-	outcome = model.CPARequestSucceeded
-	return nil
+	baseURL, err := model.NormalizeCPABaseURL(lease.BaseURL)
+	if err != nil || baseURL == "" {
+		return model.ErrCPASettingsInvalid
+	}
+	outcome, err = client.executeHTTP(callContext, baseURL, string(key), endpoint, payload, consume, policies...)
+	return err
 }
