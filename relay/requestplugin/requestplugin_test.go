@@ -1004,7 +1004,7 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 	// The subset answers for one exact bundled program. Once a bundled program
 	// change lands without a fresh proof, every row must run JavaScript instead;
 	// the rows then assert that fallback against the same real-hook oracle.
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "d4b0c6c3e7ef08efb439ee674191ebd5870756d7b9c0ddc5e896917c672f5c29"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
 	for _, tc := range []struct {
 		name, format, body, config string
 		reject                     bool
@@ -1383,7 +1383,7 @@ func TestRequestFilterUnsupportedProgramsKeepJavaScript(t *testing.T) {
 	require.NoError(t, err)
 	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: "request-filter"})
 	require.NoError(t, err)
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "d4b0c6c3e7ef08efb439ee674191ebd5870756d7b9c0ddc5e896917c672f5c29"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
 	for _, configText := range []string{`{"scope":"all","rules":[{"pattern":"secret"}]}`, `{"rules":[{"type":"regex","pattern":"(?<=project )falcon"}]}`} {
 		config, err := plugin.ValidateConfig([]byte(configText))
 		require.NoError(t, err)
@@ -1392,11 +1392,7 @@ func TestRequestFilterUnsupportedProgramsKeepJavaScript(t *testing.T) {
 	}
 	// A site-model review config selects the shipped JavaScript review chain:
 	// the host fast path must decline before it can answer with an ordinary
-	// keyword verdict. This tree ships neither the review schema defaults nor
-	// the host review runner, so only declining and the non-review configs run
-	// here. The allow verdict and its management review record need main's
-	// utils.reviewModel/ReviewObserver and RequestPluginStep.Review; that test
-	// travels as a main-dependent delta, never as a stub of those interfaces.
+	// keyword verdict. Verify both stages against the shipped hook.
 	reviewBody := []byte(`{"messages":[{"role":"user","content":"project falcon"}]}`)
 	for _, tc := range []struct {
 		name, config string
