@@ -173,6 +173,12 @@ func TestResponsesEncryptedResume(t *testing.T) {
 					for position := range current.KeyEntryIDs {
 						allocation, ok := current.ChannelAllocationByPosition(position)
 						require.True(t, ok)
+						if current.Status != common.ChannelStatusEnabled || current.ChannelInfo.MultiKeyStatusList[position] == common.ChannelStatusManuallyDisabled || current.ChannelInfo.MultiKeyStatusList[position] == common.ChannelStatusAutoDisabled {
+							assert.NotContains(t, service.ReadChannelKeyConcurrency(t.Context(), []int{channel.Id}), allocation.EntryID)
+							_, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+							require.ErrorIs(t, apiErr, model.ErrChannelKeyEntryRevisionStale)
+							continue
+						}
 						lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 						if lease != nil {
 							lease.Release()
@@ -976,6 +982,8 @@ func (fixture *responsesEncryptedResumeFixture) assertAccounting(t *testing.T, c
 
 func TestResponsesEncryptedResumeProcess(t *testing.T) {
 	if os.Getenv("TEST_R46_CHILD") == "1" {
+		require.NoError(t, i18n.Init())
+		setupKeyGroupRedis(t)
 		common.IsMasterNode, common.RedisEnabled, common.MemoryCacheEnabled = false, false, false
 		common.SQLitePath = os.Getenv("TEST_R46_SQLITE_PATH")
 		require.NoError(t, model.InitDB())
@@ -1658,7 +1666,16 @@ func TestChannelWaitRouting(t *testing.T) {
 			assert.Len(t, logs, tc.wantCharge, "busy attempts and canceled waits must never settle")
 			for i, lease := range held {
 				lease.Release()
-				probe, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channels[i].Id, 0))
+				allocation := channelCapacityAllocationForTest(t, channels[i].Id, 0)
+				if tc.revoke == "key" && i == 0 {
+					sample := service.ReadChannelConcurrency(t.Context(), []int{channels[i].Id})[channels[i].Id]
+					require.NotNil(t, sample.Current)
+					assert.Zero(t, *sample.Current)
+					_, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+					require.ErrorIs(t, apiErr, model.ErrChannelKeyEntryRevisionStale)
+					continue
+				}
+				probe, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), allocation)
 				require.Nil(t, apiErr, "completed or canceled wait must release its slot")
 				probe.Release()
 			}
@@ -1912,6 +1929,7 @@ func TestChannelCapacityFixtureDrainsBeforePoolClose(t *testing.T) {
 					require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}))
 				} else {
 					setupTaskPluginBindChannelTest(t)
+					setupKeyGroupRedis(t)
 				}
 				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "fixture-drain-key", Status: common.ChannelStatusEnabled, Models: "fixture-drain", Group: "default"}
 				channel.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})

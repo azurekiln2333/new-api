@@ -221,6 +221,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			setupKeyGroupRedis(t)
 			limited := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
 
 			t.Run("diagnostic hydration retains its allocation and rejects a changed key", func(t *testing.T) {
@@ -388,7 +389,9 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				case <-ctx.Done():
 					require.FailNow(t, "balance request did not reach upstream")
 				}
-				lease, apiErr := service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 0))
+				admission := service.NewChannelDiagnosticAdmission(ctx, 0)
+				defer admission.Close()
+				lease, apiErr := admission.AcquireAllocation(ctx, channelCapacityAllocationForTest(t, channel.Id, 0), limited)
 				lease.Release()
 				require.NotNil(t, apiErr, "the balance operation must hold capacity until its last body closes")
 				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
@@ -404,7 +407,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, "sk-stale", channel.Key, "the original caller snapshot is not rewritten by authoritative admission reload")
 				assert.Equal(t, sentRequest{"/api/usage/token/", "Bearer sk-current", "sk-current", "current", "balance.example"}, <-requests)
 				assert.Equal(t, sentRequest{"/api/status", "", "sk-current", "current", "balance.example"}, <-requests)
-				lease, apiErr = service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 0))
+				lease, apiErr = admission.AcquireAllocation(ctx, channelCapacityAllocationForTest(t, channel.Id, 0), limited)
 				require.Nil(t, apiErr)
 				lease.Release()
 			})
@@ -924,7 +927,9 @@ export function refresh(ctx) {
 				case <-ctx.Done():
 					require.FailNow(t, "plugin balance did not reach upstream")
 				}
-				lease, apiErr := service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 1))
+				admission := service.NewChannelDiagnosticAdmission(ctx, 0)
+				defer admission.Close()
+				lease, apiErr := admission.AcquireAllocation(ctx, channelCapacityAllocationForTest(t, channel.Id, 1), limited)
 				lease.Release()
 				require.NotNil(t, apiErr)
 				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
@@ -939,7 +944,7 @@ export function refresh(ctx) {
 				assert.Equal(t, 9.0, *result.Amount)
 				assert.Equal(t, "/first Bearer sk-disabled sk-disabled", <-requests)
 				assert.Equal(t, "/second Bearer sk-disabled sk-disabled", <-requests)
-				lease, apiErr = service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 1))
+				lease, apiErr = admission.AcquireAllocation(ctx, channelCapacityAllocationForTest(t, channel.Id, 1), limited)
 				require.Nil(t, apiErr)
 				lease.Release()
 			})
@@ -1008,7 +1013,9 @@ export function refresh(ctx) {
 							_, _, err = queryPluginKeyBalanceWithPolicy(context.Background(), channel, plugin, 1, "sk-second", true)
 						}
 						require.ErrorContains(t, err, wantErr)
-						lease, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channel.Id, 1))
+						admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
+						defer admission.Close()
+						lease, apiErr := admission.AcquireAllocation(t.Context(), currentAllocation, limited)
 						require.Nil(t, apiErr, "revalidation must release its grant")
 						lease.Release()
 					})

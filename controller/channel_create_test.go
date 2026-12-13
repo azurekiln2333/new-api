@@ -36,6 +36,7 @@ import (
 
 func setupChannelCreateTest(t *testing.T) int {
 	t.Helper()
+	setupKeyGroupRedis(t)
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	previousMaster, previousCache, previousRedis, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath
