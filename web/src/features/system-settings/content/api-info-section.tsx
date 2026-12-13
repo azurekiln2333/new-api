@@ -127,36 +127,37 @@ const colorOptions = [
   { value: 'slate', label: 'Slate' },
 ]
 
+function nextApiInfoId(reserved: Set<number>, highWater: number) {
+  let id = highWater < Number.MAX_SAFE_INTEGER ? highWater + 1 : 1
+  while (reserved.has(id)) {
+    id = id < Number.MAX_SAFE_INTEGER ? id + 1 : 1
+  }
+  return id
+}
+
 function parseApiInfoList(data: string): ApiInfo[] {
   try {
     const parsed = JSON.parse(data || '[]')
     if (!Array.isArray(parsed)) return []
 
-    // Ids are the stable identity every consumer relies on: editing, deleting,
-    // reordering and the card-to-instance mapping all address a row by id.
-    // Existing positive ids are preserved exactly. A legacy entry saved before
-    // ids existed gets a distinct draft id above the current maximum, so two
-    // legacy rows can never share one identity (which would make one edit or
-    // delete hit several rows). These draft ids are persisted on save.
-    let maxId = 0
+    // Reserve even later rows before assigning legacy IDs after wraparound.
+    const reserved = new Set<number>()
+    let highWater = 0
     for (const item of parsed) {
-      if (typeof item.id === 'number' && item.id > maxId) {
-        maxId = item.id
+      if (Number.isSafeInteger(item.id) && item.id > 0) {
+        reserved.add(item.id)
+        highWater = Math.max(highWater, item.id)
       }
     }
-
-    let nextId = maxId
-    const usedIds = new Set<number>()
+    const seen = new Set<number>()
     return parsed.map((item) => {
-      if (typeof item.id === 'number' && item.id > 0 && !usedIds.has(item.id)) {
-        usedIds.add(item.id)
-        return { ...item, id: item.id }
+      if (reserved.has(item.id) && !seen.has(item.id)) {
+        seen.add(item.id)
+        return item
       }
-      do {
-        nextId += 1
-      } while (usedIds.has(nextId))
-      usedIds.add(nextId)
-      return { ...item, id: nextId }
+      highWater = nextApiInfoId(reserved, highWater)
+      reserved.add(highWater)
+      return { ...item, id: highWater }
     })
   } catch {
     return []
@@ -171,7 +172,7 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   const apiInfoSchema = createApiInfoSchema(t)
   const parsedApiInfoList = useMemo(() => parseApiInfoList(data), [data])
   const visibilitySavePending = useRef(false)
-  const allocatedId = useRef(0)
+  const allocatedIds = useRef(new Set<number>())
   const [draftApiInfoList, setDraftApiInfoList] = useState<ApiInfo[] | null>(
     null
   )
@@ -394,16 +395,14 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       )
       toast.success(t('API info updated. Click "Save Settings" to apply.'))
     } else {
-      // Keep a high-water mark for submitted rows too: a pending save can
-      // still persist an address that has since been removed from the draft.
-      const newId =
-        Math.max(
-          allocatedId.current,
-          ...parsedApiInfoList.map((item) => item.id),
-          ...apiInfoList.map((item) => item.id),
-          0
-        ) + 1
-      allocatedId.current = newId
+      // A pending save can still persist a row removed from the draft.
+      const reserved = new Set([
+        ...allocatedIds.current,
+        ...parsedApiInfoList.map((item) => item.id),
+        ...apiInfoList.map((item) => item.id),
+      ])
+      const newId = nextApiInfoId(reserved, Math.max(0, ...reserved))
+      allocatedIds.current.add(newId)
       setDraftApiInfoList([...apiInfoList, { id: newId, ...next }])
       toast.success(t('API info added. Click "Save Settings" to apply.'))
     }
