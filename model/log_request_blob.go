@@ -1213,9 +1213,9 @@ func authorizedRequestContentManifest(ctx context.Context, ref string) (*LogRequ
 	manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, ctx), ref)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, gorm.ErrRecordNotFound
-	}
-	return nil, errRequestContentStorage
+			return nil, gorm.ErrRecordNotFound
+		}
+		return nil, errRequestContentStorage
 	}
 	if manifest.Status == "dropped" {
 		return nil, gorm.ErrRecordNotFound
