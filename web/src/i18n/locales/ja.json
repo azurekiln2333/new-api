@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "{{count}} 個のファイルを選択済み",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "{{count}} 個のファイルを選択済み",
     "_copy": "_copy",
     "，": "、",
     ", and": "、および",
@@ -557,6 +557,7 @@
     "All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.": "すべてのグループ名はここで管理します。倍率はこのグループとして課金される呼び出しに適用され、チャージ倍率はこのグループに所属するユーザーに適用されます。",
     "All Groups": "すべてのグループ",
     "All groups share one pool of names managed in the pricing group table, but a name plays two different roles: as a user group it describes the user, as a token group it decides routing and billing.": "すべてのグループは料金グループ表で管理される同じ名前プールを共有しますが、1つの名前には2つの役割があります。ユーザーグループとしてはユーザーの属性を表し、トークングループとしてはルーティングと課金を決定します。",
+    "All Keys": "すべてのキー",
     "All models": "すべてのモデル",
     "All Models": "すべてのモデル",
     "All models in use are properly configured.": "使用中のすべてのモデルが適切に構成されています。",
@@ -5295,6 +5296,7 @@
     "Only the first {{shown}} IDs were recorded ({{total}} requested)": "先頭の {{shown}} 件のみ記録されています（リクエスト：{{total}} 件）",
     "Only the first part was checked": "先頭の一部のみチェック",
     "Only the last {{value}} log files will be retained; the rest will be deleted.": "最新の{{value}}個のログファイルのみ保持され、残りは削除されます。",
+    "Only the models visible after filtering are changed.": "変更されるのは絞り込み後に表示されているモデルだけです。",
     "Only the selected method sends email. The other method keeps its settings.": "選択した方法でのみメールを送信します。もう一方の方法の設定は保持されます。",
     "Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.": "上流の HTTP 429 応答のみを数えます。ゲートウェイ自体の同時実行容量の飽和は数えません。",
     "Only used to find historical logs. New records are available in Audit Logs.": "過去のログの検索専用です。新しい記録は監査ログで確認できます。",
@@ -8999,6 +9001,21 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Add CPA source": "CPA ソースを追加",
+    "All CPA": "すべての CPA",
+    "Auth failed": "認証失敗",
+    "CPA source connection issue": "CPA ソースの接続エラー",
+    "CPA sources": "CPA ソース",
+    "CPA sources ({{count}})": "CPA ソース ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "1 つ以上の CPA サーバーを接続できます。管理キーは暗号化され、ブラウザーには返されません。",
+    "Connected ({{count}} credentials)": "接続成功（{{count}} 件の認証情報）",
+    "Create or import an account, or add a CPA source to view plan usage.": "アカウントを作成・インポートするか、CPA ソースを追加してプラン使用量を表示します。",
+    "Delete CPA source {{name}}?": "CPA ソース {{name}} を削除しますか？",
+    "Edit CPA source": "CPA ソースを編集",
+    "Manage source": "ソースを管理",
+    "Management key is required.": "管理キーは必須です。",
+    "No CPA sources configured yet.": "CPA ソースはまだ設定されていません。",
+    "Optional, defaults to domain": "任意（空欄の場合はドメインを使用）"
   }
 }

@@ -68,8 +68,10 @@ type AccountOAuthResult struct {
 // An injected client is a server-side transport seam, never an API parameter.
 // Even an injected client cannot opt into redirects or a shared cookie jar.
 type AccountOAuthEngine struct {
-	client    *http.Client
-	codexKeys oidc.KeySet
+	client       *http.Client
+	codexKeys    oidc.KeySet
+	geminiKeys   oidc.KeySet
+	geminiConfig accountOAuthGeminiConfig
 }
 
 func NewAccountOAuthEngine(client *http.Client) *AccountOAuthEngine {
@@ -89,6 +91,8 @@ func NewAccountOAuthEngine(client *http.Client) *AccountOAuthEngine {
 		client: &bounded,
 		codexKeys: oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), &bounded),
 			"https://auth.openai.com/.well-known/jwks.json"),
+		geminiKeys:   oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), &bounded), geminiAccountJWKSURL),
+		geminiConfig: accountOAuthGeminiServerConfig(),
 	}
 }
 
@@ -100,8 +104,8 @@ func (transport accountOAuthTransport) RoundTrip(request *http.Request) (*http.R
 	if request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" {
 		return nil, ErrAccountOAuthProvider
 	}
-	allowed := request.Method == http.MethodPost && (request.URL.String() == claudeAccountTokenURL || request.URL.String() == codexOAuthTokenURL) ||
-		request.Method == http.MethodGet && request.URL.String() == "https://auth.openai.com/.well-known/jwks.json"
+	allowed := request.Method == http.MethodPost && (request.URL.String() == claudeAccountTokenURL || request.URL.String() == codexOAuthTokenURL || request.URL.String() == geminiAccountTokenURL) ||
+		request.Method == http.MethodGet && (request.URL.String() == "https://auth.openai.com/.well-known/jwks.json" || request.URL.String() == geminiAccountJWKSURL)
 	if !allowed {
 		return nil, ErrAccountOAuthProvider
 	}
@@ -122,7 +126,7 @@ func (engine *AccountOAuthEngine) Preflight(input AccountOAuthStartInput) error 
 	if engine == nil || engine.client == nil || engine.codexKeys == nil {
 		return ErrAccountOAuthConfig
 	}
-	if _, err := accountOAuthProviderConfig(input.Provider, input.Method); err != nil {
+	if _, err := engine.providerConfig(input.Provider, input.Method); err != nil {
 		return err
 	}
 	if utf8.RuneCountInString(input.Name) > 100 || len(input.Notes) > 12000 ||
@@ -140,6 +144,10 @@ func (engine *AccountOAuthEngine) Preflight(input AccountOAuthStartInput) error 
 	return nil
 }
 
+// Start freezes the exact provider profile, PKCE/state/nonce values and, for a
+// confidential client, the server-held client secret inside the sealed flow.
+// Routine account creation is authorized by the live Root browser session only;
+// no step-up proof is involved.
 func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdentity, input AccountOAuthStartInput, audit model.AccountOAuthAudit) (*AccountOAuthResult, error) {
 	if err := engine.Preflight(input); err != nil {
 		return nil, err
@@ -147,7 +155,7 @@ func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdenti
 	if err := model.ValidateAccountOAuthIdentity(ctx, identity); err != nil {
 		return nil, err
 	}
-	provider, err := accountOAuthProviderConfig(input.Provider, input.Method)
+	provider, err := engine.providerConfig(input.Provider, input.Method)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +166,8 @@ func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdenti
 			name = "Claude Setup Token Account"
 		} else if input.Provider == "openai" {
 			name = "Codex OAuth Account"
+		} else if input.Provider == "gemini" {
+			name = "Gemini OAuth Account"
 		}
 	}
 	randomState, err := accountOAuthRandomBinding()
@@ -174,18 +184,25 @@ func (engine *AccountOAuthEngine) Start(ctx context.Context, identity AuthIdenti
 		State: randomState, CodeVerifier: randomVerifier,
 		ClientID: provider.clientID, RedirectURI: provider.redirectURI, Status: model.AccountOAuthAwaiting,
 	}
-	if input.Provider == "openai" {
+	if input.Provider == "gemini" {
+		payload.ClientSecret, payload.Scope = provider.clientSecret, provider.scope
+	}
+	if input.Provider == "openai" || input.Provider == "gemini" {
 		payload.Nonce, err = accountOAuthRandomBinding()
 		if err != nil {
 			return nil, ErrAccountOAuthConfig
 		}
+	}
+	authorizationURL := provider.authorizationURL(&model.AccountOAuthFlow{Payload: payload})
+	if authorizationURL == "" {
+		return nil, ErrAccountOAuthConfig
 	}
 	token, flow, err := model.CreateAccountOAuthFlow(ctx, identity, input.Provider, payload, time.Now().Add(accountOAuthTTL), audit)
 	if err != nil {
 		return nil, err
 	}
 	result := accountOAuthResult(token, flow)
-	result.AuthorizationURL = provider.authorizationURL(flow)
+	result.AuthorizationURL = authorizationURL
 	result.CompletionKind = "callback_url"
 	return result, nil
 }
@@ -216,7 +233,7 @@ func (engine *AccountOAuthEngine) Poll(ctx context.Context, identity AuthIdentit
 	}
 	result := accountOAuthResult(flowID, flow)
 	if flow.Payload.Status == model.AccountOAuthAwaiting {
-		provider, err := accountOAuthProviderConfig(flow.Row.Provider, flow.Payload.Method)
+		provider, err := accountOAuthFlowProvider(flow)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +257,7 @@ func (engine *AccountOAuthEngine) Complete(ctx context.Context, identity AuthIde
 	if err != nil {
 		return nil, err
 	}
-	provider, err := accountOAuthProviderConfig(flow.Row.Provider, flow.Payload.Method)
+	provider, err := accountOAuthFlowProvider(flow)
 	if err != nil || !provider.matchesFlowConfiguration(&flow.Payload) {
 		return nil, model.ErrAccountOAuthInvalid
 	}
@@ -258,12 +275,14 @@ func (engine *AccountOAuthEngine) Complete(ctx context.Context, identity AuthIde
 	defer clearAccountCredentialValues(credentials)
 	if err != nil {
 		failure := "ACCOUNT_OAUTH_PROVIDER_FAILED"
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errAccountOAuthOutcomeUnknown) {
 			failure = "ACCOUNT_OAUTH_OUTCOME_UNKNOWN"
 		}
 		engine.fail(identity, input.FlowID, claimID, failure, audit)
 		return nil, ErrAccountOAuthProvider
 	}
+	// The initiating browser session is revalidated after the external I/O and
+	// before the account, terminal flow and audit commit together.
 	if err := model.ValidateAccountOAuthIdentity(ctx, identity); err != nil {
 		engine.fail(identity, input.FlowID, claimID, "ACCOUNT_OAUTH_SESSION_CHANGED", audit)
 		return nil, err
@@ -312,8 +331,17 @@ func accountOAuthAuthorizationCode(input AccountOAuthCompleteInput, flow *model.
 		if err != nil || len(values["code"]) != 1 || len(values["state"]) != 1 || values.Has("error") || values.Has("error_description") {
 			return "", ErrAccountOAuthInput
 		}
-		if values.Has("iss") && (len(values["iss"]) != 1 || flow.Row.Provider != "openai" || values.Get("iss") != "https://auth.openai.com") {
-			return "", ErrAccountOAuthInput
+		if values.Has("iss") {
+			issuer := ""
+			switch flow.Row.Provider {
+			case "openai":
+				issuer = "https://auth.openai.com"
+			case "gemini":
+				issuer = geminiAccountIssuer
+			}
+			if len(values["iss"]) != 1 || issuer == "" || values.Get("iss") != issuer {
+				return "", ErrAccountOAuthInput
+			}
 		}
 		code, state = values.Get("code"), values.Get("state")
 	} else if displayedCode, displayedState, found := strings.Cut(code, "#"); found {

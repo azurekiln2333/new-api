@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -116,6 +117,7 @@ func setupProfileRouteAuditTest(t *testing.T) (*gorm.DB, profileRouteTestTokens)
 	require.NoError(t, model.InitDB())
 	database := model.DB
 	model.LOG_DB = database
+	testutil.PrepareSessionSigningKey(t, database)
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{},
 		&model.CasbinRule{}, &model.AuthzRole{}, &model.AuditLog{}, &model.AuditEventOutbox{}))
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))

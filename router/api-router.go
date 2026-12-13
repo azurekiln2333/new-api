@@ -34,6 +34,12 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
 		apiRouter.GET("/notice", controller.GetNotice)
+		noticeRoute := apiRouter.Group("/notice", middleware.DisableCache())
+		noticeRoute.GET("/stats", middleware.TryUserAuth(), controller.GetNoticeStats)
+		noticeWriteRoute := noticeRoute.Group("", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("notice"))
+		noticeWriteRoute.POST("/read", controller.ReadNotice)
+		noticeWriteRoute.POST("/like", controller.SetNoticeLike)
+		noticeWriteRoute.DELETE("/like", controller.SetNoticeLike)
 		announcementRoute := apiRouter.Group("/announcements", middleware.DisableCache())
 		announcementRoute.GET("/stats", middleware.TryUserAuth(), controller.GetAnnouncementStats)
 		announcementWriteRoute := announcementRoute.Group("", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("announcements"))
@@ -408,6 +414,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		registerSecurityAuditRoutes(apiRouter)
 		// Security audit console. Reads reuse authz.AuditRead. Export, clear and
 		// retention are root-only browser actions: they are declared as session
 		// routes so a scoped PAT cannot reach them at all, and the handler then
@@ -426,6 +433,10 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/errors", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorGroups)
 		logRoute.GET("/errors/:fingerprint", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorSamples)
 		logRoute.GET("/request/:ref", middleware.DisableCache(), middleware.AdminAuth(), controller.GetLogRequestContent)
+		logRoute.GET("/request/:ref/raw", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetLogRequestRaw)
+		logRoute.GET("/request-id/:request_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetLogRequestByID)
+		logRoute.GET("/session/:session_id", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetLogRequestSession)
+		logRoute.GET("/session/:session_id/turn/:turn", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetLogRequestSessionTurn)
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/self/stat", middleware.UserAuth(), controller.GetLogsSelfStat)

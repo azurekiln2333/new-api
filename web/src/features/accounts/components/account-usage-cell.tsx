@@ -32,7 +32,7 @@ export function AccountUsageCell(props: {
     mutationFn: (request: {
       account: Account
       owner: ReturnType<typeof scope.begin>
-      queryKey: typeof scope.queryKey
+      queryKey: typeof scope.nativeQueryKey
     }) => refreshAccountUsage(request.account.id, request.owner.signal),
     onSuccess: (snapshot, request) => {
       if (!request.owner.isCurrent() || source.current !== request.account) {
@@ -116,7 +116,7 @@ export function AccountUsageCell(props: {
             refresh.mutate({
               account: props.account,
               owner,
-              queryKey: scope.queryKey,
+              queryKey: scope.nativeQueryKey,
             })
           }}
         >

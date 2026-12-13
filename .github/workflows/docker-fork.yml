@@ -1,5 +1,9 @@
 name: Build fork image and release
 
+# This workflow ends at the image push: validate, prepare, build, publish.
+# Release assets move in fork-release-assets.yml, triggered by workflow_run
+# success. A release-side failure can no longer redden or block the image.
+
 on:
   push:
     branches: [main]
@@ -9,8 +13,8 @@ permissions:
   contents: read
   actions: read
 
-# A running release always finishes. A newer push waits behind it; GitHub
-# keeps only the newest waiting run, so the latest main is released next.
+# A running image build always finishes. A newer push waits behind it; GitHub
+# keeps only the newest waiting run, so the latest main is built next.
 concurrency:
   group: fork-image-${{ github.ref }}
   cancel-in-progress: false
@@ -152,102 +156,7 @@ jobs:
             "$IMAGE:sha-$GITHUB_SHA-amd64" \
             "$IMAGE:sha-$GITHUB_SHA-arm64"
           docker buildx imagetools inspect "$IMAGE:sha-$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-
-  electron_installers:
-    name: Build fork desktop installers
-    needs: [prepare, draft_release, release_binaries]
-    # Server uploads finish before Electron touches the shared draft. Published
-    # same-tag recovery skips those uploads but still fills missing installers.
-    if: ${{ !cancelled() && github.repository == 'azurekiln2333/new-api' && github.ref == 'refs/heads/main' && needs.prepare.result == 'success' && needs.draft_release.result == 'success' && (needs.release_binaries.result == 'success' || (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true')) }}
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/electron-build.yml
-    with:
-      release_tag: ${{ needs.prepare.outputs.version }}
-      source_sha: ${{ github.sha }}
-      defer_publish: true
-
-  draft_release:
-    name: Prepare draft release
-    needs: [prepare, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      published: ${{ steps.draft.outputs.published }}
-    steps:
-      - name: Create release for this commit
-        id: draft
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          if RELEASE=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft); then
-            PUBLISHED=$(jq -r '.isDraft | not' <<< "$RELEASE")
-            echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          NOTES="$RUNNER_TEMP/fork-release-notes.md"
-          printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
-            "$GITHUB_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
-          gh release create "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --draft --title "new-api $CUSTOM_VERSION" --notes-file "$NOTES"
-          echo 'published=false' >> "$GITHUB_OUTPUT"
-
-  release_binaries:
-    name: Build release downloads
-    needs: [prepare, draft_release]
-    if: needs.draft_release.outputs.published != 'true'
-    permissions:
-      contents: write
-    uses: ./.github/workflows/release.yml
-    with:
-      version_tag: ${{ needs.prepare.outputs.version }}
-
-  publish_release:
-    name: Publish release with downloads
-    needs: [prepare, draft_release, release_binaries, electron_installers]
-    # A published tag skips release_binaries; still verify recovered assets.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.draft_release.result == 'success' && needs.electron_installers.result == 'success' && (needs.release_binaries.result == 'success' || (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true')) }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Verify downloads and publish release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          ASSETS=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          for ASSET in "new-api-$CUSTOM_VERSION" "new-api-arm64-$CUSTOM_VERSION" \
-            "new-api-macos-$CUSTOM_VERSION" "new-api-$CUSTOM_VERSION.exe" \
-            "usage-statistics-$CUSTOM_VERSION" "usage-statistics-arm64-$CUSTOM_VERSION" \
-            "usage-statistics-macos-$CUSTOM_VERSION" "usage-statistics-$CUSTOM_VERSION.exe" \
-            checksums-linux.txt checksums-macos.txt checksums-windows.txt \
-            "New-API-App-$CUSTOM_VERSION-windows-x64-setup.exe" \
-            "New-API-App-$CUSTOM_VERSION-windows-x64-portable.exe" \
-            "New-API-App-$CUSTOM_VERSION-linux-x86_64.AppImage" \
-            "New-API-App-$CUSTOM_VERSION-linux-amd64.deb" \
-            latest.yml latest-linux.yml checksums-electron-windows.txt checksums-electron-linux.txt; do
-            if ! grep -Fxq "$ASSET" <<< "$ASSETS"; then
-              echo "::error::Missing release asset: $ASSET"
-              exit 1
-            fi
-          done
-          if grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.dmg" <<< "$ASSETS" && \
-            grep -Fxq "New-API-App-$CUSTOM_VERSION-mac-x64.zip" <<< "$ASSETS"; then
-            for OPTIONAL_ASSET in latest-mac.yml checksums-electron-macos.txt; do
-              if ! grep -Fxq "$OPTIONAL_ASSET" <<< "$ASSETS"; then
-                echo "::error::macOS desktop installer pair exists but is missing $OPTIONAL_ASSET"
-                exit 1
-              fi
-            done
-          fi
-          if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
-            gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          fi
-          gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Image latest = \`$GITHUB_SHA\`"
+            echo "Downloads latest is reported by Publish fork release assets."
+          } >> "$GITHUB_STEP_SUMMARY"

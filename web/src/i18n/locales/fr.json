@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "{{count}} fichiers sélectionnés",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "{{count}} fichiers sélectionnés",
     "_copy": "_copie",
     "，": ", ",
     ", and": ", et",
@@ -557,6 +557,7 @@
     "All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.": "Tous les noms de groupes sont gérés ici. Le taux s’applique lorsque les appels sont facturés sous ce groupe ; le taux de recharge s’applique aux utilisateurs appartenant à ce groupe.",
     "All Groups": "Tous les groupes",
     "All groups share one pool of names managed in the pricing group table, but a name plays two different roles: as a user group it describes the user, as a token group it decides routing and billing.": "Tous les groupes partagent un même ensemble de noms géré dans le tableau des groupes tarifaires, mais un nom joue deux rôles distincts : en tant que groupe d’utilisateurs il décrit l’utilisateur, en tant que groupe de jetons il détermine le routage et la facturation.",
+    "All Keys": "Toutes les clés",
     "All models": "Tous les modèles",
     "All Models": "Tous les modèles",
     "All models in use are properly configured.": "Tous les modèles utilisés sont correctement configurés.",
@@ -5295,6 +5296,7 @@
     "Only the first {{shown}} IDs were recorded ({{total}} requested)": "Seuls les {{shown}} premiers ID ont été enregistrés ({{total}} demandés)",
     "Only the first part was checked": "Seul le début a été vérifié",
     "Only the last {{value}} log files will be retained; the rest will be deleted.": "Seuls les {{value}} derniers fichiers journaux seront conservés ; le reste sera supprimé.",
+    "Only the models visible after filtering are changed.": "Seuls les modèles visibles après filtrage sont modifiés.",
     "Only the selected method sends email. The other method keeps its settings.": "Seul le mode sélectionné envoie les e-mails. L’autre mode conserve ses paramètres.",
     "Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.": "Seules les réponses HTTP 429 en amont comptent. La saturation de capacité de la passerelle ne compte pas.",
     "Only used to find historical logs. New records are available in Audit Logs.": "Uniquement pour consulter les anciens journaux. Les nouveaux événements figurent dans les journaux d’audit.",
@@ -8999,6 +9001,21 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add CPA source": "Ajouter une source CPA",
+    "All CPA": "Tous les CPA",
+    "Auth failed": "Échec d'authentification",
+    "CPA source connection issue": "Problème de connexion à la source CPA",
+    "CPA sources": "Sources CPA",
+    "CPA sources ({{count}})": "Sources CPA ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "Connectez un ou plusieurs serveurs CPA. Les clés de gestion sont chiffrées et ne sont jamais renvoyées à ce navigateur.",
+    "Connected ({{count}} credentials)": "Connecté ({{count}} identifiants)",
+    "Create or import an account, or add a CPA source to view plan usage.": "Créez ou importez un compte, ou ajoutez une source CPA pour consulter la consommation.",
+    "Delete CPA source {{name}}?": "Supprimer la source CPA {{name}} ?",
+    "Edit CPA source": "Modifier la source CPA",
+    "Manage source": "Gérer la source",
+    "Management key is required.": "La clé de gestion est requise.",
+    "No CPA sources configured yet.": "Aucune source CPA configurée pour le moment.",
+    "Optional, defaults to domain": "Optionnel, utilise le domaine par défaut"
   }
 }

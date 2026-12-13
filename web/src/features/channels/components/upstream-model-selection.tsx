@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ArrowRightLeft, ChevronDown, Info } from 'lucide-react'
-import { useId, useMemo, useState } from 'react'
+import { useId, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Badge } from '@/components/ui/badge'
@@ -192,6 +192,11 @@ type UpstreamModelSelectionProps = {
   onRedirectModel?: (model: string) => void
   /** Upstream model name to the request name it is published under. */
   aliases?: Record<string, string>
+  /** Shows Select all / Clear for the models visible under the search. */
+  showVisibleSelectionControls?: boolean
+  selectionControlsDisabled?: boolean
+  /** Reports the currently visible models so a parent can act on them. */
+  onVisibleModelsChange?: (models: string[]) => void
 }
 
 export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
@@ -273,6 +278,60 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
   else if (counts.removed) fallbackTab = 'removed'
   const activeTab = counts[tabState.tab] > 0 ? tabState.tab : fallbackTab
 
+  // Only rows the administrator can see respond to the selection controls:
+  // with change tabs that means the active tab, otherwise the search results.
+  let visibleModels = categorized.filtered
+  if (showChanges) {
+    if (activeTab === 'new') visibleModels = categorized.added
+    else if (activeTab === 'existing') visibleModels = categorized.existing
+    else visibleModels = categorized.removed
+  }
+
+  const onVisibleModelsChange = useRef(props.onVisibleModelsChange)
+  useEffect(() => {
+    onVisibleModelsChange.current = props.onVisibleModelsChange
+  }, [props.onVisibleModelsChange])
+  const visibleKey = visibleModels.join('\u0000')
+  useEffect(() => {
+    onVisibleModelsChange.current?.(
+      visibleKey.length > 0 ? visibleKey.split('\u0000') : []
+    )
+  }, [visibleKey])
+
+  const selectVisible = () => {
+    if (!visibleModels.length) return
+    props.onChange([...new Set([...props.selected, ...visibleModels])])
+  }
+
+  const clearVisible = () => {
+    if (!visibleModels.length) return
+    const visible = new Set(visibleModels)
+    props.onChange(props.selected.filter((model) => !visible.has(model)))
+  }
+
+  const selectionControls = props.showVisibleSelectionControls ? (
+    <div className='flex flex-wrap items-center gap-2'>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        disabled={props.selectionControlsDisabled || !visibleModels.length}
+        onClick={selectVisible}
+      >
+        {t('Select all')}
+      </Button>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        disabled={props.selectionControlsDisabled || !visibleModels.length}
+        onClick={clearVisible}
+      >
+        {t('Clear')}
+      </Button>
+    </div>
+  ) : null
+
   return (
     <div className='space-y-3'>
       <Input
@@ -281,13 +340,14 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
         value={search}
         onChange={(event) => setSearch(event.target.value)}
       />
+      {selectionControls}
       {!showChanges && (
         <div className='flex items-center justify-between gap-2'>
           <span className='text-muted-foreground text-xs'>
             {props.summaryText ??
               t('Fetched {{count}} models', { count: props.models.length })}
           </span>
-          {search.trim().length > 0 && (
+          {!props.showVisibleSelectionControls && search.trim().length > 0 && (
             <Button
               type='button'
               variant='outline'

@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "{{count}} files selected",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "{{count}} files selected",
     "_copy": "_copy",
     "，": ", ",
     ", and": ", and",
@@ -557,6 +557,7 @@
     "All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.": "All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.",
     "All Groups": "All Groups",
     "All groups share one pool of names managed in the pricing group table, but a name plays two different roles: as a user group it describes the user, as a token group it decides routing and billing.": "All groups share one pool of names managed in the pricing group table, but a name plays two different roles: as a user group it describes the user, as a token group it decides routing and billing.",
+    "All Keys": "All Keys",
     "All models": "All models",
     "All Models": "All Models",
     "All models in use are properly configured.": "All models in use are properly configured.",
@@ -5295,6 +5296,7 @@
     "Only the first {{shown}} IDs were recorded ({{total}} requested)": "Only the first {{shown}} IDs were recorded ({{total}} requested)",
     "Only the first part was checked": "Only the first part was checked",
     "Only the last {{value}} log files will be retained; the rest will be deleted.": "Only the last {{value}} log files will be retained; the rest will be deleted.",
+    "Only the models visible after filtering are changed.": "Only the models visible after filtering are changed.",
     "Only the selected method sends email. The other method keeps its settings.": "Only the selected method sends email. The other method keeps its settings.",
     "Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.": "Only upstream HTTP 429 responses count. Gateway capacity saturation does not count.",
     "Only used to find historical logs. New records are available in Audit Logs.": "Only used to find historical logs. New records are available in Audit Logs.",
@@ -8999,6 +9001,21 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add CPA source": "Add CPA source",
+    "All CPA": "All CPA",
+    "Auth failed": "Auth failed",
+    "CPA source connection issue": "CPA source connection issue",
+    "CPA sources": "CPA sources",
+    "CPA sources ({{count}})": "CPA sources ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.",
+    "Connected ({{count}} credentials)": "Connected ({{count}} credentials)",
+    "Create or import an account, or add a CPA source to view plan usage.": "Create or import an account, or add a CPA source to view plan usage.",
+    "Delete CPA source {{name}}?": "Delete CPA source {{name}}?",
+    "Edit CPA source": "Edit CPA source",
+    "Manage source": "Manage source",
+    "Management key is required.": "Management key is required.",
+    "No CPA sources configured yet.": "No CPA sources configured yet.",
+    "Optional, defaults to domain": "Optional, defaults to domain"
   }
 }

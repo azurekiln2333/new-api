@@ -119,6 +119,7 @@ var auditRouteActions = map[string]string{
 	"GET /api/account/export":                    "account.export",
 	"POST /api/account/import/credentials":       "account.import_credentials",
 	"GET /api/account/export/credentials":        "account.export_credentials",
+	"POST /api/cpa/credentials/import":           "cpa.credentials.import",
 }
 
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，
