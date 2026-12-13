@@ -1259,3 +1259,50 @@ func TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "cancelled", final.Probes[1].State)
 }
+
+// TestFingerprintTerminalFreezesEvidenceWithoutCopyingJobLock pins the terminal
+// boundary a snapshot writer depends on: the frozen evidence is plain data, the
+// writer runs with the job lock released, mutating that copy cannot reach live
+// evidence, and the completion signal opens only after the writer returned.
+func TestFingerprintTerminalFreezesEvidenceWithoutCopyingJobLock(t *testing.T) {
+	job := &FingerprintJob{ID: "terminal-job", State: "running", done: make(chan struct{})}
+	var observed fingerprintTerminal
+	var lockFree, doneOpen bool
+	job.onTerminal = func(terminal fingerprintTerminal) {
+		if job.mu.TryLock() {
+			lockFree = true
+			job.mu.Unlock()
+		}
+		if terminal.Analysis != nil && len(terminal.Analysis.Results) > 0 {
+			terminal.Analysis.Results[0].Model = "rewritten"
+		}
+		select {
+		case <-job.done:
+		default:
+			doneOpen = true
+		}
+		observed = terminal
+	}
+	job.setTerminal("completed", "", &lmfp.Analysis{Decision: "scored", Results: []lmfp.Candidate{{Model: "top", Score: 1}}})
+
+	assert.True(t, lockFree, "the writer must not be invoked with the job lock held")
+	assert.True(t, doneOpen, "completion stays open until the writer returned")
+	select {
+	case <-job.done:
+	default:
+		assert.Fail(t, "the completion signal must close after the writer returns")
+	}
+	assert.Equal(t, "completed", observed.State)
+	assert.Equal(t, "completed", job.State)
+	require.NotNil(t, job.Analysis)
+	assert.Equal(t, "top", job.Analysis.Results[0].Model, "the frozen copy never aliases live scoring evidence")
+
+	// An accepted cancellation still overrides the state the worker reported,
+	// and the frozen evidence carries no ranking to publish.
+	cancelled := &FingerprintJob{ID: "cancelled-job", State: "running", cancelled: true}
+	var cancelledEvidence fingerprintTerminal
+	cancelled.onTerminal = func(terminal fingerprintTerminal) { cancelledEvidence = terminal }
+	cancelled.setTerminal("completed", "", &lmfp.Analysis{Results: []lmfp.Candidate{{Model: "top"}}})
+	assert.Equal(t, "cancelled", cancelledEvidence.State)
+	assert.Nil(t, cancelledEvidence.Analysis)
+}
