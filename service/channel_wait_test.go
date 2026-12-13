@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
@@ -367,6 +369,82 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 	require.NotNil(t, got.err)
 	replacement, apiErr := AcquireChannelCapacity(context.Background(), candidate.ChannelID, candidate.Settings)
 	require.Nil(t, apiErr)
+	replacement.Release()
+}
+
+// A Key can be removed while it is still parked. Dropping only the deleted
+// identity must not take the shared pool's surviving Key down with it: the
+// ticket ends cleanly and the sibling behind it is admitted in the same sweep.
+func TestChannelWaitDropsDeletedKeyCandidateFromSharedPool(t *testing.T) {
+	t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "on")
+	coordinator := setupChannelWaitLocal(t)
+	database := model.DB
+	require.NoError(t, database.AutoMigrate(&model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI,
+		Key: "sk-wait-deleted\nsk-wait-survivor", Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+	}
+	channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+	require.NoError(t, channel.Insert())
+	channelID := channel.Id
+	t.Cleanup(func() {
+		require.NoError(t, FlushChannelCapacityDrains(context.Background()))
+		channelPoolPolicies.Lock()
+		delete(channelPoolPolicies.entries, channelID)
+		channelPoolPolicies.Unlock()
+		for _, row := range []any{&model.ChannelCapacityParticipant{}, &model.ChannelCapacityPolicy{}, &model.ChannelKeyEntry{}, &model.Ability{}} {
+			require.NoError(t, model.DB.Where("channel_id = ?", channelID).Delete(row).Error)
+		}
+		require.NoError(t, model.DB.Delete(&model.Channel{}, channelID).Error)
+	})
+	deleted, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	survivor, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	require.Nil(t, deleted.MaxConcurrentRequests)
+	require.Nil(t, survivor.MaxConcurrentRequests, "both Keys inherit one shared channel pool")
+
+	updated, err := model.UpdateChannelKeyAllocations(channelID, channel.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+		return entries[1:], entries[:1], nil
+	})
+	require.NoError(t, err)
+	survivor, ok = updated.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	require.Equal(t, channel.KeyEntryIDs[1], survivor.EntryID, "the survivor keeps its stable identity")
+
+	parked := channelWaitTestEntry(1, ChannelWaitCandidate{ChannelID: channelID, Allocation: deleted})
+	sibling := channelWaitTestEntry(2, ChannelWaitCandidate{ChannelID: channelID, Allocation: survivor})
+	require.Nil(t, coordinator.register(parked, 10, 10))
+	require.Nil(t, coordinator.register(sibling, 10, 10))
+	dispatchChannelWaitTest(coordinator)
+
+	select {
+	case result := <-parked.result:
+		require.Nil(t, result.grant)
+		require.NotNil(t, result.err)
+		assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, result.err.GetErrorCode())
+	default:
+		require.FailNow(t, "a fully deleted candidate set must end instead of parking")
+	}
+
+	var admitted channelWaitResult
+	select {
+	case admitted = <-sibling.result:
+	default:
+		require.FailNow(t, "the surviving sibling still waited behind the deleted Key")
+	}
+	require.Nil(t, admitted.err)
+	require.NotNil(t, admitted.grant)
+	assert.Equal(t, survivor.EntryID, admitted.grant.Allocation.EntryID)
+	assert.Empty(t, coordinator.entries)
+	admitted.grant.Lease.Release()
+
+	localChannelPools.Lock()
+	assert.Zero(t, localChannelPools.active[channelCapacityPool{channelID: channelID}], "the removed Key leaks no shared slot")
+	localChannelPools.Unlock()
+	replacement, apiErr := AcquireAllocationChannelCapacity(t.Context(), survivor)
+	require.Nil(t, apiErr, "a newcomer is not refused by the removed Key's ghost waiter")
 	replacement.Release()
 }
 
