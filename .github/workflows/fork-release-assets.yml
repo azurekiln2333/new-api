@@ -33,7 +33,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/docker-fork.yml' &&
       github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -144,6 +144,12 @@ jobs:
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One repository-wide queue for the mutable downloads-latest pointer, so an
+    # older commit cannot promote itself after a newer one has.
+    concurrency:
+      group: fork-downloads-latest-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
     steps:
@@ -186,6 +192,9 @@ jobs:
             echo "::notice::A newer image build exists; leaving downloads latest untouched"
           fi
           if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
+            # Re-check inside the serialized job, right before writing: a newer
+            # image may have succeeded while this run was uploading assets.
+            NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1"               --jq '.workflow_runs[0].head_sha // ""')
             # Promoting an older commit would push a newer release off latest.
             if [[ "$NEWEST_IMAGE_SHA" == "$RELEASE_SOURCE_SHA" ]]; then
               gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
