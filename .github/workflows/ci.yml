@@ -1246,8 +1246,15 @@ jobs:
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
           run_stats_tests announcements ./model -run '^TestAnnouncementInteractionDatabaseMatrix$'
+          : "${TEST_MYSQL_DSN:?Required Notice MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required Notice PostgreSQL fixture DSN is missing}"
+          NOTICE_SELECTOR='^(TestNoticeAPIRevisionAndIndependentEngagement|TestNoticeAPIAuthenticationAndBoundedInput|TestNoticeAPIStorageRollbackAndConcurrentIdempotence|TestNoticeAPIWriteRateLimitAndUnavailableStore)$'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_NOTICE_DIALECT="$DIALECT" run_stats_tests "notice-$DIALECT" ./controller -run "$NOTICE_SELECTOR"
+          done
+          TEST_NOTICE_DIALECT=sqlite run_stats_tests notice-sqlite-race -race ./controller -run "$NOTICE_SELECTOR"
           python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
-          import collections, json, pathlib, sys
+          import collections, json, pathlib, re, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
           expected = {
               "sources": ("github.com/QuantumNous/new-api/service", {
@@ -1284,6 +1291,14 @@ jobs:
                   "TestAnnouncementInteractionDatabaseMatrix", "TestAnnouncementInteractionDatabaseMatrix/sqlite", "TestAnnouncementInteractionDatabaseMatrix/mysql", "TestAnnouncementInteractionDatabaseMatrix/postgres",
               }),
           }
+          notice_names = {
+              "TestNoticeAPIRevisionAndIndependentEngagement",
+              "TestNoticeAPIAuthenticationAndBoundedInput",
+              "TestNoticeAPIStorageRollbackAndConcurrentIdempotence",
+              "TestNoticeAPIWriteRateLimitAndUnavailableStore",
+          }
+          for label in ("notice-sqlite", "notice-mysql", "notice-postgres", "notice-sqlite-race"):
+              expected[label] = ("github.com/QuantumNous/new-api/controller", notice_names)
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
           for engine in ("sqlite", "mysql", "postgres"):
               backfill = f"TestUsageEventBackfillBatchResumesAfterTransactionalFailure/{engine}"
@@ -1312,18 +1327,25 @@ jobs:
           for engine in ("sqlite", "mysql", "postgres", "clickhouse"):
               prefix = f"TestLogExportDatabaseMatrix/{engine}"
               expected["retained-log-api"][1].update({prefix, f"{prefix}/retained_lists_and_exports_empty_after_deletion"})
-          report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}}
+          report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics and Notice HTTP engagement suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}, "notice_database_versions": {}}
           for label, (package, names) in expected.items():
-              passed = collections.Counter(); skipped = []
+              passed = collections.Counter(); skipped = []; notice_versions = set()
               for line in (output / f"{label}.jsonl").read_text().splitlines():
                   try: event = json.loads(line)
                   except json.JSONDecodeError: continue
                   if event.get("Package") != package: continue
+                  if label.startswith("notice-"):
+                      notice_versions.update(re.findall(r"notice database: (sqlite|mysql|postgres) ([^\r\n]+)", event.get("Output", "")))
                   name, action = event.get("Test", ""), event.get("Action")
                   if action == "pass": passed[name] += 1
                   elif action in ("skip", "fail"): skipped.append((name, action))
               missing = sorted(name for name in names if passed[name] != 1)
               if missing or skipped: raise SystemExit(f"{label}: missing/repeated={missing}; skipped/failed={skipped}")
+              if label.startswith("notice-"):
+                  engine = label.split("-")[1]
+                  if not notice_versions or any(dialect != engine or not version.strip() for dialect, version in notice_versions):
+                      raise SystemExit(f"{label}: missing or mismatched actual Notice database version evidence={sorted(notice_versions)}")
+                  report["notice_database_versions"][label] = sorted(version for _, version in notice_versions)
               report["passed"][label] = sorted(names)
           (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
           PY

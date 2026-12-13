@@ -67,6 +67,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/announcements/:id/read":   accessTokenSessionRule,
 	"POST /api/announcements/:id/like":   accessTokenSessionRule,
 	"DELETE /api/announcements/:id/like": accessTokenSessionRule,
+	"GET /api/notice/stats":              accessTokenAnyRule,
+	"POST /api/notice/read":              accessTokenSessionRule,
+	"POST /api/notice/like":              accessTokenSessionRule,
+	"DELETE /api/notice/like":            accessTokenSessionRule,
 
 	// router/api-router.go: /api/user (self)
 	"GET /api/user/sessions":                       accessTokenSessionRule,
