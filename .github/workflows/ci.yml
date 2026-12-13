@@ -692,7 +692,7 @@ jobs:
           done
           TEST_TASK_DB_DIALECT=sqlite go test -race -p 1 -count=1 -v ./service -run '^TestAccountPool'
 
-      - name: Verify CPA credentials on SQLite, MySQL and PostgreSQL
+      - name: Verify CPA credentials and public Key usage on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         shell: bash
         env:
@@ -704,7 +704,7 @@ jobs:
           mkdir -p "$OUTPUT_DIR"
           for DIALECT in sqlite mysql postgres; do
             LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
-            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^TestCPA' 2>&1 | tee "$LOG_FILE"
+            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^(TestCPA|TestPublicKeyUsageLookup)' 2>&1 | tee "$LOG_FILE"
           done
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections
@@ -740,8 +740,25 @@ jobs:
               "TestCPACredentialServerImportStopsAfterManagementRefusalOrUnknownSend",
               "TestCPACredentialServerImportRejectsLateIdentityAndCancellation",
               "TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation",
+              "TestPublicKeyUsageLookupUniformFailuresAndCurrentAuthorization",
+              "TestPublicKeyUsageLookupProjectsOnlyItsDurableFactsAndSafeRecentRows",
+              "TestPublicKeyUsageLookupLimitsKeysAndIPsAndFailsClosedOnRedisError",
+              "TestPublicKeyUsageLookupOptInAndChallengeStayServerEnforced",
+              "TestPublicKeyUsageLookupRequiresKnownTokenAttributionAndMeasures",
+              "TestPublicKeyUsageLookupRequiresKnownTokenAttributionAndMeasures/0",
+              "TestPublicKeyUsageLookupRequiresKnownTokenAttributionAndMeasures/1",
+              "TestPublicKeyUsageLookupRequiresKnownTokenAttributionAndMeasures/2",
+              "TestPublicKeyUsageLookupUsesVerifiedRedisQuotaAndRejectsRevokedDatabaseIdentity",
+              "TestPublicKeyUsageLookupNeverPassesBearerThroughDashboardAudit",
+              "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero",
+              "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero/RemainQuota",
+              "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero/UsedQuota",
+              "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero/Id",
+              "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero/CacheMAC",
+              "TestPublicKeyUsageLookupBoundsSlowBodyAtRealHTTPRoute",
+              "TestPublicKeyUsageLookupCancelsBeforeReadingAndRejectsURLCredentials",
           }
-          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache and protocol contracts with race detection", "passed": {}}
+          report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache, protocol and public Key usage contracts with race detection", "passed": {}}
           for dialect in ("sqlite", "mysql", "postgres"):
               passed = collections.Counter()
               rejected = []
@@ -762,7 +779,7 @@ jobs:
                   raise SystemExit(f"{dialect}: missing/repeated required passes={missing}; skipped/failed={rejected}")
               report["passed"][dialect] = sorted(required)
           (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
-          print("Every required CPA SQLite/MySQL/PostgreSQL route and cross-node regression passed")
+          print("Every required CPA and public Key usage SQLite/MySQL/PostgreSQL regression passed")
           PY
 
       - name: Upload CPA database integration evidence
