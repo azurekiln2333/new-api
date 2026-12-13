@@ -235,7 +235,9 @@ describe('ApiInfoSection', () => {
     const user = userEvent.setup()
     const large = { ...configuredEntries[0], id: Number.MAX_SAFE_INTEGER + 1 }
     const view = renderSection(JSON.stringify([large]))
-    await user.click(addressRow(large.url).getByRole('button', { name: 'Hide' }))
+    await user.click(
+      addressRow(large.url).getByRole('button', { name: 'Hide' })
+    )
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     const saved = JSON.parse((put.mock.calls[0][1] as { value: string }).value)
     expect(Number.isSafeInteger(saved[0].id)).toBe(true)
@@ -399,7 +401,10 @@ describe('ApiInfoSection', () => {
       )
       const user = userEvent.setup()
       renderSection(
-        JSON.stringify([configuredEntries[0], { ...configuredEntries[1], id: maxId }])
+        JSON.stringify([
+          configuredEntries[0],
+          { ...configuredEntries[1], id: maxId },
+        ])
       )
       await user.click(screen.getByRole('button', { name: 'Add API' }))
       let dialog = await screen.findByRole('dialog')
@@ -449,7 +454,9 @@ describe('ApiInfoSection', () => {
       await waitFor(() =>
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       )
-      await act(async () => finishSave({ data: { success: true, message: '' } }))
+      await act(async () =>
+        finishSave({ data: { success: true, message: '' } })
+      )
       await waitFor(() =>
         expect(
           screen.getByRole('button', { name: 'Save Settings' })
@@ -463,9 +470,14 @@ describe('ApiInfoSection', () => {
       ).toBeDisabled()
       await user.click(screen.getByRole('button', { name: 'Save Settings' }))
       await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-      const stored = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
+      const stored = JSON.parse(
+        (put.mock.calls[1][1] as { value: string }).value
+      )
       expect(
-        stored.map((entry: { id: number; url: string }) => [entry.id, entry.url])
+        stored.map((entry: { id: number; url: string }) => [
+          entry.id,
+          entry.url,
+        ])
       ).toEqual([
         [7, configuredEntries[0].url],
         [maxId, configuredEntries[1].url],
