@@ -84,6 +84,7 @@ test('a stalled locale cannot keep the application on its boot screen', async ()
   const previous = localStorage.getItem('i18nextLng')
   localStorage.setItem('i18nextLng', 'fr')
   vi.resetModules()
+  vi.doMock('i18next', () => ({ default: i18n.createInstance() }))
   let release!: () => void
   const pending = new Promise<void>((resolve) => {
     release = resolve
@@ -95,6 +96,7 @@ test('a stalled locale cannot keep the application on its boot screen', async ()
   try {
     const config = await import('./config')
     await config.i18nReady
+    expect(config.default.language).toBe('fr')
     expect(config.default.t('Loading...')).toBe('Loading...')
     release()
     await vi.waitFor(() => {
@@ -103,6 +105,7 @@ test('a stalled locale cannot keep the application on its boot screen', async ()
   } finally {
     release()
     vi.doUnmock('./locales/fr.json')
+    vi.doUnmock('i18next')
     if (previous === null) {
       localStorage.removeItem('i18nextLng')
     } else {
