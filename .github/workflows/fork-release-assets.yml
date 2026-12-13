@@ -185,28 +185,29 @@ jobs:
               fi
             done
           fi
-          # The image workflow owns the mutable GHCR latest tag.
+          # Downloads latest is the newest image commit whose downloads are all
+          # attached. It can lag the GHCR latest tag when a newer commit's assets
+          # fail, but it never moves back: this job holds one repository-wide
+          # queue, so each check and the write after it finish before the next.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')
-          if [[ "$NEWEST_IMAGE_SHA" != "$RELEASE_SOURCE_SHA" ]]; then
-            echo "::notice::A newer image build exists; leaving downloads latest untouched"
-          fi
           if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
-            # Re-check inside the serialized job, right before writing: a newer
-            # image may have succeeded while this run was uploading assets.
-            NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1"               --jq '.workflow_runs[0].head_sha // ""')
-            # Promoting an older commit would push a newer release off latest.
             if [[ "$NEWEST_IMAGE_SHA" == "$RELEASE_SOURCE_SHA" ]]; then
               gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
             else
-              gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+              # The API marks a newly published release latest unless make_latest
+              # is false, and gh release edit omits it when --latest is not given.
+              RELEASE_ID=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=false > /dev/null
+              echo "::notice::A newer image build exists; published without moving downloads latest"
             fi
           fi
-          IS_LATEST=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json isLatest --jq '.isLatest')
-          if [[ "$IS_LATEST" == true ]]; then
+          # gh release view has no isLatest field; ask the API which tag is latest.
+          LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+          if [[ "$LATEST_TAG" == "$CUSTOM_VERSION" ]]; then
             DOWNLOADS_LATEST="$CUSTOM_VERSION"
           else
-            DOWNLOADS_LATEST='not promoted (the release page still points at a newer or equal image build)'
+            DOWNLOADS_LATEST="$LATEST_TAG (this release was not promoted)"
           fi
           {
             echo "Image latest = \`$NEWEST_IMAGE_SHA\`"
