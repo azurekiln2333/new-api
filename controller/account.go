@@ -69,24 +69,11 @@ func accountBody(c *gin.Context, target any) bool {
 	return true
 }
 
-func accountProof(c *gin.Context, action string, ids []int) bool {
-	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
-	if err != nil {
-		accountError(c, model.ErrAccountInvalid)
-		return false
-	}
-	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
-		return false
-	}
-	if action == "export" {
-		// Export records its disclosure audit after building the attachment but
-		// before sending any clear credentials.
-		return true
-	}
+func accountMutationAudit(c *gin.Context, action string, ids []int) bool {
 	// Persist authorization intent before a credential-bearing mutation. The
 	// root middleware still records the final result; a crash between the
 	// business commit and that result cannot erase who authorized the action.
-	err = model.RecordAuditLogDurable(c, model.AuditLog{
+	err := model.RecordAuditLogDurable(c, model.AuditLog{
 		EventId: common.NewRequestId(), UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 		Category: model.AuditCategorySecurity, Action: "account.authorization", AuthMethod: "session", Status: http.StatusOK, Success: true,
 		Content: "Upstream account management authorized", Other: model.AuditOther{Op: &model.AuditOperation{
@@ -98,6 +85,23 @@ func accountProof(c *gin.Context, action string, ids []int) bool {
 		return false
 	}
 	return true
+}
+
+func accountProof(c *gin.Context, action string, ids []int) bool {
+	context, err := common.Marshal(service.AccountManageContext{Action: action, IDs: ids})
+	if err != nil {
+		accountError(c, model.ErrAccountInvalid)
+		return false
+	}
+	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) == nil {
+		return false
+	}
+	if action == "export" || action == "export-credentials" {
+		// Export records its disclosure audit after building the attachment but
+		// before sending any clear credentials.
+		return true
+	}
+	return accountMutationAudit(c, action, ids)
 }
 
 // Persist only action/actor/target counts. Credential values, request bodies,
@@ -187,7 +191,7 @@ func CreateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountProof(c, "create", []int{}) {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "create", []int{}) {
 		return
 	}
 	account, err := model.CreateAccount(c.Request.Context(), input)
@@ -207,7 +211,7 @@ func UpdateAccount(c *gin.Context) {
 		return
 	}
 	var input model.AccountInput
-	if !accountBody(c, &input) || !accountProof(c, "update", []int{id}) {
+	if !accountBody(c, &input) || !accountMutationAudit(c, "update", []int{id}) {
 		return
 	}
 	account, err := model.UpdateAccount(c.Request.Context(), id, input)
@@ -298,7 +302,7 @@ func BatchUpdateAccountCredentials(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountProof(c, "update-credentials", input.IDs) {
+	if !accountMutationAudit(c, "update-credentials", input.IDs) {
 		return
 	}
 	results := make([]gin.H, 0, len(input.IDs))
@@ -377,7 +381,7 @@ func ImportAccounts(c *gin.Context) {
 		accountError(c, model.ErrAccountInvalid)
 		return
 	}
-	if !accountProof(c, "import", []int{}) {
+	if !accountMutationAudit(c, "import", []int{}) {
 		return
 	}
 	result, err := service.ImportAccountData(c.Request.Context(), payload)
