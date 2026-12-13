@@ -46,10 +46,10 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 	}
 	var manifest struct {
 		Financial struct {
-			Version int `json:"version"`
-			Database string `json:"database"`
-			Stage string `json:"stage"`
-			Released []releasedFinancialBehaviorTable `json:"released"`
+			Version    int                              `json:"version"`
+			Database   string                           `json:"database"`
+			Stage      string                           `json:"stage"`
+			Released   []releasedFinancialBehaviorTable `json:"released"`
 			AfterFirst []releasedFinancialBehaviorTable `json:"after_first"`
 		} `json:"r53_financial"`
 	}
@@ -124,8 +124,8 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 	metadata := Model{ModelName: name, NameRule: NameRuleExact, Status: 1}
 	require.NoError(t, metadata.Insert())
 	channels := []Channel{
-		{Name: "R53 released first", Type: 1, Key: "r53-released-first", Models: name+","+keep, Group: "default", Status: common.ChannelStatusEnabled},
-		{Name: "R53 released second", Type: 1, Key: "r53-released-second", Models: name+","+keep, Group: "default", Status: common.ChannelStatusEnabled},
+		{Name: "R53 released first", Type: 1, Key: "r53-released-first", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
+		{Name: "R53 released second", Type: 1, Key: "r53-released-second", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
 	}
 	for i := range channels {
 		require.NoError(t, primary.Create(&channels[i]).Error)
@@ -134,7 +134,7 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 	require.NoError(t, primary.Create(&QuotaData{UserID: user.Id, Username: user.Username, ModelName: name,
 		CreatedAt: start, Count: 1, TokenUsed: 40, Quota: 3, CacheReadTokens: 10, CacheCreationTokens: 2}).Error)
 	report, err := NewUsageSourceReport(t.Context(), UsageEventSourceRelay, UsageEventKindConsume, UsageEventInput{
-		OccurredAt: start+100, UserID: int64(user.Id), Username: user.Username, TokenID: int64(token.Id), TokenName: token.Name,
+		OccurredAt: start + 100, UserID: int64(user.Id), Username: user.Username, TokenID: int64(token.Id), TokenName: token.Name,
 		ChannelID: int64(channels[0].Id), ModelName: name, GroupName: "default", WriterNode: common.NodeName, ExportNode: common.NodeName,
 		RequestID: "r53-released-history-usage", PromptTokens: 100, CompletionTokens: 20, QuotaMagnitude: 7,
 		CacheReadTokens: 30, CacheWriteTokens: 5, UsageSemantic: UsageSemanticOpenAI,
@@ -163,7 +163,7 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 	baseline, err := InspectUsageLegacyQuotaData(t.Context())
 	require.NoError(t, err)
 	lineage := transitionTestLineage(baseline)
-	lineage.LegacySourceNamespace, lineage.LegacyCollectionEpoch = strings.Repeat("9",32), strings.Repeat("8",32)
+	lineage.LegacySourceNamespace, lineage.LegacyCollectionEpoch = strings.Repeat("9", 32), strings.Repeat("8", 32)
 	importTransitionTestLogs(t, logs, lineage, 1, end)
 	var checkpoints int64
 	require.NoError(t, primary.Model(&UsageEventBackfill{}).Where("source_namespace = ? AND verified_at > 0", lineage.LegacySourceNamespace).Count(&checkpoints).Error)
@@ -209,12 +209,14 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 			require.NoError(t, err)
 			var modelTotals []RankingQuotaTotal
 			for _, total := range rankings {
-				if total.ModelName == name { modelTotals = append(modelTotals, total) }
+				if total.ModelName == name {
+					modelTotals = append(modelTotals, total)
+				}
 			}
 			assert.Equal(t, []RankingQuotaTotal{{ModelName: name, TotalTokens: 160, CacheReadTokens: 40, CacheCreationTokens: 7}}, modelTotals)
 			users, err := GetModelUserUsageRanking(t.Context(), name, start, end, 20)
 			require.NoError(t, err)
-			assert.Equal(t, []UserRankingRow{{UserID:user.Id,Requests:2,Tokens:160,Quota:10}}, users)
+			assert.Equal(t, []UserRankingRow{{UserID: user.Id, Requests: 2, Tokens: 160, Quota: 10}}, users)
 			var retainedEvent UsageEvent
 			require.NoError(t, primary.Where("event_key = ?", report.Input.EventKey).Take(&retainedEvent).Error)
 			assert.Equal(t, UsageEventSourceReady, retainedEvent.SourceState)
@@ -225,7 +227,7 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 			charges, malformed, err := GetSubscriptionBalanceUsedQuota(t.Context(), []int{user.Id})
 			require.NoError(t, err)
 			assert.Zero(t, malformed)
-			assert.Equal(t, map[int]int64{user.Id:25}, charges)
+			assert.Equal(t, map[int]int64{user.Id: 25}, charges)
 			var refunds int64
 			require.NoError(t, primary.Model(&UsageEvent{}).Where("user_id = ? AND kind = ?", user.Id, UsageEventKindRefund).Count(&refunds).Error)
 			assert.Equal(t, refundCount, refunds, "cleanup and replay must not create a refund fact")
@@ -242,7 +244,7 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 
 type releasedFinancialBehaviorTable struct {
 	Table struct {
-		Name string `json:"table"`
+		Name string               `json:"table"`
 		Rows []map[string]*string `json:"rows"`
 	} `json:"table"`
 }
@@ -286,7 +288,9 @@ func openReleasedFinancialBehaviorStores(t *testing.T, database string) (*gorm.D
 	for _, db := range []*gorm.DB{primary, logs} {
 		var version string
 		query := "SELECT version()"
-		if db.Dialector.Name() == "sqlite" { query = "SELECT sqlite_version()" }
+		if db.Dialector.Name() == "sqlite" {
+			query = "SELECT sqlite_version()"
+		}
 		require.NoError(t, db.Raw(query).Scan(&version).Error)
 		t.Logf("same-store scenario=%s database=%s version=%s released=%s current=%s", scenario, db.Dialector.Name(), version, os.Getenv("R53_RELEASED_SHA"), os.Getenv("R53_CURRENT_SHA"))
 	}
@@ -318,11 +322,16 @@ func readReleasedFinancialBehaviorRow(t *testing.T, database *gorm.DB, table str
 	require.True(t, rows.Next(), "released ID must remain present in %s", table)
 	values := make([]sql.NullString, len(columns))
 	targets := make([]any, len(columns))
-	for i := range values { targets[i] = &values[i] }
+	for i := range values {
+		targets[i] = &values[i]
+	}
 	require.NoError(t, rows.Scan(targets...))
 	result := make(map[string]*string, len(columns))
 	for i, column := range columns {
-		if !values[i].Valid { result[column] = nil; continue }
+		if !values[i].Valid {
+			result[column] = nil
+			continue
+		}
 		value := values[i].String
 		if column == "password" || column == "access_token" || column == "key" || column == "verification_code" {
 			value = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
