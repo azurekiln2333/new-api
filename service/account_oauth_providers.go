@@ -210,7 +210,7 @@ func claudeAccountOAuthCredentials(body []byte, provider accountOAuthProvider, i
 	if decodeErr != nil || len(token.Error) != 0 || !validAccountOAuthToken(token.AccessToken, token.TokenType, token.ExpiresIn) {
 		return nil, ErrAccountOAuthProvider
 	}
-	// An omitted scope retains the authorized request scope (RFC 6749 搂5.1).
+	// An omitted scope retains the authorized request scope (RFC 6749 §5.1).
 	// A present scope is an explicit grant, including an empty or null value;
 	// neither full nor setup enrollment may accept a grant without inference.
 	scope := provider.scope
