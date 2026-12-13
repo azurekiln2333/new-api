@@ -46,6 +46,9 @@ export const channelsQueryKeys = {
     [...channelsQueryKeys.all, 'concurrency', ids] as const,
   pluginCredentials: (id: number) =>
     [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
+  /** The latest per-model fingerprint measurement of one channel. */
+  fingerprintSnapshots: (id: number) =>
+    [...channelsQueryKeys.detail(id), 'fingerprint_snapshots'] as const,
   /**
    * The bounded page of Key allocations the channel test dropdown is showing.
    * The page is part of the key so two pages never share an entry.

@@ -39,6 +39,8 @@ import type {
   Channel,
   ChannelBalanceResponse,
   ChannelBudgetView,
+  ChannelFingerprintMappingPreview,
+  ChannelModelFingerprintSnapshot,
   ChannelOpsResponse,
   ChannelOptionsParams,
   ChannelOptionsResponse,
@@ -83,6 +85,108 @@ export async function restoreChannelModelAvailability(
   const response = await api.post<{ success: boolean; data: boolean }>(
     `/api/channel/${id}/model_unavailable/restore`,
     {},
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
+}
+
+/**
+ * The latest persisted fingerprint of every tested model of one channel.
+ * Untested models are absent, and freshness is resolved by the server.
+ */
+export async function getChannelFingerprintSnapshots(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<ChannelModelFingerprintSnapshot[]> {
+  const response = await api.get<{
+    success: boolean
+    data: { items: ChannelModelFingerprintSnapshot[] }
+  }>(`/api/channel/${channelId}/fingerprint/snapshots`, {
+    signal,
+    disableDuplicate: true,
+    ...channelActionConfig(),
+  })
+  return requireServerSuccess(response.data).data.items ?? []
+}
+
+/**
+ * Start one bounded paid recheck of a single channel/model pair. The server
+ * returns the existing run while that pair is already active, so a repeated
+ * click never spends twice.
+ */
+export async function recheckChannelModelFingerprint(
+  channelId: number,
+  modelName: string
+): Promise<{ job_id: string; model_name: string; status: string }> {
+  const response = await api.post<{
+    success: boolean
+    data: { job_id: string; model_name: string; status: string }
+  }>(
+    `/api/channel/${channelId}/fingerprint/recheck`,
+    { model: modelName },
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
+}
+
+/**
+ * Poll one recheck run. This is a read: it never spends again, so it is the only
+ * call the drawer repeats while a run is still in flight.
+ */
+export async function getChannelFingerprintJob(
+  channelId: number,
+  jobId: string,
+  signal?: AbortSignal
+): Promise<{ id: string; state: string; model: string }> {
+  const response = await api.get<{
+    success: boolean
+    data: { id: string; state: string; model: string }
+  }>(`/api/channel/${channelId}/fingerprint/${encodeURIComponent(jobId)}`, {
+    signal,
+    disableDuplicate: true,
+    ...channelActionConfig(),
+  })
+  return requireServerSuccess(response.data).data
+}
+
+/**
+ * Preview the exact mapping correction without saving it. A stale or
+ * unusable measurement is refused here, before the dialog offers an apply.
+ */
+export async function previewChannelFingerprintMapping(
+  channelId: number,
+  params: { model: string; remove_requested: boolean }
+): Promise<ChannelFingerprintMappingPreview> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelFingerprintMappingPreview
+  }>(
+    `/api/channel/${channelId}/fingerprint/mapping/preview`,
+    params,
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
+}
+
+/**
+ * Commit a previewed correction. The revision fences the plan against any
+ * change since the preview, so a stale dialog cannot overwrite a newer edit.
+ */
+export async function applyChannelFingerprintMapping(
+  channelId: number,
+  params: {
+    model: string
+    revision: string
+    remove_requested: boolean
+    confirm_overwrite: boolean
+  }
+): Promise<ChannelFingerprintMappingPreview> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelFingerprintMappingPreview
+  }>(
+    `/api/channel/${channelId}/fingerprint/mapping`,
+    params,
     channelActionConfig()
   )
   return requireServerSuccess(response.data).data

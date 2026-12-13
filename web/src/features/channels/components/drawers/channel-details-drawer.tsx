@@ -49,12 +49,14 @@ import {
   getChannelStatusBadge,
   getChannelTypeIcon,
   getChannelTypeLabel,
+  parseModelsList,
 } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
 import { ChannelActions } from '../channel-actions'
 import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
+import { ChannelFingerprintSection } from './channel-fingerprint-section'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelModelAvailability } from './channel-model-availability'
 import { ChannelUsageSummary } from './channel-usage-summary'
@@ -206,6 +208,13 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 <ChannelModelAvailability
                   key={props.channel.id}
                   channel={props.channel}
+                />
+              ) : null}
+              {props.open ? (
+                <ChannelFingerprintSection
+                  key={`fingerprint-${props.channel.id}`}
+                  channelId={props.channel.id}
+                  models={parseModelsList(props.channel.models ?? '')}
                 />
               ) : null}
               {body}
