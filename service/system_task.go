@@ -459,7 +459,11 @@ func runLogCleanupTask(ctx context.Context, task *model.SystemTask, runnerID str
 			if _, err := model.TrimSecurityAuditRetention(ctx, days, model.SecurityAuditActor{
 				Username: "system", AuthMethod: "system", RequestId: task.TaskID,
 			}); err != nil {
-				logger.LogWarn(ctx, common.LogText("audit retention trim failed: %v", err))
+				// TrimSecurityAuditRetention keeps the internal storage cause for its
+				// caller and already logged its own fixed diagnostic. Re-logging the
+				// returned error here would republish the raw driver text, so the
+				// scheduler records the operation and its task correlation only.
+				logger.LogWarn(ctx, common.LogText("audit retention trim failed"))
 			}
 		}
 	}

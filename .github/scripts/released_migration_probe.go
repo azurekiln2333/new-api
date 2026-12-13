@@ -155,6 +155,14 @@ type responsesAffinityMigrationManifest struct {
 	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
 }
 
+type noticeInteractionMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -234,6 +242,7 @@ func main() {
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
+	verifyNoticeInteractionMigration(phase, shared, logTables)
 
 	if phase == "seed" {
 		if _, err := os.Stat(allocationManifestPath()); !os.IsNotExist(err) {
@@ -263,6 +272,111 @@ func main() {
 	}
 	verifyAuditLogMigration(phase, shared, logTables)
 	verifyAuditOutboxMigration(phase)
+}
+
+// Physical table checks keep this probe compilable against releases before the
+// Notice model existed. Every phase verifies exact rows, indexes and metadata.
+func verifyNoticeInteractionMigration(phase string, shared bool, logTables []string) {
+	const table = "notice_interactions"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if path == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	path += ".notice-interactions.json"
+	initial := phase == "seed" || phase == "fresh-first"
+	first := strings.HasSuffix(phase, "-first")
+	var previous noticeInteractionMigrationManifest
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("Notice first phase requires a new manifest: %v", err)
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read Notice migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode Notice migration manifest: %v", err)
+		}
+		stage := "first_verified"
+		if phase == "upgrade-first" {
+			stage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != stage ||
+			(stage == "first_verified" && previous.Table == nil) || (previous.Table == nil && len(previous.Columns) != 0) {
+			fail("invalid Notice migration identity or stage")
+		}
+	}
+	if !shared && slices.Contains(logTables, table) {
+		fail("Notice interactions must remain primary-only")
+	}
+	current := noticeInteractionMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified"}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if !exists && phase != "seed" {
+		fail("startup did not create notice_interactions")
+	}
+	if exists {
+		snapshot := readMigrationTable(table, "id")
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(snapshot.Columns, []string{"id", "liked", "notice_hash", "read_at", "updated_at", "user_id"}) ||
+			!slices.Equal(readPrimaryKey(table), []string{"id"}) {
+			fail("Notice interaction schema or primary identity differs")
+		}
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"notice_hash", "user_id"})
+		}) {
+			fail("Notice revision/user unique index is missing")
+		}
+		for _, column := range columns {
+			if column.Name != "id" && (!column.NullableKnown || column.Nullable) {
+				fail("Notice interaction %s must be NOT NULL", column.Name)
+			}
+		}
+		if previous.Table != nil {
+			if !reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, columns) {
+				fail("startup changed Notice interaction rows, schema or indexes")
+			}
+		} else {
+			if len(snapshot.Rows) != 0 {
+				fail("first startup invented Notice engagement")
+			}
+			rows := []map[string]any{
+				{"notice_hash": strings.Repeat("a", 64), "user_id": 17, "read_at": int64(1700000001), "liked": true, "updated_at": int64(1700000002)},
+				{"notice_hash": strings.Repeat("a", 64), "user_id": 18, "read_at": int64(0), "liked": true, "updated_at": int64(1700000003)},
+				{"notice_hash": strings.Repeat("b", 64), "user_id": 17, "read_at": int64(1700000004), "liked": false, "updated_at": int64(1700000004)},
+			}
+			for _, row := range rows {
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed Notice retained interactions: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, "id")
+			if len(snapshot.Rows) != 3 {
+				fail("Notice migration lost independent revision/user rows")
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table, "id")) || !slices.Equal(columns, readRequestErrorMonitorMigrationColumns(table)) {
+			fail("Notice constraint checks changed retained state")
+		}
+		current.Table, current.Columns = &snapshot, columns
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode Notice migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			fail("write Notice migration manifest: %v", err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			fail("publish Notice migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified Notice interactions migration phase=%s table_present=%t primary_only=%t rows_schema_indexes_preserved=true\n", phase, exists, !shared)
 }
 
 // Inspect the actual log handle in shared and independent stores. The released

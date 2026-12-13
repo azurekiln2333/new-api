@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { ChannelFingerprint } from '@/features/service-status/fingerprint'
-import { ROLE } from '@/lib/roles'
 import { isSidebarModuleEnabled } from '@/lib/nav-modules'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute(
@@ -32,7 +32,7 @@ export const Route = createFileRoute(
     if (!auth.user || auth.user.role < ROLE.ADMIN) {
       throw redirect({ to: '/403' })
     }
-    if (!isSidebarModuleEnabled('console', 'service-status')) {
+    if (!isSidebarModuleEnabled('service-status', 'fingerprint')) {
       throw redirect({ to: '/dashboard' })
     }
   },
