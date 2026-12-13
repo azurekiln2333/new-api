@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
@@ -43,6 +43,15 @@ async function setTheme(page: Page, theme: 'light' | 'dark') {
     if (viewport && viewport.width < 768) await page.setViewportSize(viewport)
   }
   await expect(page.locator('html')).toHaveClass(new RegExp(`(^|\\s)${theme}(\\s|$)`))
+}
+
+// The clock is paused during the polling checks. Let the dialog run its exit
+// frames while waiting for the real popup to unmount.
+async function expectDialogClosed(page: Page, dialog: Locator) {
+  await expect.poll(async () => {
+    await page.clock.runFor(50)
+    return dialog.count()
+  }).toBe(0)
 }
 
 async function chooseRefresh(page: Page, option: 'Off' | '1 minute' | '5 minutes') {
@@ -219,8 +228,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         await page.clock.fastForward(2 * 60_000)
         expect(listRequests).toHaveLength(exportingCount)
         await exportDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-        await page.clock.runFor(1)
-        await expect(exportDialog).toHaveCount(0)
+        await expectDialogClosed(page, exportDialog)
         if (view === 'card') {
           await existing.getByRole('button', { name: /^Time:/ }).click()
           const field = page.getByRole('dialog', { name: 'Time', exact: true })
@@ -229,8 +237,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
           await page.clock.fastForward(2 * 60_000)
           expect(listRequests).toHaveLength(inspectingCount)
           await field.getByRole('button', { name: 'Close', exact: true }).click()
-          await page.clock.runFor(1)
-          await expect(field).toHaveCount(0)
+          await expectDialogClosed(page, field)
         }
         await page.getByRole('button', { name: /^RPM / }).click()
         const trend = page.getByRole('dialog', { name: 'RPM / TPM · Trend', exact: true })
@@ -239,8 +246,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
         await page.clock.fastForward(2 * 60_000)
         expect(listRequests).toHaveLength(trendingCount)
         await trend.getByRole('button', { name: 'Close', exact: true }).click()
-        await page.clock.runFor(1)
-        await expect(trend).toHaveCount(0)
+        await expectDialogClosed(page, trend)
         if (view !== 'desktop') {
           await page.getByRole('button', { name: 'Filter', exact: true }).click()
           const filters = page.getByRole('dialog', { name: 'Filter', exact: true })
@@ -249,8 +255,7 @@ test('R57 optional refresh preserves live query filters, mobile modes and new-ro
           await page.clock.fastForward(2 * 60_000)
           expect(listRequests).toHaveLength(filteringCount)
           await page.keyboard.press('Escape')
-          await page.clock.runFor(1)
-          await expect(filters).toHaveCount(0)
+          await expectDialogClosed(page, filters)
         }
         const added = await diagnosticLog(page, channel, last.id)
         const polled = page.waitForResponse((response) => {

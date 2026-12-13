@@ -296,7 +296,8 @@ test.describe('security audit console', () => {
       expect(exportQuery.get('action')).toBe('option.update')
       expect(exportQuery.get('p')).toBe('1')
       const download = await downloadPromise
-      expect(download.suggestedFilename()).toMatch(/^security-audit-\d{14}\.csv$/)
+      expect(await exportResponse.headerValue('content-disposition')).toBe('attachment; filename="security-audit.csv"')
+      expect(download.suggestedFilename()).toBe('security-audit.csv')
       const path = await download.path()
       expect(path).not.toBeNull()
       const csv = await readFile(path!, 'utf8')
