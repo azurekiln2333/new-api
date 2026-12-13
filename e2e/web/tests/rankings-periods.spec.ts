@@ -1,4 +1,6 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { join } from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
@@ -24,6 +26,14 @@ type RankingUsage = {
   end_time: number
   totals: { requests: number; tokens: number }
   users: Array<{ display_name: string; tokens: number; requests: number }>
+}
+
+type RelayEvidence = {
+  origin: string
+  channel: number
+  channel_name: string
+  request_id: string
+  received: Array<{ path: string; authorization: string | undefined }>
 }
 
 test('rankings periods retain real usage, model drawer and reload selection at desktop and 375px', async ({
@@ -83,32 +93,124 @@ test('rankings periods retain real usage, model drawer and reload selection at d
     if (!address || typeof address === 'string') {
       throw new Error('The ranking fixture needs a loopback port')
     }
-    const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
-      method: 'POST',
-      data: {
-        mode: 'single',
-        channel: {
-          name: `r50-periods-${testInfo.testId}`,
-          type: 1,
-          status: 1,
-          key: credential,
-          models: model,
-          group: 'default',
-          base_url: `http://127.0.0.1:${address.port}`,
-          setting: JSON.stringify({ supported_endpoints: ['chat'] }),
+    const channelName = `r50-periods-${testInfo.testId}`
+    const evidencePath = join(
+      testInfo.project.outputDir,
+      `r50-relay-${encodeURIComponent(testInfo.testId)}.json`
+    )
+    const before = await apiRequest<RankingUsage>(
+      page,
+      '/api/rankings/model-usage',
+      { params: { model, period: 'all' } }
+    )
+    let evidence: RelayEvidence
+    if (testInfo.retry > 0 && before.data?.totals.requests === 1) {
+      // The application survives Playwright retries, including durable usage
+      // and its five-minute ranking snapshots. Reuse only this test's proven
+      // relay instead of adding a second occurrence behind the old snapshot.
+      evidence = JSON.parse(await readFile(evidencePath, 'utf8')) as RelayEvidence
+      expect(evidence.origin).toBe(new URL(page.url()).origin)
+      expect(evidence.channel_name).toBe(channelName)
+      expect(evidence.channel).toBeGreaterThan(0)
+      expect(evidence.request_id).not.toBe('')
+      expect(evidence.received).toEqual([
+        { path: '/v1/chat/completions', authorization: `Bearer ${credential}` },
+      ])
+      expect(before.data.totals).toMatchObject({ tokens: 17, requests: 1 })
+      expect(received).toEqual([])
+    } else {
+      // A first attempt must start without usage for this dedicated model.
+      // Pre-existing or duplicated usage is pollution, never a passing fixture.
+      expect(before.data?.totals).toMatchObject({ tokens: 0, requests: 0 })
+      const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+        method: 'POST',
+        data: {
+          mode: 'single',
+          channel: {
+            name: channelName,
+            type: 1,
+            status: 1,
+            key: credential,
+            models: model,
+            group: 'default',
+            base_url: `http://127.0.0.1:${address.port}`,
+            setting: JSON.stringify({ supported_endpoints: ['chat'] }),
+          },
         },
-      },
-    })
-    channelId = created.data?.ids[0]
-    if (!channelId) {
-      throw new Error('The ranking fixture channel was not created')
+      })
+      channelId = created.data?.ids[0]
+      if (!channelId) {
+        throw new Error('The ranking fixture channel was not created')
+      }
+      await apiRequest(page, `/api/channel/test/${channelId}`, {
+        params: { model, endpoint_type: 'openai', stream: false },
+      })
+      expect(received).toEqual([
+        { path: '/v1/chat/completions', authorization: `Bearer ${credential}` },
+      ])
+      const recorded = await apiRequest<{
+        items: Array<{ request_id: string; channel: number }>
+        total: number
+      }>(page, '/api/log/', {
+        params: {
+          channel: channelId, type: 2, model_name: model, match_mode: 'exact',
+        },
+      })
+      expect(recorded.data?.total).toBe(1)
+      expect(recorded.data?.items).toHaveLength(1)
+      const log = recorded.data?.items[0]
+      if (!log?.request_id) {
+        throw new Error('The real ranking relay needs a recorded request id')
+      }
+      evidence = {
+        origin: new URL(page.url()).origin,
+        channel: channelId,
+        channel_name: channelName,
+        request_id: log.request_id,
+        received,
+      }
+      await mkdir(testInfo.project.outputDir, { recursive: true })
+      await writeFile(evidencePath, JSON.stringify(evidence))
     }
-    await apiRequest(page, `/api/channel/test/${channelId}`, {
-      params: { model, endpoint_type: 'openai', stream: false },
+    const verified = await apiRequest<{
+      items: Array<{
+        request_id: string
+        channel: number
+        model_name: string
+        token_name: string
+        username: string
+        prompt_tokens: number
+        completion_tokens: number
+      }>
+      total: number
+    }>(page, '/api/log/', {
+      params: { request_id: evidence.request_id, type: 2, match_mode: 'exact' },
     })
-    expect(received).toEqual([
-      { path: '/v1/chat/completions', authorization: `Bearer ${credential}` },
+    expect(verified.data?.total).toBe(1)
+    expect(verified.data?.items).toEqual([
+      expect.objectContaining({
+        request_id: evidence.request_id,
+        channel: evidence.channel,
+        model_name: model,
+        token_name: 'Model test',
+        username: 'root',
+        prompt_tokens: 12,
+        completion_tokens: 5,
+      }),
     ])
+    await expect
+      .poll(async () => {
+        const usage = await apiRequest<RankingUsage>(
+          page, '/api/rankings/model-usage',
+          { params: { model, period: 'all' } }
+        )
+        return usage.data?.totals
+      })
+      .toMatchObject({ tokens: 17, requests: 1 })
+    await testInfo.attach('real-relay-fixture', {
+      path: evidencePath,
+      contentType: 'application/json',
+    })
 
     // Every ranking cache is first read after the real usage was recorded.
     for (const width of [1440, 375]) {
@@ -136,11 +238,26 @@ test('rankings periods retain real usage, model drawer and reload selection at d
         await expect(page.getByRole('option')).toHaveCount(9)
         const option = page.getByRole('option', { name: label, exact: true })
         await expect(option).toBeVisible()
+        const selected = page
+          .waitForResponse((response) => {
+            const url = new URL(response.url())
+            return (
+              url.pathname === '/api/rankings' &&
+              url.searchParams.get('period') === period
+            )
+          })
+          .then(async (response) => {
+            expect(response.ok()).toBe(true)
+            return response.json()
+          })
         await option.click()
         await expect
           .poll(() => new URL(page.url()).searchParams.get('period'))
           .toBe(period)
         await expect(selector).toHaveText(label)
+        // Finish consuming the selection request before navigating away from
+        // its document, so the reload waiter cannot capture its old response.
+        expect((await selected).success).toBe(true)
         const reloaded = page.waitForResponse((response) => {
           const url = new URL(response.url())
           return (
@@ -160,7 +277,7 @@ test('rankings periods retain real usage, model drawer and reload selection at d
         const ranked = ranking.data.models.find(
           (row) => row.model_name === model
         )
-        expect(ranked?.total_tokens).toBeGreaterThanOrEqual(17)
+        expect(ranked?.total_tokens).toBe(17)
         await expect(selector).toHaveText(label)
         await expect(
           page.getByText(`Token usage by model · ${label}`, { exact: true })
@@ -222,7 +339,7 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           ranking.coverage.end_timestamp
         )
         expect(usage.data.totals.tokens).toBe(ranked?.total_tokens)
-        expect(usage.data.totals.requests).toBeGreaterThanOrEqual(1)
+        expect(usage.data.totals.requests).toBe(1)
         expect(usage.data.users).toContainEqual(
           expect.objectContaining({
             display_name: 'root',
