@@ -1015,7 +1015,16 @@ func convertOAIResponsesStreamResponseToClaudeMessages(_ context.Context, info c
 	}
 	estimatedInputTokens := 0
 	if info != nil {
-		estimatedInputTokens = info.GetEstimatePromptTokens()
+		estimatedInputTokens = convmeta.KnownPromptTokens(info)
+		if responsesResponse.Type == "response.completed" || responsesResponse.Type == "response.done" || responsesResponse.Type == "response.incomplete" {
+			usage := streamState.Usage
+			if responsesResponse.Response != nil && responsesResponse.Response.Usage != nil {
+				usage = UsageFromResponsesUsage(responsesResponse.Response.Usage)
+			}
+			if usage == nil || usage.PromptTokens == 0 {
+				estimatedInputTokens = info.GetEstimatePromptTokens()
+			}
+		}
 	}
 	responses, usage, err := streamState.ConvertChunk(responsesResponse, estimatedInputTokens)
 	if err != nil {
@@ -1038,9 +1047,12 @@ func finalizeOAIResponsesStreamResponseToClaudeMessages(_ context.Context, info 
 	}
 	estimatedInputTokens := 0
 	if info != nil {
-		estimatedInputTokens = info.GetEstimatePromptTokens()
+		estimatedInputTokens = convmeta.KnownPromptTokens(info)
 		if usage := info.EnsureClaudeConvertInfo().Usage; usage != nil {
 			streamState.SetUsage(usage)
+		}
+		if !streamState.Done() && (streamState.Usage == nil || streamState.Usage.PromptTokens == 0) {
+			estimatedInputTokens = info.GetEstimatePromptTokens()
 		}
 	}
 	responses, err := streamState.Finalize(estimatedInputTokens)
@@ -1252,7 +1264,7 @@ func fallbackPromptTokens(info convmeta.Meta) int {
 	if info == nil {
 		return 0
 	}
-	return info.GetEstimatePromptTokens()
+	return convmeta.KnownPromptTokens(info)
 }
 
 func asOAIChatResponse(response any) (*dto.OpenAITextResponse, error) {

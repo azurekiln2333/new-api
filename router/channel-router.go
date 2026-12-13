@@ -24,6 +24,15 @@ func handlePermissionRoute(group *gin.RouterGroup, method, relativePath string, 
 	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
 }
 
+// handleSessionPermissionRoute registers a Casbin-guarded route that only a
+// browser session may call. The Casbin permission still applies, but no access
+// token is accepted, so a sensitive root action cannot be triggered from a
+// personal access token even when the caller holds the resource permission.
+func handleSessionPermissionRoute(group *gin.RouterGroup, method, relativePath string, permission authz.Permission, handlers ...gin.HandlerFunc) {
+	middleware.DeclareAccessTokenSessionRoute(method, joinPaths(group.BasePath(), relativePath))
+	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
+}
+
 // joinPaths matches gin's route path joining, which keeps a trailing slash
 // from the relative path, so declared keys equal c.FullPath().
 func joinPaths(absolutePath, relativePath string) string {
@@ -109,6 +118,8 @@ var channelPermissionRoutes = []permissionRoute{
 	// upstream quota and needs the channel operate permission.
 	{method: http.MethodGet, path: "/:id/fingerprint/options", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprintOptions},
 	{method: http.MethodPost, path: "/:id/fingerprint/preview", permission: authz.ChannelOperate, handler: controller.PreviewChannelFingerprint},
+	{method: http.MethodGet, path: "/:id/fingerprint/preview/:preview_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprintPreview},
+	{method: http.MethodPost, path: "/:id/fingerprint/reply", permission: authz.ChannelOperate, handler: controller.SubmitChannelFingerprintReply},
 	{method: http.MethodPost, path: "/:id/fingerprint", permission: authz.ChannelOperate, handler: controller.StartChannelFingerprint},
 	{method: http.MethodGet, path: "/:id/fingerprint/:job_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint/:job_id/cancel", permission: authz.ChannelOperate, handler: controller.CancelChannelFingerprint},

@@ -23,16 +23,19 @@ import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
+import { useSystemConfig } from '@/hooks/use-system-config'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { KilnHome } from './components/kiln-home'
+import { SiteAge } from './components/site-age'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
   const { i18n, t } = useTranslation()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const { resolvedTheme } = useTheme()
+  const { siteStartedAt } = useSystemConfig()
   const { auth } = useAuthStore()
   const isAuthenticated = !!auth.user
   const { content, isLoaded, isUrl } = useHomePageContent()
@@ -125,7 +128,10 @@ export function Home() {
       <PublicLayout showMainContainer={false}>
         <div className='kiln-shell'>
           <KilnHome isAuthenticated={isAuthenticated} />
-          <Footer className='kiln-footer' />
+          <Footer
+            className='kiln-footer'
+            footerAddon={<SiteAge startedAt={siteStartedAt} compact />}
+          />
         </div>
       </PublicLayout>
     </div>

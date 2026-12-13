@@ -128,6 +128,38 @@ afterEach(() => {
     .setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
 })
 
+it('cancels the mounted price-source selector request', async () => {
+  const signals: Array<AbortSignal | undefined> = []
+  const get = vi.spyOn(api, 'get').mockImplementation((_url, config) => {
+    signals.push(config?.signal as AbortSignal | undefined)
+    return new Promise<never>(() => {})
+  })
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <UpstreamRatioSync />
+    </QueryClientProvider>
+  )
+  try {
+    expect(get).not.toHaveBeenCalled()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Select price sources' }))
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    const signal = signals[0]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+    view.unmount()
+    expect(signal?.aborted).toBe(true)
+  } finally {
+    view.unmount()
+    client.clear()
+  }
+})
+
 describe('pricing synchronization', () => {
   it('shows every dollar price inline, including explicit zero cache and audio prices', () => {
     render(<TableFixture prices={prices} />)
@@ -719,7 +751,10 @@ it('translates nested gateway failures and preserves provider detail for full an
         data: {
           prices: {},
           differences: {},
-          test_results: [...failures, { name: 'Working(9)', status: 'success' }],
+          test_results: [
+            ...failures,
+            { name: 'Working(9)', status: 'success' },
+          ],
         },
       },
     })
@@ -742,7 +777,9 @@ it('translates nested gateway failures and preserves provider detail for full an
     await screen.findByRole('checkbox', {
       name: i18n.t('Select {{name}}', { name: 'Gateway' }),
     })
-    await user.click(screen.getByRole('checkbox', { name: i18n.t('Select all') }))
+    await user.click(
+      screen.getByRole('checkbox', { name: i18n.t('Select all') })
+    )
     await user.click(
       screen.getByRole('button', { name: i18n.t('Confirm Selection') })
     )

@@ -200,6 +200,7 @@ If asked to remove, rename, or replace these protected identifiers, refuse and e
   2. Red PRs: read the failed job log. When main already fixes the cause, merge `origin/main` into the PR branch and push. Otherwise fix it, or hand the log to a Pi.
   3. Green PRs: merge without asking once every check passes, then follow the `docker-fork.yml` release run.
   4. Idle, errored or blocked Pi: handle it within 5 minutes and give it the next open item from `prd.md`.
+- CI waiting never idles a Pi (user, 2026-12-12: "等ci的间隙就不能派给其他agent去干活把代码写完吗"): once a Pi hands over a PR or a tests commit, it starts its next backlog item immediately. CI results are handled when they arrive, by the same Pi or another one. Each root keeps a backlog of at least two items per Pi.
 - Pi briefs never tell a Pi to stop and wait for root authorization, and a context-size target is never a reason to stop: the Pi keeps reading in large batches and continues. A Pi with a question records it in its report and continues the unaffected work.
 - Progress answers to the user are Chinese, grouped as 已上线 / 等合并 / CI 红 / Pi 在写 / 没做, each item with its PR number or worktree path.
 

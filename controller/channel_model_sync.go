@@ -21,10 +21,11 @@ import (
 // consumes the sampled inventory, never a second upstream fetch. Current source,
 // list and allocation revisions are checked again inside the write transaction.
 type channelModelSyncPreview struct {
-	ownerID int
-	source  *model.Channel
-	results []MultiKeyModelsResult
-	expires time.Time
+	ownerID  int
+	source   *model.Channel
+	results  []MultiKeyModelsResult
+	expires  time.Time
+	applying bool
 }
 
 var channelModelSyncPreviews = struct {
@@ -132,7 +133,7 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 	channelModelSyncPreviews.Lock()
 	preview, ok := channelModelSyncPreviews.items[request.PreviewToken]
 	channelModelSyncPreviews.Unlock()
-	if !ok || preview.ownerID != c.GetInt("id") || preview.source.Id != channel.Id || !time.Now().Before(preview.expires) ||
+	if !ok || preview.applying || preview.ownerID != c.GetInt("id") || preview.source.Id != channel.Id || !time.Now().Before(preview.expires) ||
 		request.ExpectedRevision == nil || *request.ExpectedRevision <= 0 || *request.ExpectedRevision != preview.source.ChannelInfo.KeyEntryRevision {
 		channelKeyManageError(c, model.ErrChannelKeyEntryRevisionStale)
 		return
@@ -161,6 +162,27 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 		common.ApiError(c, errors.New("Select models before applying"))
 		return
 	}
+	// Claim only after validating the selection. Keep the claim through commit
+	// and token removal, so another Apply cannot queue the same preview behind
+	// the channel lock. A rolled-back transaction leaves the preview retryable.
+	channelModelSyncPreviews.Lock()
+	pending, exists := channelModelSyncPreviews.items[request.PreviewToken]
+	if !exists || pending.applying || pending.source != preview.source || pending.ownerID != c.GetInt("id") || !time.Now().Before(pending.expires) {
+		channelModelSyncPreviews.Unlock()
+		channelKeyManageError(c, model.ErrChannelKeyEntryRevisionStale)
+		return
+	}
+	pending.applying = true
+	channelModelSyncPreviews.items[request.PreviewToken] = pending
+	channelModelSyncPreviews.Unlock()
+	defer func() {
+		channelModelSyncPreviews.Lock()
+		if pending, exists := channelModelSyncPreviews.items[request.PreviewToken]; exists && pending.source == preview.source {
+			pending.applying = false
+			channelModelSyncPreviews.items[request.PreviewToken] = pending
+		}
+		channelModelSyncPreviews.Unlock()
+	}()
 	actor := snapshotAuditActor(c)
 	var added []string
 	updated, err := model.MutateChannelKeyEntries(c.Request.Context(), channel.Id, 0, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
@@ -183,16 +205,10 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			matched++
-			// A nonempty saved list always scopes its Key. Preserve list-free
-			// all-mode allocations by adding discoveries only to the catalog;
-			// owned lists and explicit empty allowlists still merge selections.
-			models := entries[i].KeyModels()
-			if entries[i].ScopeMode != "all" || len(models) > 0 {
-				scope := entries[i].ScopeMode
-				if err := entries[i].SetKeyModels(mergeModelNames(models, selection.Models)); err != nil {
-					return nil, nil, err
-				}
-				entries[i].ScopeMode = scope
+			// Explicit Apply scopes this allocation to its own selections while
+			// retaining its saved models, never the shared channel catalog.
+			if err := entries[i].SetKeyModels(mergeModelNames(entries[i].KeyModels(), selection.Models)); err != nil {
+				return nil, nil, err
 			}
 			entries[i].ConfigRevision++
 			added = mergeModelNames(added, subtractModelNames(selection.Models, current.GetModels()))

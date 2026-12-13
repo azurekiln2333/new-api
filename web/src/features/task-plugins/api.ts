@@ -16,10 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
+
+import type { VerificationOperation } from '@/features/auth/secure-verification/types'
 import type { TaskPluginOption } from '@/features/channels/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
-import { createServerError } from '@/lib/server-error-message'
+import { AuthOperationError } from '@/lib/secure-verification'
+import {
+  createServerError,
+  getServerErrorMessageKey,
+  getServerMessage,
+} from '@/lib/server-error-message'
 
+import { requestPluginDryRunInstance } from './lib/request-plugins'
 import type {
   ApiResponse,
   MarketplaceSource,
@@ -224,22 +233,92 @@ export async function listRequestPluginInstances() {
   return requireSuccess(response.data).instances ?? []
 }
 
+/** Server-selected, non-secret targets for the existing step-up dialog. */
+export class RequestPluginReviewVerificationRequired extends Error {
+  constructor(readonly operation: VerificationOperation) {
+    super('Additional verification required')
+  }
+}
+
 /** Replaces the whole list; its order is the order instances run in. */
 export async function saveRequestPluginInstances(
-  instances: RequestPluginInstance[]
+  instances: RequestPluginInstance[],
+  authorization?: { token?: string; signal?: AbortSignal }
 ) {
-  const response = await api.put<
-    ApiResponse<{ instances: RequestPluginInstance[] | null }>
-  >('/api/request_plugin/instances', { instances }, mutationConfig)
-  return requireSuccess(response.data).instances ?? []
+  try {
+    const response = await api.put<
+      ApiResponse<{ instances: RequestPluginInstance[] | null }>
+    >(
+      '/api/request_plugin/instances',
+      { instances },
+      {
+        ...mutationConfig,
+        singleUseAuthorization: true,
+        ...(authorization?.token && {
+          headers: { 'X-Security-Proof': authorization.token },
+        }),
+        signal: authorization?.signal,
+      }
+    )
+    return requireSuccess(response.data).instances ?? []
+  } catch (error) {
+    // Do not retain an Axios config/cause: its request body holds the entered
+    // credential. Only the fixed server challenge crosses into UI state.
+    if (isAxiosError(error)) {
+      const response = error.response
+      const data = response?.data as
+        | {
+            code?: string
+            data?: {
+              verification?: {
+                scope?: string
+                context?: { instance_ids?: unknown }
+              }
+            }
+          }
+        | undefined
+      const operation = data?.data?.verification
+      const ids = operation?.context?.instance_ids
+      if (
+        !authorization?.token &&
+        response?.status === 403 &&
+        data?.code === 'SECURITY_PROOF_REQUIRED' &&
+        operation?.scope === 'request_plugin.review.update' &&
+        Array.isArray(ids) &&
+        ids.length > 0 &&
+        ids.length <= 256 &&
+        ids.every(
+          (id): id is string =>
+            typeof id === 'string' && id.length > 0 && id.length <= 128
+        )
+      ) {
+        throw new RequestPluginReviewVerificationRequired({
+          scope: 'request_plugin.review.update',
+          context: { instance_ids: [...ids] },
+        })
+      }
+      throw new AuthOperationError(
+        getServerErrorMessageKey(error) ||
+          getServerMessage(response?.data) ||
+          'Failed to save',
+        data?.code
+      )
+    }
+    throw new AuthOperationError(
+      error instanceof Error ? error.message : 'Failed to save'
+    )
+  }
 }
 
 export async function dryRunRequestPlugins(
   request: RequestPluginDryRunRequest
 ) {
+  const safeRequest = request.instance
+    ? { ...request, instance: requestPluginDryRunInstance(request.instance) }
+    : request
   const response = await api.post<ApiResponse<RequestPluginDryRunResult>>(
     '/api/request_plugin/dry_run',
-    request,
+    safeRequest,
     mutationConfig
   )
   return requireSuccess(response.data)

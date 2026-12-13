@@ -1,0 +1,9 @@
+{
+  "id": "12-12-sub2api-ops-backup-keyusage",
+  "name": "sub2api-ops-backup-keyusage",
+  "title": "Sub2API Parity Part 2: Ops Monitoring & Alerts, Backup/Restore & Key Usage Lookup",
+  "description": "Port sub2api Ops monitoring dashboard with custom alert rules and system log viewer, root-only cross-DB Backup & Restore, and public no-login API Key Usage Lookup page.",
+  "status": "planning",
+  "priority": "P2",
+  "createdAt": "2026-12-12"
+}

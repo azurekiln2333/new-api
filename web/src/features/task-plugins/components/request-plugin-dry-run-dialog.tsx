@@ -49,7 +49,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { TaskPluginOption } from '@/features/channels/api'
-import { RequestPluginRecord } from '@/features/usage-logs/components/request-plugin-record'
+import {
+  RequestPluginAdminSteps,
+  RequestPluginRecord,
+} from '@/features/usage-logs/components/request-plugin-record'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -319,6 +322,16 @@ function DryRunResult(props: {
     <section className='space-y-4 border-t pt-4' aria-label={t('Result')}>
       <h3 className='text-sm font-semibold'>{t('Result')}</h3>
       {outcome}
+      {steps.some((step) => step.review) && (
+        <>
+          <p className='text-muted-foreground text-xs'>
+            {t('Dry runs do not call or charge the review model.')}
+          </p>
+          <RequestPluginAdminSteps
+            steps={steps.filter((step) => step.review)}
+          />
+        </>
+      )}
       {steps.length === 0 ? (
         <p className='text-muted-foreground text-sm'>
           {t('No instance ran for this request.')}

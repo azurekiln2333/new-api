@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import {
   ChannelConcurrencyContext,
@@ -42,10 +43,15 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
   const unavailable = (
     <StatusBadge
       label={t('Unavailable')}
-      variant='neutral'
+      variant={reading?.stale ? 'warning' : 'neutral'}
       size='sm'
       copyable={false}
       showDot={false}
+      aria-label={
+        reading?.stale ? `${t('Unavailable')}: ${t('Stale')}` : undefined
+      }
+      title={reading?.stale ? t('Stale') : t('Unavailable')}
+      data-concurrency-stale={reading?.stale || undefined}
     />
   )
 
@@ -64,12 +70,27 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
   } else if (reading.current === null) {
     currentValue = unavailable
   } else {
+    const current = formatNumber(reading.current, locale)
+    const limit =
+      reading.limit === null ? '∞' : formatNumber(reading.limit, locale)
     currentValue = (
-      <span className='font-mono text-sm tabular-nums'>
-        {formatNumber(reading.current, locale)}
-        <span className='text-muted-foreground'>
+      <span
+        className={cn(
+          'font-mono text-sm tabular-nums',
+          reading.stale && 'text-warning'
+        )}
+        aria-label={
+          reading.stale ? `${current} / ${limit}: ${t('Stale')}` : undefined
+        }
+        title={reading.stale ? t('Stale') : undefined}
+        data-concurrency-stale={reading.stale || undefined}
+      >
+        {current}
+        <span
+          className={reading.stale ? 'text-warning' : 'text-muted-foreground'}
+        >
           {' / '}
-          {reading.limit === null ? '∞' : formatNumber(reading.limit, locale)}
+          {limit}
         </span>
       </span>
     )
@@ -114,12 +135,10 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
               : '-'}
           </dd>
         </div>
-        {reading?.stale ? (
+        {reading?.stale && reading.refreshFailed ? (
           <div className='px-3 py-2'>
             <dd className='text-muted-foreground text-xs'>
-              {reading.refreshFailed
-                ? t('Last known sample; the latest refresh failed')
-                : t('Stale')}
+              {t('Last known sample; the latest refresh failed')}
             </dd>
           </div>
         ) : null}

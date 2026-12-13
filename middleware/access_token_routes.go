@@ -160,6 +160,23 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/subscription/admin/user_subscriptions/:id/invalidate": accessTokenScopeRule("billing:write"),
 	"DELETE /api/subscription/admin/user_subscriptions/:id":          accessTokenScopeRule("billing:write"),
 
+	// Upstream account credentials are managed only through a root browser session.
+	"GET /api/account/":                          accessTokenSessionRule,
+	"GET /api/account/:id":                       accessTokenSessionRule,
+	"POST /api/account/":                         accessTokenSessionRule,
+	"PUT /api/account/:id":                       accessTokenSessionRule,
+	"DELETE /api/account/:id":                    accessTokenSessionRule,
+	"POST /api/account/batch/delete":             accessTokenSessionRule,
+	"POST /api/account/batch/clear-error":        accessTokenSessionRule,
+	"POST /api/account/batch/update-credentials": accessTokenSessionRule,
+	"POST /api/account/batch/refresh-usage":      accessTokenSessionRule,
+	"POST /api/account/:id/usage":                accessTokenSessionRule,
+	"POST /api/account/:id/test":                 accessTokenSessionRule,
+	"GET /api/account/export":                    accessTokenSessionRule,
+	"POST /api/account/import":                   accessTokenSessionRule,
+	"POST /api/account/import/credentials":       accessTokenSessionRule,
+	"GET /api/account/export/credentials":        accessTokenSessionRule,
+
 	// router/api-router.go: /api/option
 	"GET /api/option/":                                           accessTokenScopeRule("option:read"),
 	"GET /api/option/log_storage":                                accessTokenScopeRule("option:read"),
@@ -183,6 +200,14 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/waffo-pancake/subscription-product":        accessTokenScopeRule("option:write"),
 	"GET /api/option/waffo-pancake/subscription-product-options": accessTokenScopeRule("option:read"),
 
+	// CPA holds a full upstream management credential. Only live root browser
+	// sessions may read its projection or authorize requests; legacy PATs too.
+	"GET /api/cpa/settings":                       accessTokenSessionRule,
+	"PUT /api/cpa/settings":                       accessTokenSessionRule,
+	"POST /api/cpa/test":                          accessTokenSessionRule,
+	"GET /api/cpa/credentials":                    accessTokenSessionRule,
+	"POST /api/cpa/credentials/:auth_index/usage": accessTokenSessionRule,
+
 	// router/api-router.go: /api/custom-oauth-provider, /api/ratio_sync
 	"POST /api/custom-oauth-provider/discovery": accessTokenScopeRule("option:write"),
 	"GET /api/custom-oauth-provider/":           accessTokenScopeRule("option:read"),
@@ -200,6 +225,11 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/performance/gc":                       accessTokenScopeRule("ops:write"),
 	"GET /api/performance/logs":                      accessTokenScopeRule("ops:read"),
 	"DELETE /api/performance/logs":                   accessTokenScopeRule("ops:write"),
+	"GET /api/performance/profile":                   accessTokenScopeRule("ops:read"),
+	"POST /api/performance/profile":                  accessTokenScopeRule("ops:write"),
+	"POST /api/performance/profile/cancel":           accessTokenScopeRule("ops:write"),
+	"GET /api/performance/profile/:id/download":      accessTokenScopeRule("ops:read"),
+	"DELETE /api/performance/profile/:id":            accessTokenScopeRule("ops:write"),
 	"POST /api/system-task/log-cleanup":              accessTokenScopeRule("ops:write"),
 	"POST /api/system/tasks/usage-statistics-verify": accessTokenSessionRule,
 	"GET /api/system-task/list":                      accessTokenScopeRule("ops:read"),
@@ -277,8 +307,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/export":                       accessTokenScopeRule("log:read"),
 	"GET /api/log/self/export":                  accessTokenScopeRule("usage:read"),
 	"GET /api/data/":                            accessTokenScopeRule("log:read"),
+	"GET /api/data/perf-metrics/summary":        accessTokenScopeRule("log:read"),
 	"GET /api/data/users":                       accessTokenScopeRule("log:read"),
 	"GET /api/data/self":                        accessTokenScopeRule("usage:read"),
+	"GET /api/data/site-summary":                accessTokenScopeRule("log:read"),
 	"GET /api/data/flow":                        accessTokenScopeRule("log:read"),
 	"GET /api/data/flow/self":                   accessTokenScopeRule("usage:read"),
 
@@ -340,6 +372,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/relay-router.go
 	"GET /pg/channels":          accessTokenSessionRule,
+	"GET /pg/channels/options":  accessTokenSessionRule,
+	"GET /pg/channels/selected": accessTokenSessionRule,
 	"POST /pg/chat/completions": accessTokenSessionRule,
 }
 
@@ -363,6 +397,19 @@ func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz
 		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
 	}
 	permissionRouteRules[key] = rule
+}
+
+// DeclareAccessTokenSessionRoute records that a route is browser-session only:
+// no personal or legacy access token may reach it. It is used for root-only
+// writes that must never obtain a step-up proof from a token identity.
+func DeclareAccessTokenSessionRoute(method, fullPath string) {
+	key := method + " " + fullPath
+	permissionRouteRulesMu.Lock()
+	defer permissionRouteRulesMu.Unlock()
+	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
+		panic(fmt.Sprintf("access token route %s is declared twice", key))
+	}
+	permissionRouteRules[key] = accessTokenSessionRule
 }
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".

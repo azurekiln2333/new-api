@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 )
 
@@ -185,12 +187,15 @@ func loadModelChannelPriorityScopeRows(db *gorm.DB, modelName, group string, loc
 	return allGroups, groupOverrides, nil
 }
 
-// GetModelChannelPriorityModels returns the exact abilities-derived model catalog.
+// GetModelChannelPriorityModels returns the abilities-derived management catalog.
+// Group labels reflect current configuration without changing saved routing data.
 func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
+	configuredGroups := ratio_setting.GetGroupRatioCopy()
 	var result []ModelChannelPriorityModel
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var abilities []Ability
-		if err := tx.Find(&abilities).Error; err != nil {
+		visibleChannels := tx.Model(&Channel{}).Select("id").Where("hidden = ? OR hidden IS NULL", false)
+		if err := tx.Where("channel_id IN (?)", visibleChannels).Find(&abilities).Error; err != nil {
 			return err
 		}
 		channelIDs := make(map[string]map[int]struct{})
@@ -201,10 +206,12 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 				groups[ability.Model] = make(map[string]struct{})
 			}
 			channelIDs[ability.Model][ability.ChannelId] = struct{}{}
-			groups[ability.Model][ability.Group] = struct{}{}
+			if _, configured := configuredGroups[ability.Group]; configured && ability.Group != "" && ability.Group != "auto" {
+				groups[ability.Model][ability.Group] = struct{}{}
+			}
 		}
 		var overrides []ModelChannelPriority
-		if err := tx.Find(&overrides).Error; err != nil {
+		if err := tx.Where("channel_id IN (?)", visibleChannels).Find(&overrides).Error; err != nil {
 			return err
 		}
 		// Resolve supplier assignments with the catalog's metadata rule precedence.
@@ -220,6 +227,11 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 			}
 			if _, exists := channelIDs[override.Model]; !exists {
 				continue
+			}
+			if override.GroupName != "" {
+				if _, configured := configuredGroups[override.GroupName]; !configured || override.GroupName == "auto" {
+					continue
+				}
 			}
 			if scopes[override.Model] == nil {
 				scopes[override.Model] = make(map[string]struct{})
@@ -264,11 +276,42 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 	return result, nil
 }
 
+// modelChannelVisibility is console revision state, never relay eligibility.
+// Its epoch is isolated from unrelated balance/status metadata.
+type modelChannelVisibility struct {
+	ID       int   `json:"id"`
+	Hidden   bool  `json:"hidden"`
+	Revision int64 `json:"revision"`
+}
+
+func modelChannelVisibilityFor(channel *Channel) (modelChannelVisibility, error) {
+	state := modelChannelVisibility{ID: channel.Id, Hidden: channel.Hidden}
+	if channel.OtherInfo == "" {
+		return state, nil
+	}
+	var info struct {
+		Revision string `json:"visibility_revision"`
+	}
+	if err := common.UnmarshalJsonStr(channel.OtherInfo, &info); err != nil {
+		return state, err
+	}
+	if info.Revision == "" {
+		return state, nil
+	}
+	value, err := strconv.ParseInt(info.Revision, 10, 64)
+	if err != nil || value <= 0 || strconv.FormatInt(value, 10) != info.Revision {
+		return state, ErrModelPriorityConflict
+	}
+	state.Revision = value
+	return state, nil
+}
+
 type modelChannelPriorityRevisionRow struct {
-	ID              int    `json:"id"`
-	ChannelPriority *int64 `json:"channel_priority"`
-	AllGroups       *int64 `json:"all_groups_priority"`
-	Group           *int64 `json:"group_priority"`
+	Visibility      modelChannelVisibility `json:"visibility"`
+	ID              int                    `json:"id"`
+	ChannelPriority *int64                 `json:"channel_priority"`
+	AllGroups       *int64                 `json:"all_groups_priority"`
+	Group           *int64                 `json:"group_priority"`
 }
 
 type modelChannelPriorityRevisionScopeRow struct {
@@ -277,22 +320,28 @@ type modelChannelPriorityRevisionScopeRow struct {
 }
 
 type modelChannelPriorityRevisionData struct {
-	Model     string                                 `json:"model"`
-	Group     string                                 `json:"group"`
-	Rows      []modelChannelPriorityRevisionRow      `json:"rows"`
-	ScopeRows []modelChannelPriorityRevisionScopeRow `json:"scope_rows,omitempty"`
+	Model        string                                 `json:"model"`
+	Group        string                                 `json:"group"`
+	CandidateIDs []int                                  `json:"candidate_ids"`
+	Rows         []modelChannelPriorityRevisionRow      `json:"rows"`
+	AllGroups    []modelChannelPriorityRevisionScopeRow `json:"all_groups"`
+	GroupRows    []modelChannelPriorityRevisionScopeRow `json:"group_rows"`
 }
 
-func modelChannelPriorityRevision(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64) (string, error) {
+func modelChannelPriorityRevision(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64, candidateIDs []int) (string, error) {
 	data := modelChannelPriorityRevisionData{
-		Model: modelName, Group: group,
+		Model: modelName, Group: group, CandidateIDs: candidateIDs,
 		Rows: make([]modelChannelPriorityRevisionRow, 0, len(channels)),
 	}
 	for _, channel := range channels {
 		if channel.GetPriority() < -maxSortablePriority || channel.GetPriority() > maxSortablePriority {
 			return "", ErrChannelPriorityRange
 		}
-		row := modelChannelPriorityRevisionRow{ID: channel.Id, ChannelPriority: cloneInt64Pointer(channel.Priority)}
+		visibility, err := modelChannelVisibilityFor(channel)
+		if err != nil {
+			return "", err
+		}
+		row := modelChannelPriorityRevisionRow{ID: channel.Id, Visibility: visibility, ChannelPriority: cloneInt64Pointer(channel.Priority)}
 		if value, ok := allGroups[channel.Id]; ok {
 			if value < -maxSortablePriority || value > maxSortablePriority {
 				return "", ErrChannelPriorityRange
@@ -309,23 +358,24 @@ func modelChannelPriorityRevision(modelName, group string, channels []*Channel, 
 		}
 		data.Rows = append(data.Rows, row)
 	}
-	if len(channels) == 0 {
-		storedScope := allGroups
-		if group != "" {
-			storedScope = groupOverrides
-		}
-		ids := make([]int, 0, len(storedScope))
-		for id := range storedScope {
+	for index, scope := range []map[int]int64{allGroups, groupOverrides} {
+		ids := make([]int, 0, len(scope))
+		for id := range scope {
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
-		data.ScopeRows = make([]modelChannelPriorityRevisionScopeRow, 0, len(ids))
+		rows := make([]modelChannelPriorityRevisionScopeRow, 0, len(ids))
 		for _, id := range ids {
-			priority := storedScope[id]
+			priority := scope[id]
 			if priority < -maxSortablePriority || priority > maxSortablePriority {
 				return "", ErrChannelPriorityRange
 			}
-			data.ScopeRows = append(data.ScopeRows, modelChannelPriorityRevisionScopeRow{ID: id, Priority: priority})
+			rows = append(rows, modelChannelPriorityRevisionScopeRow{ID: id, Priority: priority})
+		}
+		if index == 0 {
+			data.AllGroups = rows
+		} else {
+			data.GroupRows = rows
 		}
 	}
 	encoded, err := common.Marshal(data)
@@ -412,7 +462,7 @@ func loadModelChannelPriorityChannels(db *gorm.DB, ids []int, locking bool) ([]*
 		return channels, nil
 	}
 	query := db.Model(&Channel{}).
-		Select("id", "name", "type", "status", "weight", "priority").
+		Select("id", "name", "type", "status", "hidden", "other_info", "weight", "priority").
 		Where("id IN ?", ids).Order("id")
 	if locking {
 		query = lockForUpdate(query)
@@ -420,19 +470,19 @@ func loadModelChannelPriorityChannels(db *gorm.DB, ids []int, locking bool) ([]*
 	if err := query.Find(&channels).Error; err != nil {
 		return nil, err
 	}
-	if len(channels) != len(ids) {
-		return nil, ErrModelPriorityConflict
-	}
 	return channels, nil
 }
 
-func buildModelChannelPriorityOrder(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64, changes []ModelChannelPriorityChange) (ModelChannelPriorityOrder, error) {
+func buildModelChannelPriorityOrder(modelName, group string, channels []*Channel, allGroups, groupOverrides map[int]int64, changes []ModelChannelPriorityChange, candidateIDs []int) (ModelChannelPriorityOrder, error) {
 	order := ModelChannelPriorityOrder{
 		Model: modelName, Group: group,
 		Items:   make([]ModelChannelPriorityItem, 0, len(channels)),
 		Changes: append([]ModelChannelPriorityChange{}, changes...),
 	}
 	for _, channel := range channels {
+		if channel.Hidden || !slices.Contains(candidateIDs, channel.Id) {
+			continue
+		}
 		if channel.GetPriority() < -maxSortablePriority || channel.GetPriority() > maxSortablePriority {
 			return ModelChannelPriorityOrder{}, ErrChannelPriorityRange
 		}
@@ -475,7 +525,7 @@ func buildModelChannelPriorityOrder(modelName, group string, channels []*Channel
 		return left.ID - right.ID
 	})
 	var err error
-	order.Revision, err = modelChannelPriorityRevision(modelName, group, channels, allGroups, groupOverrides)
+	order.Revision, err = modelChannelPriorityRevision(modelName, group, channels, allGroups, groupOverrides, candidateIDs)
 	return order, err
 }
 
@@ -486,15 +536,62 @@ func readModelChannelPriorityOrder(db *gorm.DB, modelName, group string, locking
 	if err != nil {
 		return ModelChannelPriorityOrder{}, nil, nil, nil, nil, err
 	}
-	channels, err := loadModelChannelPriorityChannels(db, ids, locking)
+	discoveredAll, discoveredGroup, err := loadModelChannelPriorityScopeRows(db, modelName, group, false)
 	if err != nil {
 		return ModelChannelPriorityOrder{}, nil, nil, nil, nil, err
+	}
+	ownerIDs := slices.Clone(ids)
+	for _, scope := range []map[int]int64{discoveredAll, discoveredGroup} {
+		for id := range scope {
+			ownerIDs = append(ownerIDs, id)
+		}
+	}
+	slices.Sort(ownerIDs)
+	ownerIDs = slices.Compact(ownerIDs)
+	channels, err := loadModelChannelPriorityChannels(db, ownerIDs, locking)
+	if err != nil {
+		return ModelChannelPriorityOrder{}, nil, nil, nil, nil, err
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(channels, func(channel *Channel) bool { return channel.Id == id }) {
+			return ModelChannelPriorityOrder{}, nil, nil, nil, nil, ErrModelPriorityConflict
+		}
+	}
+	if locking {
+		query := lockForUpdate(db.Model(&Ability{}).Where("model = ?", modelName))
+		if group != "" {
+			query = query.Where(commonGroupCol+" = ?", group)
+		}
+		var abilities []Ability
+		if err := query.Order("channel_id").Find(&abilities).Error; err != nil {
+			return ModelChannelPriorityOrder{}, nil, nil, nil, nil, err
+		}
+		currentIDs := make([]int, 0, len(abilities))
+		for _, ability := range abilities {
+			if ability.Model == modelName && (group == "" || ability.Group == group) {
+				currentIDs = append(currentIDs, ability.ChannelId)
+			}
+		}
+		slices.Sort(currentIDs)
+		currentIDs = slices.Compact(currentIDs)
+		if !slices.Equal(ids, currentIDs) {
+			return ModelChannelPriorityOrder{}, nil, nil, nil, nil, ErrModelPriorityConflict
+		}
 	}
 	allGroups, groupOverrides, err := loadModelChannelPriorityScopeRows(db, modelName, group, locking)
 	if err != nil {
 		return ModelChannelPriorityOrder{}, nil, nil, nil, nil, err
 	}
-	order, err := buildModelChannelPriorityOrder(modelName, group, channels, allGroups, groupOverrides, nil)
+	if locking {
+		for _, scope := range []map[int]int64{allGroups, groupOverrides} {
+			for id := range scope {
+				if !slices.Contains(ownerIDs, id) {
+					return ModelChannelPriorityOrder{}, nil, nil, nil, nil, ErrModelPriorityConflict
+				}
+			}
+		}
+	}
+	order, err := buildModelChannelPriorityOrder(modelName, group, channels, allGroups, groupOverrides, nil, ids)
 	return order, ids, channels, allGroups, groupOverrides, err
 }
 
@@ -589,14 +686,19 @@ func ReorderModelChannelPriority(move ModelChannelPriorityMove) (ModelChannelPri
 	var result ModelChannelPriorityOrder
 	var publishedScope map[int]int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		current, _, channels, allGroups, groupOverrides, err := readModelChannelPriorityOrder(tx, move.Model, move.Group, !move.Preview)
+		if !move.Preview && common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		current, ids, channels, allGroups, groupOverrides, err := readModelChannelPriorityOrder(tx, move.Model, move.Group, !move.Preview)
 		if err != nil {
 			return err
 		}
 		if move.Revision == "" || move.Revision != current.Revision {
 			return ErrModelPriorityConflict
 		}
-		if len(channels) == 0 {
+		if len(current.Items) == 0 {
 			return ErrModelPriorityInvalid
 		}
 		stored := allGroups
@@ -608,9 +710,9 @@ func ReorderModelChannelPriority(move ModelChannelPriorityMove) (ModelChannelPri
 			if move.ID != 0 || move.TargetID != 0 || move.Position != "" {
 				return ErrModelPriorityInvalid
 			}
-			candidateSet := make(map[int]struct{}, len(channels))
-			for _, channel := range channels {
-				candidateSet[channel.Id] = struct{}{}
+			candidateSet := make(map[int]struct{}, len(current.Items))
+			for _, item := range current.Items {
+				candidateSet[item.ID] = struct{}{}
 			}
 			seen := make(map[int]struct{}, len(move.Restore))
 			for _, restore := range move.Restore {
@@ -661,12 +763,12 @@ func ReorderModelChannelPriority(move ModelChannelPriorityMove) (ModelChannelPri
 					desired[change.ID] = *change.Priority
 				}
 			}
-			for _, channel := range channels {
-				previous := scopeOverridePointer(move.Group, channel.Id, allGroups, groupOverrides)
-				priority := desired[channel.Id]
+			for _, item := range current.Items {
+				previous := scopeOverridePointer(move.Group, item.ID, allGroups, groupOverrides)
+				priority := desired[item.ID]
 				if previous == nil || *previous != priority {
 					changes = append(changes, ModelChannelPriorityChange{
-						ID: channel.Id, Previous: previous, Priority: int64Pointer(priority),
+						ID: item.ID, Previous: previous, Priority: int64Pointer(priority),
 					})
 				}
 			}
@@ -699,7 +801,7 @@ func ReorderModelChannelPriority(move ModelChannelPriorityMove) (ModelChannelPri
 		for id, priority := range stored {
 			publishedScope[id] = priority
 		}
-		result, err = buildModelChannelPriorityOrder(move.Model, move.Group, channels, allResult, groupResult, resultChanges)
+		result, err = buildModelChannelPriorityOrder(move.Model, move.Group, channels, allResult, groupResult, resultChanges, ids)
 		return err
 	})
 	if err != nil {
@@ -718,9 +820,14 @@ func ResetModelChannelPriority(modelName, group, revision string) (ModelChannelP
 	defer channelPublicationLock.Unlock()
 
 	var result ModelChannelPriorityOrder
-	var reset bool
+	var publishedScope map[int]int64
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		current, _, channels, allGroups, groupOverrides, err := readModelChannelPriorityOrder(tx, modelName, group, true)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		current, ids, channels, allGroups, groupOverrides, err := readModelChannelPriorityOrder(tx, modelName, group, true)
 		if err != nil {
 			return err
 		}
@@ -732,31 +839,38 @@ func ResetModelChannelPriority(modelName, group, revision string) (ModelChannelP
 			stored = groupOverrides
 		}
 		changes := make([]ModelChannelPriorityChange, 0, len(stored))
+		hidden := make(map[int]bool, len(channels))
 		for _, channel := range channels {
-			if value, ok := stored[channel.Id]; ok {
-				changes = append(changes, ModelChannelPriorityChange{ID: channel.Id, Previous: int64Pointer(value)})
+			hidden[channel.Id] = channel.Hidden
+		}
+		for id, value := range stored {
+			if !hidden[id] {
+				changes = append(changes, ModelChannelPriorityChange{ID: id, Previous: int64Pointer(value)})
 			}
 		}
-		if err := tx.Where("scope_key = ?", modelChannelPriorityScopeKey(modelName, group)).Delete(&ModelChannelPriority{}).Error; err != nil {
+		slices.SortFunc(changes, func(left, right ModelChannelPriorityChange) int { return left.ID - right.ID })
+		if err := writeModelChannelPriorityChanges(tx, modelName, group, changes); err != nil {
 			return err
 		}
-		reset = true
-		var allResult, groupResult map[int]int64
-		if group == "" {
-			allResult, groupResult = make(map[int]int64), groupOverrides
-		} else {
-			allResult, groupResult = allGroups, make(map[int]int64)
+		for _, change := range changes {
+			delete(stored, change.ID)
 		}
-		result, err = buildModelChannelPriorityOrder(modelName, group, channels, allResult, groupResult, changes)
+		publishedScope = stored
+		// Removed persisted-only visible owners no longer belong to the next
+		// canonical read. Keep the response revision identical to that read.
+		channels = slices.DeleteFunc(channels, func(channel *Channel) bool {
+			_, all := allGroups[channel.Id]
+			_, concrete := groupOverrides[channel.Id]
+			return !all && !concrete && !slices.Contains(ids, channel.Id)
+		})
+		result, err = buildModelChannelPriorityOrder(modelName, group, channels, allGroups, groupOverrides, changes, ids)
 		return err
 	})
 	if err != nil {
 		return ModelChannelPriorityOrder{}, err
 	}
-	if reset {
-		replaceModelChannelPriorityScopeIndex(modelName, group, nil)
-		BumpSyncTopic(SyncTopicChannels)
-	}
+	replaceModelChannelPriorityScopeIndex(modelName, group, publishedScope)
+	BumpSyncTopic(SyncTopicChannels)
 	return result, nil
 }
 

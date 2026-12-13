@@ -1,0 +1,34 @@
+{
+  "id": "misc-console-ux",
+  "name": "misc-console-ux",
+  "title": "Misc: Unified API Key import dialog, API address 1-click hide, and Usage Logs auto-refresh",
+  "description": "Unify API Keys import dialog (14 CC Switch apps + configured clients, distinct labels, {siteName}_{keyName} default), add 1-click no-confirm hide/show and dialog cleanup on API Addresses settings, and add performance-first optional auto-refresh (Off/1m/5m) with lightweight CSS new-row transitions on Usage Logs",
+  "status": "planning",
+  "dev_type": "frontend",
+  "scope": "web",
+  "package": "web",
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-12",
+  "completedAt": null,
+  "branch": "feat/misc-console-ux-20261212",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/features/keys/components/data-table-row-actions.tsx",
+    "web/src/features/keys/components/dialogs/cc-switch-dialog.tsx",
+    "web/src/features/system-settings/content/api-info-section.tsx",
+    "web/src/features/usage-logs/index.tsx",
+    "web/src/features/usage-logs/components/common-logs-header-actions.tsx"
+  ],
+  "notes": "Category: Misc console UX (frontend-only). Queued for Team 3 (wAC:pY) after current PRs merge.",
+  "meta": {
+    "category": "misc"
+  }
+}

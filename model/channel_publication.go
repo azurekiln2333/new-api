@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -403,6 +404,60 @@ func publishChannelBatch(channels []*Channel) {
 	InvalidatePricingCache()
 }
 
+// UpdateChannelHiddenAtomic changes display visibility without publishing a
+// partial routing snapshot. The owning row serializes visibility with route
+// saves on every node; publication serializes management writes on this node.
+func UpdateChannelHiddenAtomic(ctx context.Context, channelID int, hidden bool) error {
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	return ChannelBudgetTransaction(ctx, channelID, func(tx *gorm.DB) error {
+		var stored Channel
+		if err := tx.Select("id", "hidden", "other_info").First(&stored, channelID).Error; err != nil {
+			return err
+		}
+		if stored.Hidden == hidden {
+			return nil
+		}
+		info := make(map[string]common.RawMessage)
+		if stored.OtherInfo != "" {
+			if err := common.UnmarshalJsonStr(stored.OtherInfo, &info); err != nil {
+				return err
+			}
+			if info == nil {
+				info = make(map[string]common.RawMessage)
+			}
+		}
+		// Match the ordinary channels sync write's lock order and fields, but
+		// retain this insert's own ID. MAX(topic) can belong to another writer.
+		var newest SystemTask
+		if err := lockForUpdate(tx).Select("id").Where("type = ?", SyncTaskType(SyncTopicChannels)).Order("id desc").Limit(1).Find(&newest).Error; err != nil {
+			return err
+		}
+		taskID, err := GenerateSystemTaskID()
+		if err != nil {
+			return err
+		}
+		payload, err := marshalSystemTaskJSON(SyncTaskPayload{Node: common.NodeName})
+		if err != nil {
+			return err
+		}
+		task := SystemTask{TaskID: taskID, Type: SyncTaskType(SyncTopicChannels), Status: SystemTaskStatusPending, Payload: payload}
+		if err := tx.Create(&task).Error; err != nil {
+			return err
+		}
+		revision, err := common.Marshal(strconv.FormatInt(task.ID, 10))
+		if err != nil {
+			return err
+		}
+		info["visibility_revision"] = revision
+		encoded, err := common.Marshal(info)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(map[string]any{"hidden": hidden, "other_info": string(encoded)}).Error
+	})
+}
+
 // UpdateChannelStatusAtomic applies a whole-channel management status change.
 // The channel, abilities and sync obligation commit together before publication;
 // individual allocation status and scope are preserved, including disabled keys.
@@ -553,6 +608,13 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 			// ability rows describing the same set of keys and scopes.
 			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Omit("hidden").Updates(&stored).Error; err != nil {
 				return err
+			}
+			// Struct updates omit zero strings. Persist a cleared catalog before
+			// deriving abilities and publishing the committed row in this transaction.
+			if stored.Models == "" && baseline.Models != "" {
+				if err := tx.Model(&Channel{}).Where("id = ?", channelID).Update("models", "").Error; err != nil {
+					return err
+				}
 			}
 		} else if len(updates) > 0 {
 			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {

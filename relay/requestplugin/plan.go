@@ -101,13 +101,22 @@ type Plan struct {
 	// filterScan belongs to this request, never to a shared plugin instance.
 	filterScan  *filterBodyScan
 	filterParts map[[32]byte]filterVerdict
+	// reviewDryRun marks a background review whose verdict is recorded but
+	// never sent as a billed relay.
+	reviewDryRun bool
+	// reviewResults caches the verdicts reviewModel already resolved for this
+	// request's plan.
+	reviewResults map[[32]byte]jsplugin.ReviewModelResult
 }
 
 // NewPlan takes the plan of a new request: nil when no enabled instance has
 // an available plugin. The instances of a plugin that is missing, disabled
 // or has no request processing part do not run. Those of a plugin that is
 // enabled but did not load stay in the plan as unavailable.
-func NewPlan() *Plan {
+func NewPlan(contexts ...context.Context) *Plan {
+	if len(contexts) > 0 && common.IsSiteReview(contexts[0]) {
+		return nil
+	}
 	return newPlanOf(request_plugin_setting.GetInstances())
 }
 
@@ -391,6 +400,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		started := time.Now()
 		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers)
 		step.DurationMS = time.Since(started).Milliseconds()
+		step.Review = next.review
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 		}
@@ -446,6 +456,7 @@ type change struct {
 	hitAction string
 	reject    *jsplugin.TransformResult
 	record    relaycommon.RequestPluginRecord
+	review    *relaycommon.RequestPluginReview
 }
 
 // runInstance calls one instance on body and checks its effects. The error
@@ -480,6 +491,10 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		// They may reach the instance's own service, such as a moderation API.
 		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, instance.Config))
 	}
+	var review *relaycommon.RequestPluginReview
+	if instance.Plugin == "request-filter" && (call.Stage == StageIngress || call.Stage == StageEgress) {
+		hookCtx = jsplugin.WithReviewModel(hookCtx, p.reviewModel)
+	}
 	attachments := newCallMedia(&p.media, view, media, call.form)
 	result, err := plugin.CallTransform(hookCtx, jsplugin.TransformContext{
 		Stage:         call.Stage,
@@ -496,6 +511,13 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		// Saving the instance validated its config and applied the defaults.
 		Config: instance.Config,
 		Media:  attachments,
+		ReviewObserver: func(result jsplugin.ReviewModelResult) {
+			reviewModel := gjson.GetBytes(instance.Config, "reviewModel").Str
+			if reviewModel == "" {
+				reviewModel = "deepseek-v4.1-flash"
+			}
+			review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure}
+		},
 	}, request)
 	if err != nil {
 		class := jsplugin.TransformErrorFailed
@@ -506,8 +528,10 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		return change{}, class, err
 	}
 
-	next := change{body: body, findings: result.Findings}
+	next := change{body: body, findings: result.Findings, review: review}
 	if instance.Plugin == "request-filter" {
+		// The filter's own findings stay in the plan; the hit action labels
+		// the public record instead of the matched rule.
 		if result.Action == "reject" {
 			next.hitAction = "reject"
 		} else if gjson.GetBytes(instance.Config, "hitAction").Str == "observe" && len(result.Findings) > 0 {
