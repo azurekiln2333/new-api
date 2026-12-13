@@ -780,3 +780,30 @@ export interface ChannelConcurrencyEntry {
   /** Coordinator/server clock, Unix milliseconds. */
   sample_time: number
 }
+
+/**
+ * Live reading for one channel, as consumed by the card and drawer renderers.
+ * `current` is null when the coordinator could not be read, never zero.
+ */
+export type ConcurrencyReading = {
+  current: number | null
+  limit: number | null
+  scope: ChannelConcurrencyScope
+  sampleTime: number
+  /** The sample is older than the freshness bound or its refresh failed. */
+  stale: boolean
+  /** The latest refresh failed; false for an overdue but otherwise pending sample. */
+  refreshFailed: boolean
+}
+
+/**
+ * One channel's last real reading, retained while a refresh is unavailable so a
+ * card can show that number in a muted tone instead of a status word.
+ */
+export type ChannelConcurrencyLastKnown = {
+  current: number
+  limit: number | null
+  scope: ChannelConcurrencyScope
+  /** The server sample time of the retained reading, Unix milliseconds. */
+  sampleTime: number
+}

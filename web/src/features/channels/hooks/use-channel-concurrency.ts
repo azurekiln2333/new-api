@@ -17,13 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { usePageVisible } from '@/hooks/use-polling-visibility'
 
 import { getChannelConcurrency } from '../api'
 import { channelsQueryKeys } from '../lib/channel-actions'
-import type { ChannelConcurrencyEntry } from '../types'
+import type {
+  ChannelConcurrencyEntry,
+  ChannelConcurrencyLastKnown,
+} from '../types'
 
 /** Contract bound of the batch endpoint; larger sets are split, not truncated. */
 export const CHANNEL_CONCURRENCY_BATCH_SIZE = 200
@@ -160,12 +163,43 @@ export function useChannelConcurrency(ids: number[], active = true) {
       (sampleAgeMs !== null &&
         sampleAgeMs >= CHANNEL_CONCURRENCY_STALE_AFTER_MS))
 
+  // The last real count per channel survives an unavailable or failed refresh,
+  // because a card must keep showing a number instead of a status word. The map
+  // is keyed by channel id, so one channel's number or sample time can never
+  // stand in for another's. Entries seen earlier in the session are kept, so
+  // returning to a page shows its last real reading instead of a dash. The
+  // committed value is stored in an effect instead of during render so an
+  // abandoned render cannot replace it.
+  const lastKnownRef = useRef<Record<number, ChannelConcurrencyLastKnown>>({})
+  const lastKnownById = useMemo(() => {
+    if (query.data === undefined || query.isPlaceholderData) {
+      return lastKnownRef.current
+    }
+    const merged: Record<number, ChannelConcurrencyLastKnown> = {
+      ...lastKnownRef.current,
+    }
+    for (const entry of query.data) {
+      if (entry.current === null) continue
+      merged[entry.id] = {
+        current: entry.current,
+        limit: entry.limit,
+        scope: entry.scope,
+        sampleTime: entry.sample_time,
+      }
+    }
+    return merged
+  }, [query.data, query.isPlaceholderData])
+  useEffect(() => {
+    lastKnownRef.current = lastKnownById
+  }, [lastKnownById])
+
   return {
     ...query,
     // React Query treats placeholder data as a successful query. For this
     // live sample, the visible set is still waiting for its first result.
     isPending: query.isPending || (query.isPlaceholderData && !query.isError),
     entriesById,
+    lastKnownById,
     /**
      * True when the displayed sample is no longer live, including a pending
      * identity transition, an overdue refresh, or a failed refresh.
