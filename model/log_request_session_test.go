@@ -680,7 +680,8 @@ func testRequestRawWriteBatches(t *testing.T) {
 		bodyA := []byte(`{"messages":[{"role":"user","content":"prefix-u1"},{"role":"assistant","content":"prefix-a1"}]}`)
 		bodyB := []byte(`{"messages":[{"role":"user","content":"prefix-u1"},{"role":"assistant","content":"prefix-a1"},{"role":"user","content":"prefix-u2"}]}`)
 		bodyC := []byte(strings.TrimSuffix(string(bodyB), "}") + `,"padding":"` + strings.Repeat("p", (256<<10)+1) + `"}`)
-		bodies := [][]byte{bodyA, bodyB, bodyC}
+		bodyD := []byte(strings.TrimSuffix(string(bodyB), `]}`) + `,{"role":"user","content":"prefix-u3"}],"padding":"` + strings.Repeat("p", (256<<10)+1) + `"}`)
+		bodies := [][]byte{bodyA, bodyB, bodyC, bodyD}
 		manifests := make([]*LogRequestManifest, len(bodies))
 		captures := make([]*common.RequestContentSnapshot, len(bodies))
 		for index, body := range bodies {
@@ -693,31 +694,37 @@ func testRequestRawWriteBatches(t *testing.T) {
 		assert.Equal(t, manifests[0].SessionID, manifests[1].SessionID)
 		assert.Equal(t, manifests[1].SessionID, manifests[2].SessionID,
 			"large top-level literal bytes must not replace the request's ordered message hashes for session inference")
-		var refs []LogRequestChunkRef
-		require.NoError(t, requestContentStore(LOG_DB, t.Context()).Where("ref = ?", captures[2].Ref).Order("seq").Find(&refs).Error)
-		refHashes := make([]string, 0, len(refs))
-		for _, ref := range refs {
-			refHashes = append(refHashes, ref.Hash)
-		}
-		for _, segment := range captures[2].Raw.Segments {
-			assert.Contains(t, refHashes, segment.RawSHA256, "raw manifests must keep message chunks addressable for reuse")
-		}
+		for index := 2; index < len(manifests); index++ {
+			assert.Equal(t, manifests[index-1].SessionID, manifests[index].SessionID,
+				"subsequent large-literal turns must infer from messages, not interstitial chunk refs")
+			assert.EqualValues(t, index+1, manifests[index].TurnSeq)
+			var refs []LogRequestChunkRef
+			require.NoError(t, requestContentStore(LOG_DB, t.Context()).Where("ref = ?", captures[index].Ref).Order("seq").Find(&refs).Error)
+			refHashes := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				refHashes = append(refHashes, ref.Hash)
+			}
+			for _, segment := range captures[index].Raw.Segments {
+				assert.Contains(t, refHashes, segment.RawSHA256, "raw manifests must keep message chunks addressable for reuse")
+			}
 
-		var reconstructed bytes.Buffer
-		written, digest, err := WriteLogRequestRaw(t.Context(), manifests[2].Ref, &reconstructed)
-		require.NoError(t, err)
-		assert.Equal(t, bodyC, reconstructed.Bytes(), "chunked literal storage must remain byte-exact")
-		assert.Equal(t, int64(len(bodyC)), written)
-		assert.Equal(t, manifests[2].BodySHA256, digest)
+			var reconstructed bytes.Buffer
+			written, digest, err := WriteLogRequestRaw(t.Context(), manifests[index].Ref, &reconstructed)
+			require.NoError(t, err)
+			assert.Equal(t, bodies[index], reconstructed.Bytes(), "chunked literal storage must remain byte-exact")
+			assert.Equal(t, int64(len(bodies[index])), written)
+			assert.Equal(t, manifests[index].BodySHA256, digest)
 
-		window, err := ReadRequestSession(t.Context(), manifests[2].SessionID, SessionReadOptions{
-			UserID: 7, TokenID: 11, Direction: "forward", AfterTurnSeq: 2,
-		})
-		require.NoError(t, err)
-		require.Len(t, window.Turns, 1)
-		require.Len(t, window.Turns[0].Messages, 3)
-		for _, message := range window.Turns[0].Messages {
-			assert.True(t, message.Reused, "message chunks remain content-addressed and reused across inferred turns")
+			window, err := ReadRequestSession(t.Context(), manifests[index].SessionID, SessionReadOptions{
+				UserID: 7, TokenID: 11, Direction: "forward", AfterTurnSeq: int64(index), BeforeTurnSeq: int64(index + 2),
+			})
+			require.NoError(t, err)
+			require.Len(t, window.Turns, 1)
+			require.Len(t, window.Turns[0].Messages, index+1)
+			for messageIndex, message := range window.Turns[0].Messages {
+				assert.Equal(t, messageIndex < len(captures[index-1].Raw.Segments), message.Reused,
+					"only messages from an earlier turn are marked reused")
+			}
 		}
 	})
 
@@ -1184,5 +1191,45 @@ func TestCapacityCountsChunksAndGrace(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(487), usage, "migrated NULL legacy rows must remain charged")
 		}
+	})
+}
+
+// TestRequestSessionPrefixSurvivesWholeBodyCapture covers a request whose
+// bytes outside its messages exceed the inline literal bound. The prefix comparison must
+// still see the message sequence of that earlier turn: a session must continue
+// across such a capture instead of restarting at turn one. The case exercises
+// only observable behaviour of the session view, so it fails on a hash-domain
+// mix-up rather than on any storage detail.
+func TestRequestSessionPrefixSurvivesWholeBodyCapture(t *testing.T) {
+	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
+		require.NoError(t, migrateRequestContentBinding())
+		prefix := `"payload":"` + strings.Repeat("p", 300<<10) + `"}`
+		bodies := [][]byte{
+			// Turn one exceeds the inline literal budget before any smaller turn exists.
+			[]byte(`{"messages":[{"role":"user","content":"session open"}],` + prefix),
+			// Turn two repeats that message and appends one: exactly the shape whose
+			// session identity depends on the earlier turn's messages.
+			[]byte(`{"messages":[{"role":"user","content":"session open"},{"role":"assistant","content":"session reply"}],` + prefix),
+		}
+		manifests := make([]*LogRequestManifest, len(bodies))
+		for index, body := range bodies {
+			snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1000+int64(index), "")
+			require.NoError(t, storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(body)))
+			manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), snapshot.Ref)
+			require.NoError(t, err)
+			manifests[index] = manifest
+		}
+		assert.Equal(t, int64(1), manifests[0].TurnSeq, "the first capture opens the session")
+		assert.Equal(t, manifests[0].SessionID, manifests[1].SessionID,
+			"a larger request continues the session opened by an over-literal capture")
+		assert.Equal(t, int64(2), manifests[1].TurnSeq, "the continued session must advance one turn")
+
+		window, err := ReadRequestSession(t.Context(), manifests[0].SessionID, SessionReadOptions{
+			UserID: 7, TokenID: 11, Direction: "forward",
+		})
+		require.NoError(t, err)
+		require.Len(t, window.Turns, 2, "both requests must resolve to one ordered session")
+		assert.Equal(t, int64(1), window.Turns[0].TurnSeq)
+		assert.Equal(t, int64(2), window.Turns[1].TurnSeq)
 	})
 }

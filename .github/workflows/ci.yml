@@ -1282,7 +1282,7 @@ jobs:
           : "${TEST_CLICKHOUSE_DSN:?Required raw request ClickHouse fixture DSN is missing}"
           OUTPUT_DIR="$RUNNER_TEMP/raw-request-session-tests"
           mkdir -p "$OUTPUT_DIR"
-          go test -race -json -p 1 -count=1 ./model -run '^(TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace|TestRequestSessionCursorBindsSessionAndPosition)$' | tee "$OUTPUT_DIR/results.jsonl"
+          go test -race -json -p 1 -count=1 ./model -run '^(TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestSessionPrefixSurvivesWholeBodyCapture|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace|TestRequestSessionCursorBindsSessionAndPosition)$' | tee "$OUTPUT_DIR/results.jsonl"
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections, json, pathlib, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -1291,6 +1291,7 @@ jobs:
               "TestRequestSessionTurnStartsAtOne",
               "TestRequestSessionScopingSeparatesTenants",
               "TestRequestSessionRetryReusesAllocatedTurn",
+              "TestRequestSessionPrefixSurvivesWholeBodyCapture",
               "TestRequestReviewFenceBindsOperationTenantAndTarget",
               "TestMultiSessionInterleavingKeepsTurnsSeparate",
               "TestOrphanChunkGraceKeepsSharedPayload",
@@ -1344,7 +1345,7 @@ jobs:
           set -o pipefail
           OUTPUT_DIR="$RUNNER_TEMP/raw-log-mysql57"
           mkdir -p "$OUTPUT_DIR"
-          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix|TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
+          go test -json -p 1 -count=1 ./model -run '^(TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix|TestUpdateOptionRequestContentCapacityPublicationDatabaseMatrix|TestRequestRawManifestRoundTripDatabaseMatrix|TestRequestSessionTurnStartsAtOne|TestRequestSessionScopingSeparatesTenants|TestRequestSessionRetryReusesAllocatedTurn|TestRequestSessionPrefixSurvivesWholeBodyCapture|TestRequestReviewFenceBindsOperationTenantAndTarget|TestMultiSessionInterleavingKeepsTurnsSeparate|TestOrphanChunkGraceKeepsSharedPayload|TestCapacityCountsChunksAndGrace)$/^mysql$' | tee "$OUTPUT_DIR/results.jsonl"
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections, json, pathlib, sys
           output, sha = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -1357,6 +1358,7 @@ jobs:
               "TestRequestSessionTurnStartsAtOne",
               "TestRequestSessionScopingSeparatesTenants",
               "TestRequestSessionRetryReusesAllocatedTurn",
+              "TestRequestSessionPrefixSurvivesWholeBodyCapture",
               "TestRequestReviewFenceBindsOperationTenantAndTarget",
               "TestMultiSessionInterleavingKeepsTurnsSeparate",
               "TestOrphanChunkGraceKeepsSharedPayload",
