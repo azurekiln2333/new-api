@@ -165,7 +165,8 @@ async function seedAuditRow(
 async function submitRootVerification(page: Page, title: string) {
   const dialog = page.getByRole('dialog', { name: title, exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByLabel('Password', { exact: true }).fill(rootPassword)
+  const passwordPanel = dialog.getByRole('tabpanel', { name: 'Password', exact: true })
+  await passwordPanel.getByLabel('Password', { exact: true }).fill(rootPassword)
   await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
   await expect(dialog).toHaveCount(0)
 }
