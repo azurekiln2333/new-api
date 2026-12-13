@@ -450,6 +450,66 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 					})
 				}
 			})
+			t.Run("calendar_chart_days", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
+				model.InvalidatePricingCache()
+				t.Cleanup(model.InvalidatePricingCache)
+				location, err := time.LoadLocation("Asia/Kathmandu")
+				require.NoError(t, err)
+				midnight := time.Date(2025, time.January, 2, 0, 0, 0, 0, location)
+				const name = "ranking-civil-day"
+				t.Cleanup(func() {
+					assert.NoError(t, db.Where("model_name = ?", name).Delete(&model.UsageEvent{}).Error)
+					assert.NoError(t, db.Where("model_name = ?", name).Delete(&model.UsageHour{}).Error)
+				})
+				var receipts []model.UsageEventReceipt
+				// The first two requests share a UTC hour but cross local midnight.
+				// The last two share a local day but cross UTC midnight.
+				for _, fact := range []struct {
+					at     time.Time
+					tokens int64
+				}{
+					{midnight.Add(-time.Second), 2},
+					{midnight.Add(30 * time.Minute), 5},
+					{midnight.Add(390 * time.Minute), 7},
+				} {
+					report := prepareRankingBoundaryFact(t, model.UsageEventInput{
+						OccurredAt: fact.at.Unix(), ModelName: name, UserID: 98261, Username: "day-owner",
+						PromptTokens: fact.tokens, QuotaMagnitude: 1, UsageSemantic: model.UsageSemanticOpenAI,
+					})
+					receipts = append(receipts, report.Receipt)
+				}
+				for _, stage := range []string{"ready_unapplied", "applied"} {
+					if stage == "applied" {
+						for _, receipt := range receipts {
+							require.NoError(t, model.ApplyUsageEvent(ctx, receipt))
+						}
+					}
+					for _, period := range []string{"calendar_week", "calendar_month"} {
+						t.Run(stage+"/"+period, func(t *testing.T) {
+							config, err := rankingConfig(period)
+							require.NoError(t, err)
+							config.location = location
+							snapshot, err := buildRankingsSnapshot(ctx, config, midnight.Add(12*time.Hour))
+							require.NoError(t, err)
+							assert.EqualValues(t, 14, snapshot.Totals.TotalTokens)
+							require.Len(t, snapshot.ModelsHistory.Points, 2)
+							require.Len(t, snapshot.VendorShareHistory.Points, 2)
+							for i, tokens := range []int64{2, 12} {
+								day := midnight.AddDate(0, 0, i-1)
+								m := snapshot.ModelsHistory.Points[i]
+								v := snapshot.VendorShareHistory.Points[i]
+								assert.Equal(t, tokens, m.Tokens)
+								assert.Equal(t, tokens, v.Tokens)
+								assert.Equal(t, day.UTC().Format(time.RFC3339), m.Ts)
+								assert.Equal(t, m.Ts, v.Ts)
+								assert.Equal(t, day.Format("Jan 2"), m.Label)
+								assert.Equal(t, m.Label, v.Label)
+							}
+						})
+					}
+				}
+			})
 			t.Run("calendar and rolling totals", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
 				model.InvalidatePricingCache()
