@@ -344,6 +344,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 		name, body, price, message string
 		status, code, calls        int
 		stored                     bool
+		swapFace                   bool
 	}{
 		{name: "parsed rate limit", status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
 			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
@@ -351,15 +352,23 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
 		{name: "local pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000",
 			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
+		{name: "local SwapFace pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000", swapFace: true,
+			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":`+tc.price+`}`))
+			modelName, path := "mj_imagine", "/mj/submit/imagine"
+			requestBody := `{"prompt":"a small test image"}`
+			if tc.swapFace {
+				modelName, path = "swap_face", "/mj/insight-face/swap"
+				requestBody = `{"sourceBase64":"c291cmNl","targetBase64":"dGFyZ2V0"}`
+			}
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+modelName+`":`+tc.price+`}`))
 			user := &model.User{Username: "mj-" + strings.ReplaceAll(tc.name, " ", "-"), AffCode: tc.name, Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
 			require.NoError(t, db.Create(user).Error)
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				assert.Equal(t, "/mj/submit/imagine", r.URL.Path)
+				assert.Equal(t, path, r.URL.Path)
 				var request taskdto.MidjourneyRequest
 				assert.NoError(t, common.DecodeJson(r.Body, &request))
 				assert.Equal(t, "a small test image", request.Prompt)
@@ -369,7 +378,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			t.Cleanup(upstream.Close)
 			response := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(response)
-			c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"a small test image"}`))
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(requestBody))
 			c.Request.Header.Set("Content-Type", "application/json")
 			c.Request.Header.Set("Accept-Language", i18n.LangEn)
 			c.Set(common.RequestIdKey, "mj-submit-error")
@@ -379,7 +388,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMidjourney)
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)})
 			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, "mj_imagine")
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 			t.Cleanup(func() { common.CleanupBodyStorage(c) })
