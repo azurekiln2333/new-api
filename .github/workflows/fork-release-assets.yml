@@ -94,6 +94,13 @@ jobs:
             echo "Reusing existing release $CUSTOM_VERSION" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # An ancestor of main can still differ in workflow files. Keep the
+          # original image SHA and report the restriction before creating a draft.
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          if ! git diff --quiet --no-renames --diff-filter=AM FETCH_HEAD HEAD -- .github/workflows/; then
+            echo "::error::Release $CUSTOM_VERSION requires workflow changes relative to main. Create a draft at $RELEASE_SOURCE_SHA with workflow write permission before resuming this release."
+            exit 1
+          fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
           printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
             "$RELEASE_SOURCE_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
@@ -144,16 +151,16 @@ jobs:
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One repository-wide queue for the mutable downloads-latest pointer, so an
-    # older commit cannot promote itself after a newer one has.
+    # Serialize releases writing downloads latest. Image publication runs separately.
     concurrency:
       group: fork-downloads-latest-${{ github.repository }}
       cancel-in-progress: false
       queue: max
     permissions:
       contents: write
+      actions: read
     steps:
-      - name: Verify downloads, then publish and promote only the newest image
+      - name: Verify downloads and publish against the latest successful image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
@@ -185,32 +192,37 @@ jobs:
               fi
             done
           fi
-          # Downloads latest is the newest image commit whose downloads are all
-          # attached. It can lag the GHCR latest tag when a newer commit's assets
-          # fail, but it never moves back: this job holds one repository-wide
-          # queue, so each check and the write after it finish before the next.
+          # This is a snapshot of successful image runs, not a lock on GHCR.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')
+          [[ "$NEWEST_IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing successful image SHA'; exit 1; }
+          PROMOTION=no
+          if [[ "$NEWEST_IMAGE_SHA" != "$RELEASE_SOURCE_SHA" ]]; then
+            echo "::notice::A newer image build exists ($NEWEST_IMAGE_SHA); keeping downloads latest unchanged"
+          fi
           if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
             if [[ "$NEWEST_IMAGE_SHA" == "$RELEASE_SOURCE_SHA" ]]; then
               gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+              PROMOTION=yes
             else
-              # The API marks a newly published release latest unless make_latest
-              # is false, and gh release edit omits it when --latest is not given.
               RELEASE_ID=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=false > /dev/null
-              echo "::notice::A newer image build exists; published without moving downloads latest"
             fi
           fi
-          # gh release view has no isLatest field; ask the API which tag is latest.
-          LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
-          if [[ "$LATEST_TAG" == "$CUSTOM_VERSION" ]]; then
-            DOWNLOADS_LATEST="$CUSTOM_VERSION"
-          else
-            DOWNLOADS_LATEST="$LATEST_TAG (this release was not promoted)"
+          # A recovery can have no published latest. Other lookup failures are fatal.
+          if ! LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>&1); then
+            if [[ "$LATEST_TAG" == *'(HTTP 404)'* ]]; then
+              LATEST_TAG=none
+            else
+              echo "$LATEST_TAG" >&2
+              exit 1
+            fi
           fi
+          RELEASE_URL=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
           {
-            echo "Image latest = \`$NEWEST_IMAGE_SHA\`"
-            echo "Downloads latest = $DOWNLOADS_LATEST"
-            echo "Release = $(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')"
+            echo "Newest successful image at check = \`$NEWEST_IMAGE_SHA\`"
+            echo "Release source = \`$RELEASE_SOURCE_SHA\`"
+            echo "Promotion requested = $PROMOTION"
+            echo "Downloads latest = $LATEST_TAG"
+            echo "Release = $RELEASE_URL"
           } >> "$GITHUB_STEP_SUMMARY"
