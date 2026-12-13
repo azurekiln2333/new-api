@@ -1100,3 +1100,133 @@ func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.
 		})
 	}
 }
+
+// managedProxyDataFixture prepares a root session and the account/audit tables
+// the DataProxy import rechecks under its own transaction.
+func managedProxyDataFixture(t *testing.T) (model.AuthSessionIdentity, func(string) model.AuditEventDraft) {
+	t.Helper()
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Account{}, &model.AuditEventOutbox{}))
+	root := model.User{Username: "proxy-data-root", Password: "unused-password-hash", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-data-root-aff", AuthVersion: 1}
+	require.NoError(t, db.Create(&root).Error)
+	session := model.UserSession{SID: "proxy-data-root-session", UserID: root.Id, Version: 1, UserAuthVersion: 1,
+		Status: model.UserSessionStatusActive, RefreshHash: strings.Repeat("s", 64), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	require.NoError(t, db.Create(&session).Error)
+	identity := model.AuthSessionIdentity{UserID: root.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1}
+	return identity, func(action string) model.AuditEventDraft {
+		return model.AuditEventDraft{EventId: common.NewRequestId(), Action: action, ActorUserId: root.Id, ActorUsername: root.Username,
+			ActorRole: common.RoleRootUser, Success: true}
+	}
+}
+
+func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {
+	identity, audit := managedProxyDataFixture(t)
+	const backupName = "Data backup"
+	payload := ProxyDataPayload{
+		Type: "sub2api-data", Version: 1, Accounts: []AccountDataAccount{},
+		Proxies: []AccountDataProxy{
+			{Name: backupName, Protocol: "socks5", Host: "backup.invalid", Port: 1080,
+				Username: "synthetic-backup-user", Password: "synthetic-backup-password", Status: "active"},
+			{Name: "Data primary", Protocol: "http", Host: "primary.invalid", Port: 8080, Status: "active",
+				FallbackMode: "proxy", BackupProxyName: backupName},
+		},
+	}
+	imported, err := ImportManagedProxyData(t.Context(), payload, identity, audit("proxy.import"))
+	require.NoError(t, err)
+	assert.Equal(t, 2, imported.ProxyCreated)
+	assert.Zero(t, imported.ProxyReused)
+
+	rows, total, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	byName := make(map[string]model.Proxy, len(rows))
+	for i := range rows {
+		byName[rows[i].Name] = rows[i]
+	}
+	primary, backup := byName["Data primary"], byName[backupName]
+	require.NotZero(t, primary.Id)
+	require.NotZero(t, backup.Id)
+	assert.Equal(t, &backup.Id, primary.BackupProxyId, "the declared backup edge is written once every row exists")
+	assert.Equal(t, "proxy", primary.FallbackMode)
+	opened, err := backup.OpenPassword()
+	require.NoError(t, err)
+	assert.Equal(t, "synthetic-backup-password", string(opened))
+	clear(opened)
+
+	var events int64
+	require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "proxy.import").Count(&events).Error)
+	assert.EqualValues(t, 1, events, "one import file is one durable audit event")
+
+	reimported, err := ImportManagedProxyData(t.Context(), payload, identity, audit("proxy.import"))
+	require.NoError(t, err)
+	assert.Zero(t, reimported.ProxyCreated, "an unchanged file reuses the stored rows")
+	assert.Equal(t, 2, reimported.ProxyReused)
+	rows, total, err = model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	for i := range rows {
+		assert.NotEqual(t, "synthetic-backup-password", rows[i].Password, "import stores an envelope, never the clear credential")
+	}
+
+	withAccounts := payload
+	withAccounts.Accounts = []AccountDataAccount{{Name: "synthetic account", Platform: "anthropic", Type: "oauth",
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-access"`)}}}
+	_, err = ImportManagedProxyData(t.Context(), withAccounts, identity, audit("proxy.import"))
+	assert.ErrorIs(t, err, model.ErrProxyInvalid, "a proxy-only import cannot silently create accounts")
+
+	exported, err := ExportManagedProxyData(t.Context(), []int{primary.Id})
+	require.NoError(t, err)
+	assert.Len(t, exported.Proxies, 2, "the export closes over the backup chain")
+	assert.Empty(t, exported.Accounts)
+	exportedByName := make(map[string]AccountDataProxy, len(exported.Proxies))
+	for _, item := range exported.Proxies {
+		exportedByName[item.Name] = item
+	}
+	assert.Equal(t, "proxy", exportedByName["Data primary"].FallbackMode)
+	assert.Equal(t, backupName, exportedByName["Data primary"].BackupProxyName)
+	assert.Equal(t, "synthetic-backup-password", exportedByName[backupName].Password, "export is the only surface allowed to return clear credentials")
+	assert.Contains(t, exportedByName[backupName].ProxyKey, "backup.invalid", "the exported key stays the credential identity")
+	assert.Equal(t, 1080, exportedByName[backupName].Port)
+
+	require.NoError(t, model.DB.Model(&model.Proxy{}).Where("id = ?", backup.Id).Update("node_id", 4242).Error)
+	_, err = ExportManagedProxyData(t.Context(), []int{primary.Id})
+	assert.ErrorIs(t, err, model.ErrProxyInvalid, "a listener-backed row is infrastructure, not portable proxy data")
+	require.NoError(t, model.DB.Model(&model.Proxy{}).Where("id = ?", backup.Id).Update("node_id", nil).Error)
+
+	activeAccount, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("proxy data active"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-active"`)}})
+	require.NoError(t, err)
+	pausedAccount, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("proxy data paused"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Status: common.GetPointer("disabled"), Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-paused"`)}})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.Account{}).Where("id IN ?", []int{activeAccount.Id, pausedAccount.Id}).Update("proxy_id", backup.Id).Error)
+
+	counts, err := model.ManagedProxyAccountCounts(t.Context(), []int{backup.Id, primary.Id, 999999})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, counts[backup.Id])
+	assert.Zero(t, counts[primary.Id])
+	assert.NotContains(t, counts, 999999)
+	stats, err := model.GetManagedProxyAccountStats(t.Context(), backup.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stats.Total)
+	assert.EqualValues(t, 1, stats.Active, "only the account the relay may use counts as active")
+
+	_, err = model.MutateManagedProxies(t.Context(), identity, "delete", []int{backup.Id}, nil, audit("proxy.delete"))
+	require.ErrorIs(t, err, model.ErrProxyInUse, "a proxy bound to accounts or used as a backup stays")
+
+	require.NoError(t, model.DB.Model(&model.Account{}).Where("id IN ?", []int{activeAccount.Id, pausedAccount.Id}).Update("proxy_id", nil).Error)
+	require.ErrorIs(t, model.DeleteProxy(t.Context(), backup.Id), model.ErrProxyInUse,
+		"unbinding every account still leaves the primary's fallback edge in place")
+	_, err = model.UpdateProxy(t.Context(), primary.Id, model.ProxyInput{FallbackMode: common.GetPointer("none"), BackupProxyId: common.GetPointer(0)})
+	require.NoError(t, err)
+	require.NoError(t, model.DeleteProxy(t.Context(), backup.Id))
+	require.NoError(t, model.DeleteProxy(t.Context(), primary.Id))
+	var deleted model.Proxy
+	require.NoError(t, model.DB.Unscoped().First(&deleted, backup.Id).Error)
+	assert.True(t, deleted.DeletedAt.Valid)
+	assert.Empty(t, deleted.Password, "deletion erases the credential envelope")
+	assert.Nil(t, deleted.NameKey, "deletion releases the display name identity")
+}
