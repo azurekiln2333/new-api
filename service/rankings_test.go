@@ -43,6 +43,11 @@ func TestRankingPeriodsResolveCalendarAndRollingWindows(t *testing.T) {
 			start:  time.Date(2025, time.June, 30, 0, 0, 0, 0, location),
 		},
 		{
+			period: "calendar_week",
+			now:    time.Date(2025, time.July, 7, 0, 0, 0, 0, location),
+			start:  time.Date(2025, time.July, 7, 0, 0, 0, 0, location),
+		},
+		{
 			period: "calendar_month",
 			now:    time.Date(2024, time.March, 15, 12, 0, 0, 0, location),
 			start:  time.Date(2024, time.March, 1, 0, 0, 0, 0, location),
@@ -80,14 +85,49 @@ func TestRankingPeriodsResolveCalendarAndRollingWindows(t *testing.T) {
 	assert.Equal(t, time.Date(2025, time.January, 2, 0, 0, 0, 0, kathmandu).Unix(), start)
 	assert.Equal(t, now.Unix(), end)
 	assert.NotZero(t, start%3600, "site-local midnight is not rounded to a UTC hour")
+
+	for _, test := range []struct {
+		name, zone, period, now, start, previous string
+	}{
+		{"spring_day", "America/New_York", "calendar_today", "2025-03-10T12:00:00-04:00", "2025-03-10T04:00:00Z", "2025-03-09T05:00:00Z"},
+		{"fall_day", "America/New_York", "calendar_today", "2024-11-04T12:00:00-05:00", "2024-11-04T05:00:00Z", "2024-11-03T04:00:00Z"},
+		{"skipped_midnight", "America/Sao_Paulo", "calendar_today", "2018-11-04T12:00:00-02:00", "2018-11-04T03:00:00Z", "2018-11-03T03:00:00Z"},
+		{"week_with_skipped_Sunday_midnight", "America/Sao_Paulo", "calendar_week", "2018-11-04T12:00:00-02:00", "2018-10-29T03:00:00Z", "2018-10-22T03:00:00Z"},
+		{"repeated_midnight", "America/Havana", "calendar_today", "2024-11-03T12:00:00-05:00", "2024-11-03T04:00:00Z", "2024-11-02T04:00:00Z"},
+		{"February_28", "UTC", "calendar_month", "2025-03-01T00:00:00Z", "2025-03-01T00:00:00Z", "2025-02-01T00:00:00Z"},
+		{"February_29", "UTC", "calendar_month", "2024-03-01T00:00:00Z", "2024-03-01T00:00:00Z", "2024-02-01T00:00:00Z"},
+		{"April_30", "UTC", "calendar_month", "2025-05-01T00:00:00Z", "2025-05-01T00:00:00Z", "2025-04-01T00:00:00Z"},
+		{"May_31", "UTC", "calendar_month", "2025-06-01T00:00:00Z", "2025-06-01T00:00:00Z", "2025-05-01T00:00:00Z"},
+		{"leap_year", "UTC", "calendar_year", "2025-01-01T00:00:00Z", "2025-01-01T00:00:00Z", "2024-01-01T00:00:00Z"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			zone, err := time.LoadLocation(test.zone)
+			require.NoError(t, err)
+			config, err := rankingConfig(test.period)
+			require.NoError(t, err)
+			config.location = zone
+			now, err := time.Parse(time.RFC3339, test.now)
+			require.NoError(t, err)
+			wantStart, err := time.Parse(time.RFC3339, test.start)
+			require.NoError(t, err)
+			wantPrevious, err := time.Parse(time.RFC3339, test.previous)
+			require.NoError(t, err)
+			start, end := rankingTimeRange(config, now)
+			assert.Equal(t, wantStart.Unix(), start)
+			assert.Equal(t, now.Unix(), end)
+			previousStart, previousEnd := previousRankingTimeRange(config, start)
+			assert.Equal(t, wantPrevious.Unix(), previousStart)
+			assert.Equal(t, wantStart.Unix()-1, previousEnd)
+		})
+	}
 }
 
 func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
 	now := time.Date(2026, time.December, 12, 12, 34, 56, 0, time.UTC)
 	for _, test := range []struct {
-		legacy   string
+		legacy    string
 		canonical string
-		duration time.Duration
+		duration  time.Duration
 	}{
 		{legacy: "today", canonical: "rolling_24h", duration: 24 * time.Hour},
 		{legacy: "week", canonical: "rolling_7d", duration: 7 * 24 * time.Hour},
@@ -102,6 +142,8 @@ func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
 			assert.Equal(t, test.canonical, legacy.id)
 			assert.Equal(t, test.duration, canonical.duration)
 			canonicalStart, canonicalEnd := rankingTimeRange(canonical, now)
+			assert.Equal(t, now.Add(-test.duration).Unix(), canonicalStart)
+			assert.Equal(t, now.Unix(), canonicalEnd)
 			legacyStart, legacyEnd := rankingTimeRange(legacy, now)
 			assert.Equal(t, canonicalStart, legacyStart)
 			assert.Equal(t, canonicalEnd, legacyEnd)
@@ -123,6 +165,23 @@ func TestRankingLegacyPeriodsAndDefaultsRemainRolling(t *testing.T) {
 	start, end := rankingTimeRange(all, now)
 	assert.Zero(t, start)
 	assert.Equal(t, now.Unix(), end)
+
+	t.Run("all_history_distinguishes_years", func(t *testing.T) {
+		all.location = time.UTC
+		buckets := []model.RankingQuotaBucket{
+			{ModelName: "history-model", Bucket: time.Date(2024, time.January, 4, 0, 0, 0, 0, time.UTC).Unix(), Tokens: 2},
+			{ModelName: "history-model", Bucket: time.Date(2029, time.January, 4, 0, 0, 0, 0, time.UTC).Unix(), Tokens: 3},
+		}
+		meta := map[string]rankingModelMeta{"history-model": {vendor: "history-vendor"}}
+		models := buildModelHistory(buckets, []model.RankingQuotaTotal{{ModelName: "history-model", TotalTokens: 5}}, meta, all)
+		require.Len(t, models.Points, 2)
+		assert.Equal(t, "Jan 4, 2024", models.Points[0].Label)
+		assert.Equal(t, "Jan 4, 2029", models.Points[1].Label)
+		vendors := buildVendorShareHistory(buckets, []RankedVendor{{Vendor: "history-vendor", TotalTokens: 5, Share: 1}}, 5, meta, all)
+		require.Len(t, vendors.Points, 2)
+		assert.Equal(t, models.Points[0].Label, vendors.Points[0].Label)
+		assert.Equal(t, models.Points[1].Label, vendors.Points[1].Label)
+	})
 }
 
 // DSNs must point to isolated test databases. Logs use a separate SQLite
@@ -309,6 +368,167 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, rows, after)
 				})
 			}
+			t.Run("calendar_partial_hours", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
+				model.InvalidatePricingCache()
+				t.Cleanup(model.InvalidatePricingCache)
+				location, err := time.LoadLocation("Asia/Kathmandu")
+				require.NoError(t, err)
+				for _, test := range []struct {
+					period string
+					day    time.Time
+				}{
+					{"calendar_today", time.Date(2025, time.January, 2, 0, 0, 0, 0, location)},
+					{"calendar_week", time.Date(2025, time.January, 6, 0, 0, 0, 0, location)},
+					{"calendar_month", time.Date(2025, time.February, 1, 0, 0, 0, 0, location)},
+					{"calendar_year", time.Date(2025, time.January, 1, 0, 0, 0, 0, location)},
+				} {
+					t.Run(test.period, func(t *testing.T) {
+						const name = "ranking-kathmandu-boundary"
+						config, err := rankingConfig(test.period)
+						require.NoError(t, err)
+						config.location = location
+						now := test.day.Add(150*time.Minute + 987654321*time.Nanosecond)
+						start, end := rankingTimeRange(config, now)
+						require.Equal(t, test.day.Unix(), start)
+						require.NotZero(t, start%3600)
+						var receipts []model.UsageEventReceipt
+						for _, fact := range []struct {
+							at, prompt, quota, read, write int64
+						}{
+							{start - 1, 40, 3, 0, 0},
+							{start, 2, 1, 0, 0},
+							{start + 600, 120, 7, 3, 1},
+							{start + 3600, 16, 4, 0, 0},
+							{end, 4, 2, 0, 0},
+							{end + 1, 8, 5, 0, 0},
+						} {
+							report := prepareRankingBoundaryFact(t, model.UsageEventInput{
+								OccurredAt: fact.at, ModelName: name, UserID: 98260, Username: "boundary-owner",
+								PromptTokens: fact.prompt, QuotaMagnitude: fact.quota,
+								CacheReadTokens: fact.read, CacheWriteTokens: fact.write, UsageSemantic: model.UsageSemanticOpenAI,
+							})
+							receipts = append(receipts, report.Receipt)
+						}
+						t.Cleanup(func() {
+							assert.NoError(t, db.Where("model_name = ?", name).Delete(&model.UsageEvent{}).Error)
+							assert.NoError(t, db.Where("model_name = ?", name).Delete(&model.UsageHour{}).Error)
+						})
+						for _, stage := range []string{"ready_unapplied", "applied", "replayed"} {
+							t.Run(stage, func(t *testing.T) {
+								if stage != "ready_unapplied" {
+									for _, receipt := range receipts {
+										require.NoError(t, model.ApplyUsageEvent(ctx, receipt))
+									}
+								}
+								snapshot, err := buildRankingsSnapshot(ctx, config, now)
+								require.NoError(t, err)
+								assert.Equal(t, RankingTokenTotals{TotalTokens: 142, CacheReadTokens: 3, CacheCreationTokens: 1}, snapshot.Totals)
+								require.Len(t, snapshot.Models, 1)
+								assert.Equal(t, name, snapshot.Models[0].ModelName)
+								assert.Equal(t, float64(255), snapshot.Models[0].GrowthPct)
+								var history int64
+								for _, point := range snapshot.ModelsHistory.Points {
+									history += point.Tokens
+								}
+								assert.EqualValues(t, 142, history)
+								totals, err := model.GetModelUsageTotals(ctx, name, start, end)
+								require.NoError(t, err)
+								assert.Equal(t, model.ModelUsageTotals{Requests: 4, Tokens: 142, Quota: 14}, totals)
+								users, err := model.GetModelUserUsageRanking(ctx, name, start, end, 20)
+								require.NoError(t, err)
+								assert.Equal(t, []model.UserRankingRow{{UserID: 98260, Requests: 4, Tokens: 142, Quota: 14}}, users)
+								previousStart, previousEnd := previousRankingTimeRange(config, start)
+								previous, err := model.GetModelUsageTotals(ctx, name, previousStart, previousEnd)
+								require.NoError(t, err)
+								assert.Equal(t, model.ModelUsageTotals{Requests: 1, Tokens: 40, Quota: 3}, previous, "the previous period excludes every fact at or after B")
+								single, err := model.GetModelUsageTotals(ctx, name, start+600, start+600)
+								require.NoError(t, err)
+								assert.Equal(t, model.ModelUsageTotals{Requests: 1, Tokens: 120, Quota: 7}, single, "one partial hour is not added twice as both range edges")
+							})
+						}
+					})
+				}
+			})
+			t.Run("calendar and rolling totals", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
+				model.InvalidatePricingCache()
+				t.Cleanup(model.InvalidatePricingCache)
+				location, err := time.LoadLocation("America/New_York")
+				require.NoError(t, err)
+				oldLocal := time.Local
+				time.Local = location
+				t.Cleanup(func() { time.Local = oldLocal })
+				now := time.Date(2025, time.March, 9, 12, 0, 0, 0, location)
+				const modelName = "ranking-period-windows"
+				// Each power of two identifies a specific inclusion boundary. All
+				// source times are UTC-hour aligned, as are the existing projections.
+				for _, fact := range []struct {
+					at     string
+					tokens int64
+				}{
+					{"2025-03-09T06:00:00Z", 1},
+					{"2025-03-08T18:00:00Z", 2},
+					{"2025-03-03T06:00:00Z", 4},
+					{"2025-03-02T18:00:00Z", 8},
+					{"2025-03-01T06:00:00Z", 16},
+					{"2025-02-10T18:00:00Z", 32},
+					{"2025-01-15T18:00:00Z", 64},
+					{"2024-12-15T18:00:00Z", 128},
+					{"2024-01-15T18:00:00Z", 256},
+				} {
+					at, err := time.Parse(time.RFC3339, fact.at)
+					require.NoError(t, err)
+					report, err := model.NewUsageSourceReport(ctx, model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
+						KnownMask: model.UsageEventKnownModelName | model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens |
+							model.UsageEventKnownQuota | model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic,
+						OccurredAt: at.Unix(), ModelName: modelName, PromptTokens: fact.tokens, UsageSemantic: model.UsageSemanticOpenAI,
+					})
+					require.NoError(t, err)
+					require.NoError(t, model.PrepareUsageSourceReport(ctx, report))
+					require.NoError(t, model.ConfirmUsageSourceReport(ctx, report, model.UsageEventSourceReady, "ranking-period-fixture"))
+				}
+				t.Cleanup(func() {
+					assert.NoError(t, db.Where("model_name = ?", modelName).Delete(&model.UsageEvent{}).Error)
+					assert.NoError(t, db.Where("model_name = ?", modelName).Delete(&model.UsageHour{}).Error)
+				})
+				for _, test := range []struct {
+					period string
+					tokens int64
+				}{
+					{"calendar_today", 1}, {"rolling_24h", 3},
+					{"calendar_week", 7}, {"rolling_7d", 15},
+					{"calendar_month", 31}, {"rolling_30d", 63},
+					{"calendar_year", 127}, {"rolling_365d", 255}, {"all", 511},
+				} {
+					t.Run(test.period, func(t *testing.T) {
+						config, err := rankingConfig(test.period)
+						require.NoError(t, err)
+						snapshot, err := buildRankingsSnapshot(ctx, config, now)
+						require.NoError(t, err)
+						require.Len(t, snapshot.Models, 1)
+						assert.Equal(t, modelName, snapshot.Models[0].ModelName)
+						assert.Equal(t, test.tokens, snapshot.Models[0].TotalTokens)
+						assert.Equal(t, test.tokens, snapshot.Totals.TotalTokens)
+						var historyTotal int64
+						for _, point := range snapshot.ModelsHistory.Points {
+							historyTotal += point.Tokens
+						}
+						assert.Equal(t, test.tokens, historyTotal)
+						start, end := rankingTimeRange(config, now)
+						usage, err := model.GetModelUsageTotals(ctx, modelName, start, end)
+						require.NoError(t, err)
+						assert.Equal(t, test.tokens, usage.Tokens, "model drawer and ranking totals select the same facts")
+						if test.period == "all" {
+							assert.Equal(t, model.UsageStatisticsCoverageView{}, snapshot.PreviousCoverage)
+							assert.Nil(t, snapshot.Models[0].PreviousRank)
+							assert.Zero(t, snapshot.Models[0].GrowthPct)
+							assert.Empty(t, snapshot.TopMovers)
+							assert.Empty(t, snapshot.TopDroppers)
+						}
+					})
+				}
+			})
 			t.Run("all-model totals", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}))
 				model.InvalidatePricingCache()
@@ -361,6 +581,153 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, cachedSnapshot.Coverage, cachedReplay.Coverage)
 				assert.Equal(t, cachedSnapshot.PreviousCoverage, cachedReplay.PreviousCoverage)
 			})
+			t.Run("partial_hours_preserve_legacy_residue", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}, &model.Vendor{}, &model.LogRequestContentProtection{}))
+				require.NoError(t, logDB.AutoMigrate(&model.LogRequestDetail{}))
+				model.InvalidatePricingCache()
+				t.Cleanup(model.InvalidatePricingCache)
+				const name = "ranking-legacy-boundary"
+				const start int64 = 1735755300
+				const hour int64 = start - start%3600
+				end := start + 9000
+				// This last matrix branch owns a fresh transition, not a marker-only
+				// shortcut. Preserve aggregate-only history alongside real mirrors.
+				for _, table := range []any{&model.UsageStatisticsCoverage{}, &model.UsageStatisticsLineage{}, &model.UsageEventBackfill{}, &model.UsageEventBackfillTuple{}} {
+					require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(table).Error)
+				}
+				t.Cleanup(func() { assert.NoError(t, db.Where("model_name = ?", name).Delete(&model.QuotaData{}).Error) })
+				require.NoError(t, db.Create(&[]model.QuotaData{
+					{UserID: 98260, Username: "boundary-owner", ModelName: name, CreatedAt: hour, NodeName: common.NodeName, Count: 2, Quota: 50, TokenUsed: 100, CacheReadTokens: 10, CacheCreationTokens: 2},
+					{UserID: 98260, Username: "boundary-owner", ModelName: name, CreatedAt: hour + 3600, NodeName: common.NodeName, Count: 1, Quota: 4, TokenUsed: 64},
+				}).Error)
+				for _, fact := range []struct {
+					at, prompt, completion, quota, read, write int64
+					semantic                                 model.UsageSemantic
+				}{
+					{start - 1, 40, 0, 3, 0, 0, model.UsageSemanticOpenAI},
+					{start + 600, 100, 20, 7, 30, 5, model.UsageSemanticAnthropic},
+				} {
+					report := prepareRankingBoundaryFact(t, model.UsageEventInput{
+						OccurredAt: fact.at, UserID: 98260, Username: "boundary-owner", ModelName: name,
+						ExportNode: common.NodeName, PromptTokens: fact.prompt, CompletionTokens: fact.completion,
+						QuotaMagnitude: fact.quota, CacheReadTokens: fact.read, CacheWriteTokens: fact.write, UsageSemantic: fact.semantic,
+					})
+					require.NoError(t, model.ApplyUsageEvent(ctx, report.Receipt))
+					request, _ := gin.CreateTestContext(httptest.NewRecorder())
+					request.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+					request.Set("username", "boundary-owner")
+					model.RecordConsumeLog(request, 98260, model.RecordConsumeLogParams{
+						UsageReport: report, ModelName: name, PromptTokens: int(fact.prompt), CompletionTokens: int(fact.completion), Quota: int(fact.quota),
+					})
+				}
+				var acks int64
+				require.NoError(t, db.Model(&model.UsageLegacyAcknowledgement{}).Count(&acks).Error)
+				require.EqualValues(t, 2, acks, "both source-ready occurrences really belong to quota_data")
+				unowned := prepareRankingBoundaryFact(t, model.UsageEventInput{
+					OccurredAt: start + 3600, UserID: 98260, Username: "boundary-owner", ModelName: name,
+					PromptTokens: 16, QuotaMagnitude: 2, UsageSemantic: model.UsageSemanticOpenAI,
+				})
+				for _, stage := range []string{"before_activation", "activated_unapplied", "applied", "replayed", "logs_cleared"} {
+					t.Run(stage, func(t *testing.T) {
+						if stage == "activated_unapplied" {
+							baseline, err := model.InspectUsageLegacyQuotaData(ctx)
+							require.NoError(t, err)
+							lineage := model.UsageReadLineage{
+								IncludeLegacyQuotaData: true, LegacyQuotaDataMaxID: baseline.MaxID, LegacyBaselineDigest: baseline.Digest,
+								FenceDigest: strings.Repeat("d", 64), LegacySourceNamespace: strings.Repeat("c", 32), LegacyCollectionEpoch: strings.Repeat("d", 32),
+								LiveSourceNamespace: model.UsageLiveSourceNamespace(), LiveCollectionEpoch: model.UsageLiveCollectionEpoch(), DashboardEligibility: model.UsageEventProjectHours,
+							}
+							var high int64
+							require.NoError(t, logDB.Model(&model.Log{}).Select("COALESCE(MAX(id), 0)").Scan(&high).Error)
+							plan := model.UsageEventBackfillPlan{
+								SourceNamespace: lineage.LegacySourceNamespace, CollectionEpoch: lineage.LegacyCollectionEpoch, SourceKind: model.UsageEventSourceLegacyRelational,
+								StartAt: 1, EndAt: end, HighWatermark: high, FenceDigest: lineage.FenceDigest,
+							}
+							page, err := model.InspectUsageEventBackfillBatch(ctx, logDB, plan, model.UsageEventBackfillCursor{}, 100)
+							require.NoError(t, err)
+							require.True(t, page.Exhausted)
+							require.EqualValues(t, 2, page.Next.Rows)
+							plan.ExpectedRows, plan.ManifestDigest = page.Next.Rows, page.Next.Digest
+							progress, err := model.RunUsageEventBackfillBatch(ctx, logDB, plan, 100)
+							require.NoError(t, err)
+							require.True(t, progress.RetainedVerified)
+							require.NoError(t, model.ActivateUsageStatisticsLineage(ctx, lineage, baseline))
+						}
+						if stage == "applied" || stage == "replayed" {
+							require.NoError(t, model.ApplyUsageEvent(ctx, unowned.Receipt))
+						}
+						if stage == "logs_cleared" {
+							deleted, err := model.DeleteOldLogBatch(ctx, end+1, 100)
+							require.NoError(t, err)
+							assert.EqualValues(t, 2, deleted)
+							var retained int64
+							require.NoError(t, logDB.Model(&model.Log{}).Count(&retained).Error)
+							assert.Zero(t, retained)
+						}
+						lineage, err := model.GetUsageReadLineage(ctx)
+						require.NoError(t, err)
+						require.NoError(t, model.AttestUsageStatisticsCoverage(ctx, model.UsageStatisticsCoverage{
+							Family: model.UsageStatisticsDashboard, StartAt: 1, EndAt: end, LineageDigest: lineage.LineageDigest,
+							ManifestDigest: strings.Repeat("e", 64), SourceSeal: strings.Repeat("f", 64),
+						}))
+						current, err := model.GetModelUsageTotals(ctx, name, start, end)
+						require.NoError(t, err)
+						wantCurrent := model.ModelUsageTotals{Requests: 3, Tokens: 235, Quota: 13}
+						wantAll := model.ModelUsageTotals{Requests: 6, Tokens: 375, Quota: 66}
+						if stage == "before_activation" {
+							// Preserve the independent legacy source until cutover; only
+							// its acknowledged boundary occurrences have event seconds.
+							wantCurrent = model.ModelUsageTotals{Requests: 2, Tokens: 219, Quota: 11}
+							wantAll = model.ModelUsageTotals{Requests: 5, Tokens: 359, Quota: 64}
+						}
+						assert.Equal(t, wantCurrent, current, "known boundary facts and complete interior aggregates coexist")
+						previous, err := model.GetModelUsageTotals(ctx, name, hour-86400, start-1)
+						require.NoError(t, err)
+						assert.Equal(t, model.ModelUsageTotals{Requests: 3, Tokens: 140, Quota: 53}, previous, "legacy residue remains visible at its old hour, without including today's owned fact")
+						all, err := model.GetModelUsageTotals(ctx, name, 0, end)
+						require.NoError(t, err)
+						assert.Equal(t, wantAll, all, "aggregate-only history is not discarded or counted twice")
+						snapshot, err := buildRankingsSnapshot(ctx, rankingPeriodConfig{duration: time.Duration(end-start) * time.Second, bucketSize: 3600, location: time.UTC}, time.Unix(end, 0))
+						require.NoError(t, err)
+						assert.False(t, snapshot.Coverage.Complete, "an all-source certificate cannot recover event seconds inside an aggregate-only hour")
+						assert.Equal(t, model.UsageCoveragePartial, snapshot.Coverage.Coverage)
+						assert.Equal(t, model.UsageCoveragePartial, snapshot.Coverage.HistoricalCoverage)
+						assert.Equal(t, lineage.IncludeLegacyQuotaData, snapshot.Coverage.LegacyBaselineIncluded)
+						interior, err := buildRankingsSnapshot(ctx, rankingPeriodConfig{duration: 3599 * time.Second, bucketSize: 3600, location: time.UTC}, time.Unix(hour+7199, 0))
+						require.NoError(t, err)
+						assert.True(t, interior.Coverage.Complete, "complete hours retain their existing coverage contract")
+						dashboard, err := model.GetAllQuotaDates(start, end, "")
+						require.NoError(t, err)
+						var dashboardTokens int
+						for _, row := range dashboard {
+							dashboardTokens += row.TokenUsed
+						}
+						wantDashboard := 80
+						if stage == "before_activation" {
+							wantDashboard = 64
+						}
+						assert.Equal(t, wantDashboard, dashboardTokens, "the shared dashboard still uses its old hourly boundary and cutover policy")
+					})
+				}
+			})
 		})
 	}
+}
+
+// prepareRankingBoundaryFact retains a ready, unapplied occurrence. The source
+// wrapper's ConfirmUsageSourceReport applies immediately, so use the explicit
+// source confirmation API to exercise both projection states with one payload.
+func prepareRankingBoundaryFact(t *testing.T, input model.UsageEventInput) *model.UsageSourceReport {
+	t.Helper()
+	input.KnownMask = model.UsageEventKnownUserID | model.UsageEventKnownUsername | model.UsageEventKnownModelName |
+		model.UsageEventKnownGroupName | model.UsageEventKnownTokenID | model.UsageEventKnownChannelID | model.UsageEventKnownExportNode | model.UsageEventKnownWriterNode | model.UsageEventKnownRequestID |
+		model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens | model.UsageEventKnownQuota |
+		model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic
+	input.WriterNode = common.NodeName
+	input.RequestID = fmt.Sprintf("ranking-boundary-%d", input.OccurredAt)
+	report, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, input)
+	require.NoError(t, err)
+	require.NoError(t, model.PrepareUsageSourceReport(t.Context(), report))
+	require.NoError(t, model.ConfirmUsageEvent(t.Context(), report.Receipt, model.UsageEventOutcome{State: model.UsageEventSourceReady, EvidenceRef: "ranking-boundary-fixture"}))
+	return report
 }

@@ -1270,6 +1270,21 @@ jobs:
           go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
           go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
 
+      - name: Verify model removal keeps usage history and financial rows
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required model removal MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required model removal PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./controller -run '^TestModelDeletionDatabaseMatrix$'
+
+      - name: Verify ranking periods and the shared calendar window
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './service'))) }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required ranking periods MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required ranking periods PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./service -run '^(TestRankingPeriodsResolveCalendarAndRollingWindows|TestRankingLegacyPeriodsAndDefaultsRemainRolling|TestRankingCacheTokensDatabaseMatrix)$'
+          go test -p 1 -count=1 -v ./controller -run '^TestRankingAndModelUsageEndpointsShareCalendarWindow$'
+
       - name: Verify log retention across relational and ClickHouse log stores
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './model'))) }}
         run: go test -p 1 -count=1 -v ./model -run '^(TestLogRequestDetailRetentionDatabaseMatrix|TestLogRequestDetailCapacityDatabaseMatrix|TestLogRequestDetailCapacityReclamationDatabaseMatrix|TestLogRequestDetailCapacityDeletePublicationDatabaseMatrix)$'
