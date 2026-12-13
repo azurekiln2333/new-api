@@ -94,12 +94,12 @@ jobs:
             echo "Reusing existing release $CUSTOM_VERSION" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # An ancestor of main can still differ in workflow files. Keep the
-          # original image SHA and report the restriction before creating a draft.
+          # An ancestor of main can still differ in workflow files. Report the
+          # restriction, but never block recovery: main moves constantly, and a
+          # GITHUB_TOKEN rejection already fails this step with the API message.
           git fetch --no-tags --depth=1 origin refs/heads/main
           if ! git diff --quiet --no-renames --diff-filter=AM FETCH_HEAD HEAD -- .github/workflows/; then
-            echo "::error::Release $CUSTOM_VERSION requires workflow changes relative to main. Create a draft at $RELEASE_SOURCE_SHA with workflow write permission before resuming this release."
-            exit 1
+            echo "::warning::Release $CUSTOM_VERSION differs from main in .github/workflows; draft creation may require workflow write permission."
           fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
           printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
@@ -209,15 +209,24 @@ jobs:
               gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=false > /dev/null
             fi
           fi
-          # A recovery can have no published latest. Other lookup failures are fatal.
-          if ! LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>&1); then
-            if [[ "$LATEST_TAG" == *'(HTTP 404)'* ]]; then
+          # Allow a missing latest on recovery, but verify a requested promotion.
+          for attempt in 1 2 3; do
+            if ! LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>&1); then
+              if [[ "$LATEST_TAG" != *'(HTTP 404)'* ]]; then
+                echo "$LATEST_TAG" >&2
+                exit 1
+              fi
               LATEST_TAG=none
-            else
-              echo "$LATEST_TAG" >&2
+            fi
+            if [[ "$PROMOTION" == no || "$LATEST_TAG" == "$CUSTOM_VERSION" ]]; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo "::error::Expected downloads latest $CUSTOM_VERSION, observed $LATEST_TAG"
               exit 1
             fi
-          fi
+            sleep 2
+          done
           RELEASE_URL=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
           {
             echo "Newest successful image at check = \`$NEWEST_IMAGE_SHA\`"
