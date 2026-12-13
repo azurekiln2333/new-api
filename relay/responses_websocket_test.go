@@ -25,7 +25,9 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -673,9 +675,14 @@ func TestResponsesWSMessageSizeLimit(t *testing.T) {
 
 func TestResponsesWSChannelCapacityShutdownInterruptsBusyWriter(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	previousRedis := common.RedisEnabled
-	common.RedisEnabled = false
-	t.Cleanup(func() { common.RedisEnabled = previousRedis })
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	redisClient := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB = previousRedis, previousClient
+		require.NoError(t, redisClient.Close())
+	})
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	common.RedisEnabled, common.RDB = true, redisClient
 	client, server, cleanupClient := newTestWebSocketPair(t)
 	defer cleanupClient()
 	target, peer, cleanupTarget := newTestWebSocketPair(t)

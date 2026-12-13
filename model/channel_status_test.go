@@ -477,6 +477,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		assert.Equal(t, "rotated-key", stored.Key)
 		assert.Equal(t, int64(350), stored.UsedQuota)
 		assert.Equal(t, "concurrent-model", stored.Models)
+		concurrentInfo.AuthorizationEpoch++ // Disabling the channel invalidates existing routing pins.
 		assert.Equal(t, concurrentInfo, stored.ChannelInfo)
 	})
 
