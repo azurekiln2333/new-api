@@ -345,6 +345,10 @@ func SetApiRouter(router *gin.Engine) {
 			requestPluginRoute.POST("/dry_run", controller.DryRunRequestPlugins)
 		}
 		registerCPARoutes(apiRouter)
+		accountOAuthRoute := apiRouter.Group("/account/oauth", controller.AccountOAuthRequestBoundary(), middleware.DisableCache(), middleware.RootAuth())
+		accountOAuthRoute.POST("/start", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.StartAccountOAuth)
+		accountOAuthRoute.POST("/poll", controller.PollAccountOAuth)
+		accountOAuthRoute.POST("/complete", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.CompleteAccountOAuth)
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")
