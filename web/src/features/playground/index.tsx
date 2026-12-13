@@ -91,7 +91,9 @@ function PlaygroundSession() {
   const mountedRef = useRef(false)
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+    }
   }, [])
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
@@ -194,7 +196,8 @@ function PlaygroundSession() {
       !mountedRef.current ||
       useAuthStore.getState().auth.user?.id !== owner ||
       useAuthStore.getState().auth.session?.sid !== sessionId
-    ) return
+    )
+      return
     if (result.status === 'cancelled') return
     if (result.status === 'ok') {
       toast.success(t('Imported {{count}} chats', { count: result.imported }))

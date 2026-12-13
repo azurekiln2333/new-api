@@ -70,8 +70,15 @@ const parseAccessModule = (
   raw: unknown,
   fallback: HeaderNavAccessConfig
 ): HeaderNavAccessConfig => {
-  if (typeof raw === 'boolean' || typeof raw === 'string' || typeof raw === 'number') {
-    return { enabled: toBoolean(raw, fallback.enabled), requireAuth: fallback.requireAuth }
+  if (
+    typeof raw === 'boolean' ||
+    typeof raw === 'string' ||
+    typeof raw === 'number'
+  ) {
+    return {
+      enabled: toBoolean(raw, fallback.enabled),
+      requireAuth: fallback.requireAuth,
+    }
   }
   if (raw && typeof raw === 'object') {
     const record = raw as Record<string, unknown>
@@ -83,7 +90,9 @@ const parseAccessModule = (
   return { ...fallback }
 }
 
-export function parseHeaderNavModules(value: string | null | undefined): HeaderNavModulesConfig {
+export function parseHeaderNavModules(
+  value: string | null | undefined
+): HeaderNavModulesConfig {
   const base = cloneHeaderNavDefault()
   if (!value) return base
   try {
@@ -94,10 +103,13 @@ export function parseHeaderNavModules(value: string | null | undefined): HeaderN
       rankings: { ...base.rankings },
     }
     Object.entries(parsed).forEach(([key, raw]) => {
-      if (key === 'pricing') result.pricing = parseAccessModule(raw, base.pricing)
-      else if (key === 'rankings') result.rankings = parseAccessModule(raw, base.rankings)
+      if (key === 'pricing')
+        result.pricing = parseAccessModule(raw, base.pricing)
+      else if (key === 'rankings')
+        result.rankings = parseAccessModule(raw, base.rankings)
       else if (typeof raw === 'boolean') result[key] = raw
-      else if (typeof raw === 'string' || typeof raw === 'number') result[key] = toBoolean(raw, Boolean(base[key]))
+      else if (typeof raw === 'string' || typeof raw === 'number')
+        result[key] = toBoolean(raw, Boolean(base[key]))
     })
     return result
   } catch {
@@ -105,7 +117,9 @@ export function parseHeaderNavModules(value: string | null | undefined): HeaderN
   }
 }
 
-export function serializeHeaderNavModules(config: HeaderNavModulesConfig): string {
+export function serializeHeaderNavModules(
+  config: HeaderNavModulesConfig
+): string {
   return JSON.stringify(config)
 }
 
@@ -115,6 +129,8 @@ export function parseSidebarModulesAdmin(
   return parseSidebarModules(value)
 }
 
-export function serializeSidebarModulesAdmin(config: SidebarModulesAdminConfig): string {
+export function serializeSidebarModulesAdmin(
+  config: SidebarModulesAdminConfig
+): string {
   return JSON.stringify(config)
 }

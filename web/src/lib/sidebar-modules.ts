@@ -139,8 +139,7 @@ function migrateRelocatedConsoleModules(
       consoleEnabled && toBoolean(consoleRaw.detail, true)
   }
   if (!Object.hasOwn(generalRaw, 'token')) {
-    result.general.token =
-      consoleEnabled && toBoolean(consoleRaw.token, true)
+    result.general.token = consoleEnabled && toBoolean(consoleRaw.token, true)
   }
   // Only the section switch migrates. Missing children keep their independent
   // defaults so turning the section back on cannot manufacture child denials.
@@ -162,7 +161,9 @@ export function parseSidebarModules(value: unknown): SidebarModulesConfig {
   const generalRaw = asSection(raw.general)
   const result: SidebarModulesConfig = {}
 
-  for (const [sectionKey, defaults] of Object.entries(SIDEBAR_MODULES_DEFAULT)) {
+  for (const [sectionKey, defaults] of Object.entries(
+    SIDEBAR_MODULES_DEFAULT
+  )) {
     const sectionRaw = asSection(raw[sectionKey])
     const merged: SidebarSectionConfig = {
       ...mergeKnownModules(defaults, sectionRaw),
@@ -226,5 +227,7 @@ export function readLegacySidebarModule(
   const raw = asRecord(value)
   if (!raw) return true
   const sectionRaw = asSection(raw[section])
-  return toBoolean(sectionRaw.enabled, true) && toBoolean(sectionRaw[module], true)
+  return (
+    toBoolean(sectionRaw.enabled, true) && toBoolean(sectionRaw[module], true)
+  )
 }
