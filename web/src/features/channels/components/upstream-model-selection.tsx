@@ -347,22 +347,21 @@ export function UpstreamModelSelection(props: UpstreamModelSelectionProps) {
             {props.summaryText ??
               t('Fetched {{count}} models', { count: props.models.length })}
           </span>
-          {!props.showVisibleSelectionControls &&
-            search.trim().length > 0 && (
-              <Button
-                type='button'
-                variant='outline'
-                size='sm'
-                disabled={!categorized.filtered.length}
-                onClick={() =>
-                  props.onChange([
-                    ...new Set([...props.selected, ...categorized.filtered]),
-                  ])
-                }
-              >
-                {t('Select all matching models')}
-              </Button>
-            )}
+          {!props.showVisibleSelectionControls && search.trim().length > 0 && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={!categorized.filtered.length}
+              onClick={() =>
+                props.onChange([
+                  ...new Set([...props.selected, ...categorized.filtered]),
+                ])
+              }
+            >
+              {t('Select all matching models')}
+            </Button>
+          )}
         </div>
       )}
       {showChanges ? (
