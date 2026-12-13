@@ -10,12 +10,11 @@ const locales = ['en', 'zh', 'zh-TW', 'fr', 'ru', 'ja', 'vi']
 
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark']) {
-    test(`upstream endpoint options fit the viewport at ${width}px in ${theme}`, async ({ page }, testInfo) => {
+    test(`upstream endpoint options fit the viewport at ${width}px in ${theme}`, async ({ page: setupPage }, testInfo) => {
       test.setTimeout(120_000)
-      await page.setViewportSize({ width, height: 1000 })
-      await loginAsRoot(page)
+      await loginAsRoot(setupPage)
       const name = `endpoint-width-${randomUUID().slice(0, 8)}`
-      const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+      const created = await apiRequest<{ ids: number[] }>(setupPage, '/api/channel/', {
         method: 'POST',
         data: {
           mode: 'single',
@@ -28,6 +27,9 @@ for (const width of [1440, 375]) {
       const id = created.data?.ids[0]
       if (!id) throw new Error('Failed to create endpoint fixture')
       try {
+        // The login helper forces English on every navigation of the setup page.
+        const page = await setupPage.context().newPage()
+        await page.setViewportSize({ width, height: 1000 })
         await page.addInitScript((mode) => {
           localStorage.setItem('newapi:theme:v1:mode', mode)
           localStorage.setItem('channels:view-mode', 'table')
@@ -67,7 +69,7 @@ for (const width of [1440, 375]) {
           expect.soft(clipped, locale).toEqual([])
         }
       } finally {
-        await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
+        await apiRequest(setupPage, `/api/channel/${id}`, { method: 'DELETE' })
       }
     })
   }
