@@ -862,7 +862,9 @@ test('upstream endpoint menu fits long labels within the available width', async
     'min-w-(--anchor-width)',
     'max-w-(--available-width)'
   )
-  expect(longest).toHaveClass('*:data-[slot=select-item-text]:whitespace-normal')
+  expect(longest).toHaveClass(
+    '*:data-[slot=select-item-text]:whitespace-normal'
+  )
 })
 
 test('changing to an unsupported provider clears and disables upstream endpoints', async () => {
