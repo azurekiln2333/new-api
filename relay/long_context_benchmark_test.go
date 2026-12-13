@@ -267,7 +267,7 @@ func BenchmarkLongContextMissingUsage(b *testing.B) {
 		size    int
 		rewrite bool
 	}{
-		{"short", 256, false}, {"append", 2500000, false}, {"rewrite", 2500000, true},
+		{"short", 256, false}, {"append", 2500000, false}, {"grow", 2500000, false}, {"rewrite", 2500000, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			var contexts [10]*gin.Context
@@ -277,7 +277,11 @@ func BenchmarkLongContextMissingUsage(b *testing.B) {
 				prefix := `{"model":"gpt-4o","messages":[{"role":"user","content":"`
 				suffix := `"},{"role":"assistant","content":"reply"},{"role":"user","content":"turn ` + string(rune('A'+i)) + `"}]}`
 				text := strings.Repeat(" abc", tc.size/4+1)
-				body := []byte(prefix + text[:tc.size-len(prefix)-len(suffix)] + suffix)
+				history := text[:tc.size-len(prefix)-len(suffix)]
+				if tc.name == "grow" {
+					suffix = strings.Repeat(`"},{"role":"assistant","content":"reply"},{"role":"user","content":"next`, i) + suffix
+				}
+				body := []byte(prefix + history + suffix)
 				if tc.rewrite {
 					body[len(body)/2] = byte('A' + i)
 				}

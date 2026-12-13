@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -516,4 +517,42 @@ func TestPromptPrefixCountingPreservesExactUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPromptPrefixIsolation(t *testing.T) {
+	history := strings.Repeat(" abc", 5000) + "\n"
+	text := history + "assistant\nanswer"
+	for _, tc := range []struct {
+		name         string
+		user, token  int
+		model, input string
+	}{
+		{"user", 8, 11, "gpt-4o", text},
+		{"token", 7, 12, "gpt-4o", text},
+		{"encoding", 7, 11, "gpt-4", text},
+		{"changed boundary", 7, 11, "gpt-4o", history + "assistant\n/answer\nnext"},
+		{"changed middle", 7, 11, "gpt-4o", history[:12000] + "中文" + history[12000:] + "assistant\nanswer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cache promptPrefixCache
+			cache.count(&relaycommon.RelayInfo{UserId: 7, TokenId: 11}, "gpt-4o", text, tokenkit.Count)
+			counted := 0
+			got := cache.count(&relaycommon.RelayInfo{UserId: tc.user, TokenId: tc.token}, tc.model, tc.input, func(model, part string) int {
+				counted += len(part)
+				return tokenkit.Count(model, part)
+			})
+			assert.Equal(t, len(tc.input), counted)
+			assert.Equal(t, tokenkit.Count(tc.model, tc.input), got)
+		})
+	}
+	var cache promptPrefixCache
+	var wg sync.WaitGroup
+	for i, suffix := range []string{"assistant\nhello", "assistant\nworld", "user\n你好", "user\nmore\nwords"} {
+		wg.Go(func() {
+			info := &relaycommon.RelayInfo{UserId: 7, TokenId: 11 + i%2}
+			input := history + suffix
+			assert.Equal(t, tokenkit.Count("gpt-4o", input), cache.count(info, "gpt-4o", input, tokenkit.Count))
+		})
+	}
+	wg.Wait()
 }
