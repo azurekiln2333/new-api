@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -253,5 +254,63 @@ func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
 			b.ReportMetric(float64(bodyBytes), "body-bytes/op")
 			b.ReportMetric(float64(tokens), "tokens/op")
 		})
+	}
+}
+
+// Stop at a deterministic model mapping cycle to measure request preparation
+// after validation without including output serialization, the network or billing.
+func BenchmarkLongContextGeminiEmbeddingPrepare(b *testing.B) {
+	for _, size := range []int{256, 2500000} {
+		for _, batch := range []bool{false, true} {
+			action := "embedContent"
+			if batch {
+				action = "batchEmbedContents"
+			}
+			b.Run(fmt.Sprintf("%s/%d_bytes", action, size), func(b *testing.B) {
+				var contexts [10]*gin.Context
+				var infos [10]*relaycommon.RelayInfo
+				tokens := 0
+				for i := range contexts {
+					prefix := `{"content":{"parts":[{"text":"` + string(rune('A'+i))
+					suffix := `"}]}}`
+					if batch {
+						prefix = `{"requests":[` + prefix
+						suffix += `,{"content":{"parts":[{"text":"tail"}]}}]}`
+					}
+					text := strings.Repeat(" abc", size/4+1)
+					body := prefix + text[:size-len(prefix)-len(suffix)] + suffix
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/embedding-client:"+action, strings.NewReader(body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+					common.SetContextKey(c, constant.ContextKeyOriginalModel, "embedding-client")
+					c.Set("model_mapping", `{"embedding-client":"embedding-other","embedding-other":"embedding-client"}`)
+					b.Cleanup(func() { common.CleanupBodyStorage(c) })
+					req, err := helper.GetAndValidateRequest(c, types.RelayFormatGemini)
+					require.NoError(b, err)
+					contexts[i] = c
+					infos[i] = relaycommon.GenRelayInfoGemini(c, req)
+					if i == 0 {
+						tokens = tokenkit.Count("gpt-4o", req.GetTokenCountMeta().CombineText)
+						if size > 256 && (tokens < 600000 || tokens > 650000) {
+							b.Fatalf("long fixture tokens=%d, want 600000..650000", tokens)
+						}
+					}
+				}
+				b.ReportAllocs()
+				b.SetBytes(int64(size))
+				b.ResetTimer()
+				for i := range b.N {
+					index := i % len(contexts)
+					info := *infos[index]
+					apiErr := GeminiEmbeddingHandler(contexts[index], &info)
+					if apiErr == nil || apiErr.GetErrorCode() != types.ErrorCodeChannelModelMappedError {
+						b.Fatalf("expected mapping cycle, got %v", apiErr)
+					}
+				}
+				b.ReportMetric(float64(size), "body-bytes/op")
+				b.ReportMetric(float64(tokens), "tokens/op")
+			})
+		}
 	}
 }

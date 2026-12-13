@@ -130,13 +130,17 @@ jobs:
             if [[ "$revision" == baseline ]]; then
               source_dir="$baseline_dir"
             fi
-            for package in middleware relay; do
+            for stage in middleware relay embedding; do
+              package="$stage"
               benchmark='ChannelSelect$/^long_context_(600k_tokens|goal_turn)$'
-              if [[ "$package" == relay ]]; then
+              if [[ "$stage" == embedding ]]; then
+                package=relay
+                benchmark='GeminiEmbeddingPrepare$/^(embedContent|batchEmbedContents)$/^2500000_bytes$'
+              elif [[ "$stage" == relay ]]; then
                 benchmark='PassthroughPrepareResponses$/^2500000_bytes$'
               fi
-              profile_binary="$RUNNER_TEMP/long-context-profile-$revision-$package.test"
-              profile_prefix="$output/$revision-$package-routing-profile"
+              profile_binary="$RUNNER_TEMP/long-context-profile-$revision-$stage.test"
+              profile_prefix="$output/$revision-$stage-routing-profile"
               (cd "$source_dir" && go test "./$package" -o "$profile_binary" -run '^$' \
                 -bench "^BenchmarkLongContext${benchmark}" -benchmem -benchtime=3s -count=1 \
                 -cpuprofile="$profile_prefix.cpu.pprof" -memprofile="$profile_prefix.mem.pprof") \
