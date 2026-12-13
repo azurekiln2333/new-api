@@ -8,6 +8,7 @@ on:
       - 'service/**'
       - 'relay/**'
       - 'model/log_request*'
+      - 'model/long_context_benchmark_test.go'
       - 'msgscan/**'
       - 'plugins/tasks/request-filter/**'
       - 'tokenkit/**'
@@ -115,6 +116,34 @@ jobs:
             done
           done
           diff -u "$output/baseline-token-records.txt" "$output/candidate-token-records.txt"
+          # Profile diagnostics run after every unprofiled five-sample comparison.
+          # Their instrumented timings are not benchmark acceptance samples.
+          {
+            printf "baseline=%s\ncandidate=%s\nGOMAXPROCS=%s\n" "$baseline_sha" "$candidate_sha" "$GOMAXPROCS"
+            printf 'diagnostics=CPU and alloc_space; 3s per long model benchmark; count=1\n'
+            printf 'timings=instrumented diagnostics only; compare the original five-sample reports\n'
+            printf 'memory_sampling=Go default; no memprofilerate override\n'
+            sha256sum model/long_context_benchmark_test.go "$baseline_dir/model/long_context_benchmark_test.go"
+          } | tee "$output/profile-metadata.txt"
+          for revision in baseline candidate; do
+            source_dir="$GITHUB_WORKSPACE"
+            if [[ "$revision" == baseline ]]; then
+              source_dir="$baseline_dir"
+            fi
+            profile_binary="$RUNNER_TEMP/long-context-profile-$revision-model.test"
+            for stage in Capture Pipeline Read; do
+              profile_prefix="$output/$revision-model-$stage-profile"
+              (cd "$source_dir" && go test ./model -o "$profile_binary" -run '^$' \
+                -bench "^BenchmarkLongContext${stage}$/^2_5mb_600k$" -benchmem -benchtime=3s -count=1 \
+                -cpuprofile="$profile_prefix.cpu.pprof" -memprofile="$profile_prefix.mem.pprof") \
+                | tee "$profile_prefix-diagnostics.txt"
+              grep -Eq "^BenchmarkLongContext${stage}/2_5mb_600k-[0-9]+[[:space:]]+[0-9]+" "$profile_prefix-diagnostics.txt"
+              go tool pprof -top -nodecount=40 "$profile_binary" "$profile_prefix.cpu.pprof" \
+                > "$profile_prefix-cpu-top.txt"
+              go tool pprof -top -alloc_space -nodecount=40 "$profile_binary" "$profile_prefix.mem.pprof" \
+                > "$profile_prefix-alloc-space-top.txt"
+            done
+          done
           for report in "$output"/*.txt; do
             {
               printf "\n### %s\n\n" "$(basename "$report")"
