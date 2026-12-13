@@ -1183,7 +1183,16 @@ test.describe('security audit console', () => {
     expect(remaining.data!.total).toBe(1)
     expect(remaining.data!.items[0].event_id).toBe(body.data.tombstone_event_id)
     expect(remaining.data!.items[0].action).toBe('audit.clear')
-    await expect(page.getByText('Audit records cleared')).toBeVisible()
+    // The success prompt renders both in the Settings panel's clear status and
+    // as a notification toast. Scope it to the Settings panel so the assertion
+    // names the prompt it checks instead of matching both elements.
+    const settingsPanel = page.getByRole('tabpanel', {
+      name: 'Settings',
+      exact: true,
+    })
+    await expect(
+      settingsPanel.getByText('Audit records cleared', { exact: true })
+    ).toBeVisible()
 
     // Re-seed so later specs and manual inspection still have audit history.
     await seedAuditRow(page).then((next) => next.restore())
