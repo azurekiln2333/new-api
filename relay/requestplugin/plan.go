@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -96,8 +97,15 @@ type Plan struct {
 	// scopes holds, by instance id, the scopes that must all hold a request
 	// for a plugin scope instance to run: the confirmed one and the one its
 	// plugin declares now.
-	scopes        map[string][]*request_plugin_setting.Scope
-	reviewDryRun  bool
+	scopes map[string][]*request_plugin_setting.Scope
+	// filterScan belongs to this request, never to a shared plugin instance.
+	filterScan  *filterBodyScan
+	filterParts map[[32]byte]filterVerdict
+	// reviewDryRun marks a background review whose verdict is recorded but
+	// never sent as a billed relay.
+	reviewDryRun bool
+	// reviewResults caches the verdicts reviewModel already resolved for this
+	// request's plan.
 	reviewResults map[[32]byte]jsplugin.ReviewModelResult
 }
 
@@ -301,6 +309,11 @@ type Call struct {
 	// (not JSON, or sent unchanged): every instance in scope is then
 	// recorded as unchecked and does not run.
 	Body []byte
+	// messageScanContext owns the shared scan for this request. A nonzero
+	// storage ID proves Body came from the installed immutable snapshot;
+	// earlier plugin patches clear that proof by changing the body view.
+	messageScanContext   *gin.Context
+	messageScanStorageID uint64
 	// Headers are the header.patch effects earlier outbound steps of this
 	// attempt queued.
 	Headers []requestpatch.Effect
@@ -393,6 +406,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		for _, finding := range next.findings {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 		}
+		step.HitAction = next.hitAction
 		if err != nil {
 			step.Action, step.Error, step.Detail = "fail", class, class+": "+err.Error()
 			var transformErr *jsplugin.TransformError
@@ -441,6 +455,7 @@ type change struct {
 	reasoning *requestpatch.Effect
 	effects   int
 	findings  []jsplugin.TransformFinding
+	hitAction string
 	reject    *jsplugin.TransformResult
 	record    relaycommon.RequestPluginRecord
 	review    *relaycommon.RequestPluginReview
@@ -449,9 +464,24 @@ type change struct {
 // runInstance calls one instance on body and checks its effects. The error
 // class names the failure for the audit.
 func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plugin_setting.Instance, plugin *jsplugin.LoadedPlugin, body []byte, headers []requestpatch.Effect) (change, string, error) {
+	if result, ok := p.filterInstance(ctx, call, instance, plugin, body); ok {
+		next := change{body: body, findings: result.Findings}
+		if result.Action == "reject" {
+			next.reject, next.hitAction = &result, "reject"
+		} else if len(result.Findings) > 0 {
+			next.hitAction = "observe"
+		}
+		return next, "", nil
+	}
 	view, media := body, []inlineMedia(nil)
 	if call.form == nil {
-		view, media = scanMedia(body)
+		// A declined filter fast path already prepared the host media view.
+		// Reuse only that exact immutable body, never a previous stage's view.
+		if scanned := p.filterScan; scanned != nil && scanned.mediaView != nil && len(body) > 0 && len(scanned.body) == len(body) && &scanned.body[0] == &body[0] {
+			view, media = scanned.mediaView, scanned.media
+		} else {
+			view, media = scanMedia(body)
+		}
 	}
 	request := jsplugin.TransformRequest{Body: view, Summary: call.Summary, Form: call.form != nil}
 	if call.Stage == StageOutbound || call.Stage == StageEgress {
@@ -507,8 +537,18 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 	}
 
 	next := change{body: body, findings: result.Findings, review: review}
-	for _, finding := range result.Findings {
-		next.record.Findings = append(next.record.Findings, publicFinding(instance.Plugin, finding.Rule, finding.Category, finding.Count))
+	if instance.Plugin == "request-filter" {
+		// The filter's own findings stay in the plan; the hit action labels
+		// the public record instead of the matched rule.
+		if result.Action == "reject" {
+			next.hitAction = "reject"
+		} else if gjson.GetBytes(instance.Config, "hitAction").Str == "observe" && len(result.Findings) > 0 {
+			next.hitAction = "observe"
+		}
+	} else {
+		for _, finding := range result.Findings {
+			next.record.Findings = append(next.record.Findings, publicFinding(instance.Plugin, finding.Rule, finding.Category, finding.Count))
+		}
 	}
 	next.record.Attachments, next.record.MoreAttachments = attachments.record()
 	if len(result.Notice) > 0 {
