@@ -58,4 +58,7 @@ func cleanupLogRequestContent() {
 	if err := model.MaintainConfiguredLogRequestCapacity(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
 		common.SysError(common.LogText("failed to maintain original request content capacity: %s", err.Error()))
 	}
+	if err := model.CollectOrphanRequestContentBlobs(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
+		common.SysError(common.LogText("failed to reclaim orphan original request chunks: %s", err.Error()))
+	}
 }
