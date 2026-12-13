@@ -2,7 +2,7 @@ name: Publish fork release assets
 
 # Runs after the image workflow succeeds, on the exact image commit. Release
 # creation, server binaries, desktop installers and publication live here so a
-# release-side permission failure can never redden or block the image push.
+# release-side permission failure cannot fail the image workflow.
 
 on:
   workflow_run:
@@ -151,9 +151,9 @@ jobs:
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Serialize releases writing downloads latest. Image publication runs separately.
+    # Share the main image queue only for the final check and publication.
     concurrency:
-      group: fork-downloads-latest-${{ github.repository }}
+      group: fork-image-refs/heads/main
       cancel-in-progress: false
       queue: max
     permissions:
@@ -192,7 +192,7 @@ jobs:
               fi
             done
           fi
-          # This is a snapshot of successful image runs, not a lock on GHCR.
+          # The main image workflow cannot finish another push during promotion.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')
           [[ "$NEWEST_IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing successful image SHA'; exit 1; }
