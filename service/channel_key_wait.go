@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -131,8 +132,12 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				}
 				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 				if err != nil {
+					if errors.Is(err, model.ErrChannelKeyEntryRevisionStale) {
+						continue
+					}
 					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
 						apiErr = err
+						break
 					}
 					continue
 				}
