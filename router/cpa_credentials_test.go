@@ -184,7 +184,7 @@ func newCPAFixture(t *testing.T) *cpaFixture {
 	})
 	common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
 	model.DB, model.LOG_DB = database, database
-	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.UserAccessToken{}, &model.Account{},
+	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.UserAccessToken{}, &model.Account{}, &model.CPASource{},
 		&model.AuthFlow{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.UserOAuthBinding{},
 		&model.AuditLog{}, &model.AuditEventOutbox{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	testutil.PrepareSessionSigningKey(t, database)
@@ -300,7 +300,7 @@ func saveCPASettings(t *testing.T, fixture *cpaFixture, baseURL, managementKey s
 	current, err := model.GetCPASettings(t.Context())
 	require.NoError(t, err)
 	input := model.CPASettingsUpdate{BaseURL: baseURL, ManagementKey: managementKey, Revision: current.Revision}
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -315,8 +315,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	fixture := newCPAFixture(t)
 	const syntheticKey = "synthetic-cpa-management-key-not-for-production"
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: syntheticKey}
-	proof := fixture.settingsProof(t, input)
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -388,7 +387,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	assert.NotContains(t, fixture.logs.String(), "synthetic-rejected-draft")
 
 	input.ManagementKey, input.Revision = "", result.Data.Revision
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	assert.True(t, result.Data.KeyConfigured, "blank keeps the key")
@@ -396,7 +395,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(&model.Option{Key: stored.Key}).Take(&retained).Error)
 	assert.Equal(t, stored.Value, retained.Value, "blank is not a re-encryption or circuit reset")
 	input.ClearKey, input.Revision = true, result.Data.Revision
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	assert.False(t, result.Data.KeyConfigured)
@@ -407,7 +406,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	require.NoError(t, fixture.database.Find(&events).Error)
 	encodedEvents, err := common.Marshal(events)
 	require.NoError(t, err)
-	for _, secret := range []string{syntheticKey, stored.Value, proof} {
+	for _, secret := range []string{syntheticKey, stored.Value} {
 		assert.NotContains(t, string(encodedEvents), secret)
 	}
 	assert.NotContains(t, fixture.logs.String(), syntheticKey)
@@ -426,7 +425,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(mutations[index].ParamsJson, &params))
 		assert.Equal(t, "cpa", params.Key)
 		assert.Equal(t, action, params.KeyAction)
-		assert.Equal(t, "password", params.Method)
+		assert.Equal(t, "session", params.Method)
 	}
 }
 
@@ -463,6 +462,10 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 			{http.MethodGet, "/api/cpa/settings"}, {http.MethodPut, "/api/cpa/settings"},
 			{http.MethodPost, "/api/cpa/test"}, {http.MethodGet, "/api/cpa/credentials"},
 			{http.MethodPost, "/api/cpa/credentials/row/usage"},
+			{http.MethodGet, "/api/cpa/sources"}, {http.MethodPost, "/api/cpa/sources"},
+			{http.MethodPut, "/api/cpa/sources/1"}, {http.MethodDelete, "/api/cpa/sources/1"},
+			{http.MethodPost, "/api/cpa/sources/test"}, {http.MethodGet, "/api/cpa/sources/credentials"},
+			{http.MethodPost, "/api/cpa/sources/1/credentials/row/usage"},
 		} {
 			response := fixture.request(t, route.method, route.path, test.credential, proof, input)
 			assert.Equal(t, test.status, response.Code, route.method+" "+route.path+": "+response.Body.String())
@@ -472,19 +475,26 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 		}
 	}
-	assert.Zero(t, upstreamCalls.Load(), "all five CPA routes reject unauthorized identities before dispatch")
+	assert.Zero(t, upstreamCalls.Load(), "all CPA routes reject unauthorized identities before dispatch")
+	// Active root browser session can update CPA settings directly without a 2FA popup.
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-	wrong := input
-	wrong.BaseURL = "https://different.example.test"
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, wrong)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	// A revoked root browser session must be rejected immediately.
+	revokedSession, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "revoked-cpa-root")
+	require.NoError(t, err)
+	revokedIdentity, err := service.ParseAccessToken(revokedSession.AccessToken)
+	require.NoError(t, err)
+	_, err = model.RevokeUserSession(fixture.root.Id, revokedIdentity.SessionID, "test-revoke")
+	require.NoError(t, err)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPut, "/api/cpa/settings"},
+		{http.MethodPost, "/api/cpa/sources"},
+		{http.MethodPost, "/api/cpa/sources/test"},
+	} {
+		response = fixture.request(t, route.method, route.path, revokedSession.AccessToken, "", input)
+		assert.Equal(t, http.StatusUnauthorized, response.Code, route.method+" "+route.path)
+	}
 	for _, credential := range []string{bundle.AccessToken, rootPAT} {
 		response = fixture.request(t, http.MethodGet, "/api/verify/methods?scope=cpa.settings.update", credential, "", nil)
 		assert.Equal(t, http.StatusForbidden, response.Code)
@@ -506,14 +516,13 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 		assert.NotContains(t, response.Body.String(), "password@")
 	}
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-atomic-key"}
-	proof := fixture.settingsProof(t, input)
 	const callback = "cpa:reject-audit"
 	require.NoError(t, fixture.database.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
 		if event, ok := tx.Statement.Dest.(*model.AuditEventOutbox); ok && event.Action == "option.update" {
 			_ = tx.AddError(fmt.Errorf("synthetic-atomic-key private database details"))
 		}
 	}))
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	require.NoError(t, fixture.database.Callback().Create().Remove(callback))
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
@@ -521,11 +530,9 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 	var count int64
 	require.NoError(t, fixture.database.Model(&model.Option{}).Where(map[string]any{"key": []string{"cpa.base_url", "cpa.management_key", "cpa.dispatch_state"}}).Count(&count).Error)
 	assert.Zero(t, count, "settings and their audit roll back together")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED", "business failure never restores proof")
 	t.Setenv("CRYPTO_SECRET", "")
 	t.Setenv("SESSION_SECRET", "")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
 }
@@ -757,17 +764,9 @@ func TestCPAClientStopsAcrossConnectionsAfterManagement401Or403(t *testing.T) {
 				settings = saveCPASettings(t, fixture, upstream.URL, supplied)
 				assert.Positive(t, settings.AuthFailedAt)
 			}
-			probeJSON, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
-			require.NoError(t, err)
-			proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeJSON})
 			response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, "", service.CPAProbeContext{Revision: settings.Revision})
-			assert.Equal(t, http.StatusForbidden, response.Code)
-			assert.EqualValues(t, 2, calls.Load())
-			response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision})
 			assert.Contains(t, response.Body.String(), "CPA_AUTH_FAILED")
-			assert.EqualValues(t, 3, calls.Load(), "one explicit proof permits one failed probe")
-			response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision})
-			assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+			assert.EqualValues(t, 3, calls.Load(), "one explicit probe permits one failed probe")
 			_, err = peer.TestConnection(t.Context(), settings.Revision)
 			assert.ErrorIs(t, err, model.ErrCPABusy, "manual probe cooldown is durable across nodes")
 			assert.EqualValues(t, 3, calls.Load())
@@ -775,7 +774,7 @@ func TestCPAClientStopsAcrossConnectionsAfterManagement401Or403(t *testing.T) {
 			current, err := model.CheckCPARequest(t.Context(), fixture.peer)
 			require.NoError(t, err)
 			assert.NotEqual(t, settings.Revision, current.Revision)
-			for _, secret := range []string{key, proof, "synthetic-cpa-actually-new-key"} {
+			for _, secret := range []string{key, "synthetic-cpa-actually-new-key"} {
 				assert.NotContains(t, fixture.appLogs.String()+fixture.logs.String(), secret)
 			}
 		})
@@ -975,11 +974,8 @@ func TestCPAProbeRecoveryInvalidatesOtherNodeUsageAndNegativeCache(t *testing.T)
 	require.ErrorIs(t, err, model.ErrCPAAuthFailed)
 	refreshed.Store(true)
 	reject.Store(false)
-	probeContext, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
-	require.NoError(t, err)
-	proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeContext})
 	service.DefaultCPAClient = peer
-	response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision})
+	response = fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, "", service.CPAProbeContext{Revision: settings.Revision})
 	service.DefaultCPAClient = fixture.client
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"success":true`)
@@ -1499,20 +1495,24 @@ func TestCPAProofIssuanceRejectsInvalidContextAndChangedFactor(t *testing.T) {
 		assert.NotContains(t, response.Body.String(), "synthetic-context-secret")
 	}
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-policy-key"}
+	operation, err := service.CPASettingsOperation(input)
+	require.NoError(t, err)
 	proof := fixture.settingsProof(t, input)
 	other, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "other-cpa-browser")
 	require.NoError(t, err)
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", other.AccessToken, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_INVALID")
+	otherIdentity, err := service.ParseAccessToken(other.AccessToken)
+	require.NoError(t, err)
+	_, err = service.ConsumeOperationProof(proof, otherIdentity, operation)
+	assert.ErrorIs(t, err, service.ErrAuthTokenInvalid)
 	require.NoError(t, fixture.database.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_EXPIRED")
+	_, err = service.ConsumeOperationProof(proof, fixture.identity, operation)
+	assert.ErrorIs(t, err, service.ErrAuthTokenExpired)
 	proof = fixture.settingsProof(t, input)
 	require.NoError(t, fixture.database.Create(&model.TwoFA{UserId: fixture.root.Id, Secret: "synthetic-unused-twofa-seed", IsEnabled: true}).Error)
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_METHOD_MISMATCH", "an enrolled factor cannot be bypassed by a previously issued password proof")
+	_, err = service.ConsumeOperationProof(proof, fixture.identity, operation)
+	assert.ErrorIs(t, err, service.ErrProofMethod, "an enrolled factor cannot be bypassed by a previously issued password proof")
 	common.PasswordLoginEnabled = false
-	response = fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{Scope: service.VerificationScopeCPASettings, Context: []byte(`{"base_url":"https://cpa.example.test","revision":"","key_action":"replace"}`), Method: "password", Password: "synthetic-cpa-root-password!"})
+	response := fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{Scope: service.VerificationScopeCPASettings, Context: []byte(`{"base_url":"https://cpa.example.test","revision":"","key_action":"replace"}`), Method: "password", Password: "synthetic-cpa-root-password!"})
 	assert.NotContains(t, response.Body.String(), "proof_token")
 	var count int64
 	require.NoError(t, fixture.database.Model(&model.Option{}).Where(&model.Option{Key: "cpa.management_key"}).Count(&count).Error)
@@ -1784,10 +1784,7 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 	assert.EqualValues(t, 1, calls.Load())
 	responses = append(responses, fixture.request(t, http.MethodGet, "/api/cpa/credentials", fixture.browser, "", nil))
 	assert.EqualValues(t, 1, calls.Load(), "the second response is the encoded display cache")
-	probeJSON, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
-	require.NoError(t, err)
-	proof := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeJSON})
-	responses = append(responses, fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, proof, service.CPAProbeContext{Revision: settings.Revision}))
+	responses = append(responses, fixture.request(t, http.MethodPost, "/api/cpa/test", fixture.browser, "", service.CPAProbeContext{Revision: settings.Revision}))
 	assert.EqualValues(t, 2, calls.Load(), "the root-authorized probe returns the same safe typed projection")
 	for index, response := range responses {
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -1809,6 +1806,213 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 		assert.Equal(t, "Ordinary status remains readable", plain.StatusMessage)
 	}
 	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
+}
+
+func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
+	t.Run("multi-source CRUD, pre-save draft test, aggregation, partial failure, recovery and usage", func(t *testing.T) {
+		fixture := newCPAFixture(t)
+		const keyOne = "synthetic-multi-cpa-key-one"
+		const keyTwo = "synthetic-multi-cpa-key-two"
+		var rejectTwo atomic.Bool
+
+		upstreamOne := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Header.Get("Authorization") != "Bearer "+keyOne {
+				writer.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			switch request.URL.Path {
+			case "/v0/management/auth-files":
+				_, _ = fmt.Fprintf(writer, `{"files":[{"auth_index":"cpa1-claude","name":"CPA1 Claude","provider":"claude","status":"active","status_message":"ok %s","account_type":"oauth","account":"one@example.test"}]}`, keyOne)
+			case "/v0/management/api-call":
+				encoded, err := common.Marshal(map[string]any{"status_code": 200, "body": `{"five_hour":{"utilization":23.5}}`})
+				assert.NoError(t, err)
+				_, _ = writer.Write(encoded)
+			default:
+				writer.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(upstreamOne.Close)
+
+		upstreamTwo := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if rejectTwo.Load() || request.Header.Get("Authorization") != "Bearer "+keyTwo {
+				writer.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			if request.URL.Path == "/v0/management/auth-files" {
+				_, _ = io.WriteString(writer, `{"files":[{"auth_index":"cpa2-codex","name":"CPA2 Codex","provider":"codex","status":"active","account_type":"oauth","account":"two@example.test"}]}`)
+				return
+			}
+			writer.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(upstreamTwo.Close)
+
+		// 1. Pre-save draft probe works directly before any source is saved, with no 2FA popup.
+		response := fixture.request(t, http.MethodPost, "/api/cpa/sources/test", fixture.browser, "", map[string]any{
+			"base_url":       upstreamOne.URL,
+			"management_key": keyOne,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var probeResult cpaHTTPResult[service.CPACredentialsResult]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &probeResult))
+		require.True(t, probeResult.Success)
+		require.Len(t, probeResult.Data.Items, 1)
+		assert.Equal(t, "ok [redacted]", probeResult.Data.Items[0].StatusMessage)
+		assert.NotContains(t, response.Body.String(), keyOne)
+
+		// Invalid non-loopback HTTP URL rejected cleanly.
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources/test", fixture.browser, "", map[string]any{
+			"base_url":       "http://cpa.azurekiln.cn",
+			"management_key": keyOne,
+		})
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Contains(t, response.Body.String(), "CPA_SETTINGS_INVALID")
+
+		// Bad key draft probe returns CPA_AUTH_FAILED without leaking the key.
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources/test", fixture.browser, "", map[string]any{
+			"base_url":       upstreamOne.URL,
+			"management_key": "synthetic-wrong-draft-key",
+		})
+		assert.Equal(t, http.StatusBadGateway, response.Code)
+		assert.Contains(t, response.Body.String(), "CPA_AUTH_FAILED")
+		assert.NotContains(t, response.Body.String(), "synthetic-wrong-draft-key")
+
+		// 2. Create two distinct CPA sources (one named, one auto-named from host).
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", map[string]any{
+			"name":           "Primary CPA",
+			"base_url":       upstreamOne.URL,
+			"management_key": keyOne,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var srcOneResp cpaHTTPResult[model.CPASourceView]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &srcOneResp))
+		require.True(t, srcOneResp.Success)
+		srcOne := srcOneResp.Data
+		assert.Equal(t, "Primary CPA", srcOne.Name)
+		assert.True(t, srcOne.Enabled)
+		assert.True(t, srcOne.KeyConfigured)
+		assert.NotContains(t, response.Body.String(), keyOne)
+
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", map[string]any{
+			"base_url":       upstreamTwo.URL + "/",
+			"management_key": keyTwo,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var srcTwoResp cpaHTTPResult[model.CPASourceView]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &srcTwoResp))
+		require.True(t, srcTwoResp.Success)
+		srcTwo := srcTwoResp.Data
+		assert.NotEmpty(t, srcTwo.Name, "empty name falls back to URL host")
+		assert.Equal(t, upstreamTwo.URL, srcTwo.BaseURL)
+
+		var storedRow model.CPASource
+		require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).First(&storedRow, srcOne.Id).Error)
+		assert.True(t, strings.HasPrefix(storedRow.SealedKey, "v1:"))
+
+		// 3. Aggregated credentials return items from both sources tagged with source_id/source_name.
+		response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var aggResp cpaHTTPResult[struct {
+			Items  []service.CPACredential `json:"items"`
+			Errors []struct {
+				SourceID int    `json:"source_id"`
+				Code     string `json:"code"`
+			} `json:"errors"`
+		}]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &aggResp))
+		require.True(t, aggResp.Success)
+		require.Len(t, aggResp.Data.Items, 2)
+		assert.Empty(t, aggResp.Data.Errors)
+		assert.Equal(t, srcOne.Id, aggResp.Data.Items[0].SourceID)
+		assert.Equal(t, "Primary CPA", aggResp.Data.Items[0].SourceName)
+		assert.Equal(t, srcTwo.Id, aggResp.Data.Items[1].SourceID)
+
+		// Per-source filter returns only source 1.
+		response = fixture.request(t, http.MethodGet, fmt.Sprintf("/api/cpa/sources/credentials?source_id=%d", srcOne.Id), fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &aggResp))
+		require.Len(t, aggResp.Data.Items, 1)
+		assert.Equal(t, "cpa1-claude", aggResp.Data.Items[0].AuthIndex)
+
+		// 4. Per-source usage refresh works independently.
+		response = fixture.request(t, http.MethodPost, fmt.Sprintf("/api/cpa/sources/%d/credentials/cpa1-claude/usage", srcOne.Id), fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"utilization":23.5`)
+
+		// 5. Partial source failure isolates cleanly: Source 2 fails 401 while Source 1 still loads.
+		fixture.client.InvalidateSourceCache(srcTwo.Id)
+		rejectTwo.Store(true)
+		response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &aggResp))
+		require.Len(t, aggResp.Data.Items, 1)
+		assert.Equal(t, srcOne.Id, aggResp.Data.Items[0].SourceID)
+		require.Len(t, aggResp.Data.Errors, 1)
+		assert.Equal(t, srcTwo.Id, aggResp.Data.Errors[0].SourceID)
+		assert.Equal(t, "CPA_AUTH_FAILED", aggResp.Data.Errors[0].Code)
+
+		// 6. Post-save test recovers Source 2 without retyping key once upstream accepts again.
+		rejectTwo.Store(false)
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources/test", fixture.browser, "", map[string]any{"id": srcTwo.Id})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		recovered, err := model.GetCPASource(t.Context(), srcTwo.Id)
+		require.NoError(t, err)
+		assert.Zero(t, recovered.AuthFailedAt)
+
+		// 7. Update (disable) and Delete Source 2 cleanly.
+		disabled := false
+		response = fixture.request(t, http.MethodPut, fmt.Sprintf("/api/cpa/sources/%d", srcTwo.Id), fixture.browser, "", map[string]any{
+			"name":     "Secondary CPA",
+			"base_url": upstreamTwo.URL,
+			"enabled":  &disabled,
+			"revision": recovered.Revision,
+		})
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &aggResp))
+		require.Len(t, aggResp.Data.Items, 1)
+		assert.Empty(t, aggResp.Data.Errors)
+
+		response = fixture.request(t, http.MethodDelete, fmt.Sprintf("/api/cpa/sources/%d", srcTwo.Id), fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		response = fixture.request(t, http.MethodGet, "/api/cpa/sources", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var listResp cpaHTTPResult[[]model.CPASourceView]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listResp))
+		require.Len(t, listResp.Data, 1)
+		assert.Equal(t, srcOne.Id, listResp.Data[0].Id)
+
+		for _, secret := range []string{keyOne, keyTwo, storedRow.SealedKey} {
+			assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), secret)
+		}
+	})
+
+	t.Run("one-time migration from legacy single CPA options never resurrects deleted source", func(t *testing.T) {
+		fixture := newCPAFixture(t)
+		const legacyKey = "synthetic-legacy-cpa-migration-key"
+		saveCPASettings(t, fixture, "https://cpa.azurekiln.cn", legacyKey)
+
+		response := fixture.request(t, http.MethodGet, "/api/cpa/sources", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var listResp cpaHTTPResult[[]model.CPASourceView]
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listResp))
+		require.Len(t, listResp.Data, 1)
+		assert.Equal(t, "cpa.azurekiln.cn", listResp.Data[0].Name)
+		assert.Equal(t, "https://cpa.azurekiln.cn", listResp.Data[0].BaseURL)
+		assert.True(t, listResp.Data[0].KeyConfigured)
+		assert.True(t, listResp.Data[0].Enabled)
+		assert.NotContains(t, response.Body.String(), legacyKey)
+
+		// Delete migrated source; subsequent list must stay empty.
+		response = fixture.request(t, http.MethodDelete, fmt.Sprintf("/api/cpa/sources/%d", listResp.Data[0].Id), fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		response = fixture.request(t, http.MethodGet, "/api/cpa/sources", fixture.browser, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listResp))
+		assert.Empty(t, listResp.Data)
+	})
 }
 
 func TestCPADatabaseEquivalentAuditRetentionKeyCannotBypassProof(t *testing.T) {

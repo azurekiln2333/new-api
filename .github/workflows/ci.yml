@@ -795,6 +795,7 @@ jobs:
               "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
+              "TestCPASourcesMultiSourceAndDraftProbe",
               "TestPublicKeyUsageLookupUniformFailuresAndCurrentAuthorization",
               "TestPublicKeyUsageLookupProjectsOnlyItsDurableFactsAndSafeRecentRows",
               "TestPublicKeyUsageLookupLimitsKeysAndIPsAndFailsClosedOnRedisError",

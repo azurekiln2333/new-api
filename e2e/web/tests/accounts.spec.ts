@@ -56,7 +56,6 @@ for (const width of [1440, 375]) {
         await expect(drawer.getByRole('combobox', { name: 'Proxy', exact: true })).toBeVisible()
         await expect(drawer.getByLabel('Concurrency', { exact: true })).not.toBeVisible()
         await drawer.getByRole('button', { name: 'Save changes', exact: true }).click()
-        await verifyAccountAction(page)
         await expect(drawer).toHaveCount(0)
         let listed = await apiRequest<{ items: { id: number; name: string; credentials_masked: Record<string, string> }[] }>(page, '/api/account/', { params: { keyword: name } })
         const created = listed.data?.items.find((item) => item.name === name)
@@ -81,7 +80,6 @@ for (const width of [1440, 375]) {
         await edit.getByLabel('Rate multiplier', { exact: true }).fill('0')
         await edit.getByRole('switch', { name: 'Schedulable', exact: true }).click()
         await edit.getByRole('button', { name: 'Save changes', exact: true }).click()
-        await verifyAccountAction(page)
         await expect(edit).toHaveCount(0)
         await page.reload()
         await row.getByText(name, { exact: true }).click()
@@ -100,7 +98,6 @@ for (const width of [1440, 375]) {
         const payload = { type: 'sub2api-data', version: 1, exported_at: '2026-01-02T03:04:05Z', proxies: [{ proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', name: 'synthetic-proxy', protocol: 'http', host: 'synthetic.invalid', port: 8080, password: 'synthetic-proxy-password', status: 'active', expires_at: 1900000000, fallback_mode: 'direct', expiry_warn_days: 7 }], accounts: [{ name: importedName, platform: 'anthropic', type: 'oauth', credentials: { access_token: 'synthetic-e2e-import-access', nested: { enabled: false } }, proxy_key: 'http|synthetic.invalid|8080||synthetic-proxy-password', notes: 'preserved import note', concurrency: 0, priority: 0, rate_multiplier: 0, auto_pause_on_expired: false }, { name: codexName, platform: 'openai', type: 'oauth', credentials: { access_token: 'synthetic-e2e-codex-access', account_id: 'synthetic-e2e-codex-id' }, concurrency: 3, priority: 50 }] }
         await importDialog.getByLabel('sub2api JSON file').setInputFiles({ name: 'synthetic-sub2api.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) })
         await importDialog.getByRole('button', { name: 'Import', exact: true }).click()
-        await verifyAccountAction(page)
         await expect(importDialog.getByRole('status')).toContainText('Imported 2 accounts; 0 failed')
         await importDialog.getByRole('button', { name: 'Close', exact: true }).first().click()
         listed = await apiRequest<{ items: { id: number; name: string; credentials_masked: Record<string, string> }[] }>(page, '/api/account/', { params: { keyword: `e2e-`, page_size: 100 } })
@@ -142,7 +139,6 @@ for (const width of [1440, 375]) {
         await expect(credentialDialog.getByRole('alert')).toHaveCount(0)
         await credentialDialog.getByLabel('Credentials JSON', { exact: true }).fill('{"refresh_token":"synthetic-e2e-updated-refresh","large":9007199254740993}')
         await credentialDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
-        await verifyAccountAction(page)
         await expect(credentialDialog).toHaveCount(0)
         const updatedProof = await accountProof(page, 'export', [created!.id])
         const updatedExport = await page.request.get(`/api/account/export?ids=${created!.id}`, { headers: { ...(await sessionHeaders(page)), 'X-Security-Proof': updatedProof } })
@@ -194,8 +190,7 @@ for (const width of [1440, 375]) {
       const createdUsers: { id: number; username: string }[] = []
       let accountID: number | undefined
       try {
-        const create = await accountProof(page, 'create', [])
-        const account = await apiRequest<{ id: number }>(page, '/api/account/', { method: 'POST', headers: { 'X-Security-Proof': create }, data: {
+        const account = await apiRequest<{ id: number }>(page, '/api/account/', { method: 'POST', data: {
           name: `synthetic-private-${suffix}`, platform: 'anthropic', type: 'apikey', credentials: { api_key: 'synthetic-root-only-credential' },
         } })
         accountID = account.data?.id
@@ -285,8 +280,7 @@ for (const width of [1440, 375]) {
         credentials: { api_key: 'synthetic-list-only-key' }, concurrency: 3, priority: index,
         expires_at: 1900000000, auto_pause_on_expired: false,
       }))
-      const proof = await accountProof(page, 'import', [])
-      const imported = await apiRequest<{ account_created: number }>(page, '/api/account/import', { method: 'POST', headers: { 'X-Security-Proof': proof }, data: { type: 'sub2api-data', version: 1, exported_at: '2026-01-02T03:04:05Z', proxies: [], accounts: fixture } })
+      const imported = await apiRequest<{ account_created: number }>(page, '/api/account/import', { method: 'POST', data: { type: 'sub2api-data', version: 1, exported_at: '2026-01-02T03:04:05Z', proxies: [], accounts: fixture } })
       expect(imported.data?.account_created).toBe(21)
       const listed = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/account/', { params: { keyword: prefix, page_size: 100 } })
       const items = listed.data?.items ?? []

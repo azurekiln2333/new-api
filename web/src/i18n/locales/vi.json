@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "Đã chọn {{count}} tệp",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "Đã chọn {{count}} tệp",
     "_copy": "_bản sao",
     "，": ", ",
     ", and": ", và",
@@ -8999,6 +8999,21 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add CPA source": "Thêm nguồn CPA",
+    "All CPA": "Tất cả CPA",
+    "Auth failed": "Xác thực thất bại",
+    "CPA source connection issue": "Sự cố kết nối nguồn CPA",
+    "CPA sources": "Nguồn CPA",
+    "CPA sources ({{count}})": "Nguồn CPA ({{count}})",
+    "Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.": "Kết nối một hoặc nhiều máy chủ CPA. Khóa quản lý được mã hóa và không bao giờ trả về trình duyệt này.",
+    "Connected ({{count}} credentials)": "Đã kết nối ({{count}} thông tin xác thực)",
+    "Create or import an account, or add a CPA source to view plan usage.": "Tạo hoặc nhập tài khoản, hoặc thêm nguồn CPA để xem mức sử dụng gói.",
+    "Delete CPA source {{name}}?": "Xóa nguồn CPA {{name}}?",
+    "Edit CPA source": "Chỉnh sửa nguồn CPA",
+    "Manage source": "Quản lý nguồn",
+    "Management key is required.": "Cần có khóa quản lý.",
+    "No CPA sources configured yet.": "Chưa có nguồn CPA nào được cấu hình.",
+    "Optional, defaults to domain": "Tùy chọn, mặc định dùng tên miền"
   }
 }
