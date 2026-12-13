@@ -664,7 +664,7 @@ func TestAccountOAuthGeminiProfilesUseFixedCallbackClientAndScope(t *testing.T) 
 			assert.Equal(t, "S256", query.Get("code_challenge_method"))
 			assert.Equal(t, "offline", query.Get("access_type"))
 			assert.Equal(t, "consent", query.Get("prompt"))
-			assert.Equal(t, "true", query.Get("include_granted_scopes"))
+			assert.False(t, query.Has("include_granted_scopes"), "Gemini profiles must not request previously granted scopes")
 			assert.Len(t, query.Get("state"), 43)
 			assert.Len(t, query.Get("nonce"), 43)
 			assert.NotEqual(t, query.Get("state"), query.Get("nonce"))
@@ -742,7 +742,7 @@ func TestAccountOAuthGeminiVerifiesOIDCNonceIssuerAudienceAndExpiry(t *testing.T
 	require.NoError(t, err)
 	wrongKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	for _, scenario := range []string{"valid", "missing id token", "malformed id token", "nonce", "issuer", "audience", "expired", "future iat", "missing iat", "future nbf", "empty sub", "wrong azp", "multi audience without azp", "access token hash", "wrong signature"} {
+	for _, scenario := range []string{"valid", "extra scope", "missing id token", "malformed id token", "nonce", "issuer", "audience", "expired", "future iat", "missing iat", "future nbf", "empty sub", "wrong azp", "multi audience without azp", "access token hash", "wrong signature"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("GEMINI_CLI_OAUTH_CLIENT_SECRET", "synthetic-built-in-client-secret")
 			upstream := &accountOAuthGeminiUpstream{t: t, key: key, claims: func(claims jwt.MapClaims) {
@@ -788,6 +788,12 @@ func TestAccountOAuthGeminiVerifiesOIDCNonceIssuerAudienceAndExpiry(t *testing.T
 			address, err := url.Parse(started.AuthorizationURL)
 			require.NoError(t, err)
 			upstream.nonce, upstream.clientID = address.Query().Get("nonce"), address.Query().Get("client_id")
+			if scenario == "valid" || scenario == "extra scope" {
+				upstream.scope = address.Query().Get("scope")
+				if scenario == "extra scope" {
+					upstream.scope += " https://www.googleapis.com/auth/drive.readonly"
+				}
+			}
 			response := accountOAuthRequest(t, router, "complete", token, "", accountOAuthCompletion(t, started))
 			var accounts []model.Account
 			require.NoError(t, model.DB.Find(&accounts).Error)
@@ -808,6 +814,10 @@ func TestAccountOAuthGeminiVerifiesOIDCNonceIssuerAudienceAndExpiry(t *testing.T
 			response = accountOAuthRequest(t, router, "complete", token, "", accountOAuthCompletion(t, started))
 			assert.Equal(t, http.StatusOK, response.Code)
 			assert.EqualValues(t, 1, upstream.exchanges.Load(), "terminal outcome never re-exchanges the code")
+			if scenario == "extra scope" {
+				assert.Contains(t, response.Body.String(), `"status":"failed"`)
+				assert.Contains(t, response.Body.String(), "ACCOUNT_OAUTH_PROVIDER_FAILED")
+			}
 			if scenario == "valid" {
 				assert.Positive(t, upstream.keyReads.Load())
 			}
