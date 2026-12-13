@@ -106,8 +106,7 @@ export function Pricing() {
     groupRatio,
     models,
     enabled:
-      !isLoading &&
-      (viewMode === VIEW_MODES.CARD || Boolean(selectedModel)),
+      !isLoading && (viewMode === VIEW_MODES.CARD || Boolean(selectedModel)),
   })
 
   const availableGroups = useMemo(

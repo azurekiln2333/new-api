@@ -51,12 +51,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isPublicFingerprintItem(value: unknown): value is ModelFingerprintItem {
+function isPublicFingerprintItem(
+  value: unknown
+): value is ModelFingerprintItem {
   if (!isRecord(value)) return false
-  if (
-    typeof value.model_name !== 'string' ||
-    value.model_name.length === 0
-  ) {
+  if (typeof value.model_name !== 'string' || value.model_name.length === 0) {
     return false
   }
   if (
@@ -269,7 +268,14 @@ export function useModelFingerprints(scope: ModelFingerprintScope) {
       }
     }
     return result
-  }, [isUnauthorized, modelNameSet, now, query.data, queryEnabled, requestedModel])
+  }, [
+    isUnauthorized,
+    modelNameSet,
+    now,
+    query.data,
+    queryEnabled,
+    requestedModel,
+  ])
 
   const nextExpiry = useMemo(() => {
     const timestamps = [...fingerprints.values()].map(

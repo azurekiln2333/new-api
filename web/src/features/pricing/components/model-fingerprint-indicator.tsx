@@ -42,11 +42,7 @@ export function ModelFingerprintIndicator(props: {
   const detail = t('Range {{min}}%–{{max}}% · Checked {{time}}', {
     min: formatNumber(props.item.min, locale),
     max: formatNumber(props.item.max, locale),
-    time: formatTimestampRelative(
-      props.item.sampled_at,
-      'seconds',
-      locale
-    ),
+    time: formatTimestampRelative(props.item.sampled_at, 'seconds', locale),
   })
   const tooltip = (
     <span className='grid gap-1'>

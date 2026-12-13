@@ -1577,10 +1577,14 @@ describe('selected-group public model fingerprints', () => {
     // `/api/pricing` returns usable groups only if their ratio is known. Should a
     // stale catalog keep both maps apart, the ratio map is the narrower one and
     // asking for a ratio-less group would only produce an explicit 403.
+    const initialProps: ModelFingerprintScope = {
+      ...fingerprintScope,
+      groupRatio: { premium: 3 },
+    }
     const { result, rerender } = renderHook(
       (scope: ModelFingerprintScope) => useModelFingerprints(scope),
       {
-        initialProps: { ...fingerprintScope, groupRatio: { premium: 3 } },
+        initialProps,
         wrapper: FingerprintQueryProvider,
       }
     )
