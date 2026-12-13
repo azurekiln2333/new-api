@@ -35,17 +35,17 @@ const languageChunks = {
 const languageBackend: BackendModule = {
   type: 'backend',
   init() {},
-  read(language, _namespace, callback) {
+  read(language, namespace, callback) {
     const load = languageChunks[language as keyof typeof languageChunks]
-    if (!load) {
-      callback(null, en.translation)
-      return
-    }
-    void load()
-      .then((resource) => callback(null, resource.default.translation))
-      .catch((error: unknown) =>
+    const readNamespace = async () => {
+      try {
+        const locale = load ? (await load()).default : en
+        callback(null, namespace === 'translation' ? locale.translation : {})
+      } catch (error) {
         callback(error instanceof Error ? error : String(error), {})
-      )
+      }
+    }
+    void readNamespace()
   },
 }
 

@@ -47,7 +47,9 @@ import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
   const navigate = useNavigate()
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  })
   const queryClient = useQueryClient()
 
   // Load system configuration (logo, system name, etc.) from backend
