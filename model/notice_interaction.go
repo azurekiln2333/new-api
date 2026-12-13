@@ -126,17 +126,17 @@ func noticeInteractionSnapshot(ctx context.Context, userID int, expectedHash str
 				return err
 			}
 		}
-		var aggregate struct{ Reads, Likes, ReadByMe, LikedByMe int64 }
+		var aggregate struct{ ReadCount, LikeCount, ReadByMe, LikedByMe int64 }
 		if err := tx.Model(&NoticeInteraction{}).Select(`
-			COALESCE(SUM(CASE WHEN read_at > 0 THEN 1 ELSE 0 END),0) AS reads,
-			COALESCE(SUM(CASE WHEN liked = ? THEN 1 ELSE 0 END),0) AS likes,
+			COALESCE(SUM(CASE WHEN read_at > 0 THEN 1 ELSE 0 END),0) AS read_count,
+			COALESCE(SUM(CASE WHEN liked = ? THEN 1 ELSE 0 END),0) AS like_count,
 			COALESCE(MAX(CASE WHEN user_id = ? AND read_at > 0 THEN 1 ELSE 0 END),0) AS read_by_me,
 			COALESCE(MAX(CASE WHEN user_id = ? AND liked = ? THEN 1 ELSE 0 END),0) AS liked_by_me`, true, userID, userID, true).
 			Where("notice_hash = ?", hash).Find(&aggregate).Error; err != nil {
 			return err
 		}
 		result = NoticeStats{
-			NoticeHash: hash, Reads: aggregate.Reads, Likes: aggregate.Likes,
+			NoticeHash: hash, Reads: aggregate.ReadCount, Likes: aggregate.LikeCount,
 			ReadByMe: userID > 0 && aggregate.ReadByMe != 0, LikedByMe: userID > 0 && aggregate.LikedByMe != 0,
 		}
 		return nil
