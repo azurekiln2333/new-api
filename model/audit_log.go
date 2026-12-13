@@ -98,7 +98,11 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 		return
 	}
 	if err := WriteAuditLogEntry(ctx, entry); err != nil {
-		logger.LogError(ctx, common.LogText("audit log write failed (request_id=%s): %v", entry.RequestId, err))
+		// Keep the request correlation and the existing diagnostic key, but never
+		// the driver text: a failed insert can embed the statement and its bound
+		// values. The delivery classifier maps that cause to a short safe
+		// category, so Chinese deployments keep their existing translation.
+		logger.LogError(ctx, common.LogText("audit log write failed (request_id=%s): %v", entry.RequestId, ClassifyAuditDeliveryError(err)))
 	}
 }
 

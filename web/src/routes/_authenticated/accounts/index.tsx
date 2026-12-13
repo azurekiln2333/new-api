@@ -15,6 +15,7 @@ export const Route = createFileRoute('/_authenticated/accounts/')({
     page: z.number().int().positive().optional().catch(1),
     pageSize: z.number().int().min(1).max(100).optional().catch(20),
     filter: z.string().max(100).optional().catch(''),
+    source: z.array(z.string()).optional().catch([]),
     platform: z.array(z.string()).optional().catch([]),
     type: z.array(z.string()).optional().catch([]),
     status: z.array(z.string()).optional().catch([]),

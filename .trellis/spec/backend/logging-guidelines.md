@@ -1,5 +1,142 @@
 # Logging Guidelines
 
+## Deduplicated raw request publication and reads
+
+### 1. Scope / Trigger
+
+Applies to the asynchronous raw-session store in `model/log_request_blob.go`,
+its database fixtures, and the shared raw viewer. Legacy redacted detail
+projection remains a separate fallback; a raw dropped marker does not erase it.
+
+### 2. Signatures
+
+- `FlushLogRequestRawWriter(ctx context.Context) error` waits for accepted raw
+  writes and dropped markers without shutting down either worker.
+- `ShutdownLogRequestRawWriter(ctx context.Context) error` permanently closes
+  the process writer and belongs to application shutdown, never per-test cleanup.
+- `WriteLogRequestRaw(ctx, ref, writer)` reconstructs exact ordered original bytes.
+- `common.RequestContentRawSnapshot(c)` returns capture metadata and a detached
+  Raw descriptor/Segments without copying the legacy Payload; Source retains
+  the same single-use ownership gate. `RequestContent(c)` keeps its full-copy
+  contract for callers that need the projection.
+- `GET /api/log/session/:session_id` returns ApiSuccess `{success,message,data}`;
+  data contains `turns`, opaque `next_cursor`, `has_more`, and `context.turns`.
+- `GET /api/log/request/:ref/raw` returns octet-stream bytes with Content-Length,
+  X-Content-SHA256 and no-store, without a JSON envelope.
+
+### 3. Contracts
+
+Raw and drop enqueue register pending work under the same mutex as acceptance.
+Pending covers dequeue, source reads, publication, error/panic drop handling,
+lease Close and final database work. A database fixture stops issuing requests,
+flushes successfully, then restores globals and closes handles. Queue length,
+charged bytes, a visible manifest or a deleted durable marker alone cannot join
+the entire worker. Flush leaves future captures enabled.
+
+Write probes use bounded metadata batches inside the existing writer gate.
+Dedup hits still verify every original segment and the complete body digest;
+whole-body fallback retains segment validation and rejects trailing source bytes.
+Distinct misses encode once, and insert batches respect both row and encoded-byte
+budgets. ClickHouse physical duplicates require consistent raw lengths; stale
+duplicate rows must also receive lazy timestamp refresh before ordinary GC.
+Hot/repeated source spans share a request-local buffer of at most 64KiB. Hash
+the original bytes before discarding them; buffering never exempts a segment,
+complete-body digest or trailing EOF check. Publication metadata reads must not
+materialize the unused legacy Payload.
+
+Read windows bound distinct hashes and decoded bytes, preserving manifest order,
+full output size and SHA. Enforce actual encoded byte length in the database
+before materialization: SQLite uses `LENGTH(CAST(payload AS BLOB))`, PostgreSQL
+uses `OCTET_LENGTH(payload)`, and MySQL/ClickHouse use their byte-length functions.
+SQLite TEXT length stops at NUL and is not a byte bound. Bound decompression
+output during decoding, not only after allocation. ClickHouse grouped duplicate
+reads must avoid aggregate aliases replacing source columns in SELECT, WHERE
+or HAVING; qualify every input column or use distinct result aliases.
+One reconstruction owns its lazy capped decoder. Window scratch may be reused
+only after its users finish; decoded chunks remain independent until their
+ordered writes complete. Keep streaming raw reads free of an extra full-body DTO.
+Manifest metadata decoding starts with a small growable destination, not a fixed
+1MiB reservation. Initial capacity is not an output limit: retain historical
+large fields, the explicit decoded-size checks and fixed storage errors.
+
+Canonical hashes preserve standard JSON Marshal output and UseNumber lexemes.
+A typed fast path is limited to exactly two distinct literal role/content keys
+with string values; canonical data uses full strings, never bounded role
+metadata. Duplicate, escaped or unknown keys and other value types retain the
+generic path. Exact object/array spans may reuse one scan-local Decoder only
+after verifying an empty Buffered reader and fully consumed input; do not issue
+an extra Decode to EOF that poisons the next span.
+
+Session consumers must use `turn_seq` as the session-local unique order/key and
+`session_id` plus `turn_seq` across sessions; `turn` is compatibility data. Fetch
+original bytes using the returned `ref`. Messages/Tree/Raw are the required
+viewer contract; the verified 0ddb frontend still uses the legacy detail
+projection and has no session API wiring or real-session browser E2E evidence.
+Session and raw reads retain AdminAuth, LogRead and PAT log:read authorization.
+Message entries contain role/hash/bytes metadata, not message bodies; findings
+currently has no entries. JSON-stringifying the old projection is not raw bytes.
+
+Raw-only snapshot access neither reads nor takes/releases Source. It detaches
+Raw and Segments, preserves nil/empty shape and ingress metadata, and shares the
+single Take gate across every snapshot. Finish enqueues before closing its
+request writer; request cleanup closes an untaken source, while an accepted
+worker owns its taken reader through publication/drop and Close.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required result |
+| --- | --- |
+| Flush has pending work and context expires | Context error; keep worker operational |
+| Raw job has closed its body but drop/final SQL remains | Flush continues waiting |
+| Source changed, segment hash invalid, truncated or extra bytes | No raw publication; retain recovery evidence |
+| Encoded row exceeds its byte bound, including NUL/Unicode payload | Reject before materializing payload |
+| Missing/conflicting chunk, invalid codec, size or digest | Fixed storage failure; no successful partial body |
+| Raw capture is dropped | Session reports dropped; legacy projection/status/accounting remain intact |
+| Raw-only snapshot is read or mutated | No source I/O or ownership transfer; stored descriptor/segments unchanged |
+| Request cleanup follows a successful Source.Take | Taken reader remains readable; its owner closes it exactly once |
+
+### 5. Good / Base / Bad Cases
+
+Good: repeated history verifies original bytes, skips hit compression and reads
+chunks in bounded windows. Base: legacy details remain readable after raw drop.
+Bad: restore a fixture DB immediately after a handler enqueues, or use text
+character length as a prefetch memory limit.
+
+### 6. Tests Required
+
+Extend `TestRequestSessionRetryReusesAllocatedTurn/bounded_raw_writes`,
+`TestRequestRawManifestRoundTripDatabaseMatrix`,
+`TestRequestContentReadWindowsAndFailures` and `TestFlushLogRequestRawWriter`.
+Assert exact bytes/SHA, ordered repeated hashes, query/write budgets, failed
+publication rollback, prefetch rejection, pending lease/drop completion and
+capture after Flush. Run the actual SQLite/MySQL/PostgreSQL, independent log,
+ClickHouse and minimum-version matrices; run router cleanup under the existing
+race selector. Keep the identical durable baseline/candidate benchmark fixture
+and report actual time, allocation and byte results separately from CI success.
+`TestRequestContentRawSnapshotMetadataAndIsolation`,
+`TestRequestContentRawSnapshotDoesNotClonePayload`,
+`TestRequestContentRawSnapshotAbsentAndMetadataOnly` and
+`TestRequestContentRawSnapshotSourceLifetime` cover metadata/shape, absent and
+internal-review guards, projection-independent allocations and real memory/file
+lease lifetime. Keep baseline/candidate fixture hashes identical. Original
+five-sample medians and separate instrumented CPU/alloc_space runs serve distinct
+purposes: diagnostic process totals include setup and differing iteration counts,
+so total allocated MB cannot replace per-operation B/op. A repeated fixed body
+measures aggregate hot steady state, not an independent cold-write series.
+Benchmark execution success and a ratio below 4x do not establish the CPU goal.
+`TestRequestContentManifestDecompressionBounds` preserves tiny metadata memory,
+large historical output, empty non-nil output and failure semantics. Full
+`msgscan` tests cover canonical identity, typed equivalence, sequential buffer
+reuse, invalid-input draining and exact memory/disk bytes; a focused sequence
+test alone does not establish the complete canonical equivalence table.
+
+### 7. Wrong vs Correct
+
+Wrong: `len(queue)==0` followed by restoring `model.DB`. Correct: stop producers
+and successfully Flush accepted work through all worker cleanup before restoring
+the database. Wrong: use SQLite `LENGTH(payload)` to cap bytes. Correct: measure
+the BLOB byte length before fetching the payload.
+
 ## Original relay request diagnostics
 
 ### 1. Scope / Trigger

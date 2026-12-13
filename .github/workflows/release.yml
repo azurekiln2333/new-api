@@ -4,6 +4,8 @@ permissions:
 
 env:
   UPDATE_SOURCE_REPOSITORY: ${{ github.repository }}
+  # Workflow-run callers must build the image's exact commit, not the default branch head.
+  RELEASE_SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
 
 on:
   workflow_call:
@@ -11,6 +13,11 @@ on:
       version_tag:
         description: 'Custom version to build and attach to an existing draft release'
         required: true
+        type: string
+      source_sha:
+        description: 'Commit to build (defaults to the calling ref)'
+        required: false
+        default: ''
         type: string
   workflow_dispatch:
     inputs:
@@ -30,6 +37,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:
@@ -105,9 +113,20 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-* usage-statistics-* > checksums-linux.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION" "new-api-arm64-$VERSION" \
+            "usage-statistics-$VERSION" "usage-statistics-arm64-$VERSION" \
+            checksums-linux.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -127,6 +146,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:
@@ -188,9 +208,19 @@ jobs:
       - name: Generate checksums
         run: shasum -a 256 new-api-macos-* usage-statistics-macos-* > checksums-macos.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-macos-$VERSION" "usage-statistics-macos-$VERSION" \
+            checksums-macos.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
@@ -213,6 +243,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:
@@ -275,9 +306,19 @@ jobs:
       - name: Generate checksums
         run: sha256sum new-api-*.exe usage-statistics-*.exe > checksums-windows.txt
 
+      - name: Attach downloads to existing draft
+        if: inputs.version_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          bash .github/scripts/upload-draft-release.sh \
+            "new-api-$VERSION.exe" "usage-statistics-$VERSION.exe" \
+            checksums-windows.txt
+
       - name: Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/') || inputs.version_tag != ''
+        if: startsWith(github.ref, 'refs/tags/') && inputs.version_tag == ''
         with:
           tag_name: ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}

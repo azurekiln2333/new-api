@@ -24,7 +24,7 @@ import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 
 export const Route = createFileRoute('/_authenticated/playground/')({
   beforeLoad: () => {
-    if (!isSidebarModuleEnabled('chat', 'playground')) {
+    if (!isSidebarModuleEnabled('general', 'playground')) {
       throw redirect({ to: '/dashboard' })
     }
   },

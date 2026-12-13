@@ -119,3 +119,64 @@ Run existing Playground and shared composer callers plus the server
 Wrong: clear a draft before awaiting submit or reconstruct missing bytes from a
 descriptor. Correct: commit clearing only after accepted submission and require
 explicit reselection when transient bytes are gone.
+
+## Playground archive import and durable history
+
+### 1. Scope / Trigger
+
+Applies to project/multi-chat export, ZIP or legacy JSON import, and subsequent
+loading, editing, streaming and saving of an imported conversation.
+
+### 2. Signatures
+
+`parseSessionArchive(bytes)` returns validated archive sessions and projects.
+`importConversations(file)` returns `ok`, `cancelled`, or a typed error. ZIP v2
+uses format `new-api-playground`, one manifest and unique conversation files;
+legacy version 1 JSON remains accepted.
+
+### 3. Contracts
+
+Bound complete input/output ZIP bytes including headers to 16 MiB, each expanded
+entry to 4 MiB, and expanded total to 32 MiB. Local and central names, flags,
+method, CRC and sizes agree; reject data descriptors, unreferenced members and
+duplicate references. The archive stores model/parameter provenance without
+applying it to the active global Playground settings.
+
+Capture user, session, mounted state and operation generation before async reads.
+Owner/session replacement, including change-away-and-back, cancels late work.
+Flush prior pending saves, generate fresh identities, write message keys first
+and publish the merged index last. Roll back the new keys when publication fails.
+
+Reject an initial history above 100 messages or its 1 MiB serialized envelope as
+a whole. Accepted versions, sources and long text survive normal selection,
+reload, later saves and re-export. Imported interrupted replies still use the
+existing pending-to-complete recovery without trimming retained versions.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Oversized ZIP metadata/output or expanded history | Reject; no partial import |
+| Header disagreement, descriptor or extra member | Invalid archive |
+| User/session/generation changes while reading | Cancel without writes or toast |
+| Existing save or final index persistence fails | Preserve old index; roll back new keys |
+| Accepted imported history reloads | Preserve content and finalize interrupted replies |
+
+### 5. Good / Base / Bad Cases
+
+Good: 51 versions and long text round-trip unchanged within the envelope. Base:
+old ordinary chats retain their existing storage policy. Bad: accept an archive
+and silently truncate it later through the ordinary 40k/120k loader.
+
+### 6. Tests Required
+
+Archive and session-export suites assert header/size/member rejection, delayed
+owner cancellation, storage rollback, long history, re-export and later stream
+recovery. Browser acceptance uses real ZIP downloads/import and reload. jsdom
+File fixtures use FileReader to supply only the missing `arrayBuffer` boundary.
+
+### 7. Wrong vs Correct
+
+Wrong: validate only expanded payload bytes, or check the current owner only
+before awaiting file reads. Correct: bound the completed archive and revalidate
+the captured identity after each asynchronous boundary before any mutation.

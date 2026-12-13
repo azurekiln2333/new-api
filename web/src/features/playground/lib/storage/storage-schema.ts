@@ -124,6 +124,15 @@ export const conversationSchema = z.object({
   archived: z.boolean().optional(),
   titleCustom: z.boolean().optional(),
   projectId: z.string().min(1).optional(),
+  configurationSnapshot: z
+    .object({
+      scope: z.literal('playground'),
+      exportedAt: z.string(),
+      model: z.string(),
+      parameters: playgroundConfigSchema,
+      parameterEnabled: parameterEnabledSchema,
+    })
+    .optional(),
 })
 
 export const projectSchema = z.object({
