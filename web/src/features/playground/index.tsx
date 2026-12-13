@@ -196,8 +196,9 @@ function PlaygroundSession() {
       !mountedRef.current ||
       useAuthStore.getState().auth.user?.id !== owner ||
       useAuthStore.getState().auth.session?.sid !== sessionId
-    )
+    ) {
       return
+    }
     if (result.status === 'cancelled') return
     if (result.status === 'ok') {
       toast.success(t('Imported {{count}} chats', { count: result.imported }))

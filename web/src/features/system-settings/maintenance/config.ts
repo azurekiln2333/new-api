@@ -103,13 +103,15 @@ export function parseHeaderNavModules(
       rankings: { ...base.rankings },
     }
     Object.entries(parsed).forEach(([key, raw]) => {
-      if (key === 'pricing')
+      if (key === 'pricing') {
         result.pricing = parseAccessModule(raw, base.pricing)
-      else if (key === 'rankings')
+      } else if (key === 'rankings') {
         result.rankings = parseAccessModule(raw, base.rankings)
-      else if (typeof raw === 'boolean') result[key] = raw
-      else if (typeof raw === 'string' || typeof raw === 'number')
+      } else if (typeof raw === 'boolean') {
+        result[key] = raw
+      } else if (typeof raw === 'string' || typeof raw === 'number') {
         result[key] = toBoolean(raw, Boolean(base[key]))
+      }
     })
     return result
   } catch {
