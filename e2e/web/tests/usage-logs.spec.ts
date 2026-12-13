@@ -88,23 +88,29 @@ test('N1 keeps separate drawing and task routes, sidebar leaves and filters with
         expect(response.ok()).toBe(true)
         expect(await response.json()).toMatchObject({ success: true })
         await setTheme(page, theme)
-        await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
-        await expect(page.getByRole('main').getByRole('tab', { name: 'Drawing Logs', exact: true })).toHaveCount(0)
-        await expect(page.getByRole('main').getByRole('tab', { name: 'Task Logs', exact: true })).toHaveCount(0)
-        await expect(page.getByRole('tab', { name: 'All', exact: true })).toBeVisible()
-        await expect(page.getByRole('tab', { name: 'Only Mine', exact: true })).toBeVisible()
+        const content = page.getByRole('main').filter({ hasNot: page.getByRole('main') })
+        await expect(content.getByRole('heading', { name: title, exact: true })).toBeVisible()
+        await expect(content.getByRole('tab', { name: 'Drawing Logs', exact: true })).toHaveCount(0)
+        await expect(content.getByRole('tab', { name: 'Task Logs', exact: true })).toHaveCount(0)
+        await expect(content.getByRole('tab', { name: 'All', exact: true })).toBeVisible()
+        await expect(content.getByRole('tab', { name: 'Only Mine', exact: true })).toBeVisible()
         if (width === 375) {
-          await page.getByRole('button', { name: 'Filter', exact: true }).click()
+          await content.getByRole('button', { name: 'Filter', exact: true }).click()
         }
-        const taskId = page.getByRole('textbox', { name: 'Task ID', exact: true })
+        const filters = width === 375
+          ? page.getByRole('dialog', { name: 'Filter', exact: true })
+          : content
+        const taskId = filters.getByRole('textbox', { name: 'Task ID', exact: true })
         await taskId.fill(`n1-${section}`)
         const searched = page.waitForResponse((response) => {
           const url = new URL(response.url())
           return (response.status() < 300 || response.status() >= 400) && url.pathname.replace(/\/$/, '') === endpoint &&
             url.searchParams.get(section === 'drawing' ? 'mj_id' : 'task_id') === `n1-${section}`
         })
-        await page.getByRole('button', { name: 'Search', exact: true }).last().click()
-        expect((await searched).ok()).toBe(true)
+        await filters.getByRole('button', { name: 'Search', exact: true }).click()
+        const searchResponse = await searched
+        expect(searchResponse.ok()).toBe(true)
+        expect(await searchResponse.json()).toMatchObject({ success: true })
         await expect(page).toHaveURL(new RegExp(`/usage-logs/${section}\\?`))
         if (width === 1440) {
           const sidebar = page.locator('[data-slot="sidebar"]')

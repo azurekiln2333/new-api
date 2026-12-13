@@ -153,16 +153,15 @@ async function renderLogTable(records: UsageLog[] = [log]) {
     ...matchMedia(''),
     matches: false,
   }))
-  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
-    data: {
-      success: true,
-      data: url.startsWith('/api/log?')
-        ? { items: records, total: records.length, page: 1, page_size: 20 }
-        : url === '/api/group/'
-          ? []
-          : { quota: 0, rpm: 0, tpm: 0 },
-    },
-  }))
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
+    if (url.startsWith('/api/log?')) {
+      data = { items: records, total: records.length, page: 1, page_size: 20 }
+    } else if (url === '/api/group/') {
+      data = []
+    }
+    return { data: { success: true, data } }
+  })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -212,7 +211,7 @@ describe('D7 IP in the general usage log list', () => {
     await renderLogTable([{ ...log, ip: '' }])
     const row = screen.getByRole('row', { name: 'Log Details #1' })
     const ipColumn = screen.getByRole('columnheader', { name: /^IP$/ })
-    const cellIndex = Array.from(ipColumn.parentElement!.children).indexOf(
+    const cellIndex = [...(ipColumn.parentElement?.children ?? [])].indexOf(
       ipColumn
     )
     expect(within(row).getAllByRole('cell')[cellIndex]).toHaveTextContent('—')

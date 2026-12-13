@@ -103,13 +103,15 @@ async function fixture(
   const view = options.view ?? 'desktop'
   const nativeMatchMedia = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
-    if (query === '(max-width: 640px)')
+    if (query === '(max-width: 640px)') {
       return { ...nativeMatchMedia(query), matches: view !== 'desktop' }
-    if (query.includes('prefers-reduced-motion'))
+    }
+    if (query.includes('prefers-reduced-motion')) {
       return {
         ...nativeMatchMedia(query),
         matches: Boolean(options.reducedMotion),
       }
+    }
     return nativeMatchMedia(query)
   })
   useAuthStore.getState().auth.setUser({
@@ -476,7 +478,8 @@ it('keeps ordinary-user refresh on the self endpoint despite forged admin filter
   for (const url of requests) {
     expect(url).toMatch(/^\/api\/log\/self\?/)
     const params = new URL(url, 'http://localhost').searchParams
-    for (const key of ['user_scope', 'username', 'channel'])
+    for (const key of ['user_scope', 'username', 'channel']) {
       expect(params.has(key)).toBe(false)
+    }
   }
 })
