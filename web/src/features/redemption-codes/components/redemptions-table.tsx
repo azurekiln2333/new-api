@@ -21,9 +21,8 @@ import { getRouteApi } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { getCodeRowClassName } from '@/components/code-management/code-visual-state'
 import {
-  DISABLED_ROW_DESKTOP,
-  DISABLED_ROW_MOBILE,
   DataTablePage,
   DataTableRow,
   useDataTable,
@@ -40,13 +39,8 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getRedemptions, searchRedemptions } from '../api'
-import {
-  ERROR_MESSAGES,
-  REDEMPTION_STATUS,
-  getRedemptionStatusOptions,
-} from '../constants'
-import { isRedemptionExpired } from '../lib'
-import type { GetRedemptionsParams, Redemption } from '../types'
+import { ERROR_MESSAGES, getRedemptionStatusOptions } from '../constants'
+import type { GetRedemptionsParams } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useRedemptionsColumns } from './redemptions-columns'
 import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
@@ -54,13 +48,6 @@ import { RedemptionsMobileList } from './redemptions-mobile-list'
 import { useRedemptions } from './redemptions-provider'
 
 const route = getRouteApi('/_authenticated/redemption-codes/')
-
-function isDisabledRedemptionRow(redemption: Redemption) {
-  return (
-    redemption.status !== REDEMPTION_STATUS.ENABLED ||
-    isRedemptionExpired(redemption.expired_time, redemption.status)
-  )
-}
 
 export function RedemptionsTable() {
   const { t } = useTranslation()
@@ -227,9 +214,7 @@ export function RedemptionsTable() {
           isLoading={isLoading}
           isFetching={isFetching}
           emptyTitle={t('No Redemption Codes Found')}
-          emptyDescription={t(
-            'No redemption codes available. Create your first redemption code to get started.'
-          )}
+          emptyDescription={t('No data available')}
           skeletonKeyPrefix='redemptions-skeleton'
           applyHeaderSize
           toolbarProps={{
@@ -281,7 +266,7 @@ export function RedemptionsTable() {
               )}
               className={cn(
                 'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
-                isDisabledRedemptionRow(row.original) && DISABLED_ROW_DESKTOP
+                getCodeRowClassName(row.original, false)
               )}
               getColumnClassName={(columnId) =>
                 helpers.getCellClassName(columnId)
@@ -289,10 +274,10 @@ export function RedemptionsTable() {
               cellRenderColumns={table.options.columns}
             />
           )}
-          getRowClassName={(row, { isMobile }) => {
-            if (!isDisabledRedemptionRow(row.original)) return undefined
-            return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
-          }}
+          getRowClassName={(row, { isMobile }) =>
+            getCodeRowClassName(row.original, isMobile)
+          }
+          showMobileBulkActions
           bulkActions={<DataTableBulkActions table={table} />}
         />
       </div>

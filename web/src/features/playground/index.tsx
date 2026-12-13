@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -41,6 +42,7 @@ import {
   usePlaygroundOptions,
   usePlaygroundState,
 } from './hooks'
+import type { SessionImportErrorCode } from './hooks/use-playground-state'
 import {
   AttachmentActionsContext,
   releaseConversationAttachments,
@@ -80,9 +82,19 @@ function PlaygroundSession() {
     deleteProject,
     moveConversationToProject,
     exportConversations,
+    importConversations,
     dismissStorageFailure,
   } = usePlaygroundState()
   const [isHistoryOpen, setIsHistoryOpen] = useState(false)
+  const composerRef = useRef<HTMLDivElement>(null)
+  const focusComposerAfterHistoryRef = useRef(false)
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const { sendChat, stopGeneration, isGenerating } = useChatHandler({
     config,
@@ -148,10 +160,18 @@ function PlaygroundSession() {
     runConversationAction(() => switchConversation(conversationId))
   }
 
-  const handleCreateConversation = () => {
+  const handleCreateConversation = (projectId?: string) => {
+    focusComposerAfterHistoryRef.current = isHistoryOpen
     runConversationAction(() => {
-      createConversation()
+      createConversation(projectId ?? null)
     })
+    // Desktop creation has no Sheet to close. Mobile focuses after the modal
+    // releases its focus trap, rather than racing its return-focus behavior.
+    if (!isHistoryOpen) {
+      requestAnimationFrame(() => {
+        composerRef.current?.querySelector('textarea')?.focus()
+      })
+    }
   }
 
   const handleDeleteConversation = (conversationId: string) => {
@@ -168,6 +188,35 @@ function PlaygroundSession() {
     runConversationAction(() => archiveConversation(conversationId, archived))
   }
 
+  const handleImportConversations = async (file: File) => {
+    const owner = useAuthStore.getState().auth.user?.id
+    const sessionId = useAuthStore.getState().auth.session?.sid
+    const result = await importConversations(file)
+    if (
+      !mountedRef.current ||
+      useAuthStore.getState().auth.user?.id !== owner ||
+      useAuthStore.getState().auth.session?.sid !== sessionId
+    ) {
+      return
+    }
+    if (result.status === 'cancelled') return
+    if (result.status === 'ok') {
+      toast.success(t('Imported {{count}} chats', { count: result.imported }))
+      return
+    }
+    const importErrors: Record<SessionImportErrorCode, string> = {
+      loading: 'Playground is still loading. Try again in a moment.',
+      'unreadable-file': 'Choose a playground .zip or .json export.',
+      'too-large': 'This export is too large to import.',
+      'unsupported-version': 'This export was created by a newer version.',
+      'unsupported-compression':
+        'This export uses a compression this browser cannot read.',
+      'invalid-archive': 'This file is not a valid playground export.',
+      storage: 'There is not enough browser storage to import this export.',
+    }
+    toast.error(t(importErrors[result.code]))
+  }
+
   const activeConversation = conversations.find(
     (conversation) => conversation.id === activeConversationId
   )
@@ -178,10 +227,12 @@ function PlaygroundSession() {
       activeConversationId={activeConversationId}
       conversations={conversations}
       onCreate={handleCreateConversation}
+      onCreateInProject={handleCreateConversation}
       onCreateProject={createProject}
       onDelete={handleDeleteConversation}
       onDeleteProject={deleteProject}
       onExport={exportConversations}
+      onImport={handleImportConversations}
       onMoveToProject={moveConversationToProject}
       onArchive={handleArchiveConversation}
       onRename={renameConversation}
@@ -242,7 +293,7 @@ function PlaygroundSession() {
         </div>
 
         {/* Input area: center content and constrain to the same container width */}
-        <div className='mx-auto w-full max-w-4xl'>
+        <div className='mx-auto w-full max-w-4xl' ref={composerRef}>
           <PlaygroundInput
             key={`${userId}:${activeConversationId}`}
             messages={messages}
@@ -275,7 +326,17 @@ function PlaygroundSession() {
       </div>
 
       <Sheet open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
-        <SheetContent side='left' className='w-72 gap-0 sm:max-w-xs'>
+        <SheetContent
+          side='left'
+          className='w-72 gap-0 sm:max-w-xs'
+          finalFocus={() => {
+            if (focusComposerAfterHistoryRef.current) {
+              focusComposerAfterHistoryRef.current = false
+              return composerRef.current?.querySelector('textarea') ?? false
+            }
+            return true
+          }}
+        >
           <SheetHeader className='px-3 pt-3'>
             <SheetTitle>{t('Chat history')}</SheetTitle>
           </SheetHeader>

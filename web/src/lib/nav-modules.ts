@@ -18,6 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { QueryClient } from '@tanstack/react-query'
 
+import {
+  parseSidebarModules,
+  readLegacySidebarModule,
+} from '@/lib/sidebar-modules'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
@@ -193,6 +197,23 @@ export async function getModuleAccessForGuard(
   }
 }
 
+/** Read the saved admin sidebar configuration used by route guards. */
+export function readSidebarModulesAdmin(): unknown {
+  const status = readCachedStatus()
+  return status ? status.SidebarModulesAdmin : undefined
+}
+
+/**
+ * Whether a retired module switch still allows a hidden direct route.
+ * Fails open so a status read that has not landed yet cannot block the page.
+ */
+export function isLegacySidebarModuleEnabled(
+  section: string,
+  module: string
+): boolean {
+  return readLegacySidebarModule(readSidebarModulesAdmin(), section, module)
+}
+
 /**
  * Whether an admin sidebar entry is enabled by `SidebarModulesAdmin`.
  *
@@ -210,10 +231,7 @@ export function isSidebarModuleEnabled(
   if (!raw || String(raw).trim() === '') return true
 
   try {
-    const parsed = JSON.parse(String(raw)) as Record<
-      string,
-      Record<string, boolean>
-    >
+    const parsed = parseSidebarModules(raw)
     const sectionConfig = parsed[section]
     if (!sectionConfig) return true
     if (sectionConfig.enabled === false) return false
