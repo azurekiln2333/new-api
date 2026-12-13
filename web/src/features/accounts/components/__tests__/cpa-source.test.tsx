@@ -22,7 +22,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { CpaCredential, CpaSource } from '../../cpa-types'
 import { Accounts } from '../../index'
-import type { Account } from '../../types'
+import type { Account, AccountListParams } from '../../types'
 
 const clients: QueryClient[] = []
 
@@ -251,6 +251,90 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   ])
 })
 
+test.each([20, 21])(
+  'mixed pagination shows each of %i local and 20 CPA rows once, local first',
+  async (localCount) => {
+    const user = userEvent.setup()
+    const locals = Array.from({ length: localCount }, (_, index) => ({
+      ...localAccount,
+      id: index + 1,
+      name: `Local row ${index + 1}`,
+    }))
+    const credentials = Array.from({ length: 20 }, (_, index) => ({
+      ...credOne,
+      auth_index: `index-${index}`,
+      name: `CPA row ${index + 1}`,
+    }))
+    vi.mocked(api.get).mockImplementation(async (url, options) => {
+      if (url === '/api/cpa/sources') {
+        return { data: { success: true, data: [sourceOne] } }
+      }
+      if (url === '/api/cpa/sources/credentials') {
+        return {
+          data: {
+            success: true,
+            data: { items: credentials, errors: [], fetched_at: 100 },
+          },
+        }
+      }
+      const params = options?.params as AccountListParams
+      const start = (params.p - 1) * params.page_size
+      const items = locals.slice(start, start + params.page_size)
+      return { data: { success: true, data: { items, total: localCount } } }
+    })
+
+    await mountAccounts()
+    const names = () =>
+      screen.getAllByText(/^(Local|CPA) row /).map((row) => row.textContent)
+    const next = () => screen.getByRole('button', { name: 'Go to next page' })
+    await screen.findByText(String(localCount + credentials.length))
+    expect(names()).toEqual(locals.slice(0, 20).map((item) => item.name))
+    await user.click(next())
+    await screen.findByText('CPA row 1')
+    const cpaNames = credentials.map((item) => item.name)
+    if (localCount === 20) {
+      expect(names()).toEqual(cpaNames)
+    } else {
+      expect(names()).toEqual(['Local row 21', ...cpaNames.slice(0, 19)])
+      await user.click(next())
+      await screen.findByText('CPA row 20')
+      expect(names()).toEqual(['CPA row 20'])
+    }
+    expect(next()).toBeDisabled()
+    const exportButton = screen.getByRole('button', { name: 'Export accounts' })
+    expect(exportButton).toBeDisabled()
+  }
+)
+
+test('a direct mixed page waits for both counts before correcting the URL', async () => {
+  let release: () => void = () => undefined
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
+    }
+    if (url === '/api/cpa/sources/credentials') {
+      await pending
+      return {
+        data: {
+          success: true,
+          data: { items: [credOne, credTwo], errors: [], fetched_at: 100 },
+        },
+      }
+    }
+    const items = options?.params.p === 1 ? [localAccount] : []
+    return { data: { success: true, data: { items, total: 1 } } }
+  })
+  await mountAccounts('/accounts?page=2&pageSize=2')
+  await screen.findByRole('button', { name: 'CPA sources (2)' })
+  release()
+  expect(await screen.findByRole('row', { name: credTwo.name })).toBeVisible()
+  expect(screen.queryByRole('row', { name: credOne.name })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
+})
+
 test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
   'CPA %s isolates failing source alert while preserving healthy sources and disabling that source usage button',
   async (code) => {
@@ -289,6 +373,87 @@ test.each(['CPA_AUTH_FAILED', 'CPA_OUTCOME_UNKNOWN'])(
     ).toBeEnabled()
   }
 )
+
+test('a saved source probe restores only its stopped rows without reloading the page', async () => {
+  const user = userEvent.setup()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValueOnce(cpaError('CPA_OUTCOME_UNKNOWN'))
+    .mockRejectedValueOnce(cpaError('CPA_AUTH_FAILED'))
+    .mockResolvedValueOnce({
+      data: { success: true, data: { items: [credOne], fetched_at: 102 } },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          source_id: 1,
+          auth_index: credOne.auth_index,
+          usage: { fetched_at: 103, five_hour: { utilization: 37 } },
+        },
+      },
+    })
+  await mountAccounts()
+  const refresh = (credential: CpaCredential) =>
+    screen.getByRole('button', { name: `Refresh usage for ${credential.name}` })
+  await screen.findByRole('row', { name: credOne.name })
+  await user.click(refresh(credOne))
+  await waitFor(() => expect(refresh(credOne)).toBeDisabled())
+  await user.click(refresh(credTwo))
+  await waitFor(() => {
+    expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
+    expect(screen.getByRole('alert')).toHaveTextContent('Backup CPA:')
+  })
+
+  await user.click(screen.getByRole('button', { name: 'CPA sources (2)' }))
+  const dialog = screen.getByRole('dialog', { name: 'CPA sources' })
+  await user.click(within(dialog).getAllByRole('button', { name: 'Test' })[0])
+  await within(dialog).findByText('Connected (1 credentials)')
+  expect(post).toHaveBeenLastCalledWith(
+    '/api/cpa/sources/test',
+    { id: 1 },
+    expect.any(Object)
+  )
+  await user.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Primary CPA:')
+  expect(screen.getByRole('alert')).toHaveTextContent('Backup CPA:')
+  expect(refresh(credTwo)).toBeDisabled()
+  expect(refresh(credOne)).toBeEnabled()
+  await user.click(refresh(credOne))
+  const usage = await screen.findByRole('progressbar', { name: '5h' })
+  expect(usage).toHaveAttribute('aria-valuenow', '37')
+  expect(post).toHaveBeenCalledTimes(4)
+})
+
+test('a failed saved probe or successful draft probe cannot resume the saved source', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post')
+    .mockRejectedValueOnce(cpaError('CPA_OUTCOME_UNKNOWN'))
+    .mockRejectedValueOnce(cpaError('CPA_BUSY'))
+    .mockResolvedValue({
+      data: { success: true, data: { items: [], fetched_at: 102 } },
+    })
+  await mountAccounts()
+  const name = `Refresh usage for ${credOne.name}`
+  await user.click(await screen.findByRole('button', { name }))
+  const alert = await screen.findByRole('alert')
+  await user.click(within(alert).getByRole('button', { name: 'Manage source' }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit CPA source' })
+  const probe = within(dialog).getByRole('button', {
+    name: 'Test CPA connection',
+  })
+  await user.click(probe)
+  await within(dialog).findByText('Please try again later.')
+  expect(alert).toHaveTextContent('Primary CPA:')
+  await user.type(within(dialog).getByLabelText('Base URL'), '/draft')
+  await user.click(probe)
+  await within(dialog).findByText('Connected (0 credentials)')
+  await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
+  expect(screen.getByRole('button', { name })).toBeDisabled()
+})
 
 test('adding a new CPA source allows pre-save connection testing and saving without 2FA verification', async () => {
   const user = userEvent.setup()

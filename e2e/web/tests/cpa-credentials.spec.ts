@@ -38,6 +38,7 @@ for (const width of [1440, 375]) {
       let nextId = 2
       let stopped = false
       let probes = 0
+      let utilization = 0
 
       const credPrimary = {
         source_id: 1,
@@ -102,7 +103,10 @@ for (const width of [1440, 375]) {
           probes++
           const body = request.postDataJSON() as { id?: number; base_url?: string; management_key?: string }
           if (body.id === 1) {
+            expect(body.base_url).toBe(sources[0].base_url)
+            expect(body.management_key).toBeUndefined()
             stopped = false
+            utilization = 37
             sources[0].auth_failed_at = 0
             await route.fulfill({ json: { success: true, data: { items: [credPrimary], fetched_at: 102 } } })
             return
@@ -131,7 +135,7 @@ for (const width of [1440, 375]) {
                 data: {
                   source_id: 1,
                   auth_index: credPrimary.auth_index,
-                  usage: { fetched_at: 101, five_hour: { utilization: 0, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } },
+                  usage: { fetched_at: 101, five_hour: { utilization, resets_at: '2030-01-02T03:04:05Z' }, seven_day: { utilization: 73 } },
                 },
               },
             })
@@ -193,8 +197,63 @@ for (const width of [1440, 375]) {
       await dialog.getByRole('button', { name: 'Back', exact: true }).click()
       await page.getByRole('dialog', { name: 'CPA sources', exact: true }).getByRole('button', { name: 'Close', exact: true }).first().click()
 
+      // A saved probe leaves revision and auth_failed_at unchanged. The same page
+      // must drop the stop and display a new usage result, not its cached 0%.
+      const refresh = row.getByRole('button', { name: 'Refresh usage for Synthetic CPA Claude', exact: true })
+      await expect(refresh).toBeEnabled()
+      await expect(page.getByRole('alert').filter({ hasText: 'Primary CPA:' })).toHaveCount(0)
+      await refresh.click()
+      await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '37')
+      await expect(secondRow).toBeVisible()
+
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('synthetic-second-cpa-key')
     })
   }
 }
+
+test('mixed account pages fill the last local page before continuing with CPA rows', async ({ page }) => {
+  await loginAsRoot(page)
+  const locals = Array.from({ length: 21 }, (_, i) => ({
+    id: i + 1, name: `Local row ${i + 1}`, platform: 'openai', type: 'apikey',
+    status: 'active', concurrency: 1, priority: 1, rate_multiplier: 1,
+  }))
+  const credentials = Array.from({ length: 20 }, (_, i) => ({
+    source_id: 1, auth_index: `index-${i}`, name: `CPA row ${i + 1}`,
+    provider: 'claude', account_type: 'oauth', status: 'active',
+  }))
+  await page.route(/\/api\/account\/(?:\?.*)?$/, async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const size = Number(params.get('page_size'))
+    const start = (Number(params.get('p')) - 1) * size
+    const items = locals.slice(start, start + size)
+    await route.fulfill({ json: { success: true, data: { items, total: locals.length } } })
+  })
+  await page.route('**/api/cpa/sources', (route) => route.fulfill({
+    json: { success: true, data: [{
+      id: 1, name: 'Primary CPA', base_url: 'https://cpa-primary.invalid',
+      key_configured: true, enabled: true, auth_failed_at: 0, revision: 'rev-1',
+    }] },
+  }))
+  await page.route('**/api/cpa/sources/credentials', (route) => route.fulfill({
+    json: { success: true, data: { items: credentials, errors: [], fetched_at: 100 } },
+  }))
+
+  await page.goto('/accounts?pageSize=20')
+  const next = page.getByRole('button', { name: 'Go to next page', exact: true })
+  const rows = page.getByRole('row', { name: /^(Details #\d+: Local|CPA) row / })
+  await expect(page.getByText('41', { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(20)
+  await expect(rows.last()).toHaveAccessibleName('Details #20: Local row 20')
+  await next.click()
+  await expect(rows).toHaveCount(20)
+  await expect(rows.first()).toHaveAccessibleName('Details #21: Local row 21')
+  await expect(rows.nth(1)).toHaveAccessibleName('CPA row 1')
+  await expect(rows.last()).toHaveAccessibleName('CPA row 19')
+  await next.click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toHaveAccessibleName('CPA row 20')
+  await expect(next).toBeDisabled()
+  await page.getByRole('button', { name: 'Go to previous page', exact: true }).click()
+  await expect(rows.last()).toHaveAccessibleName('CPA row 19')
+})
