@@ -46,27 +46,27 @@ const (
 // from length-prefixed exact identities; upstream and credential data never live
 // in this table. RunID fences overlapping or late work.
 type ChannelModelFingerprint struct {
-	PairKey                    string   `json:"-" gorm:"type:char(64);primaryKey"`
-	ChannelID                  int      `json:"-" gorm:"not null;index:ix_channel_fingerprint_channel_model,priority:1"`
-	ModelName                  string   `json:"model_name" gorm:"type:text;not null"`
-	RunID                      string   `json:"revision" gorm:"type:varchar(64);not null"`
-	JobID                      string   `json:"-" gorm:"type:varchar(64);not null"`
-	ConfigurationDigest        string   `json:"-" gorm:"type:char(64);not null"`
-	KeyEntryID                 int64    `json:"-" gorm:"type:bigint;not null;default:0"`
-	KeyRevision                int64    `json:"-" gorm:"type:bigint;not null;default:0"`
-	Source                     string   `json:"-" gorm:"type:varchar(16);not null"`
-	EffectiveUpstreamModel     string   `json:"effective_upstream_model" gorm:"type:text;not null"`
-	RequestedProbability       *float64 `json:"requested_probability,omitempty" gorm:"type:decimal(9,8)"`
-	RequestedMatchPercent      *float64 `json:"requested_match_percent" gorm:"type:decimal(7,4)"`
-	TopMatchedModel            string   `json:"top_matched_model" gorm:"type:text;not null"`
-	TopProbability             *float64 `json:"top_probability,omitempty" gorm:"type:decimal(9,8)"`
-	TopMatchPercent            *float64 `json:"top_match_percent" gorm:"type:decimal(7,4)"`
-	IsRoutedMismatch           bool     `json:"is_routed_mismatch" gorm:"not null"`
-	SampledAt                  int64    `json:"sampled_at" gorm:"type:bigint;not null;index:ix_channel_fingerprint_fresh,priority:2"`
-	Status                     string   `json:"status" gorm:"type:varchar(20);not null;index:ix_channel_fingerprint_fresh,priority:3"`
-	ErrorCode                  string   `json:"error_code" gorm:"type:varchar(32);not null;default:''"`
-	CreatedAt                  int64    `json:"-" gorm:"type:bigint;not null"`
-	UpdatedAt                  int64    `json:"-" gorm:"type:bigint;not null"`
+	PairKey                string   `json:"-" gorm:"type:char(64);primaryKey"`
+	ChannelID              int      `json:"-" gorm:"not null;index:ix_channel_fingerprint_channel_model,priority:1"`
+	ModelName              string   `json:"model_name" gorm:"type:text;not null"`
+	RunID                  string   `json:"revision" gorm:"type:varchar(64);not null"`
+	JobID                  string   `json:"-" gorm:"type:varchar(64);not null"`
+	ConfigurationDigest    string   `json:"-" gorm:"type:char(64);not null"`
+	KeyEntryID             int64    `json:"-" gorm:"type:bigint;not null;default:0"`
+	KeyRevision            int64    `json:"-" gorm:"type:bigint;not null;default:0"`
+	Source                 string   `json:"-" gorm:"type:varchar(16);not null"`
+	EffectiveUpstreamModel string   `json:"effective_upstream_model" gorm:"type:text;not null"`
+	RequestedProbability   *float64 `json:"requested_probability,omitempty" gorm:"type:decimal(9,8)"`
+	RequestedMatchPercent  *float64 `json:"requested_match_percent" gorm:"type:decimal(7,4)"`
+	TopMatchedModel        string   `json:"top_matched_model" gorm:"type:text;not null"`
+	TopProbability         *float64 `json:"top_probability,omitempty" gorm:"type:decimal(9,8)"`
+	TopMatchPercent        *float64 `json:"top_match_percent" gorm:"type:decimal(7,4)"`
+	IsRoutedMismatch       bool     `json:"is_routed_mismatch" gorm:"not null"`
+	SampledAt              int64    `json:"sampled_at" gorm:"type:bigint;not null;index:ix_channel_fingerprint_fresh,priority:2"`
+	Status                 string   `json:"status" gorm:"type:varchar(20);not null;index:ix_channel_fingerprint_fresh,priority:3"`
+	ErrorCode              string   `json:"error_code" gorm:"type:varchar(32);not null;default:''"`
+	CreatedAt              int64    `json:"-" gorm:"type:bigint;not null"`
+	UpdatedAt              int64    `json:"-" gorm:"type:bigint;not null"`
 }
 
 func (ChannelModelFingerprint) TableName() string { return "channel_model_fingerprints" }
@@ -111,10 +111,10 @@ func channelModelFingerprintConfiguration(channel *Channel, modelName string, al
 		Type: channel.Type, Status: channel.Status, Models: channel.Models,
 		ModelMapping: channel.GetModelMapping(), BaseURL: channel.GetBaseURL(), KeyEntryID: allocation.EntryID,
 		KeyRevision: allocation.Revision, CredentialRef: ChannelKeyFingerprint(allocation.Key),
-		KeyScopeMode: channel.ChannelInfo.MultiKeyScopeModes[allocation.Position],
-		KeyModels: strings.Join(channel.ChannelInfo.MultiKeyModels[allocation.Position], "\x00"),
-		KeyMapping: channel.ChannelInfo.MultiKeyModelMappings[allocation.Position],
-		KeyMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[allocation.Position],
+		KeyScopeMode:     channel.ChannelInfo.MultiKeyScopeModes[allocation.Position],
+		KeyModels:        strings.Join(channel.ChannelInfo.MultiKeyModels[allocation.Position], "\x00"),
+		KeyMapping:       channel.ChannelInfo.MultiKeyModelMappings[allocation.Position],
+		KeyMappingMode:   channel.ChannelInfo.MultiKeyModelMappingModes[allocation.Position],
 		UpstreamProtocol: channel.ChannelInfo.MultiKeyUpstreamProtocols[allocation.Position], Settings: stringValue(channel.Setting),
 		Parameters: stringValue(channel.ParamOverride), Headers: stringValue(channel.HeaderOverride),
 	}
@@ -201,10 +201,10 @@ func BeginChannelModelFingerprintRun(ctx context.Context, channelID int, modelNa
 		now := common.GetTimestamp()
 		snapshot = &ChannelModelFingerprint{
 			PairKey: pairKey, ChannelID: channelID, ModelName: modelName,
-				RunID: common.GetUUID(), JobID: jobID, ConfigurationDigest: configurationDigest,
-				KeyEntryID: allocation.EntryID, KeyRevision: allocation.Revision, Source: source,
-				EffectiveUpstreamModel: upstream, IsRoutedMismatch: false,
-				SampledAt: now, Status: ChannelModelFingerprintRunning, CreatedAt: now, UpdatedAt: now,
+			RunID: common.GetUUID(), JobID: jobID, ConfigurationDigest: configurationDigest,
+			KeyEntryID: allocation.EntryID, KeyRevision: allocation.Revision, Source: source,
+			EffectiveUpstreamModel: upstream, IsRoutedMismatch: false,
+			SampledAt: now, Status: ChannelModelFingerprintRunning, CreatedAt: now, UpdatedAt: now,
 		}
 		return tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "pair_key"}},
@@ -236,18 +236,33 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 	err := ChannelBudgetTransaction(ctx, result.ChannelID, func(tx *gorm.DB) error {
 		var stored ChannelModelFingerprint
 		if err := lockForUpdate(tx).Where("pair_key = ? AND run_id = ?", pairKey, runID).First(&stored).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) { return nil }
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
 			return err
 		}
-		if stored.ConfigurationDigest != configurationDigest || stored.Status != ChannelModelFingerprintRunning { return nil }
+		if stored.ConfigurationDigest != configurationDigest || stored.Status != ChannelModelFingerprintRunning {
+			return nil
+		}
 		var channel Channel
-		if err := tx.First(&channel, result.ChannelID).Error; err != nil { if errors.Is(err, gorm.ErrRecordNotFound) { return nil }; return err }
-		if err := ProjectChannelKeyEntries(tx, WithBatchedChannelKeyEntries(tx.Statement.Context), []*Channel{&channel}, false); err != nil { return err }
+		if err := tx.First(&channel, result.ChannelID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if err := ProjectChannelKeyEntries(tx, WithBatchedChannelKeyEntries(tx.Statement.Context), []*Channel{&channel}, false); err != nil {
+			return err
+		}
 		position := slices.Index(channel.KeyEntryIDs, stored.KeyEntryID)
 		allocation, ok := channel.ChannelAllocationByPosition(position)
-		if !ok || position < 0 || allocation.Revision != stored.KeyRevision { return nil }
+		if !ok || position < 0 || allocation.Revision != stored.KeyRevision {
+			return nil
+		}
 		upstream, currentDigest, err := channelModelFingerprintConfiguration(&channel, stored.ModelName, allocation, stored.Source)
-		if err != nil || currentDigest != configurationDigest || upstream != stored.EffectiveUpstreamModel { return nil }
+		if err != nil || currentDigest != configurationDigest || upstream != stored.EffectiveUpstreamModel {
+			return nil
+		}
 		result.SampledAt = stored.SampledAt
 		result.CreatedAt = stored.CreatedAt
 		result.UpdatedAt = common.GetTimestamp()
@@ -261,9 +276,11 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 			"requested_probability": result.RequestedProbability, "requested_match_percent": result.RequestedMatchPercent,
 			"top_matched_model": result.TopMatchedModel, "top_probability": result.TopProbability, "top_match_percent": result.TopMatchPercent,
 			"is_routed_mismatch": result.IsRoutedMismatch,
-			"status": result.Status, "error_code": result.ErrorCode, "updated_at": result.UpdatedAt,
+			"status":             result.Status, "error_code": result.ErrorCode, "updated_at": result.UpdatedAt,
 		})
-		if write.Error != nil { return write.Error }
+		if write.Error != nil {
+			return write.Error
+		}
 		updated = write.RowsAffected == 1
 		return nil
 	})
@@ -271,7 +288,9 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 }
 
 func DeleteChannelModelFingerprintSnapshotsTx(tx *gorm.DB, channelIDs []int) error {
-	if len(channelIDs) == 0 { return nil }
+	if len(channelIDs) == 0 {
+		return nil
+	}
 	return tx.Where("channel_id IN ?", channelIDs).Delete(&ChannelModelFingerprint{}).Error
 }
 

@@ -153,13 +153,13 @@ type FingerprintProber func(
 
 // FingerprintRequest starts one run.
 type FingerprintRequest struct {
-	ChannelID                    int
-	ChannelName                  string
-	Model                        string
-	Endpoint                     string
-	Count                        int
-	JobID                        string
-	TokenBudget                  int
+	ChannelID   int
+	ChannelName string
+	Model       string
+	Endpoint    string
+	Count       int
+	JobID       string
+	TokenBudget int
 	// ProbeTimeout bounds a single upstream request.
 	ProbeTimeout time.Duration
 	// HonorCallerCancellation keeps the run bound to the caller's context. A
