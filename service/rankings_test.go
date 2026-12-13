@@ -20,6 +20,28 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestRankingTodayDistinguishesRepeatedHours(t *testing.T) {
+	config, err := rankingConfig("calendar_today")
+	require.NoError(t, err)
+	config.location, err = time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	first := time.Date(2026, time.November, 1, 5, 0, 0, 0, time.UTC)
+	buckets := []model.RankingQuotaBucket{
+		{ModelName: "a", Bucket: first.Unix(), Tokens: 2},
+		{ModelName: "b", Bucket: first.Add(time.Hour).Unix(), Tokens: 3},
+	}
+	meta := map[string]rankingModelMeta{"a": {vendor: "A"}, "b": {vendor: "B"}}
+	models := buildModelHistory(buckets, []model.RankingQuotaTotal{{ModelName: "a", TotalTokens: 2}, {ModelName: "b", TotalTokens: 3}}, meta, config)
+	vendors := buildVendorShareHistory(buckets, []RankedVendor{{Vendor: "A", TotalTokens: 2}, {Vendor: "B", TotalTokens: 3}}, 5, meta, config)
+	require.Len(t, models.Points, 2)
+	require.Len(t, vendors.Points, 2)
+	for i, label := range []string{"01:00 -04:00", "01:00 -05:00"} {
+		assert.Equal(t, label, models.Points[i].Label)
+		assert.Equal(t, label, vendors.Points[i].Label)
+		assert.Equal(t, 1.0, vendors.Points[i].Share)
+	}
+}
+
 func TestRankingPeriodsResolveCalendarAndRollingWindows(t *testing.T) {
 	location, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
