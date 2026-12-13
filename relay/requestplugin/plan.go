@@ -15,7 +15,6 @@ import (
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/msgscan"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -23,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -309,9 +309,11 @@ type Call struct {
 	// (not JSON, or sent unchanged): every instance in scope is then
 	// recorded as unchecked and does not run.
 	Body []byte
-	// MessageScan is the shared scan for this exact immutable Body version.
-	// Capture and request filtering can reuse its spans without a second scan.
-	MessageScan *msgscan.Scan
+	// messageScanContext owns the shared scan for this request. A nonzero
+	// storage ID proves Body came from the installed immutable snapshot;
+	// earlier plugin patches clear that proof by changing the body view.
+	messageScanContext   *gin.Context
+	messageScanStorageID uint64
 	// Headers are the header.patch effects earlier outbound steps of this
 	// attempt queued.
 	Headers []requestpatch.Effect
