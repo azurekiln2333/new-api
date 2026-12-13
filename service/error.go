@@ -362,6 +362,13 @@ func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
 	}
 }
 
+// MidjourneyLocalValidationErrorWrapper accepts fixed host validation messages, not raw errors.
+func MidjourneyLocalValidationErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
+	response := MidjourneyErrorWrapper(code, desc)
+	response.LocalValidation = true
+	return response
+}
+
 func MidjourneyErrorWithStatusCodeWrapper(code int, desc string, statusCode int) *taskdto.MidjourneyResponseWithStatusCode {
 	return &taskdto.MidjourneyResponseWithStatusCode{
 		StatusCode: statusCode,
