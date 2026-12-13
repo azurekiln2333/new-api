@@ -1232,7 +1232,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 						w.Header().Set("Content-Type", "application/json")
 						if index == 0 && !tc.capacity {
 							w.WriteHeader(http.StatusTooManyRequests)
-							_, _ = io.WriteString(w, `{"error":{"message":"r33-private-provider-prose","type":"rate_limit_error","code":"rate_limit_exceeded"}}`)
+							_, _ = io.WriteString(w, `{"error":{"message":"r33-private-provider-prose","type":"rate_limit_error","code":"rate_limit_exceeded","api_key":"r33-private-channel-key-0"}}`)
 							return
 						}
 						_, _ = fmt.Fprintf(w, `{"id":"r33-%d-success","object":"response","status":"completed","model":"r33-http-routing","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`, index)
@@ -1281,6 +1281,8 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 					response := httptest.NewRecorder()
 					engine.ServeHTTP(response, request)
 					if want == "A-error" {
+						assert.NotContains(t, response.Body.String(), "r33-private-provider-prose")
+						assert.NotContains(t, response.Body.String(), "r33-private-channel-key")
 						assert.Equal(t, http.StatusTooManyRequests, response.Code, response.Body.String())
 					} else {
 						charged++
@@ -1308,7 +1310,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 				consumeCount := 0
 				var recorded, skipped bool
 				for _, entry := range logs {
-					assert.NotContains(t, entry.Other, "r33-private-provider-prose")
+					assert.NotContains(t, entry.Content, "r33-private-provider-prose")
 					assert.NotContains(t, entry.Other, "r33-private-channel-key")
 					if entry.Type == model.LogTypeConsume {
 						consumeCount++
@@ -1316,10 +1318,24 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 					}
 					var other struct {
 						AdminInfo struct {
+							UpstreamError map[string]any        `json:"upstream_error"`
 							RequestPolicy []service.PolicyEvent `json:"request_policy"`
 						} `json:"admin_info"`
 					}
 					require.NoError(t, common.UnmarshalJsonStr(entry.Other, &other))
+					upstream := other.AdminInfo.UpstreamError
+					if entry.Type == model.LogTypeError {
+						require.NotNil(t, upstream)
+						assert.Equal(t, float64(http.StatusTooManyRequests), upstream["status"])
+						assert.Equal(t, "r33-private-provider-prose", upstream["message"])
+						assert.Equal(t, "rate_limit_error", upstream["type"])
+						assert.Equal(t, "rate_limit_exceeded", upstream["code"])
+						assert.Contains(t, upstream["body"], "r33-private-provider-prose")
+						assert.Contains(t, upstream["body"], "***")
+					} else {
+						assert.Nil(t, upstream)
+						assert.NotContains(t, entry.Other, "r33-private-provider-prose")
+					}
 					for _, event := range other.AdminInfo.RequestPolicy {
 						recorded = recorded || event.Decision.Reason == "channel_429_recorded"
 						skipped = skipped || event.Decision.Reason == "channel_429_cooldown"
@@ -1334,6 +1350,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 				tokenLogs, err := model.GetLogByTokenId(token.Id)
 				require.NoError(t, err)
 				for _, projected := range append(selfLogs, tokenLogs...) {
+					assert.NotContains(t, projected.Other, "r33-private-provider-prose")
 					assert.NotContains(t, projected.Other, "channel_429")
 					assert.NotContains(t, projected.Other, "admin_info")
 				}
