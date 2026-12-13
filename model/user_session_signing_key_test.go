@@ -1081,6 +1081,7 @@ func TestSigningKeyReadDoesNotBootstrapMissingReporter(t *testing.T) {
 	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint <> ?", sessionSigningKeyHead).Count(&identities).Error)
 	assert.Zero(t, identities, "a read cannot create an authorized signing-key identity")
 }
+
 // legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
 // exists only to prove the additive column migrates an existing table.
 type legacyUserSessionWithoutSigningKey struct {
