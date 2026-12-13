@@ -355,6 +355,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	other.SetPublic("status_code", err.StatusCode)
 	if upstreamStatus, ok := err.GetUpstreamStatusCode(); ok {
 		other.SetPublic("upstream_status", upstreamStatus)
+		if detail, ok := c.Get(string(constant.ContextKeyUpstreamErrorDetail)); ok && detail != nil {
+			other.SetAdmin("upstream_error", detail)
+		}
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	if call := common.SiteReviewFrom(c); call != nil {

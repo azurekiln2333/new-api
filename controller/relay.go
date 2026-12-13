@@ -277,7 +277,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// Retry-After belongs to this attempt, never a previous channel.
 			helper.ClearUpstreamRetryAfter(c)
 			originalRequest := c.Request
-			c.Request = originalRequest.WithContext(lease.Context())
+			attemptCtx := lease.Context()
+			// The deferred log snapshots Gin values after the original request is restored.
+			common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, nil)
+			if constant.ErrorLogEnabled && !common.IsSiteReview(c) {
+				attemptCtx = service.WithUpstreamErrorCapture(attemptCtx, func(status int, headers http.Header, body []byte) {
+					detail := upstreamErrorFromResponse(status, body, headers, channel, relayInfo)
+					common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
+				})
+			}
+			c.Request = originalRequest.WithContext(attemptCtx)
 			defer func() {
 				completed := attemptErr == nil && (relayInfo.StreamStatus == nil || relayInfo.StreamStatus.IsNormalEnd() && !relayInfo.StreamStatus.HasErrors())
 				// A nil handler error may carry settled partial usage. A lease

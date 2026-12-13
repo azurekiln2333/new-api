@@ -421,6 +421,14 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+type upstreamErrorCaptureKey struct{}
+
+// WithUpstreamErrorCapture observes a refusal before status mapping or client
+// projection. The callback must only retain sanitized, bounded diagnostics.
+func WithUpstreamErrorCapture(ctx context.Context, capture func(int, http.Header, []byte)) context.Context {
+	return context.WithValue(ctx, upstreamErrorCaptureKey{}, capture)
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	if common.IsSiteReview(ctx) {
 		if resp.Body != nil {
@@ -441,6 +449,11 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return
 	}
 	CloseResponseBodyGracefully(resp)
+	if ctx != nil && resp.StatusCode >= http.StatusBadRequest {
+		if capture, ok := ctx.Value(upstreamErrorCaptureKey{}).(func(int, http.Header, []byte)); ok {
+			capture(resp.StatusCode, resp.Header, responseBody)
+		}
+	}
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
