@@ -71,6 +71,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	service.ObserveResponsesEncryptedOutput(c, responseBody)
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
+	service.RecordResponsesRequestID(c, info, responsesResponse.ID)
 
 	// compute usage
 	usage := &dto.Usage{}
@@ -124,6 +125,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var earlyFailure *types.NewAPIError
 	var terminalFailure *types.NewAPIError
+	var responseID string
+	responseBound := false
+	defer func() {
+		if !responseBound && earlyFailure == nil && responseID != "" && (gate == nil || gate.Committed()) {
+			service.RecordResponsesRequestID(c, info, responseID)
+		}
+	}()
 	sawWork := false
 	knownUsage := &dto.Usage{}
 	tools := responsesToolUsage{}
@@ -139,6 +147,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		observeUpstreamServiceTier(info, common.StringToByteSlice(data), "response.service_tier")
 		if streamResponse.Response != nil {
+			if responseID == "" {
+				responseID = streamResponse.Response.ID
+			}
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 			service.ApplyResponsesUsage(knownUsage, streamResponse.Response.Usage)
 		}
@@ -180,6 +191,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				sr.Stop(err)
 				return
 			}
+		}
+		if !responseBound && responseID != "" && (gate == nil || gate.Committed()) {
+			responseBound = true
+			service.RecordResponsesRequestID(c, info, responseID)
 		}
 		if failed && streamResponse.Type != "response.failed" {
 			writeResponsesTerminalError(c, terminalFailure)
