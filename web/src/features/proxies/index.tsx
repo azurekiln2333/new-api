@@ -1,0 +1,270 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { SectionPageLayout } from '@/components/layout'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ROLE } from '@/lib/roles'
+import { getServerErrorMessage } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
+
+import { deleteProxy, getMihomoSettings } from './api'
+import { ClashImportDialog } from './components/clash-import-dialog'
+import { MihomoSettingsDialog } from './components/mihomo-settings-dialog'
+import { ProxyBatchCreateDialog } from './components/proxy-batch-create-dialog'
+import { ProxyCheckDialog } from './components/proxy-check-dialog'
+import { ProxyDetailsDialog } from './components/proxy-details-dialog'
+import { ProxyImportDialog } from './components/proxy-import-dialog'
+import { ProxyMutateDrawer } from './components/proxy-mutate-drawer'
+import { ProxySubscriptions } from './components/proxy-subscriptions'
+import { ProxyTable } from './components/proxy-table'
+import { ProxySessionProvider } from './hooks/proxy-session-provider'
+import { useProxySession } from './hooks/use-proxy-session'
+import type { ProxyView } from './types'
+
+function ProxyManagementBody() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const session = useProxySession()
+  const [tab, setTab] = useState('proxies')
+  const [selected, setSelected] = useState<ProxyView | null>(null)
+  const [editing, setEditing] = useState<ProxyView | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [batchCreateOpen, setBatchCreateOpen] = useState(false)
+  const [proxyImportOpen, setProxyImportOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [checking, setChecking] = useState<{
+    proxy: ProxyView
+    kind: 'test' | 'quality'
+  } | null>(null)
+  const [mihomoOpen, setMihomoOpen] = useState(false)
+  const [deleting, setDeleting] = useState<ProxyView | null>(null)
+  const [deleteProofRequested, setDeleteProofRequested] = useState(false)
+  const mihomo = useQuery({
+    queryKey: [...session.queryKey, 'mihomo-settings'],
+    queryFn: async ({ signal }) => {
+      const request = session.beginRequest(signal)
+      try {
+        const settings = await getMihomoSettings(request.signal)
+        if (!session.isCurrent()) {
+          throw new DOMException('Aborted', 'AbortError')
+        }
+        return settings
+      } finally {
+        request.finish()
+      }
+    },
+  })
+  const remove = useMutation({
+    mutationFn: async (proxy: ProxyView) => {
+      setDeleteProofRequested(true)
+      const authorized = await session.authorize('delete', [proxy.id])
+      if (session.isCurrent()) setDeleteProofRequested(false)
+      if (!authorized) return false
+      try {
+        if (!session.isCurrent()) return false
+        await deleteProxy(proxy.id, authorized.proof, authorized.request.signal)
+        return session.isCurrent()
+      } finally {
+        authorized.request.finish()
+      }
+    },
+    onSettled: () => {
+      if (session.isCurrent()) setDeleteProofRequested(false)
+    },
+    onSuccess: (removed) => {
+      if (!removed || !session.isCurrent()) return
+      setDeleting(null)
+      void queryClient.invalidateQueries({
+        queryKey: [...session.queryKey, 'list'],
+      })
+    },
+  })
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: session.queryKey })
+  const mihomoDisabled =
+    mihomo.isSuccess && mihomo.data.controller_url.trim() === ''
+
+  return (
+    <>
+      <SectionPageLayout fixedContent stackActionsOnMobile>
+        <SectionPageLayout.Title>{t('Proxies')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button variant='outline' onClick={() => setMihomoOpen(true)}>
+            {t('mihomo settings')}
+          </Button>
+          {tab === 'subscriptions' && (
+            <Button onClick={() => setImportOpen(true)}>
+              {t('Import Clash subscription')}
+            </Button>
+          )}
+          {tab === 'proxies' && (
+            <>
+              <Button
+                variant='outline'
+                onClick={() => setProxyImportOpen(true)}
+              >
+                {t('Import proxies')}
+              </Button>
+              <Button
+                variant='outline'
+                onClick={() => setBatchCreateOpen(true)}
+              >
+                {t('Batch create')}
+              </Button>
+              <Button onClick={() => setCreateOpen(true)}>
+                {t('Create proxy')}
+              </Button>
+            </>
+          )}
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <div className='flex h-full min-h-0 flex-col gap-3'>
+            {mihomoDisabled && (
+              <p
+                role='status'
+                className='text-muted-foreground shrink-0 text-sm'
+              >
+                {t('mihomo is not enabled')}
+              </p>
+            )}
+            {mihomo.isError && (
+              <p role='alert' className='text-destructive text-sm'>
+                {t('Failed to load mihomo settings')}
+              </p>
+            )}
+            <Tabs value={tab} onValueChange={setTab} className='min-h-0 flex-1'>
+              <TabsList aria-label={t('Proxy management')}>
+                <TabsTrigger value='proxies'>{t('Proxies')}</TabsTrigger>
+                <TabsTrigger value='subscriptions'>
+                  {t('Subscriptions')}
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value='proxies' className='min-h-0'>
+                <ProxyTable
+                  onDetails={setSelected}
+                  onEdit={setEditing}
+                  onDelete={(proxy) => {
+                    remove.reset()
+                    setDeleting(proxy)
+                  }}
+                  onCheck={(proxy, kind) => setChecking({ proxy, kind })}
+                />
+              </TabsContent>
+              <TabsContent
+                value='subscriptions'
+                className='min-h-0 overflow-y-auto'
+              >
+                <ProxySubscriptions />
+              </TabsContent>
+            </Tabs>
+          </div>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
+      {selected && (
+        <ProxyDetailsDialog
+          proxy={selected}
+          onClose={() => setSelected(null)}
+        />
+      )}
+      {(createOpen || editing !== null) && (
+        <ProxyMutateDrawer
+          open
+          proxy={editing ?? undefined}
+          onOpenChange={(open) => {
+            if (!open) {
+              setCreateOpen(false)
+              setEditing(null)
+            }
+          }}
+          onSaved={() => {
+            setCreateOpen(false)
+            setEditing(null)
+            void refresh()
+          }}
+        />
+      )}
+      {importOpen && (
+        <ClashImportDialog
+          open
+          onOpenChange={setImportOpen}
+          onImported={() => {
+            setImportOpen(false)
+            void refresh()
+          }}
+        />
+      )}
+      {batchCreateOpen && (
+        <ProxyBatchCreateDialog
+          open
+          onOpenChange={setBatchCreateOpen}
+          onCreated={() => {
+            setBatchCreateOpen(false)
+            void refresh()
+          }}
+        />
+      )}
+      {proxyImportOpen && (
+        <ProxyImportDialog
+          open
+          onOpenChange={setProxyImportOpen}
+          onImported={() => {
+            setProxyImportOpen(false)
+            void refresh()
+          }}
+        />
+      )}
+      <ProxyCheckDialog
+        proxy={checking?.proxy ?? null}
+        kind={checking?.kind ?? null}
+        onClose={() => setChecking(null)}
+      />
+      {mihomoOpen && (
+        <MihomoSettingsDialog
+          open
+          onOpenChange={setMihomoOpen}
+          onSaved={() => {
+            setMihomoOpen(false)
+            void refresh()
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={deleting !== null && !deleteProofRequested}
+        onOpenChange={(open) => {
+          if (!open && !remove.isPending) setDeleting(null)
+        }}
+        title={t('Delete proxy {{name}}?', { name: deleting?.name ?? '' })}
+        desc={t(
+          'This proxy cannot be deleted while it is used by accounts or backups.'
+        )}
+        destructive
+        confirmText={t('Delete')}
+        isLoading={remove.isPending}
+        handleConfirm={() => {
+          if (deleting) remove.mutate(deleting)
+        }}
+      >
+        {remove.isError && (
+          <p role='alert' className='text-destructive text-sm'>
+            {getServerErrorMessage(remove.error, t('Failed to delete proxy'))}
+          </p>
+        )}
+      </ConfirmDialog>
+    </>
+  )
+}
+
+export function Proxies() {
+  const user = useAuthStore((state) => state.auth.user)
+  const sid = useAuthStore((state) => state.auth.session?.sid)
+  const identity = `${user?.id ?? 0}:${user?.role ?? 0}:${sid ?? ''}`
+  if (user?.role !== ROLE.SUPER_ADMIN || !sid) return null
+  return (
+    <ProxySessionProvider key={identity} identity={identity}>
+      <ProxyManagementBody />
+    </ProxySessionProvider>
+  )
+}

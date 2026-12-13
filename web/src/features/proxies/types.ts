@@ -1,0 +1,165 @@
+export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
+export type ProxyAvailability =
+  | 'ready'
+  | 'disabled'
+  | 'expired'
+  | 'mihomo_not_enabled'
+  | 'node_unsupported'
+  | 'node_pending'
+  | 'node_failed'
+  | 'unavailable'
+export type ProxyAction =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'batch_create'
+  | 'batch_delete'
+  | 'import'
+  | 'export'
+  | 'subscription_import'
+  | 'node_enable'
+  | 'mihomo_settings'
+  | 'mihomo_sync'
+  | 'test'
+  | 'quality'
+
+export interface ProxyView {
+  id: number
+  name: string
+  protocol: ProxyProtocol
+  host: string
+  port: number
+  status: 'active' | 'disabled'
+  expires_at: number
+  expiry_warn_days: number
+  expiring_soon: boolean
+  fallback_mode: 'none' | 'proxy' | 'direct'
+  backup_proxy_id: number | null
+  node_id: number | null
+  bound_account_count: number
+  username_configured: boolean
+  password_configured: boolean
+  credentials_masked: { username?: 'set'; password?: 'set' }
+  selectable: boolean
+  availability: ProxyAvailability
+  sync_status: '' | 'disabled' | 'pending' | 'synced' | 'failed'
+  last_latency_ms: number | null
+  last_exit_ip: string
+  last_country: string
+  last_country_code: string
+  last_region: string
+  last_city: string
+  last_checked_at: number
+  last_probe_status: string
+  created_time: number
+  updated_time: number
+}
+
+export interface ProxyInput {
+  name?: string
+  protocol?: ProxyProtocol
+  host?: string
+  port?: number
+  username?: string
+  clear_username?: boolean
+  password?: string
+  clear_password?: boolean
+  status?: 'active' | 'disabled'
+  expires_at?: number
+  expiry_warn_days?: number
+  fallback_mode?: 'none' | 'proxy' | 'direct'
+  backup_proxy_id?: number
+}
+
+export interface ProxyDataPayload {
+  type: 'sub2api-data' | 'sub2api-bundle'
+  version: 0 | 1
+  exported_at?: string
+  proxies: {
+    proxy_key: string
+    name: string
+    protocol: ProxyProtocol
+    host: string
+    port: number
+    username?: string
+    password?: string
+    status: 'active' | 'disabled'
+    expires_at?: number
+    fallback_mode?: 'none' | 'proxy' | 'direct'
+    backup_proxy_name?: string
+    expiry_warn_days?: number
+  }[]
+  accounts: []
+}
+
+export interface ProxyImportResult {
+  proxy_created: number
+  proxy_reused: number
+  proxy_failed: number
+  skipped?: number
+  errors?: { kind: string; message: string }[]
+}
+
+export interface ProxyBatchCreateResult {
+  created: number
+  skipped: number
+}
+
+export interface ProxyPage<T> {
+  items: T[]
+  total: number
+  page: number
+  page_size: number
+}
+export interface ProxyQuery {
+  p: number
+  page_size: number
+  keyword?: string
+  protocol?: string
+  status?: string
+}
+export interface ProxyGroup {
+  name: string
+  type: string
+  proxies: string[]
+}
+export interface ProxySubscription {
+  id: number
+  name: string
+  source: 'file' | 'url'
+  node_count: number
+  groups: ProxyGroup[]
+  last_fetched_at: number
+}
+export interface ProxyNode {
+  id: number
+  name: string
+  type: string
+  server: string
+  port: number
+  supported: boolean
+  unsupported_reason?: string
+  enabled: boolean
+  sync_status: string
+  sync_error?: string
+  listener_port: number | null
+}
+export interface MihomoSettings {
+  controller_url: string
+  secret_configured: boolean
+  listen_host: string
+  port_base: number
+}
+export interface ClashImportInput {
+  name: string
+  source: 'file' | 'url'
+  url?: string
+  data?: string
+  subscription_id?: number
+}
+export interface ClashImportResult {
+  subscription_id: number
+  created: number
+  updated: number
+  unsupported: { name: string; type: string }[]
+}
