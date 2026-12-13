@@ -52,7 +52,7 @@ import type {
 } from '../../types'
 import { RequestPluginAdminSteps } from '../request-plugin-record'
 import { useOptionalUsageLogsContext } from '../usage-logs-provider'
-import { RequestContentSection } from './request-content-section'
+import { RequestContentPanel } from './request-content-panel'
 
 interface RequestLogLink {
   metadata: RequestContentMetadata
@@ -200,9 +200,7 @@ export function RequestContentDialog(props: {
         }
       }
     }
-    return Array.from(bySequence.values()).sort(
-      (a, b) => a.turn_seq - b.turn_seq
-    )
+    return [...bySequence.values()].sort((a, b) => a.turn_seq - b.turn_seq)
   }, [session.data])
   const contextTurns = session.data?.pages[0]?.context?.turns ?? []
   const loading = sessionId ? session.isPending : request.isPending
@@ -255,7 +253,7 @@ export function RequestContentDialog(props: {
           <RequestPluginAdminSteps steps={request.data.steps} />
         )}
       {canRead && !sessionId && request.data && (
-        <RequestContentSection
+        <RequestContentPanel
           key={`${identity}:${request.data.metadata.ref}`}
           metadata={request.data.metadata}
           summary={request.data.summary}
@@ -387,7 +385,7 @@ function SessionTurn(props: {
           </ul>
         )}
         {steps.length > 0 && <RequestPluginAdminSteps steps={steps} />}
-        <RequestContentSection
+        <RequestContentPanel
           key={`${turn.request_id}:${turn.ref}`}
           metadata={{
             ref: turn.ref,

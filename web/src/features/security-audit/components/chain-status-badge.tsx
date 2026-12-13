@@ -65,28 +65,24 @@ export function ChainStatusBadge(props: {
   const reason = chainReasonLabel(resolved.reason, t)
   let detail = ''
   if (resolved.state === 'broken') {
-    detail =
-      resolved.firstBrokenSeq && resolved.missingToSeq
-        ? t('First broken sequence {{first}}, missing up to {{missing}}', {
-            first: resolved.firstBrokenSeq,
-            missing: resolved.missingToSeq,
-          })
-        : resolved.missingToSeq
-          ? t('The chain is missing rows up to sequence {{missing}}', {
-              missing: resolved.missingToSeq,
-            })
-          : resolved.firstBrokenSeq
-            ? t('The first broken sequence is {{first}}', {
-                first: resolved.firstBrokenSeq,
-              })
-            : ''
+    if (resolved.firstBrokenSeq && resolved.missingToSeq) {
+      detail = t('First broken sequence {{first}}, missing up to {{missing}}', {
+        first: resolved.firstBrokenSeq,
+        missing: resolved.missingToSeq,
+      })
+    } else if (resolved.missingToSeq) {
+      detail = t('The chain is missing rows up to sequence {{missing}}', {
+        missing: resolved.missingToSeq,
+      })
+    } else if (resolved.firstBrokenSeq) {
+      detail = t('The first broken sequence is {{first}}', {
+        first: resolved.firstBrokenSeq,
+      })
+    }
   }
-  const Icon =
-    resolved.state === 'verified'
-      ? ShieldCheck
-      : resolved.state === 'unsupported'
-        ? ShieldAlert
-        : ShieldX
+  let Icon = ShieldX
+  if (resolved.state === 'verified') Icon = ShieldCheck
+  if (resolved.state === 'unsupported') Icon = ShieldAlert
   return (
     <span className='inline-flex min-w-0 items-center gap-1.5'>
       <Tooltip>

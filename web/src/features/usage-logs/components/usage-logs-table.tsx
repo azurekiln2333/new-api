@@ -217,6 +217,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     t,
   ] as const
 
+  const logsQueryHash = hashKey(logsQueryKey)
   const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery({
     queryKey: logsQueryKey,
     queryFn: async ({ signal }) => {
@@ -270,7 +271,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const refreshLogs = useCallback(
     async (silent = false) => {
       const attempt: { queryHash: string; error?: unknown } = {
-        queryHash: hashKey(logsQueryKey),
+        queryHash: logsQueryHash,
       }
       if (silent) silentPoll.current = attempt
       let result
@@ -288,7 +289,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       }
       return result.data?.items?.map((log) => log.id)
     },
-    [logsQueryKey, refetch, t]
+    [logsQueryHash, refetch, t]
   )
   const pollLogs = useCallback(() => refreshLogs(true), [refreshLogs])
   const { newRowIds, failed: autoRefreshFailed } = useLogAutoRefresh({
@@ -303,7 +304,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       affinityDialogOpen,
     fetching: isFetching,
     reducedMotion,
-    viewKey: hashKey(logsQueryKey),
+    viewKey: logsQueryHash,
     refetch: pollLogs,
     rowIds: data && !isPlaceholderData ? logs.map((log) => log.id) : null,
   })

@@ -21,7 +21,17 @@ For commercial licensing, please contact support@quantumnous.com
  * the payload the detail endpoint returns. Nothing here stores the prompt in a
  * list record; the text is fetched only while an authorized detail is open.
  */
-import type { RequestContentMetadata } from '../types'
+import type { RequestContentMetadata, RequestPluginAdminStep } from '../types'
+
+/**
+ * Counts the request processing steps whose rule let a matched request
+ * through, which the relay records as `hit_action: "observe"`. The field is
+ * written under `admin_info` only, so a regular user's log payload never
+ * carries one.
+ */
+export function countObservedHits(steps: RequestPluginAdminStep[]): number {
+  return steps.filter((step) => step.hit_action === 'observe').length
+}
 
 /**
  * One label per capture state. The status describes what was stored, never

@@ -75,6 +75,7 @@ export function SecurityAuditPage(
     onSearchChange?: (patch: Partial<SecurityAuditSearch>) => void
   } = {}
 ) {
+  const { onSearchChange } = props
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const canRead =
@@ -91,7 +92,7 @@ export function SecurityAuditPage(
   const sessionId = props.search ? props.search.session_id : localSessionId
   const openSession = (nextSessionId: string) => {
     setLocalSessionId(nextSessionId)
-    props.onSearchChange?.({ session_id: nextSessionId, request_id: undefined })
+    onSearchChange?.({ session_id: nextSessionId, request_id: undefined })
   }
   const tab = props.search?.tab ?? localTab
   const detailId = props.search?.event_id ?? localDetailId
@@ -99,14 +100,14 @@ export function SecurityAuditPage(
     (eventId: string) => {
       setLocalDetailId(eventId)
       setLocalSessionId(undefined)
-      props.onSearchChange?.({
+      onSearchChange?.({
         tab: 'logs',
         event_id: eventId,
         request_id: undefined,
         session_id: undefined,
       })
     },
-    [props.onSearchChange]
+    [onSearchChange]
   )
   const summary = useQuery({
     queryKey: ['security-audit-summary', user?.id, user?.role, canRead],
@@ -161,7 +162,7 @@ export function SecurityAuditPage(
             onValueChange={(value) => {
               const next = value as AuditTab
               setLocalTab(next)
-              props.onSearchChange?.({ tab: next })
+              onSearchChange?.({ tab: next })
             }}
             className='flex h-full min-h-0 flex-col'
           >
@@ -217,7 +218,7 @@ export function SecurityAuditPage(
         onOpenChange={(open) => {
           if (!open) {
             setLocalDetailId(null)
-            props.onSearchChange?.({ event_id: undefined })
+            onSearchChange?.({ event_id: undefined })
           }
         }}
         onOpenSession={openSession}
@@ -229,7 +230,7 @@ export function SecurityAuditPage(
         onOpenChange={(open) => {
           if (!open) {
             setLocalSessionId(undefined)
-            props.onSearchChange?.({
+            onSearchChange?.({
               request_id: undefined,
               session_id: undefined,
             })

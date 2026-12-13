@@ -189,7 +189,7 @@ function isRiskControlRuntime(value: unknown): value is RiskControlRuntime {
  * is never converted into zero CPU, an empty queue, or no bans. Unit tests may
  * mock this HTTP boundary; production has no fallback data.
  */
-export async function readRiskControlRuntime(
+async function readRiskControlRuntime(
   signal?: AbortSignal
 ): Promise<RiskControlRuntime> {
   try {
@@ -546,8 +546,9 @@ function InstanceRow(props: {
     props.instance.plugin
   let scope = t('Channels only')
   if (props.instance.global) scope = t('All requests')
-  else if (props.instance.groups.length)
+  else if (props.instance.groups.length) {
     scope = props.instance.groups.join(', ')
+  }
   return (
     <li className='flex min-w-0 flex-wrap items-center justify-between gap-2 p-3 first:rounded-t-xl last:rounded-b-xl'>
       <div className='flex min-w-0 items-center gap-2'>
@@ -750,7 +751,7 @@ function RuntimePanelState(props: {
       </div>
     )
   }
-  return <>{props.children}</>
+  return props.children
 }
 
 /**

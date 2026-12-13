@@ -45,13 +45,13 @@ import {
   logTokenName,
   parseLogOther,
 } from '../lib/format'
+import { countObservedHits } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
-import { countObservedHits } from './request-plugin-record'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 

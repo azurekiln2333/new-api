@@ -593,16 +593,6 @@ export function RequestPluginAdminSteps(props: {
   )
 }
 
-/**
- * Counts the request processing steps whose rule let a matched request
- * through, which the relay records as `hit_action: "observe"`. The field is
- * written under `admin_info` only, so a regular user's log payload never
- * carries one.
- */
-export function countObservedHits(steps: RequestPluginAdminStep[]): number {
-  return steps.filter((step) => step.hit_action === 'observe').length
-}
-
 /** The log list mark of a request that request processing touched. */
 export function RequestPluginLogMarker(props: {
   items: RequestPluginRecordItem[]

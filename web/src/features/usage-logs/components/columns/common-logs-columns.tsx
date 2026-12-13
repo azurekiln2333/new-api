@@ -73,6 +73,7 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import { countObservedHits } from '../../lib/request-content'
 import {
   isDisplayableLogType,
   isTimingLogType,
@@ -83,10 +84,7 @@ import type { AdminLogUserScope, LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
-import {
-  countObservedHits,
-  RequestPluginLogMarker,
-} from '../request-plugin-record'
+import { RequestPluginLogMarker } from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import {
   useOptionalUsageLogsContext,

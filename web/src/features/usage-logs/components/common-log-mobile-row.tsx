@@ -40,13 +40,13 @@ import {
   parseLogOther,
   renderLogContent,
 } from '../lib/format'
+import { countObservedHits } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { CommonLogMobileCard } from './common-log-mobile-card'
-import { countObservedHits } from './request-plugin-record'
 import { StreamTpsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 

@@ -125,8 +125,9 @@ async function fixture(
     username: 'tester',
     role: options.role ?? ROLE.ADMIN,
   })
-  if (options.sessionDialog)
+  if (options.sessionDialog) {
     window.localStorage.setItem(LOG_AUTO_REFRESH_STORAGE_KEY, '1m')
+  }
   window.localStorage.setItem(
     MOBILE_LOG_VIEW_STORAGE_KEY,
     view === 'card' ? 'card' : 'compact'
@@ -250,13 +251,13 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
-  if (pointerCapture)
+  if (pointerCapture) {
     Object.defineProperty(
       HTMLElement.prototype,
       'setPointerCapture',
       pointerCapture
     )
-  else Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
+  } else Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
   for (const client of clients.splice(0)) client.clear()
   useAuthStore.getState().auth.reset()
   focusManager.setFocused(undefined)

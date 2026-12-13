@@ -80,8 +80,9 @@ export async function getAuditDetail(
     }
   )
   const data = requireServerSuccess(response.data).data
-  if (!data)
+  if (!data) {
     throw createServerError(response.data, t('Failed to load audit record'))
+  }
   return {
     ...data,
     changed_settings: data.changed_settings ?? [],
@@ -256,9 +257,9 @@ export function filenameFromDisposition(header: string | null): string {
   const match = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(header)
   if (!match) return ''
   try {
-    return decodeURIComponent(match[1].replace(/["']/g, '').trim())
+    return decodeURIComponent(match[1].replaceAll(/["']/g, '').trim())
   } catch {
-    return match[1].replace(/["']/g, '').trim()
+    return match[1].replaceAll(/["']/g, '').trim()
   }
 }
 

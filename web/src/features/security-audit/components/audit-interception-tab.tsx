@@ -121,7 +121,22 @@ export function AuditInterceptionTab() {
 
   const counts = query.data?.counts ?? {}
   const total = query.data?.total ?? 0
-  const items = query.data?.items ?? []
+  // Several retries can record the same hit for one request and stage.
+  const occurrences = new Map<string, number>()
+  const items = (query.data?.items ?? []).map((item) => {
+    const hit = JSON.stringify([
+      item.request_id,
+      item.created_at,
+      item.kind,
+      item.instance,
+      item.plugin,
+      item.stage,
+      item.outcome,
+    ])
+    const occurrence = (occurrences.get(hit) ?? 0) + 1
+    occurrences.set(hit, occurrence)
+    return { item, key: `${hit}:${occurrence}` }
+  })
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const tabs = useMemo(
@@ -214,11 +229,9 @@ export function AuditInterceptionTab() {
       )}
       {query.isSuccess && items.length > 0 && (
         <ul className='bg-card divide-y rounded-xl border'>
-          {items.map((item, index) => (
+          {items.map(({ item, key }) => (
             <InterceptionRow
-              // One request can hold several hits across retries and stages, so
-              // the request id alone is not unique within the page.
-              key={`${item.request_id}:${item.kind}:${item.instance}:${index}`}
+              key={key}
               item={item}
               onOpenRequest={setRequestId}
             />

@@ -221,7 +221,7 @@ test('a replaced log record shows the new original request collapsed again', asy
       })}
       isAdmin
       isRoot={false}
-      open={true}
+      open
       onOpenChange={() => undefined}
     />
   )

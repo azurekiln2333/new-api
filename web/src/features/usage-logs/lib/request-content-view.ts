@@ -52,8 +52,9 @@ export function splitSearchSegments(
   while (segments.length < maxSegments) {
     const hit = haystack.indexOf(needle, cursor)
     if (hit < 0) break
-    if (hit > cursor)
+    if (hit > cursor) {
       segments.push({ text: text.slice(cursor, hit), match: false })
+    }
     segments.push({ text: text.slice(hit, hit + needle.length), match: true })
     cursor = hit + needle.length
   }
@@ -157,11 +158,12 @@ export function flattenJsonTree(
     if (rows.length >= maxRows) return
     const kind = jsonNodeKind(node)
     const expandable = kind === 'object' || kind === 'array'
-    const childCount = expandable
-      ? kind === 'array'
-        ? (node as unknown[]).length
-        : Object.keys(node as object).length
-      : 0
+    let childCount = 0
+    if (kind === 'array') {
+      childCount = (node as unknown[]).length
+    } else if (kind === 'object') {
+      childCount = Object.keys(node as object).length
+    }
     const isExpanded = expandable && expanded.has(path)
     rows.push({
       path,
@@ -214,16 +216,18 @@ export function searchJsonTree(value: unknown, query: string): JsonTreeRow[] {
         kind === 'array' ? `[${key}]` : key,
         depth + 1
       )
-      if (children.length < 2000)
+      if (children.length < 2000) {
         children.push(...found.slice(0, 2000 - children.length))
+      }
     }
     const preview = previewOf(node, kind, needle)
     const scalar = expandable ? '' : String(node)
     if (
       !children.length &&
       !`${label} ${scalar}`.toLowerCase().includes(needle)
-    )
+    ) {
       return []
+    }
     return [
       {
         path,
@@ -309,8 +313,9 @@ export interface RequestSummaryField {
 export function getRequestSummaryFields(
   payload: unknown
 ): RequestSummaryField[] {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return []
+  }
   const record = payload as Record<string, unknown>
   const fields: RequestSummaryField[] = []
   const push = (label: string, value: unknown) => {

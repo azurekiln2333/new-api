@@ -334,7 +334,7 @@ function MessageList(props: {
         : t('{{count}} messages', { count: props.messages.length })}
     </p>
   )
-  if (!matches.length)
+  if (!matches.length) {
     return (
       <div className='space-y-1'>
         {header}
@@ -343,7 +343,8 @@ function MessageList(props: {
         </p>
       </div>
     )
-  if (!props.virtual)
+  }
+  if (!props.virtual) {
     return (
       <div className='space-y-1.5'>
         {header}
@@ -356,6 +357,7 @@ function MessageList(props: {
         ))}
       </div>
     )
+  }
   return (
     <div className='space-y-1'>
       {header}

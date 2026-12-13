@@ -135,9 +135,9 @@ describe('raw request byte contract', () => {
     'refuses an incomplete or corrupt raw body with a mismatched %s',
     async (field) => {
       const response = rawResponse('{"prompt":"evidence"}')
-      if (field === 'digest')
+      if (field === 'digest') {
         response.headers['x-content-sha256'] = '0'.repeat(64)
-      else response.headers['content-length'] = '999'
+      } else response.headers['content-length'] = '999'
       vi.spyOn(api, 'get').mockResolvedValue(response)
       await expect(getLogRequestRaw('corrupt-ref')).rejects.toThrow(
         'Failed to load original request content'
@@ -408,8 +408,9 @@ describe('RequestContentDialog', () => {
     })
     const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === '/api/log/request/retry-ref/raw') return rawResponse(body)
-      if (url !== '/api/log/session/ordered-session')
+      if (url !== '/api/log/session/ordered-session') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const params = config?.params as { cursor?: string } | undefined
       const next = Boolean(params?.cursor)
       return {
@@ -472,7 +473,7 @@ describe('RequestContentDialog', () => {
     const replaced = '{"prompt":"replaced"}'
     expect(Buffer.byteLength(replaced)).toBe(Buffer.byteLength(expected))
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/log/session/hash-session')
+      if (url === '/api/log/session/hash-session') {
         return {
           data: {
             success: true,
@@ -500,6 +501,7 @@ describe('RequestContentDialog', () => {
             },
           },
         }
+      }
       if (url === '/api/log/request/hash-ref/raw') return rawResponse(replaced)
       throw new Error(`Unexpected GET ${url}`)
     })
@@ -597,7 +599,7 @@ describe('RequestContentDialog', () => {
 
   it('opens the whole session only when an authorized request detail returns its session identity', async () => {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url.startsWith('/api/log?'))
+      if (url.startsWith('/api/log?')) {
         return {
           data: {
             success: true,
@@ -622,7 +624,8 @@ describe('RequestContentDialog', () => {
             },
           },
         }
-      if (url === '/api/log/request/linked-ref')
+      }
+      if (url === '/api/log/request/linked-ref') {
         return {
           data: {
             success: true,
@@ -637,7 +640,8 @@ describe('RequestContentDialog', () => {
             },
           },
         }
-      if (url === '/api/log/session/server-session')
+      }
+      if (url === '/api/log/session/server-session') {
         return {
           data: {
             success: true,
@@ -650,6 +654,7 @@ describe('RequestContentDialog', () => {
             },
           },
         }
+      }
       throw new Error(`Unexpected GET ${url}`)
     })
     renderSection(
@@ -683,8 +688,9 @@ describe('RequestContentDialog', () => {
   it('retains prior session turns when a later cursor page fails and retries the opaque cursor', async () => {
     let failed = true
     const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-      if (url !== '/api/log/session/paged-session')
+      if (url !== '/api/log/session/paged-session') {
         throw new Error(`Unexpected GET ${url}`)
+      }
       const params = config?.params as Record<string, unknown>
       if (params.cursor && failed) throw new Error('page read unavailable')
       return {
@@ -742,7 +748,7 @@ describe('RequestContentDialog', () => {
   it('uses the ordered turn sequence and keeps valid session JSON structured with raw copy', async () => {
     const raw = '{"messages":[{"role":"user","content":"session evidence"}]}'
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/log/session/session-fixture')
+      if (url === '/api/log/session/session-fixture') {
         return {
           data: {
             success: true,
@@ -775,6 +781,7 @@ describe('RequestContentDialog', () => {
             },
           },
         }
+      }
       if (url === '/api/log/request/turn-ref/raw') return rawResponse(raw)
       throw new Error(`Unexpected GET ${url}`)
     })
@@ -812,7 +819,7 @@ describe('RequestContentSection', () => {
       ' {"messages":[{"role":"user","content":"single raw evidence"}],"n":1.00}\n'
     const raw = rawResponse(body)
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/log/request/single-ref')
+      if (url === '/api/log/request/single-ref') {
         return {
           data: {
             success: true,
@@ -830,6 +837,7 @@ describe('RequestContentSection', () => {
             },
           },
         }
+      }
       if (url === '/api/log/request/single-ref/raw') return raw
       throw new Error(`Unexpected GET ${url}`)
     })
@@ -882,7 +890,7 @@ describe('RequestContentSection', () => {
 
   it('opens a server-linked session from the existing log details without a UsageLogs provider', async () => {
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/log/request/detail-ref')
+      if (url === '/api/log/request/detail-ref') {
         return {
           data: {
             success: true,
@@ -898,7 +906,8 @@ describe('RequestContentSection', () => {
             },
           },
         }
-      if (url === '/api/log/session/actual-session')
+      }
+      if (url === '/api/log/session/actual-session') {
         return {
           data: {
             success: true,
@@ -911,6 +920,7 @@ describe('RequestContentSection', () => {
             },
           },
         }
+      }
       throw new Error(`Unexpected GET ${url}`)
     })
     const rendered = renderSection(

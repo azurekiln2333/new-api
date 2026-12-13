@@ -80,8 +80,8 @@ export function useLogAutoRefresh(
   }, [input])
 
   useLayoutEffect(() => {
-    generation.current++
-    baseline.current = { viewKey: input.viewKey, ids: input.rowIds }
+    const activeGeneration = ++generation.current
+    baseline.current = { viewKey: input.viewKey, ids: latest.current.rowIds }
     setState({
       viewKey: input.viewKey,
       option: input.option,
@@ -92,15 +92,16 @@ export function useLogAutoRefresh(
     })
     return () => {
       // Increment on cleanup too: A -> B -> A and unmount invalidate old work.
-      generation.current++
+      generation.current = activeGeneration + 1
       if (failureTimer.current !== null) clearTimeout(failureTimer.current)
       if (rowTimer.current !== null) clearTimeout(rowTimer.current)
     }
   }, [input.viewKey, input.option])
   // Only an explicitly successful interval poll compares and emits arrivals.
   useEffect(() => {
-    if (baseline.current.viewKey !== input.viewKey || input.rowIds === null)
+    if (baseline.current.viewKey !== input.viewKey || input.rowIds === null) {
       return
+    }
     if (!inFlight.current) baseline.current.ids = input.rowIds
   }, [input.rowIds, input.viewKey])
 
@@ -114,8 +115,9 @@ export function useLogAutoRefresh(
         current.fetching ||
         current.rowIds === null ||
         inFlight.current
-      )
+      ) {
         return
+      }
       const startedGeneration = generation.current
       // Snapshot the last settled page before the fetch. Manual/focus reads
       // between ticks become the baseline rather than belated arrivals.
@@ -132,8 +134,9 @@ export function useLogAutoRefresh(
             returned && !visible.reducedMotion && shouldPollLogs(visible)
               ? newLogRowIds(before, returned)
               : []
-          if (returned)
+          if (returned) {
             baseline.current = { viewKey: visible.viewKey, ids: returned }
+          }
           setState((previous) => ({
             ...previous,
             failed: false,
