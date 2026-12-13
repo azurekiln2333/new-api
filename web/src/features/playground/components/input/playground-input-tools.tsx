@@ -37,6 +37,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 
 import { ATTACHMENT_ACTIONS, getAttachmentActionNotice } from '../../lib'
 import type { ParameterEnabled, PlaygroundConfig } from '../../types'
@@ -149,7 +150,12 @@ export function PlaygroundInputTools({
               <PromptInputButton
                 aria-label={t('Search')}
                 aria-pressed={config.web_search}
-                className='text-muted-foreground hover:text-foreground hover:bg-muted/70 font-medium'
+                className={cn(
+                  'font-medium transition-colors',
+                  config.web_search
+                    ? 'bg-primary/15 text-primary hover:bg-primary/20 dark:bg-primary/25 dark:hover:bg-primary/30'
+                    : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                )}
                 disabled={disabled}
                 onClick={handleSearchAction}
                 variant={config.web_search ? 'secondary' : 'ghost'}

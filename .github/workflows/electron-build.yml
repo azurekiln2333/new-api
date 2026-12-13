@@ -11,6 +11,7 @@ on:
       - electron/**
       - .github/workflows/electron-build.yml
       - .github/workflows/docker-fork.yml
+      - .github/workflows/fork-release-assets.yml
   workflow_dispatch:
     inputs:
       release_tag:
@@ -22,7 +23,7 @@ on:
         required: false
         type: string
       defer_publish:
-        description: Leave a draft for docker-fork.yml to publish after all release checks
+        description: Leave a draft for fork-release-assets.yml to publish after all release checks
         required: false
         default: false
         type: boolean
@@ -442,6 +443,6 @@ jobs:
             echo 'Required installers: Windows NSIS+portable and Linux AppImage+deb, SHA-256 manifests, and updater metadata.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-# This reusable workflow can be called by docker-fork after the image has
-# already been published, so installer failures cannot hold the container image.
+# This reusable workflow can be called by fork-release-assets after the image
+# has already been published, so installer failures cannot hold the container image.
 # The caller decides when the shared draft release becomes public.

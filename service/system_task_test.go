@@ -1,9 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,6 +157,155 @@ func TestSystemTaskLogRetention(t *testing.T) {
 	common.OptionMapRWMutex.Unlock()
 	maxRetentionPayload := handler.NewPayload().(LogCleanupPayload)
 	assert.Greater(t, maxRetentionPayload.TargetTimestamp, int64(0), "the maximum accepted retention must not create an invalid task cutoff")
+}
+
+// Fail only the real audit-retention transaction's Commit, after its tombstone
+// INSERT succeeded. Scheduler task claims and terminal writes remain ordinary SQL.
+type systemTaskAuditCommitPool struct {
+	*sql.DB
+	armed    atomic.Bool
+	failures atomic.Int32
+	err      error
+}
+
+type systemTaskAuditCommitTx struct {
+	*sql.Tx
+	pool *systemTaskAuditCommitPool
+}
+
+func (pool *systemTaskAuditCommitPool) BeginTx(ctx context.Context, options *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := pool.DB.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &systemTaskAuditCommitTx{Tx: tx, pool: pool}, nil
+}
+
+func (tx *systemTaskAuditCommitTx) Commit() error {
+	if !tx.pool.armed.CompareAndSwap(true, false) {
+		return tx.Tx.Commit()
+	}
+	if err := tx.Tx.Rollback(); err != nil {
+		return err
+	}
+	tx.pool.failures.Add(1)
+	return tx.pool.err
+}
+
+func TestSystemTaskLogRetentionAuditFailureKeepsLogsPrivate(t *testing.T) {
+	database := useProviderPluginDatabase(t)
+	require.NoError(t, database.AutoMigrate(&model.SystemTaskLock{}, &model.AuditEventOutbox{}, &model.Log{}))
+	require.NoError(t, model.MigrateAuditLogs())
+	settings := operation_setting.GetLogSetting()
+	previousMaster := common.IsMasterNode
+	previousSecret, previousStable := common.CryptoSecret, common.CryptoSecretStable
+	common.OptionMapRWMutex.Lock()
+	previousUsageDays, previousAuditDays := settings.RetentionDays, settings.AuditRetentionDays
+	settings.RetentionDays, settings.AuditRetentionDays = 0, 30
+	common.OptionMapRWMutex.Unlock()
+	common.IsMasterNode = true
+	common.CryptoSecret, common.CryptoSecretStable = "audit-scheduler-log-secret", true
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		settings.RetentionDays, settings.AuditRetentionDays = previousUsageDays, previousAuditDays
+		common.OptionMapRWMutex.Unlock()
+		common.IsMasterNode = previousMaster
+		common.CryptoSecret, common.CryptoSecretStable = previousSecret, previousStable
+	})
+	old := model.AuditLog{
+		EventId: "scheduler-retention-old", ActorRole: common.RoleRootUser, CreatedAt: common.GetTimestamp() - 31*86400,
+		Category: model.AuditCategoryOperation, Action: "option.update", Success: true,
+	}
+	require.NoError(t, database.Transaction(func(tx *gorm.DB) error {
+		_, err := model.AppendAuditChainEntry(tx, &old)
+		return err
+	}))
+	usage := model.Log{UserId: 42, CreatedAt: 100, Type: model.LogTypeSystem, Content: "usage history remains"}
+	require.NoError(t, database.Create(&usage).Error)
+	var before []model.AuditLog
+	require.NoError(t, database.Order("id").Find(&before).Error)
+	withSystemTaskRegistry(t, logCleanupHandler{})
+	runSystemTaskScheduler()
+	task, err := model.GetLatestSystemTask(model.SystemTaskTypeLogCleanup)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	var payload LogCleanupPayload
+	require.NoError(t, task.DecodePayload(&payload))
+	require.True(t, payload.Scheduled, "the regression must execute the real scheduled cleanup path")
+	const runner = "audit-retention-private-error-runner"
+	task, claimed, err := model.ClaimSystemTask(task.ID, task.Type, runner, systemTaskLockUntil())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	pool, err := database.DB()
+	require.NoError(t, err)
+	privateFailure := errors.New("private scheduler database error SELECT secret_column private-db-host secret-storage-value")
+	faults := &systemTaskAuditCommitPool{DB: pool, err: privateFailure}
+	wrapped := database.Session(&gorm.Session{NewDB: true, Initialized: true})
+	wrapped.ConnPool, wrapped.Statement.ConnPool = faults, faults
+	model.LOG_DB = wrapped.Session(&gorm.Session{NewDB: true})
+	t.Cleanup(func() { model.LOG_DB = database })
+	const callback = "system-task:audit-retention-commit-error"
+	var insertHits atomic.Int32
+	require.NoError(t, database.Callback().Create().After("gorm:create").Register(callback, func(tx *gorm.DB) {
+		entry, ok := tx.Statement.Dest.(*model.AuditLog)
+		if !ok || entry.Action != model.SecurityAuditActionRetention {
+			return
+		}
+		require.NoError(t, tx.Error)
+		require.EqualValues(t, 1, tx.RowsAffected)
+		_, injected := tx.Statement.ConnPool.(*systemTaskAuditCommitTx)
+		require.True(t, injected)
+		insertHits.Add(1)
+		faults.armed.Store(true)
+	}))
+	t.Cleanup(func() { require.NoError(t, database.Callback().Create().Remove(callback)) })
+	var output bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &output
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousWriter
+		common.LogWriterMu.Unlock()
+	})
+	ctx := context.WithValue(t.Context(), common.RequestIdKey, task.TaskID)
+	logCleanupHandler{}.Run(ctx, task, runner)
+	model.LOG_DB = database
+	require.EqualValues(t, 1, insertHits.Load())
+	require.EqualValues(t, 1, faults.failures.Load(), "the scheduled path must encounter an actual TxCommit error")
+	assert.False(t, faults.armed.Load())
+	common.LogWriterMu.Lock()
+	logOutput := output.String()
+	common.LogWriterMu.Unlock()
+	assert.Contains(t, logOutput, common.LogText("audit retention failed"))
+	assert.Contains(t, logOutput, common.LogText("audit retention trim failed"), "the scheduler retains its own operation diagnostic")
+	assert.Contains(t, logOutput, "[WARN]")
+	assert.Contains(t, logOutput, task.TaskID)
+	for _, secret := range []string{"private scheduler", "SELECT", "secret_column", "private-db-host", "secret-storage-value"} {
+		assert.NotContains(t, logOutput, secret, "the caller must not re-log the callee's preserved private storage error")
+	}
+	stored, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, stored.Status, "audit maintenance failure preserves the existing independent cleanup outcome")
+	assert.Empty(t, stored.Error)
+	assert.Nil(t, stored.ActiveKey)
+	var result LogCleanupResult
+	require.NoError(t, common.UnmarshalJsonStr(stored.Result, &result))
+	assert.Zero(t, result.DeletedCount)
+	var held int64
+	require.NoError(t, database.Model(&model.SystemTaskLock{}).Where("task_id = ?", task.TaskID).Count(&held).Error)
+	assert.Zero(t, held)
+	var after []model.AuditLog
+	require.NoError(t, database.Order("id").Find(&after).Error)
+	assert.Equal(t, before, after, "the failed audit trim leaves its rows and checkpoint intact")
+	var retained model.Log
+	require.NoError(t, database.First(&retained, usage.Id).Error)
+	assert.Equal(t, usage.Content, retained.Content)
+	assert.Equal(t, 30, operation_setting.AuditRetentionDays())
+	usageDays, _ := operation_setting.LogRetentionDays()
+	assert.Zero(t, usageDays)
 }
 
 func TestSystemTaskLogRetentionRequestCapacity(t *testing.T) {

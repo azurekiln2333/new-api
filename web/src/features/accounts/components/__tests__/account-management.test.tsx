@@ -387,8 +387,8 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
     defaultOptions: { mutations: { retry: false } },
   })
   clients.push(client)
-  const firstKey = ['accounts', 1, 100, '', {}]
-  const otherKey = ['accounts', 2, 100, '', {}]
+  const firstKey = ['accounts', 1, 100, '', 'native', {}]
+  const otherKey = ['accounts', 2, 100, '', 'native', {}]
   const second = { ...account, id: 18, name: 'Other account' }
   client.setQueryData(firstKey, { items: [account, second], total: 2 })
   client.setQueryData(otherKey, { items: [account], total: 1 })
@@ -439,7 +439,7 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
   expect(client.getQueryData(otherKey)).toEqual({ items: [account], total: 1 })
 })
 
-test('a successful row refresh updates only the originating root viewer cache', async () => {
+test('a successful row refresh updates only the native list and preserves CPA caches', async () => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
@@ -451,10 +451,24 @@ test('a successful row refresh updates only the originating root viewer cache', 
     defaultOptions: { mutations: { retry: false } },
   })
   clients.push(client)
-  const key = ['accounts', 1, 100, '', {}]
-  const otherKey = ['accounts', 2, 100, '', {}]
+  const key = ['accounts', 1, 100, '', 'native', {}]
+  const otherKey = ['accounts', 2, 100, '', 'native', {}]
+  const cpaSourcesKey = ['accounts', 1, 100, '', 'cpa-sources']
+  const cpaCredentialsKey = [
+    'accounts',
+    1,
+    100,
+    '',
+    'cpa-credentials',
+    'all',
+    'revision',
+  ]
+  const cpaSources = [{ id: 5, name: 'Synthetic CPA' }]
+  const cpaCredentials = { items: [{ auth_index: 'cpa-1' }], total: 1 }
   client.setQueryData(key, { items: [account], total: 1 })
   client.setQueryData(otherKey, { items: [account], total: 1 })
+  client.setQueryData(cpaSourcesKey, cpaSources)
+  client.setQueryData(cpaCredentialsKey, cpaCredentials)
   render(
     <QueryClientProvider client={client}>
       <AccountUsageCell account={account} />
@@ -471,11 +485,14 @@ test('a successful row refresh updates only the originating root viewer cache', 
       '15'
     )
   )
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(
     client.getQueryData<{ items: Account[] }>(key)?.items[0].usage_snapshot
       ?.five_hour?.utilization
   ).toBe(15)
   expect(client.getQueryData(otherKey)).toEqual({ items: [account], total: 1 })
+  expect(client.getQueryData(cpaSourcesKey)).toEqual(cpaSources)
+  expect(client.getQueryData(cpaCredentialsKey)).toEqual(cpaCredentials)
 })
 
 test('changing the same root session aborts a row request and hides the late result', async () => {
@@ -573,17 +590,10 @@ test('editing notes omits untouched masked metadata and unchanged account settin
   await user.clear(screen.getByLabelText('Notes'))
   await user.type(screen.getByLabelText('Notes'), 'only the note changes')
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(
-    within(verification).getByRole('button', { name: /^Verify$/ })
-  )
   await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
   expect(put.mock.calls[0][1]).toEqual({ notes: 'only the note changes' })
 })
 
@@ -636,17 +646,10 @@ test('editing metadata keeps raw numbers, explicit zero settings and a disabled 
   })
   await user.click(screen.getByRole('switch', { name: 'Schedulable' }))
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
-  const verification = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.type(
-    within(verification).getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(
-    within(verification).getByRole('button', { name: /^Verify$/ })
-  )
   await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
   expect(put.mock.calls[0][1]).toEqual({
     extra_json: '{"large":9007199254740993,"enabled":false}',
     concurrency: 0,
@@ -724,14 +727,19 @@ async function renderAccounts(
     matches: query === '(max-width: 640px)' ? mobile : original(query).matches,
   }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return {
       data: {
-        items: options.items ?? [account],
-        total: options.total ?? options.items?.length ?? 1,
+        success: true,
+        data: {
+          items: options.items ?? [account],
+          total: options.total ?? options.items?.length ?? 1,
+        },
       },
-    },
+    }
   })
   const root = createRootRoute()
   const authenticated = createRoute({
@@ -781,8 +789,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
     },
   })
   await user.click(within(firstRow).getByRole('checkbox'))
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [second], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [second], total: 2 } } }
   })
   await user.click(screen.getByRole('button', { name: /^Go to next page$/ }))
   const secondRow = await screen.findByRole('row', {
@@ -792,8 +803,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   expect(within(secondRow).getByRole('checkbox')).toBeChecked()
   expect(history).toBeDefined()
 
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [first], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [first], total: 2 } } }
   })
   await act(async () => {
     history?.back()
@@ -803,8 +817,11 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   })
   expect(within(firstPageRow).getByRole('checkbox')).not.toBeChecked()
 
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [second], total: 2 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [second], total: 2 } } }
   })
   await act(async () => {
     history?.forward()
@@ -843,12 +860,15 @@ test('automatic quota batches abort on viewer replacement and leave another sess
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   clients.push(client)
-  const otherKey = ['accounts', 2, 100, 'other-session', {}]
+  const otherKey = ['accounts', 2, 100, 'other-session', 'native', {}]
   client.setQueryData(otherKey, { items: [account], total: 1 })
   await renderAccounts(false, { items, queryClient: client })
   await waitFor(() => expect(pending).toHaveLength(4))
-  vi.mocked(api.get).mockResolvedValue({
-    data: { success: true, data: { items: [], total: 0 } },
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
   })
   act(() =>
     useAuthStore

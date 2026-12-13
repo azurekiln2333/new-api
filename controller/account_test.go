@@ -445,14 +445,36 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-proof-access"`)},
 	})
 	require.NoError(t, err)
-	path := fmt.Sprintf("/api/account/%d", account.Id)
+	// Routine create/update/import/batch-update succeed with an active root browser session without X-Security-Proof.
+	response := accountManagementRequest(t, router, "POST", "/api/account/", token, "", map[string]any{
+		"name": "routine no-proof account", "platform": "anthropic", "type": "oauth",
+		"credentials": map[string]string{"access_token": "synthetic-routine-access"},
+	})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var createdEnvelope struct {
+		Success bool                `json:"success"`
+		Data    service.AccountView `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &createdEnvelope))
+	require.True(t, createdEnvelope.Success)
+	response = accountManagementRequest(t, router, "PUT", fmt.Sprintf("/api/account/%d", createdEnvelope.Data.Id), token, "", map[string]any{"notes": "updated without 2fa"})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"success":true`)
+
+	// Destructive delete and plaintext export still strictly enforce single-use operation-bound proofs.
 	for _, scenario := range []string{"missing", "other target", "expired", "other session", "replay"} {
 		t.Run(scenario, func(t *testing.T) {
-			ids := []int{account.Id}
+			target, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("delete proof target " + scenario), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-proof-access"`)},
+			})
+			require.NoError(t, err)
+			targetPath := fmt.Sprintf("/api/account/%d", target.Id)
+			ids := []int{target.Id}
 			if scenario == "other target" {
 				ids[0]++
 			}
-			proof := accountManagementProof(t, identity, "update", ids)
+			proof := accountManagementProof(t, identity, "delete", ids)
 			if scenario == "missing" {
 				proof = ""
 			}
@@ -466,14 +488,15 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 				credential = bundle.AccessToken
 			}
 			if scenario == "replay" {
-				first := accountManagementRequest(t, router, "PUT", path, token, proof, map[string]any{"notes": "once"})
+				first := accountManagementRequest(t, router, "DELETE", targetPath, token, proof, nil)
 				require.Contains(t, first.Body.String(), `"success":true`)
 			}
-			response := accountManagementRequest(t, router, "PUT", path, credential, proof, map[string]any{"notes": "forbidden"})
+			response := accountManagementRequest(t, router, "DELETE", targetPath, credential, proof, nil)
 			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-			stored, err := model.GetAccount(t.Context(), account.Id)
-			require.NoError(t, err)
-			assert.NotEqual(t, "forbidden", stored.Notes)
+			if scenario != "replay" {
+				_, err := model.GetAccount(t.Context(), target.Id)
+				assert.NoError(t, err, "unauthorized delete must preserve the account")
+			}
 		})
 	}
 	proof := accountManagementProof(t, identity, "export", []int{account.Id})
@@ -483,7 +506,7 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 		}
 	}))
 	require.NoError(t, model.LOG_DB.Callback().Create().Before("gorm:create").Register("account-log-failure", func(tx *gorm.DB) { _ = tx.AddError(fmt.Errorf("synthetic audit failure")) }))
-	response := accountManagementRequest(t, router, "GET", "/api/account/export?ids="+strconv.Itoa(account.Id), token, proof, nil)
+	response = accountManagementRequest(t, router, "GET", "/api/account/export?ids="+strconv.Itoa(account.Id), token, proof, nil)
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.NotContains(t, response.Body.String(), "synthetic-proof-access")
 	require.NoError(t, model.DB.Callback().Create().Remove("account-audit-failure"))

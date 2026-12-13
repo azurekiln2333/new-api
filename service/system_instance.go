@@ -85,9 +85,8 @@ type SystemInstanceStorageMetrics struct {
 
 func StartSystemInstanceReporter() {
 	systemInstanceReporterOnce.Do(func() {
+		reportSystemInstanceWithLog()
 		gopool.Go(func() {
-			reportSystemInstanceWithLog()
-
 			ticker := time.NewTicker(systemInstanceReportInterval)
 			defer ticker.Stop()
 			for range ticker.C {
@@ -159,11 +158,18 @@ func ReportCurrentSystemInstance() error {
 		},
 		Sync: NodeSyncStates(),
 	}
-	return model.UpsertSystemInstance(identity.Name, info, common.StartTime, common.GetTimestamp())
+	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
 }
 
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
+		model.InvalidateUserSessionSigningKeyLease()
 		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
+		return
+	}
+	// A rotation can initially be deferred while an old instance's heartbeat
+	// remains live. Retry on this existing schedule once the cluster converges.
+	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
+		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", err))
 	}
 }
