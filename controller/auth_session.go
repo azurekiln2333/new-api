@@ -64,6 +64,7 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, err)
 				return
 			}
+			recordSecurityAuditSessionEvent(c, identity.UserID, "", "auth.session_logout", 1, "logout", true)
 			cookieCleared := false
 			if cookieErr == nil && hasCookieSID && cookieSID == identity.SessionID {
 				if err := service.RevokeByRefreshToken(rawRefreshToken, identity.SessionID, "logout"); err != nil {
@@ -90,6 +91,7 @@ func AuthLogout(c *gin.Context) {
 		writeAuthSessionError(c, err)
 		return
 	}
+	recordSecurityAuditSessionEvent(c, c.GetInt("id"), c.GetString("username"), "auth.session_logout", 1, "logout", true)
 	service.ClearRefreshCookie(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
@@ -126,6 +128,7 @@ func DeleteLoginSession(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "code": "AUTH_SESSION_NOT_FOUND", "message": "session not found"})
 		return
 	}
+	recordSecurityAuditSessionEvent(c, identity.UserID, "", "auth.session_revoked", 1, "user_revoked", sid == identity.SessionID)
 	if rawRefreshToken, cookieErr := c.Cookie(service.RefreshCookieName); cookieErr == nil {
 		cookieSID, ok := service.RefreshTokenSID(rawRefreshToken)
 		if ok && cookieSID == sid {
@@ -145,6 +148,7 @@ func RevokeOtherLoginSessions(c *gin.Context) {
 		writeAuthSessionError(c, err)
 		return
 	}
+	recordSecurityAuditSessionEvent(c, identity.UserID, "", "auth.session_revoked_others", int(count), "user_revoked_others", false)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"revoked_count": count}})
 }
 

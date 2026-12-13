@@ -414,6 +414,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		registerSecurityAuditRoutes(apiRouter)
 		// Security audit console. Reads reuse authz.AuditRead. Export, clear and
 		// retention are root-only browser actions: they are declared as session
 		// routes so a scoped PAT cannot reach them at all, and the handler then

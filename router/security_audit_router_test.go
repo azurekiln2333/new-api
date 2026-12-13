@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -187,6 +188,7 @@ func setupSecurityAuditProductionFixture(t *testing.T) *adminChannelSurfaceFixtu
 		&model.CasbinRule{}, &model.AuthzRole{}, &model.Option{}, &model.AuditEventOutbox{}))
 	require.NoError(t, model.MigrateAuditLogs())
 	require.NoError(t, database.AutoMigrate(&model.Log{}))
+	testutil.PrepareSessionSigningKey(t, database)
 	require.NoError(t, authz.Init(database))
 	user := &model.User{Username: "surface-admin", Password: "password-placeholder", Role: common.RoleAdminUser,
 		Status: common.UserStatusEnabled, Group: "default", AffCode: "security-router-aff", AuthVersion: 1}
