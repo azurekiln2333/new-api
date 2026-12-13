@@ -32,6 +32,7 @@ const state = vi.hoisted(() => ({
     success: boolean
     data?: string
   }> | null,
+  contentLoaded: true,
   isUrl: false,
   authenticated: false,
   checking: false,
@@ -93,18 +94,22 @@ vi.mock('../hooks', async () => {
   return {
     useHomePageContent: () => {
       const [content, setContent] = React.useState(state.content)
+      const [isLoaded, setIsLoaded] = React.useState(state.contentLoaded)
       React.useEffect(() => {
         let mounted = true
         if (state.contentRequest) {
           void state.contentRequest.then((nextContent) => {
-            if (mounted) setContent(nextContent)
+            if (mounted) {
+              setContent(nextContent)
+              setIsLoaded(true)
+            }
           })
         }
         return () => {
           mounted = false
         }
       }, [])
-      return { content, isUrl: state.isUrl }
+      return { content, isLoaded, isUrl: state.isUrl }
     },
   }
 })
@@ -114,6 +119,7 @@ beforeEach(async () => {
     content: '',
     contentRequest: null,
     contentApiResponse: null,
+    contentLoaded: true,
     isUrl: false,
     authenticated: false,
     checking: false,
@@ -133,12 +139,33 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  delete document.documentElement.dataset.customHomePage
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 describe('kiln homepage', () => {
+  test('configured homepage does not flash the default hero before its content arrives', async () => {
+    let resolveContent!: (content: string) => void
+    state.contentLoaded = false
+    state.contentRequest = new Promise((resolve) => {
+      resolveContent = resolve
+    })
+    document.documentElement.dataset.customHomePage = 'true'
+
+    render(<Home />)
+
+    expect(screen.getByText('Loading...')).toBeVisible()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Enter console' })).not.toBeInTheDocument()
+
+    await act(async () => resolveContent('<h1>Configured homepage</h1>'))
+
+    expect(await screen.findByText('<h1>Configured homepage</h1>')).toBeVisible()
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+  })
+
   test('cached custom content renders immediately and clears when the API returns empty', async () => {
     let resolveResponse!: (response: {
       success: boolean

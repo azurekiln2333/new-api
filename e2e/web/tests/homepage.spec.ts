@@ -758,3 +758,33 @@ test('touch homepage with reduced motion retains the static fallback and navigat
     await context.close()
   }
 })
+
+test('a new visitor sees the configured homepage without flashing the default hero', async ({ browser, page, baseURL }) => {
+  await loginAsRoot(page)
+  const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+  const key = 'HomePageContent'
+  const original = options.data?.find((option) => option.key === key)?.value ?? ''
+  const visitor = await browser.newContext({ baseURL })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: '# Custom visitor homepage' } })
+    const home = await visitor.newPage()
+    await home.route('**/api/home_page_content*', async (route) => {
+      await gate
+      await route.continue()
+    })
+    const request = home.waitForRequest('**/api/home_page_content*')
+    await home.goto('/', { waitUntil: 'commit' })
+    await request
+    await expect(home.locator('[data-home-pending]')).toBeVisible()
+    await expect(home.locator('h1')).toHaveCount(0)
+    release()
+    await expect(home.getByRole('heading', { name: 'Custom visitor homepage' })).toBeVisible()
+    await expect(home.locator('[data-home-pending]')).toHaveCount(0)
+  } finally {
+    release()
+    await visitor.close()
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: original } })
+  }
+})
