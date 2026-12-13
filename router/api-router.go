@@ -18,6 +18,7 @@ import (
 func SetApiRouter(router *gin.Engine) {
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
+	apiRouter.Use(middleware.PublicKeyUsageRequestBounds())
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiRouter.Use(middleware.AccessTokenAudit())
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
@@ -27,6 +28,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
+		apiRouter.POST("/key-usage/lookup", middleware.DisableCache(), middleware.PublicKeyUsageIPLimit(), controller.LookupPublicKeyUsage)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/official-status", controller.GetOfficialServiceStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
@@ -343,6 +345,10 @@ func SetApiRouter(router *gin.Engine) {
 			requestPluginRoute.POST("/dry_run", controller.DryRunRequestPlugins)
 		}
 		registerCPARoutes(apiRouter)
+		accountOAuthRoute := apiRouter.Group("/account/oauth", controller.AccountOAuthRequestBoundary(), middleware.DisableCache(), middleware.RootAuth())
+		accountOAuthRoute.POST("/start", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.StartAccountOAuth)
+		accountOAuthRoute.POST("/poll", controller.PollAccountOAuth)
+		accountOAuthRoute.POST("/complete", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.CompleteAccountOAuth)
 		registerChannelRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")

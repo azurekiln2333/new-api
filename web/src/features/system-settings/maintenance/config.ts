@@ -16,11 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export type HeaderNavAccessConfig = {
-  enabled: boolean
-  requireAuth: boolean
-}
+import {
+  parseSidebarModules,
+  type SidebarModulesConfig,
+} from '@/lib/sidebar-modules'
 
+export {
+  parseSidebarModules,
+  SIDEBAR_MODULES_DEFAULT,
+} from '@/lib/sidebar-modules'
+export type { SidebarSectionConfig } from '@/lib/sidebar-modules'
+
+export type HeaderNavAccessConfig = { enabled: boolean; requireAuth: boolean }
 export type HeaderNavModulesConfig = {
   home: boolean
   console: boolean
@@ -31,59 +38,16 @@ export type HeaderNavModulesConfig = {
   [key: string]: boolean | HeaderNavAccessConfig
 }
 
-export type SidebarSectionConfig = {
-  enabled: boolean
-  [key: string]: boolean
-}
-
-export type SidebarModulesAdminConfig = Record<string, SidebarSectionConfig>
-
 export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
   home: true,
   console: true,
-  pricing: {
-    enabled: true,
-    requireAuth: false,
-  },
-  rankings: {
-    enabled: true,
-    requireAuth: false,
-  },
+  pricing: { enabled: true, requireAuth: false },
+  rankings: { enabled: true, requireAuth: false },
   docs: true,
   about: true,
 }
 
-export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
-  chat: {
-    enabled: true,
-    playground: true,
-    chat: true,
-  },
-  console: {
-    enabled: true,
-    detail: true,
-    token: true,
-    log: true,
-    audit: true,
-    midjourney: true,
-    task: true,
-  },
-  personal: {
-    enabled: true,
-    topup: true,
-    personal: true,
-    security: true,
-  },
-  admin: {
-    enabled: true,
-    channel: true,
-    models: true,
-    redemption: true,
-    user: true,
-    setting: true,
-    subscription: true,
-  },
-}
+export type SidebarModulesAdminConfig = SidebarModulesConfig
 
 const toBoolean = (value: unknown, fallback: boolean): boolean => {
   if (typeof value === 'boolean') return value
@@ -126,22 +90,11 @@ const parseAccessModule = (
   return { ...fallback }
 }
 
-const cloneSidebarDefault = (): SidebarModulesAdminConfig =>
-  Object.entries(SIDEBAR_MODULES_DEFAULT).reduce<SidebarModulesAdminConfig>(
-    (acc, [section, config]) => {
-      acc[section] = { ...config }
-      return acc
-    },
-    {}
-  )
-
 export function parseHeaderNavModules(
   value: string | null | undefined
 ): HeaderNavModulesConfig {
   const base = cloneHeaderNavDefault()
-  if (!value) {
-    return base
-  }
+  if (!value) return base
   try {
     const parsed = JSON.parse(value) as Record<string, unknown>
     const result: HeaderNavModulesConfig = {
@@ -149,27 +102,17 @@ export function parseHeaderNavModules(
       pricing: { ...base.pricing },
       rankings: { ...base.rankings },
     }
-
     Object.entries(parsed).forEach(([key, raw]) => {
       if (key === 'pricing') {
         result.pricing = parseAccessModule(raw, base.pricing)
-        return
-      }
-      if (key === 'rankings') {
+      } else if (key === 'rankings') {
         result.rankings = parseAccessModule(raw, base.rankings)
-        return
-      }
-
-      if (typeof raw === 'boolean') {
+      } else if (typeof raw === 'boolean') {
         result[key] = raw
-        return
-      }
-      if (typeof raw === 'string' || typeof raw === 'number') {
+      } else if (typeof raw === 'string' || typeof raw === 'number') {
         result[key] = toBoolean(raw, Boolean(base[key]))
-        return
       }
     })
-
     return result
   } catch {
     return base
@@ -185,56 +128,7 @@ export function serializeHeaderNavModules(
 export function parseSidebarModulesAdmin(
   value: string | null | undefined
 ): SidebarModulesAdminConfig {
-  const defaults = cloneSidebarDefault()
-  // If empty string, null, or undefined, use default config
-  if (!value || value.trim() === '') return defaults
-
-  try {
-    const parsed = JSON.parse(value) as Record<string, unknown>
-    const result: SidebarModulesAdminConfig = {}
-
-    Object.entries(parsed).forEach(([sectionKey, raw]) => {
-      if (!raw || typeof raw !== 'object') return
-
-      const defaultSection = defaults[sectionKey] ?? { enabled: true }
-      const sectionConfig: SidebarSectionConfig = {
-        enabled: toBoolean(
-          (raw as Record<string, unknown>).enabled,
-          defaultSection.enabled ?? true
-        ),
-      }
-
-      Object.entries(raw as Record<string, unknown>).forEach(
-        ([moduleKey, moduleValue]) => {
-          if (moduleKey === 'enabled') return
-          sectionConfig[moduleKey] = toBoolean(
-            moduleValue,
-            defaultSection[moduleKey] ?? true
-          )
-        }
-      )
-
-      result[sectionKey] = sectionConfig
-    })
-
-    // Merge defaults to ensure expected sections exist
-    Object.entries(defaults).forEach(([sectionKey, config]) => {
-      if (!result[sectionKey]) {
-        result[sectionKey] = { ...config }
-        return
-      }
-
-      Object.entries(config).forEach(([moduleKey, moduleValue]) => {
-        if (!(moduleKey in result[sectionKey])) {
-          result[sectionKey][moduleKey] = moduleValue
-        }
-      })
-    })
-
-    return result
-  } catch {
-    return defaults
-  }
+  return parseSidebarModules(value)
 }
 
 export function serializeSidebarModulesAdmin(

@@ -193,6 +193,14 @@ export interface PlaygroundConversation {
   titleCustom?: boolean
   /** Owning project, absent when the chat is not grouped. */
   projectId?: string
+  /** Inert imported provenance; never applied to the live playground config. */
+  configurationSnapshot?: {
+    scope: 'playground'
+    exportedAt: string
+    model: string
+    parameters: Partial<Omit<PlaygroundConfig, 'channel_id'>>
+    parameterEnabled: Partial<ParameterEnabled>
+  }
 }
 
 export interface PlaygroundProject {
