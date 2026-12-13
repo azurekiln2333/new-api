@@ -255,3 +255,58 @@ func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
 		})
 	}
 }
+
+// Exercise the lazy fallback only. Ten distinct short tails share a conversation
+// or edit its middle while retaining the same model, actor and leading text.
+func BenchmarkLongContextMissingUsage(b *testing.B) {
+	previous := constant.CountToken
+	constant.CountToken = true
+	b.Cleanup(func() { constant.CountToken = previous })
+	for _, tc := range []struct {
+		name    string
+		size    int
+		rewrite bool
+	}{
+		{"short", 256, false}, {"append", 2500000, false}, {"rewrite", 2500000, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var contexts [10]*gin.Context
+			var infos [10]*relaycommon.RelayInfo
+			var expected [10]int
+			for i := range contexts {
+				prefix := `{"model":"gpt-4o","messages":[{"role":"user","content":"`
+				suffix := `"},{"role":"assistant","content":"reply"},{"role":"user","content":"turn ` + string(rune('A'+i)) + `"}]}`
+				text := strings.Repeat(" abc", tc.size/4+1)
+				body := []byte(prefix + text[:tc.size-len(prefix)-len(suffix)] + suffix)
+				if tc.rewrite {
+					body[len(body)/2] = byte('A' + i)
+				}
+				req := &dto.GeneralOpenAIRequest{}
+				require.NoError(b, common.Unmarshal(body, req))
+				c, info := promptBillingFixture(b, body, req)
+				info.UserId, info.TokenId = 7, 11
+				contexts[i], infos[i] = c, info
+				n, err := service.CountRequestToken(c, req.GetTokenCountMeta(), info)
+				require.NoError(b, err)
+				expected[i] = n
+				if tc.size > 256 && (n < 600000 || n > 650000) {
+					b.Fatalf("long fixture tokens=%d, want 600000..650000", n)
+				}
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.size))
+			b.ResetTimer()
+			for i := range b.N {
+				index := i % len(contexts)
+				info := *infos[index]
+				if _, _, err := service.PrepareRequestTokenEstimate(contexts[index], &info); err != nil {
+					b.Fatal(err)
+				}
+				if n := info.GetEstimatePromptTokens(); n != expected[index] {
+					b.Fatalf("got %d tokens, want %d", n, expected[index])
+				}
+			}
+			b.ReportMetric(float64(expected[0]), "tokens/op")
+		})
+	}
+}

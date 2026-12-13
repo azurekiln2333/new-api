@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -481,6 +482,38 @@ func TestResponsesUsageAccumulatorMissingUsageEstimation(t *testing.T) {
 			assert.Equal(t, tc.wantPrompt, usage.PromptTokens)
 			assert.Equal(t, tc.wantCompletion, usage.CompletionTokens)
 			assert.Equal(t, tc.wantPrompt+tc.wantCompletion, usage.TotalTokens)
+		})
+	}
+}
+
+func TestPromptPrefixCountingPreservesExactUsage(t *testing.T) {
+	history := strings.Repeat(" abc", 20000)
+	for _, model := range []string{"gpt-4o", "gpt-4", "claude-3"} {
+		t.Run(model, func(t *testing.T) {
+			var cache promptPrefixCache
+			info := &relaycommon.RelayInfo{UserId: 7, TokenId: 11}
+			var counted []int
+			count := func(model, text string) int { counted = append(counted, len(text)); return tokenkit.Count(model, text) }
+			for _, tc := range []struct {
+				name, text string
+				reuse      bool
+			}{
+				{"first", history + "\nassistant\nhello", false},
+				{"append", history + "\nassistant\nhello\nuser\nnext", true},
+				{"edit inside prefix", history[:50000] + "X" + history[50001:] + "\nassistant\nhello\nuser\nnext", false},
+				{"punctuation and CRLF", history + "!\r\n\n/next", false},
+				{"unicode", history + "\n中文🙂\n\t hello", false},
+			} {
+				counted = nil
+				got := cache.count(info, model, tc.text, count)
+				assert.Equal(t, tokenkit.Count(model, tc.text), got, tc.name)
+				if tc.reuse && tokenkit.ModelFamily(model) == tokenkit.FamilyOpenAI {
+					require.NotEmpty(t, counted)
+					for _, n := range counted {
+						assert.Less(t, n, len(history), "append must not tokenize the shared history again")
+					}
+				}
+			}
 		})
 	}
 }
