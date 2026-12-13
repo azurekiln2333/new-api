@@ -39,6 +39,12 @@ func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
 		if !frontendFS.Exists("/", urlPath) {
 			return
 		}
+		// Rsbuild emits content hashes in static asset basenames. These URLs are
+		// immutable across releases; unhashed public files retain their existing TTL.
+		name := path.Base(urlPath)
+		if isHashedStaticAsset(urlPath, name) {
+			c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		c.Abort()
 		if !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") ||
 			ginGzip.DefaultExcludedExtentions.Contains(path.Ext(urlPath)) ||
@@ -106,4 +112,26 @@ func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
 			_, _ = c.Writer.Write(file.body)
 		}
 	}
+}
+
+func isHashedStaticAsset(urlPath, name string) bool {
+	if !strings.HasPrefix(urlPath, "/static/") {
+		return false
+	}
+	extension := path.Ext(name)
+	stem := strings.TrimSuffix(name, extension)
+	separator := strings.LastIndexByte(stem, '.')
+	if extension == "" || separator <= 0 {
+		return false
+	}
+	hash := stem[separator+1:]
+	if len(hash) < 8 {
+		return false
+	}
+	for _, char := range hash {
+		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+			return false
+		}
+	}
+	return true
 }

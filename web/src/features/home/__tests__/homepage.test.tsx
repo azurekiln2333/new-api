@@ -26,7 +26,7 @@ import { getSiteAgeParts } from '../lib/site-age'
 
 const state = vi.hoisted(() => ({
   content: '',
-  isLoaded: true,
+  contentRequest: null as Promise<string> | null,
   isUrl: false,
   authenticated: false,
   siteStartedAt: 1_700_000_000,
@@ -74,18 +74,31 @@ vi.mock('@/hooks/use-system-config', () => ({
     demoSiteEnabled: false,
   }),
 }))
-vi.mock('../hooks', () => ({
-  useHomePageContent: () => ({
-    content: state.content,
-    isLoaded: state.isLoaded,
-    isUrl: state.isUrl,
-  }),
-}))
+vi.mock('../hooks', async () => {
+  const React = await import('react')
+  return {
+    useHomePageContent: () => {
+      const [content, setContent] = React.useState(state.content)
+      React.useEffect(() => {
+        let mounted = true
+        if (state.contentRequest) {
+          void state.contentRequest.then((nextContent) => {
+            if (mounted) setContent(nextContent)
+          })
+        }
+        return () => {
+          mounted = false
+        }
+      }, [])
+      return { content, isUrl: state.isUrl }
+    },
+  }
+})
 
 beforeEach(async () => {
   Object.assign(state, {
     content: '',
-    isLoaded: true,
+    contentRequest: null,
     isUrl: false,
     authenticated: false,
     siteStartedAt: 1_700_000_000,
@@ -281,13 +294,17 @@ describe('kiln homepage', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
-  test('an unfinished content request keeps the default homepage painted', () => {
-    state.isLoaded = false
+  test('a pending custom-content request keeps the default homepage actionable and replaces it when resolved', async () => {
+    let resolveContent!: (content: string) => void
+    state.contentRequest = new Promise((resolve) => {
+      resolveContent = resolve
+    })
     render(<Home />)
-    expect(
-      screen.getByRole('heading', { level: 1 })
-    ).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1 })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Enter console' })).toBeVisible()
+    await act(async () => resolveContent('Custom home content'))
+    expect(await screen.findByText('Custom home content')).toBeVisible()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
   })
 })
 

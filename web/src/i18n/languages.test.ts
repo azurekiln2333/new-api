@@ -64,11 +64,16 @@ describe('convertDetectedLanguage', () => {
         await i18n.changeLanguage(language)
         expect(i18n.t('Loading...')).toBe(loadingText)
       }
+      await i18n.changeLanguage('fr')
+      expect(i18n.t('Route intelligence through the kiln.')).toBe(
+        'Acheminez l’intelligence par le four.'
+      )
 
       await i18n.changeLanguage('unsupported')
       expect(i18n.t('Loading...')).toBe('Loading...')
-      await i18n.changeLanguage('fr')
-      expect(i18n.t('Loading...')).toBe('Chargement...')
+      expect(i18n.t('Route intelligence through the kiln.')).toBe(
+        'Route intelligence through the kiln.'
+      )
     } finally {
       await i18n.changeLanguage(originalLanguage)
     }

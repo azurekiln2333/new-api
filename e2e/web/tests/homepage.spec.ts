@@ -9,8 +9,33 @@ for (const viewport of [
   { width: 375, height: 740 },
 ]) {
   test(`homepage stays painted while startup requests are slow at ${viewport.width}px`, async ({ browser, baseURL }, testInfo) => {
-    const context = await browser.newContext({ baseURL, viewport })
+    const context = await browser.newContext({
+      baseURL,
+      viewport,
+      isMobile: viewport.width < 600,
+      hasTouch: viewport.width < 600,
+      recordVideo: {
+        dir: testInfo.outputPath('homepage-loading-frames'),
+        size: viewport,
+      },
+    })
     const page = await context.newPage()
+    await page.addInitScript(() => {
+      const frames: Array<{ at: number; loader: boolean; heading: boolean }> = []
+      const sample = () => {
+        const heading = document.querySelector('h1')
+        const frame = {
+          at: performance.now(),
+          loader: Array.from(document.querySelectorAll('#boot, [data-home-pending]'))
+            .some((element) => element.getBoundingClientRect().height > 0),
+          heading: Boolean(heading && heading.getBoundingClientRect().height > 0),
+        }
+        if (frame.loader || frames.length > 0) frames.push(frame)
+        if (!frame.heading) requestAnimationFrame(sample)
+      }
+      Object.defineProperty(window, '__homepageLoadingFrames', { value: frames })
+      requestAnimationFrame(sample)
+    })
     let releaseSetup: (() => void) | undefined
     let releaseScripts: (() => void) | undefined
     const startupGate = new Promise<void>((resolve) => {
@@ -41,24 +66,16 @@ for (const viewport of [
     try {
       await page.goto('/', { waitUntil: 'commit' })
       await expect(page.locator('#boot')).toBeVisible()
-      await testInfo.attach(`homepage-${viewport.width}-loader`, {
-        body: await page.screenshot(),
-        contentType: 'image/png',
-      })
       releaseScripts?.()
-      try {
-        await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
-          timeout: 10_000,
-        })
-      } catch (error) {
-        await testInfo.attach(`homepage-${viewport.width}-after-loader`, {
-          body: await page.screenshot(),
-          contentType: 'image/png',
-        })
-        throw error
-      }
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
+        timeout: 10_000,
+      })
 
       await expect(page.getByRole('link', { name: 'Enter console' })).toBeVisible()
+      await expect.poll(() => page.evaluate(() =>
+        (window as Window & { __homepageLoadingFrames?: Array<{ heading: boolean }> })
+          .__homepageLoadingFrames?.at(-1)?.heading ?? false
+      )).toBe(true)
       const interactiveAt = await page.evaluate(() => performance.now())
       await expect.poll(() => [...startupRequests].sort()).toEqual([
         '/api/home_page_content',
@@ -66,8 +83,13 @@ for (const viewport of [
         '/api/status',
       ])
       const metrics = await page.evaluate(() => {
-        const navigation = performance.getEntriesByType('navigation').at(0)
+        const navigation = performance.getEntriesByType('navigation').at(0) as
+          | PerformanceNavigationTiming
+          | undefined
         return {
+          frames: (window as Window & {
+            __homepageLoadingFrames?: Array<{ at: number; loader: boolean; heading: boolean }>
+          }).__homepageLoadingFrames ?? [],
           firstContentfulPaint: performance
             .getEntriesByName('first-contentful-paint')
             .at(0)?.startTime ?? null,
@@ -84,19 +106,32 @@ for (const viewport of [
         body: JSON.stringify({ viewport, interactiveAt, ...metrics }, null, 2),
         contentType: 'application/json',
       })
-      await testInfo.attach(`homepage-${viewport.width}-interactive`, {
-        body: await page.screenshot(),
-        contentType: 'image/png',
-      })
+      expect(metrics.frames.some((frame) => frame.loader)).toBe(true)
+      expect(metrics.frames.some((frame) => frame.heading)).toBe(true)
+      expect(metrics.frames.filter((frame) => !frame.loader && !frame.heading)).toEqual([])
     } finally {
       releaseScripts?.()
       releaseSetup?.()
+      const video = page.video()
       await context.close()
+      if (video) {
+        const videoPath = testInfo.outputPath(`homepage-loading-${viewport.width}.webm`)
+        await video.saveAs(videoPath)
+        await testInfo.attach(`homepage-loading-${viewport.width}-frames`, {
+          path: videoPath,
+          contentType: 'video/webm',
+        })
+      }
     }
   })
 
   test(`homepage load timings and painted frame are captured at ${viewport.width}px`, async ({ browser, baseURL }, testInfo) => {
-    const context = await browser.newContext({ baseURL, viewport })
+    const context = await browser.newContext({
+      baseURL,
+      viewport,
+      isMobile: viewport.width < 600,
+      hasTouch: viewport.width < 600,
+    })
     const page = await context.newPage()
     await page.addInitScript(() => window.localStorage.setItem('i18nextLng', 'en'))
     try {

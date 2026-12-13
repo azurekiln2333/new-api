@@ -48,6 +48,8 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(frontendDir, "static", "js"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "static", "js", "app.js"), script, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "static", "js", "index.123abc4567.js"), script, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "static", "js", "runtime.worker.123abc4567.js"), script, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "static", "js", "runtime.worker.js"), script, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "logo.png"), image, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(frontendDir, "index.html"), []byte("<html></html>"), 0o644))
 	frontendFS := &countingFrontendFS{ServeFileSystem: static.LocalFile(frontendDir, false)}
@@ -66,7 +68,22 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 		hashed := performFrontendRequest(router, http.MethodGet, "/static/js/index.123abc4567.js?v=1", encoding)
 		assert.Equal(t, http.StatusOK, hashed.Code)
 		assert.Equal(t, "public, max-age=31536000, immutable", hashed.Header().Get("Cache-Control"))
+		if encoding == "gzip" {
+			reader, err := gzip.NewReader(bytes.NewReader(hashed.Body.Bytes()))
+			require.NoError(t, err)
+			decoded, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
+			assert.Equal(t, script, decoded)
+		} else {
+			assert.Equal(t, script, hashed.Body.Bytes())
+		}
 	}
+	multiDotHash := performFrontendRequest(router, http.MethodGet, "/static/js/runtime.worker.123abc4567.js", "")
+	assert.Equal(t, "public, max-age=31536000, immutable", multiDotHash.Header().Get("Cache-Control"))
+	assert.Equal(t, script, multiDotHash.Body.Bytes())
+	multiDotUnhashed := performFrontendRequest(router, http.MethodGet, "/static/js/runtime.worker.js", "")
+	assert.Empty(t, multiDotUnhashed.Header().Get("Cache-Control"))
 	frontendFS.opens.Store(0)
 
 	responses := make([]*httptest.ResponseRecorder, 8)
