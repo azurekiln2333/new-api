@@ -182,7 +182,9 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 		// not block the drain of every later audit event.
 		var payload map[string]json.RawMessage
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &payload); err != nil {
-			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them: %s", event.EventId, err))
+			// The stored params are durable bytes and may themselves contain
+			// credentials, so the decode cause is not a process-log field.
+			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them", event.EventId))
 			payload = nil
 		}
 		if _, versioned := payload["_audit_outbox_format"]; versioned {
@@ -201,7 +203,7 @@ func deliverAuditEvent(ctx context.Context, event *AuditEventOutbox) error {
 			return WriteAuditLogEntry(WithAuditOutboxId(ctx, event.Id), entry)
 		}
 		if err := common.UnmarshalJsonStr(event.ParamsJson, &params); err != nil {
-			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them: %s", event.EventId, err))
+			logger.LogError(ctx, common.LogText("audit outbox %s parameters unreadable, delivering without them", event.EventId))
 			params = AuditFields{}
 		}
 	}

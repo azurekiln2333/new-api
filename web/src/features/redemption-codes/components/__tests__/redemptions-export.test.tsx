@@ -279,6 +279,24 @@ test.each([false, true])(
 )
 
 test.each([false, true])(
+  'redemption rows keep shared inactive styling and status precedence (mobile=%s)',
+  async (mobile) => {
+    const now = 1_900_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      status: 3,
+      expired_time: now - 1,
+    })
+    expect(row).toHaveClass('[background-color:var(--table-disabled)]')
+    const badge = within(row).getByTitle('Used')
+    expect(badge).toHaveAttribute('data-slot', 'status-badge')
+    expect(badge).toHaveClass('text-muted-foreground')
+    expect(within(row).queryByTitle('Expired')).not.toBeInTheDocument()
+  }
+)
+
+test.each([false, true])(
   'redemption copy and Edit keep their actions instead of opening details (mobile=%s)',
   async (mobile) => {
     const user = userEvent.setup()
@@ -294,23 +312,33 @@ test.each([false, true])(
     expect(
       screen.queryByRole('dialog', { name: 'Redemption code details' })
     ).not.toBeInTheDocument()
-    if (!mobile) {
-      await user.click(within(row).getByRole('checkbox'))
-      // Re-query from the live table: selection re-renders the cell, so a
-      // reference captured before the click can point at a detached node.
-      await waitFor(() =>
-        expect(
-          within(
-            screen.getByRole('row', {
-              name: `Details #${detailCode.id}: ${detailCode.name}`,
-            })
-          ).getByRole('checkbox')
-        ).toBeChecked()
-      )
-      expect(
-        screen.queryByRole('dialog', { name: 'Redemption code details' })
-      ).not.toBeInTheDocument()
-    }
+    const checkbox = within(row).getByRole('checkbox')
+    await user.click(checkbox)
+    expect(checkbox).toBeChecked()
+    expect(checkbox).toHaveFocus()
+    if (mobile) expect(row).toHaveAttribute('data-state', 'selected')
+    const toolbar = screen.getByRole('toolbar')
+    await user.click(
+      within(toolbar).getByRole('button', { name: 'Copy selected codes' })
+    )
+    expect(copy).toHaveBeenLastCalledWith(
+      `${detailCode.name}\t${detailCode.key}`
+    )
+    await user.click(
+      within(toolbar).getByRole('button', {
+        name: 'Export selected redemption codes',
+      })
+    )
+    const exportDialog = await screen.findByRole('dialog', {
+      name: 'Export codes',
+    })
+    expect(exportDialog).toHaveTextContent('1 selected codes')
+    await user.click(
+      within(exportDialog).getByRole('button', { name: 'Cancel' })
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
     await user.click(within(row).getByRole('button', { name: 'Open menu' }))
     expect(await screen.findByRole('menu')).toBeVisible()
     await user.keyboard('{Escape}')
@@ -318,6 +346,160 @@ test.each([false, true])(
     expect(
       await screen.findByRole('dialog', { name: 'Update Redemption Code' })
     ).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test.each([false, true])(
+  'disabled unused redemption codes retain inline and menu editing (mobile=%s)',
+  async (mobile) => {
+    const user = userEvent.setup()
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      status: 2,
+    })
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+    const edit = await screen.findByRole('menuitem', { name: 'Edit' })
+    expect(edit).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(edit)
+    expect(
+      await screen.findByRole('dialog', { name: 'Update Redemption Code' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test.each([false, true])(
+  'a failed inline redemption status change preserves the code and supports a pending-safe retry (mobile=%s)',
+  async (mobile) => {
+    const pending = pendingResponse<{ data: { success: boolean } }>()
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValueOnce({ data: { success: false } })
+      .mockImplementationOnce(() => pending.promise)
+    const user = userEvent.setup()
+    const row = await renderRedemptionsPage(mobile, detailCode)
+    await user.click(within(row).getByRole('button', { name: 'Disable' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const disable = within(row).getByRole('button', { name: 'Disable' })
+    await waitFor(() => expect(disable).toBeEnabled())
+    expect(within(row).getByTitle('Unused')).toBeVisible()
+    expect(row).not.toHaveClass('[background-color:var(--table-disabled)]')
+    await user.click(disable)
+    await waitFor(() => expect(disable).toBeDisabled())
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeDisabled()
+    await user.click(disable)
+    expect(put.mock.calls).toEqual([
+      ['/api/redemption/?status_only=true', { id: detailCode.id, status: 2 }],
+      ['/api/redemption/?status_only=true', { id: detailCode.id, status: 2 }],
+    ])
+    pending.resolve({ data: { success: true } })
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: 'Disable' })).toBeEnabled()
+    )
+    expect(
+      screen.queryByRole('dialog', { name: 'Redemption code details' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test.each([false, true])(
+  'used redemption codes keep visible disabled edit and status actions (mobile=%s)',
+  async (mobile) => {
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    const row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      status: 3,
+    })
+    const edit = within(row).getByRole('button', { name: 'Edit' })
+    const enable = within(row).getByRole('button', { name: 'Enable' })
+    expect(edit).toBeDisabled()
+    expect(enable).toBeDisabled()
+    await user.click(edit)
+    await user.click(enable)
+    expect(put).not.toHaveBeenCalled()
+    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((action) => action.textContent)
+    ).toEqual(['Edit', 'Enable', 'Download', 'Delete'])
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Edit' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Enable' })
+    ).toHaveAttribute('aria-disabled', 'true')
+  }
+)
+
+test.each([false, true])(
+  'expired unused redemption codes retain status-only toggling and can be redated through Edit (mobile=%s)',
+  async (mobile) => {
+    const now = 1_900_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    let row = await renderRedemptionsPage(mobile, {
+      ...detailCode,
+      expired_time: now - 1,
+    })
+    expect(within(row).getByTitle('Expired')).toBeVisible()
+    expect(row).toHaveClass('[background-color:var(--table-disabled)]')
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    await user.click(within(row).getByRole('button', { name: 'Disable' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/redemption/?status_only=true', {
+        id: detailCode.id,
+        status: 2,
+      })
+    )
+    row = await screen.findByRole(mobile ? 'group' : 'row', {
+      name: 'Details #' + detailCode.id + ': ' + detailCode.name,
+    })
+    await waitFor(() =>
+      expect(within(row).getByRole('button', { name: 'Edit' })).toBeEnabled()
+    )
+    await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Disable' })
+    ).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(within(menu).getByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Update Redemption Code',
+    })
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('button', { name: 'Save changes' })
+      ).toBeEnabled()
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Never' }))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Save changes' })
+    )
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/redemption/',
+        expect.objectContaining({
+          id: detailCode.id,
+          name: detailCode.name,
+          quota: detailCode.quota,
+          expired_time: 0,
+        })
+      )
+    )
     expect(
       screen.queryByRole('dialog', { name: 'Redemption code details' })
     ).not.toBeInTheDocument()

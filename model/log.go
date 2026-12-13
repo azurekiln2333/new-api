@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -91,6 +92,7 @@ type Log struct {
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
+	UserAvatarUrl     string `json:"user_avatar_url,omitempty" gorm:"-"`
 	TokenName         string `json:"token_name" gorm:"index;default:''"`
 	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
 	Quota             int    `json:"quota" gorm:"default:0"`
@@ -787,7 +789,43 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 		}
 	}
 
+	hydrateLogUserAvatars(logs)
+
 	return logs, total, err
+}
+
+func hydrateLogUserAvatars(logs []*Log) {
+	if len(logs) == 0 || DB == nil {
+		return
+	}
+	userIds := types.NewSet[int]()
+	for _, log := range logs {
+		if log.UserId > 0 {
+			userIds.Add(log.UserId)
+		}
+	}
+	if userIds.Len() == 0 {
+		return
+	}
+	var users []struct {
+		Id      int    `gorm:"column:id"`
+		Setting string `gorm:"column:setting"`
+	}
+	if err := DB.Unscoped().Table("users").Select("id, setting").Where("id IN ? AND setting != ''", userIds.Items()).Find(&users).Error; err != nil {
+		return
+	}
+	avatarMap := make(map[int]string, len(users))
+	for _, u := range users {
+		var setting dto.UserSetting
+		if common.UnmarshalJsonStr(u.Setting, &setting) == nil && setting.AvatarUrl != "" {
+			avatarMap[u.Id] = setting.AvatarUrl
+		}
+	}
+	for i := range logs {
+		if avatar := avatarMap[logs[i].UserId]; avatar != "" {
+			logs[i].UserAvatarUrl = avatar
+		}
+	}
 }
 
 const logSearchCountLimit = 10000
@@ -814,6 +852,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	}
 
 	formatUserLogs(logs, startIdx)
+	hydrateLogUserAvatars(logs)
 	return logs, total, err
 }
 

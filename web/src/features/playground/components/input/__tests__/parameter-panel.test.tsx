@@ -97,6 +97,10 @@ test('web search toggles explicitly and follows the input disabled state', async
     />
   )
   expect(search).toHaveAttribute('aria-pressed', 'true')
+  // P4: the enabled state keeps a visible accent highlight, not the muted
+  // ghost styling, so the toggle reads as active in light and dark themes.
+  expect(search.className).toContain('text-primary')
+  expect(search.className).not.toContain('text-muted-foreground')
   await user.click(search)
   expect(onConfigChange).toHaveBeenLastCalledWith('web_search', false)
 

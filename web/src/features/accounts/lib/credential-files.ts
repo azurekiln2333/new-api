@@ -304,8 +304,7 @@ export function credentialExportOperation(): VerificationOperation {
 export async function importCredentialFiles(
   source: CredentialImportSource,
   files: readonly File[],
-  proof: string,
-  signal: AbortSignal
+  signal?: AbortSignal
 ): Promise<CredentialImportResult> {
   const validation = getCredentialFileSelectionError(source, files)
   if (validation) throw new Error(validation)
@@ -316,7 +315,7 @@ export async function importCredentialFiles(
       ...authRequestOptions,
       params: { source },
       signal,
-      headers: { 'X-Security-Proof': proof },
+      skipAuthRefresh: true,
       // Fresh authentication headers default to JSON. Keep these File objects as
       // multipart and let the browser generate its matching boundary.
       transformRequest: [
@@ -325,7 +324,6 @@ export async function importCredentialFiles(
           return body
         },
       ],
-      singleUseAuthorization: true,
     })
   )
 }
