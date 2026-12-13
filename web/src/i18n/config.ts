@@ -37,12 +37,28 @@ const languageBackend: BackendModule = {
   init() {},
   read(language, namespace, callback) {
     const load = languageChunks[language as keyof typeof languageChunks]
+    // Bound startup even when the chunk request never settles. The bundled
+    // English resources cover missing keys until the selected locale arrives.
+    let timedOut = false
+    const timeout = setTimeout(() => {
+      timedOut = true
+      callback(null, {})
+    }, 1000)
     const readNamespace = async () => {
       try {
         const locale = load ? (await load()).default : en
-        callback(null, namespace === 'translation' ? locale.translation : {})
+        const resources = namespace === 'translation' ? locale.translation : {}
+        if (timedOut) {
+          i18n.addResourceBundle(language, namespace, resources)
+        } else {
+          callback(null, resources)
+        }
       } catch (error) {
-        callback(error instanceof Error ? error : String(error), {})
+        if (!timedOut) {
+          callback(error instanceof Error ? error : String(error), {})
+        }
+      } finally {
+        clearTimeout(timeout)
       }
     }
     void readNamespace()
@@ -58,6 +74,7 @@ export const i18nReady = new Promise<void>((resolve) => {
       {
         resources: { en },
         partialBundledLanguages: true,
+        react: { bindI18nStore: 'added' },
         maxRetries: 1,
         retryTimeout: 200,
         fallbackLng: 'en',
