@@ -1020,9 +1020,12 @@ func RelayMidjourney(c *gin.Context) {
 		if mjErr.Code == 30 {
 			statusCode = http.StatusTooManyRequests
 		}
+		if mjErr.StatusCode != 0 {
+			statusCode = mjErr.StatusCode
+		}
 		clientErrorMessage := fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)
 		reportErr = types.NewErrorWithStatusCode(errors.New(clientErrorMessage), types.ErrorCodeBadResponseStatusCode, statusCode)
-		if !mjErr.LocalValidation {
+		if !mjErr.LocalValidation && !mjErr.LocalError {
 			clientErrorMessage = service.PrepareSafeClientError(c, reportErr).Error()
 		}
 		c.JSON(statusCode, gin.H{

@@ -532,6 +532,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		return &dto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
+			LocalError:  true,
 		}
 	}
 
@@ -556,7 +557,9 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 			c.JSON(midjResponseWithStatus.StatusCode, midjResponseWithStatus.Response)
 			return nil
 		}
-		return &midjResponseWithStatus.Response
+		response := midjResponseWithStatus.Response
+		response.StatusCode = midjResponseWithStatus.StatusCode
+		return &response
 	}
 	midjResponse := &midjResponseWithStatus.Response
 
@@ -687,6 +690,12 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
+	}
+
+	if midjResponse.Code != 1 && midjResponse.Code != 21 && midjResponse.Code != 22 {
+		response := *midjResponse
+		response.StatusCode = midjResponseWithStatus.StatusCode
+		return &response
 	}
 
 	if midjResponse.Code == 22 { //22-排队中，说明任务已存在

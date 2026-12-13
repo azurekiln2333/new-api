@@ -33,6 +33,9 @@ type MidjourneyResponse struct {
 	Result      string `json:"result"`
 	// LocalValidation is set only for trusted host validation messages, never from upstream JSON.
 	LocalValidation bool `json:"-"`
+	// StatusCode and LocalError carry host-only response provenance to the writer.
+	StatusCode int  `json:"-"`
+	LocalError bool `json:"-"`
 }
 
 type MidjourneyUploadResponse struct {
