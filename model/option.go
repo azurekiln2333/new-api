@@ -815,6 +815,12 @@ func updateOptionMapLocked(key string, value string) (err error) {
 		delete(common.OptionMap, key)
 		return nil
 	}
+	// A committed ordinary save may publish before the first full hydration
+	// created the runtime snapshot (tests and early startup callers do this).
+	// Deleting from a nil map is safe, assigning to one is not.
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
