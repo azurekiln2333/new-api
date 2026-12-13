@@ -485,6 +485,27 @@ func TestRankingCacheTokensDatabaseMatrix(t *testing.T) {
 							require.NoError(t, model.ApplyUsageEvent(ctx, receipt))
 						}
 					}
+					t.Run(stage+"/calendar_today", func(t *testing.T) {
+						config, err := rankingConfig("calendar_today")
+						require.NoError(t, err)
+						config.location = location
+						snapshot, err := buildRankingsSnapshot(ctx, config, midnight.Add(12*time.Hour))
+						require.NoError(t, err)
+						assert.EqualValues(t, 12, snapshot.Totals.TotalTokens)
+						require.Len(t, snapshot.ModelsHistory.Points, 2)
+						require.Len(t, snapshot.VendorShareHistory.Points, 2)
+						for i, tokens := range []int64{5, 7} {
+							hour := midnight.Add(time.Duration(i) * 6 * time.Hour)
+							m := snapshot.ModelsHistory.Points[i]
+							v := snapshot.VendorShareHistory.Points[i]
+							assert.Equal(t, tokens, m.Tokens)
+							assert.Equal(t, tokens, v.Tokens)
+							assert.Equal(t, hour.UTC().Format(time.RFC3339), m.Ts)
+							assert.Equal(t, m.Ts, v.Ts)
+							assert.Equal(t, hour.Format("15:04"), m.Label)
+							assert.Equal(t, m.Label, v.Label)
+						}
+					})
 					for _, period := range []string{"calendar_week", "calendar_month"} {
 						t.Run(stage+"/"+period, func(t *testing.T) {
 							config, err := rankingConfig(period)
