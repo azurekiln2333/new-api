@@ -501,7 +501,7 @@ func TestChannelFingerprintSettingsRoundTrip(t *testing.T) {
 	// The document is persisted through the ordinary option write, so a restart
 	// reloads it instead of the startup default.
 	var persisted model.Option
-	require.NoError(t, model.DB.Where("key = ?", setting.ChannelFingerprintOptionKey).First(&persisted).Error)
+	require.NoError(t, model.DB.Where(map[string]any{"key": setting.ChannelFingerprintOptionKey}).First(&persisted).Error)
 	persistedSettings, err := setting.ParseChannelFingerprintSettings(persisted.Value)
 	require.NoError(t, err)
 	assert.True(t, persistedSettings.Enabled)
