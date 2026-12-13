@@ -247,10 +247,16 @@ describe('ranking period contract', () => {
     await user.click(screen.getByRole('option', { name: 'Today' }))
     await waitFor(() =>
       expect(
-        request.mock.calls.filter(
-          ([url, config]) =>
-            url === '/api/rankings' && config?.params?.period === 'calendar_today'
-        )
+        request.mock.calls.filter(([url, config]) => {
+          const params = config?.params
+          return (
+            url === '/api/rankings' &&
+            typeof params === 'object' &&
+            params !== null &&
+            'period' in params &&
+            params.period === 'calendar_today'
+          )
+        })
       ).toHaveLength(2)
     )
     expect(selector).toHaveTextContent('Today')
