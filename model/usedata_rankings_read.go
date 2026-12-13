@@ -126,7 +126,7 @@ func rankingLegacyUsageQuery(ctx context.Context, lineage UsageReadLineage, boun
 // parts share ONE statement snapshot with the baseline and ownership subtraction,
 // so Apply/mirroring cannot move a fact between independently observed components.
 // No diagnostic store is consulted.
-func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboardFilter, dimensions []string) ([]usageDashboardRow, error) {
+func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboardFilter, dimensions []string, dayStarts ...int64) ([]usageDashboardRow, error) {
 	if ctx == nil || DB == nil {
 		return nil, ErrUsageStatisticsNotReady
 	}
@@ -159,7 +159,19 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 		dimensionMask |= UsageEventKnownGroupName
 	}
 	required := dimensionMask | UsageEventKnownPromptTokens | UsageEventKnownCompletionTokens | UsageEventKnownQuota | UsageEventKnownCacheReadTokens | UsageEventKnownCacheWriteTokens | UsageEventKnownUsageSemantic
+	// Calendar-day cuts can split a UTC hour without coinciding with the
+	// selected range edges. Re-read those hours from occurrence facts below.
 	boundaryHours := rankingUsageBoundaryHours(start, end)
+	for _, dayStart := range dayStarts {
+		if dayStart <= start || end > 0 && dayStart > end || dayStart%3600 == 0 {
+			continue
+		}
+		hour := dayStart - dayStart%3600
+		if !slices.Contains(boundaryHours, hour) {
+			boundaryHours = append(boundaryHours, hour)
+		}
+	}
+	slices.Sort(boundaryHours)
 	lineage, err := GetUsageReadLineage(ctx)
 	if err != nil {
 		return nil, err
@@ -203,7 +215,11 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 		hours := DB.WithContext(ctx).Table("(?) AS unowned", netHours).
 			Select("user_id, username, model_name, hour_start AS created_at, group_name AS use_group, token_id, channel_id, export_node AS node_name, consume_count AS count, gross_quota AS quota, ranking_tokens AS token_used, cache_read_tokens, cache_write_tokens AS cache_creation_tokens, dimension_known_mask, 0 AS pending, CASE WHEN ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", dimensionMask, dimensionMask).
 			Where("consume_count <> 0 OR ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ?", dimensionMask, dimensionMask)
-		factColumns := "e.user_id, e.username, e.model_name, e.occurred_at - (e.occurred_at % 3600) AS created_at, e.group_name AS use_group, e.token_id, e.channel_id, e.export_node AS node_name, 1 AS count, e.quota_magnitude AS quota, " + rankingUsageEventTokensSQL() + " AS token_used, e.cache_read_tokens, e.cache_write_tokens AS cache_creation_tokens, e.known_mask AS dimension_known_mask"
+		factTimestamp := "e.occurred_at - (e.occurred_at % 3600)"
+		if len(dayStarts) > 0 {
+			factTimestamp = "e.occurred_at"
+		}
+		factColumns := "e.user_id, e.username, e.model_name, " + factTimestamp + " AS created_at, e.group_name AS use_group, e.token_id, e.channel_id, e.export_node AS node_name, 1 AS count, e.quota_magnitude AS quota, " + rankingUsageEventTokensSQL() + " AS token_used, e.cache_read_tokens, e.cache_write_tokens AS cache_creation_tokens, e.known_mask AS dimension_known_mask"
 		facts := DB.WithContext(ctx).Table("usage_events AS e").
 			Select(factColumns+", CASE WHEN (e.known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", required, required).
 			Where("e.source_namespace = ? AND e.collection_epoch = ? AND (e.eligibility & ?) <> 0", lineage.LiveSourceNamespace, lineage.LiveCollectionEpoch, UsageEventProjectHours)

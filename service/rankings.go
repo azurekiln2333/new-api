@@ -256,7 +256,27 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 	if err != nil {
 		return nil, err
 	}
-	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize)
+	var dayStarts []int64
+	if config.id == "calendar_week" || config.id == "calendar_month" {
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		// Walk civil dates, since local days can be shorter or longer than 24h.
+		year, month, date := time.Unix(startTime, 0).In(location).Date()
+		day := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
+		dayStarts = append(dayStarts, startTime)
+		for day = day.AddDate(0, 0, 1); ; day = day.AddDate(0, 0, 1) {
+			start := rankingCalendarDayStart(day, location).Unix()
+			if start > endTime {
+				break
+			}
+			if start > dayStarts[len(dayStarts)-1] {
+				dayStarts = append(dayStarts, start)
+			}
+		}
+	}
+	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, dayStarts...)
 	if err != nil {
 		return nil, err
 	}

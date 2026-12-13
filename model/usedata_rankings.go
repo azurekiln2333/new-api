@@ -88,11 +88,11 @@ func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal,
 	return rows, nil
 }
 
-func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64) ([]RankingQuotaBucket, error) {
+func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64, dayStarts ...int64) ([]RankingQuotaBucket, error) {
 	if bucketSize <= 0 {
 		bucketSize = 3600
 	}
-	data, err := readRankingUsage(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name", "created_at"})
+	data, err := readRankingUsage(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name", "created_at"}, dayStarts...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,18 @@ func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64) ([
 	}
 	byBucket := make(map[bucketKey]int64, len(data))
 	for _, row := range data {
-		key := bucketKey{row.ModelName, row.CreatedAt - row.CreatedAt%bucketSize}
+		timestamp := row.CreatedAt - row.CreatedAt%bucketSize
+		if len(dayStarts) > 0 {
+			index, found := slices.BinarySearch(dayStarts, row.CreatedAt)
+			if !found {
+				index--
+			}
+			if index < 0 {
+				return nil, ErrUsageStatisticsNotReady
+			}
+			timestamp = dayStarts[index]
+		}
+		key := bucketKey{row.ModelName, timestamp}
 		total, err := checkedUsageAdd(byBucket[key], row.TokenUsed)
 		if err != nil {
 			return nil, err
