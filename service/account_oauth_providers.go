@@ -34,6 +34,7 @@ const (
 
 type accountOAuthProvider struct {
 	provider, method, clientID, redirectURI, authorizeURL, tokenURL, scope string
+	clientSecret                                                           string
 }
 
 func accountOAuthProviderConfig(provider, method string) (accountOAuthProvider, error) {
@@ -82,12 +83,21 @@ func (provider accountOAuthProvider) authorizationURL(flow *model.AccountOAuthFl
 		parameters.Set("codex_cli_simplified_flow", "true")
 		parameters.Set("id_token_add_organizations", "true")
 	}
+	if provider.provider == "gemini" {
+		parameters.Set("nonce", flow.Payload.Nonce)
+		parameters.Set("access_type", "offline")
+		parameters.Set("prompt", "consent")
+		parameters.Set("include_granted_scopes", "true")
+	}
 	return provider.authorizeURL + "?" + parameters.Encode()
 }
 
 // The sealed flow fixes the client, method and callback; the registry alone owns
 // endpoints and scopes. Neither a completion request nor a transport can override them.
 func (provider accountOAuthProvider) matchesFlowConfiguration(payload *model.AccountOAuthPayload) bool {
+	if provider.provider == "gemini" {
+		return provider.matchesGeminiFlowConfiguration(payload)
+	}
 	fixed, err := accountOAuthProviderConfig(provider.provider, provider.method)
 	return err == nil && provider == fixed && payload != nil && payload.Method == provider.method &&
 		payload.ClientID == provider.clientID && payload.RedirectURI == provider.redirectURI &&
@@ -95,6 +105,9 @@ func (provider accountOAuthProvider) matchesFlowConfiguration(payload *model.Acc
 }
 
 func (engine *AccountOAuthEngine) exchange(ctx context.Context, provider accountOAuthProvider, payload *model.AccountOAuthPayload, code string) (map[string]common.RawMessage, error) {
+	if provider.provider == "gemini" {
+		return engine.exchangeGemini(ctx, provider, payload, code)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
