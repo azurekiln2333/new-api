@@ -25,7 +25,7 @@ import {
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
 import { Eye, EyeOff } from 'lucide-react'
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -313,6 +313,7 @@ function ChannelNameFilter({
 
 interface CommonLogsFilterBarProps<TData> {
   table: Table<TData>
+  refreshActions?: ReactNode
 }
 
 export function CommonLogsFilterBar<TData>(
@@ -727,7 +728,12 @@ export function CommonLogsFilterBar<TData>(
       table={props.table}
       compactMobile
       stats={statsBar}
-      actionStart={sensitiveToggle}
+      actionStart={
+        <>
+          {props.refreshActions}
+          {sensitiveToggle}
+        </>
+      }
       actionEnd={<ExportLogsDialog />}
       primaryFilters={
         <>

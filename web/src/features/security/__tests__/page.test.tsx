@@ -190,8 +190,14 @@ describe('security page migration', () => {
     expect(
       await within(verification).findByText('Two-Factor Authentication')
     ).toBeVisible()
+    // IP recording is a site policy now, so the personal control is gone.
     expect(
-      within(verification).getByRole('switch', { name: 'Record IP Address' })
+      screen.queryByRole('switch', { name: 'Record IP Address' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole('region', { name: 'Privacy' })).getByText(
+        'Managed by the administrator'
+      )
     ).toBeVisible()
     expect(verification).toHaveClass('xl:sticky', 'xl:top-0')
     expect(verification.parentElement).toHaveClass(
@@ -202,9 +208,6 @@ describe('security page migration', () => {
     expect(within(access).getByText('Access tokens')).toBeVisible()
     expect(
       await within(access).findByText('No active login sessions')
-    ).toBeVisible()
-    expect(
-      screen.getByRole('switch', { name: 'Record IP Address' })
     ).toBeVisible()
     expect(
       within(screen.getByRole('region', { name: 'Account Actions' })).getByRole(
