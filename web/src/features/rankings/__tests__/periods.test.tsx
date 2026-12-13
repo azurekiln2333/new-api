@@ -24,7 +24,14 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
@@ -105,6 +112,7 @@ afterEach(() => {
   cleanup()
   client.clear()
   vi.restoreAllMocks()
+  vi.useRealTimers()
   useAuthStore.getState().auth.setUser(null)
 })
 
@@ -217,7 +225,41 @@ describe('ranking period contract', () => {
     expect(router.state.location.search.period).toBe('all')
   })
 
-  it('opens a model with the exact selected calendar period instead of the rolling default', async () => {
+  it('revalidates Today after switching periods across midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-31T23:59:30Z'))
+    const request = mockRankings()
+    const user = userEvent.setup()
+    await renderPage('/rankings?period=calendar_today')
+    expect(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    ).toBeVisible()
+    const selector = screen.getByRole('combobox', { name: 'Period' })
+    await user.click(selector)
+    await user.click(screen.getByRole('option', { name: 'Last 7 days' }))
+    await waitFor(() => expect(selector).toHaveTextContent('Last 7 days'))
+    expect(
+      await screen.findByRole('button', { name: 'period-fixture' })
+    ).toBeVisible()
+
+    vi.setSystemTime(new Date('2027-01-01T00:00:30Z'))
+    await user.click(selector)
+    await user.click(screen.getByRole('option', { name: 'Today' }))
+    await waitFor(() =>
+      expect(
+        request.mock.calls.filter(
+          ([url, config]) =>
+            url === '/api/rankings' && config?.params?.period === 'calendar_today'
+        )
+      ).toHaveLength(2)
+    )
+    expect(selector).toHaveTextContent('Today')
+  })
+
+  it('opens a model with the selected calendar period and revalidates when reopened across midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-31T23:59:50Z'))
+    let drawerReads = 0
     const request = vi
       .spyOn(api, 'get')
       .mockImplementation(async (url, config) => {
@@ -235,6 +277,7 @@ describe('ranking period contract', () => {
         ) {
           throw new Error('Model usage reads must include a ranking period')
         }
+        drawerReads++
         return {
           data: {
             success: true,
@@ -248,7 +291,8 @@ describe('ranking period contract', () => {
                 {
                   rank: 1,
                   masked: true,
-                  display_name: 'period-reader',
+                  display_name:
+                    drawerReads === 1 ? 'period-reader' : 'new-period-reader',
                   requests: 1,
                   tokens: 8000,
                   quota: 0,
@@ -259,7 +303,7 @@ describe('ranking period contract', () => {
         }
       })
     const user = userEvent.setup()
-    await renderPage('/rankings?period=calendar_month')
+    await renderPage('/rankings?period=calendar_today')
     await user.click(
       await screen.findByRole('button', { name: 'period-fixture' })
     )
@@ -267,10 +311,21 @@ describe('ranking period contract', () => {
     expect(request).toHaveBeenCalledWith(
       '/api/rankings/model-usage',
       expect.objectContaining({
-        params: { model: 'period-fixture', period: 'calendar_month' },
+        params: { model: 'period-fixture', period: 'calendar_today' },
         signal: expect.any(AbortSignal),
       })
     )
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'period-fixture' })).getByRole(
+        'button',
+        { name: 'Close' }
+      )
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    vi.setSystemTime(new Date('2027-01-01T00:00:10Z'))
+    await user.click(screen.getByRole('button', { name: 'period-fixture' }))
+    expect(await screen.findByText('new-period-reader')).toBeVisible()
+    expect(screen.queryByText('period-reader')).not.toBeInTheDocument()
   })
 
   it('keeps all-time totals without inventing a previous-period comparison', async () => {

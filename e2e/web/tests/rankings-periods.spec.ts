@@ -438,6 +438,37 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           page.locator('[data-slot="sheet-content"], [data-slot="sheet-overlay"]')
         ).toHaveCount(0)
 
+        if (period === 'calendar_today') {
+          await test.step('Today selection and drawer re-entry revalidate', async () => {
+            await selector.click()
+            await page.getByRole('option', { name: 'Last 7 days', exact: true }).click()
+            await expect(selector).toHaveText('Last 7 days')
+            await expect(modelButton).toBeVisible()
+            const selectedAgain = page.waitForResponse((result) =>
+              result.url() === response.url()
+            )
+            await selector.click()
+            await page.getByRole('option', { name: 'Today', exact: true }).click()
+            expect((await selectedAgain).ok()).toBe(true)
+            await expect(selector).toHaveText('Today')
+            const drawerAgain = page.waitForResponse((result) =>
+              result.url() === drawerResponse.url()
+            )
+            await modelButton.evaluate((element) =>
+              element.scrollIntoView({ block: 'center' })
+            )
+            await modelButton.click()
+            const reopened = await drawerAgain
+            expect(reopened.ok()).toBe(true)
+            expect((await reopened.json()).data).toMatchObject({
+              model_name: model, period, totals: { tokens: 17, requests: 1 },
+            })
+            await expect(drawer.getByText('root', { exact: true })).toBeVisible()
+            await drawer.getByRole('button', { name: 'Close', exact: true }).click()
+            await expect(drawer).toHaveCount(0)
+          })
+        }
+
         if (period === 'all') {
           await expect(
             page.getByText('Trending up', { exact: true })
