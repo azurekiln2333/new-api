@@ -13,8 +13,8 @@ import (
 )
 
 // RequestLogDiagnostics runs after relay authentication and before any body
-// preparation. Rejected unread bodies stay unread; only their capture status is
-// logged. It freezes the original prompt fields before plugins or parameter
+// preparation. Unread gateway rejections are counted without creating empty logs.
+// It freezes the original prompt fields before plugins or parameter
 // overrides rewrite the request, and guarantees one generic error log for a
 // final authenticated rejection that no other relay path recorded.
 func RequestLogDiagnostics() gin.HandlerFunc {
@@ -25,7 +25,7 @@ func RequestLogDiagnostics() gin.HandlerFunc {
 		}
 		defer model.TrackRequestContentWrites(c)()
 		c.Next()
-		if c.Writer.Status() < http.StatusBadRequest || !constant.ErrorLogEnabled {
+		if c.Writer.Status() < http.StatusBadRequest || c.GetBool("gateway_rejection_counted") {
 			return
 		}
 		// An upstream attempt error or a final rejection already wrote its log;
@@ -34,6 +34,22 @@ func RequestLogDiagnostics() gin.HandlerFunc {
 			return
 		}
 		status := c.Writer.Status()
+		if c.GetInt("channel_id") == 0 && !common.RequestBodyReadAttempted(c) {
+			reason := "gateway_other"
+			switch status {
+			case http.StatusTooManyRequests:
+				reason = "rate_limit"
+			case http.StatusForbidden, http.StatusUnauthorized:
+				reason = "access_denied"
+			case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+				reason = "invalid_request"
+			}
+			countGatewayRejection(c, reason)
+			return
+		}
+		if !constant.ErrorLogEnabled {
+			return
+		}
 		err := types.NewErrorWithStatusCode(errors.New(http.StatusText(status)), types.ErrorCodeInvalidRequest, status)
 		service.RecordRelayErrorLog(c, c.GetInt("channel_id"), err, nil)
 	}

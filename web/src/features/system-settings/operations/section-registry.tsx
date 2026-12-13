@@ -140,6 +140,12 @@ const OPERATIONS_SECTIONS = [
             settings['performance_setting.disk_cache_path'] ?? '',
           'performance_setting.monitor_enabled':
             settings['performance_setting.monitor_enabled'] ?? false,
+          'performance_setting.cpu_queue_enabled':
+            settings['performance_setting.cpu_queue_enabled'] ?? true,
+          'performance_setting.cpu_queue_max_length':
+            settings['performance_setting.cpu_queue_max_length'] ?? 64,
+          'performance_setting.cpu_queue_max_wait_seconds':
+            settings['performance_setting.cpu_queue_max_wait_seconds'] ?? 60,
           'performance_setting.monitor_cpu_threshold':
             settings['performance_setting.monitor_cpu_threshold'] ?? 90,
           'performance_setting.monitor_memory_threshold':

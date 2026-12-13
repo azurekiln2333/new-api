@@ -51,6 +51,7 @@ import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -78,6 +79,9 @@ const perfSchema = z.object({
     disk_cache_max_size_mb: z.coerce.number().min(100),
     disk_cache_path: z.string(),
     monitor_enabled: z.boolean(),
+    cpu_queue_enabled: z.boolean(),
+    cpu_queue_max_length: z.coerce.number().int().min(1).max(1024),
+    cpu_queue_max_wait_seconds: z.coerce.number().int().min(1).max(3600),
     monitor_cpu_threshold: z.coerce.number().min(0),
     monitor_memory_threshold: z.coerce.number().min(0).max(100),
     monitor_disk_threshold: z.coerce.number().min(0).max(100),
@@ -93,6 +97,9 @@ type FlatPerfDefaults = {
   'performance_setting.disk_cache_max_size_mb': number
   'performance_setting.disk_cache_path': string
   'performance_setting.monitor_enabled': boolean
+  'performance_setting.cpu_queue_enabled': boolean
+  'performance_setting.cpu_queue_max_length': number
+  'performance_setting.cpu_queue_max_wait_seconds': number
   'performance_setting.monitor_cpu_threshold': number
   'performance_setting.monitor_memory_threshold': number
   'performance_setting.monitor_disk_threshold': number
@@ -107,6 +114,12 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
       defaults['performance_setting.disk_cache_max_size_mb'],
     disk_cache_path: defaults['performance_setting.disk_cache_path'] ?? '',
     monitor_enabled: defaults['performance_setting.monitor_enabled'],
+    cpu_queue_enabled:
+      defaults['performance_setting.cpu_queue_enabled'],
+    cpu_queue_max_length:
+      defaults['performance_setting.cpu_queue_max_length'],
+    cpu_queue_max_wait_seconds:
+      defaults['performance_setting.cpu_queue_max_wait_seconds'],
     monitor_cpu_threshold:
       defaults['performance_setting.monitor_cpu_threshold'],
     monitor_memory_threshold:
@@ -127,6 +140,12 @@ const normalizeFormValues = (values: PerfFormValues): FlatPerfDefaults => ({
     values.performance_setting.disk_cache_path ?? '',
   'performance_setting.monitor_enabled':
     values.performance_setting.monitor_enabled,
+  'performance_setting.cpu_queue_enabled':
+    values.performance_setting.cpu_queue_enabled,
+  'performance_setting.cpu_queue_max_length':
+    values.performance_setting.cpu_queue_max_length,
+  'performance_setting.cpu_queue_max_wait_seconds':
+    values.performance_setting.cpu_queue_max_wait_seconds,
   'performance_setting.monitor_cpu_threshold':
     values.performance_setting.monitor_cpu_threshold,
   'performance_setting.monitor_memory_threshold':
@@ -153,6 +172,12 @@ interface Props {
 }
 
 type PerformanceStats = {
+  admission?: {
+    depth: number
+    limit: number
+    last_wait_ms: number
+    rejections: Record<string, number>
+  }
   cache_stats?: {
     current_disk_usage_bytes: number
     disk_cache_max_bytes: number
@@ -451,7 +476,7 @@ export function PerformanceSection(props: Props) {
             </h4>
             <p className='text-muted-foreground mt-1 text-xs'>
               {t(
-                'When performance monitoring is enabled and system resource usage exceeds the set threshold, new Relay requests will be rejected.'
+                'CPU overload affects large requests. Memory or disk overload blocks all new relay requests.'
               )}
             </p>
           </div>
@@ -534,6 +559,50 @@ export function PerformanceSection(props: Props) {
               )}
             />
           </div>
+          <div className='grid grid-cols-1 gap-4 md:grid-cols-3'>
+            <FormField
+              control={form.control}
+              name='performance_setting.cpu_queue_enabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Queue requests under CPU overload')}</FormLabel>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            {([
+              ['performance_setting.cpu_queue_max_length', t('Maximum queue length'), 1024],
+              ['performance_setting.cpu_queue_max_wait_seconds', t('Maximum wait (seconds)'), 3600],
+            ] as const).map(([name, label, maximum]) => (
+              <FormField
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{label}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={1}
+                        max={maximum}
+                        step={1}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            ))}
+          </div>
         </SettingsForm>
       </Form>
 
@@ -580,6 +649,45 @@ export function PerformanceSection(props: Props) {
           </Button>
         </div>
 
+        {stats?.admission && (
+          <div className='space-y-2 rounded-lg border p-4'>
+            <dl className='grid grid-cols-1 gap-2 text-sm md:grid-cols-3'>
+              <div>
+                <dt>{t('Queue depth')}</dt>
+                <dd>{formatNumber(stats.admission.depth)}</dd>
+              </div>
+              <div>
+                <dt>{t('Last queue wait (ms)')}</dt>
+                <dd>{formatNumber(stats.admission.last_wait_ms)}</dd>
+              </div>
+              <div>
+                <dt>{t('Current admission limit')}</dt>
+                <dd>{formatNumber(stats.admission.limit)}</dd>
+              </div>
+            </dl>
+            <p className='text-sm font-medium'>
+              {t('Gateway rejections since startup')}
+            </p>
+            <dl className='grid grid-cols-1 gap-2 text-sm md:grid-cols-3'>
+              {Object.entries({
+                cpu_queue_full: t('CPU queue full'),
+                cpu_queue_timeout: t('CPU queue timeout'),
+                system_cpu_overloaded: t('CPU overload'),
+                system_memory_overloaded: t('Memory overload'),
+                system_disk_overloaded: t('Disk overload'),
+                rate_limit: t('Rate limit'),
+                access_denied: t('Access denied'),
+                invalid_request: t('Invalid request'),
+                gateway_other: t('Other'),
+              }).map(([reason, label]) => (
+                <div key={reason}>
+                  <dt>{label}</dt>
+                  <dd>{formatNumber(stats.admission?.rejections[reason] ?? 0)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
         {stats && (
           <>
             <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>

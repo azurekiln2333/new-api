@@ -465,8 +465,12 @@ func TestRequestContentRelayLogLifecycle(t *testing.T) {
 			})
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(original))
 			req.Header.Set("Content-Type", "application/json")
+			before := middleware.GetAdmissionStats().Rejections["rate_limit"]
 			resp := httptest.NewRecorder()
 			engine.ServeHTTP(resp, req)
+			if !tc.readBody {
+				assert.Equal(t, before+1, middleware.GetAdmissionStats().Rejections["rate_limit"])
+			}
 			require.Equal(t, tc.wantHTTP, resp.Code)
 			var logs []model.Log
 			require.NoError(t, db.Where("request_id = ? AND user_id = ?", requestID, user.Id).Order("id").Find(&logs).Error)

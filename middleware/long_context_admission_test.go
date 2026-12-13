@@ -454,12 +454,14 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		engine := newAdmissionTestEngine()
 		body := overloadBytes(int(admissionGiantRequestBytes))
+		before := GetAdmissionStats()
 		first := httptest.NewRecorder()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go engine.ServeHTTP(first, httptest.NewRequestWithContext(ctx, "POST", "/v1/messages", bytes.NewReader(body)))
 		synctest.Wait()
 		assert.Zero(t, first.Body.Len())
+		assert.Equal(t, 1, GetAdmissionStats().Depth)
 		full := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
 		assert.Equal(t, http.StatusTooManyRequests, full.Code)
 		assert.NotEmpty(t, full.Header().Get("Retry-After"))
@@ -478,6 +480,12 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 		performance_setting.UpdateAndSync()
 		legacy := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
 		assert.Equal(t, http.StatusServiceUnavailable, legacy.Code)
+		after := GetAdmissionStats()
+		assert.Zero(t, after.Depth)
+		assert.EqualValues(t, 3000, after.LastWaitMS)
+		for _, cause := range []string{"cpu_queue_full", "cpu_queue_timeout", "system_cpu_overloaded"} {
+			assert.Equal(t, before.Rejections[cause]+1, after.Rejections[cause], cause)
+		}
 	})
 }
 
@@ -495,7 +503,7 @@ func TestAdmissionCPUQueueRecovery(t *testing.T) {
 		engine := gin.New()
 		started := make(chan string, 4)
 		finish := make(chan struct{})
-		defer close(finish)
+		defer func() { close(finish); synctest.Wait() }()
 		engine.POST("/queue", SystemPerformanceCheck(), func(c *gin.Context) {
 			started <- c.Query("id")
 			<-finish
