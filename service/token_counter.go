@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -420,12 +421,18 @@ func (cache *promptPrefixCache) count(info *relaycommon.RelayInfo, model, text s
 	if end < minimum {
 		return count(model, text)
 	}
-	lead := sha256.Sum256([]byte(text[:1024]))
-	index := (int(lead[0])<<8 | int(lead[1])) % len(cache.entries)
+	current := promptPrefix{user: info.UserId, token: info.TokenId, model: sha256.Sum256([]byte(model)), end: end}
+	// Shared system prompts should not funnel unrelated owners into one slot.
+	var key [16 + sha256.Size + 1024]byte
+	binary.LittleEndian.PutUint64(key[:8], uint64(current.user))
+	binary.LittleEndian.PutUint64(key[8:16], uint64(current.token))
+	copy(key[16:], current.model[:])
+	copy(key[16+sha256.Size:], text[:1024])
+	lead := sha256.Sum256(key[:])
+	index := int(binary.LittleEndian.Uint16(lead[:])) % len(cache.entries)
 	cache.mu.Lock()
 	previous := cache.entries[index]
 	cache.mu.Unlock()
-	current := promptPrefix{user: info.UserId, token: info.TokenId, model: sha256.Sum256([]byte(model)), end: end}
 	// Stream the prefix through one bounded scratch buffer. When history
 	// grows, continue the same hash past the previously cached boundary.
 	digest := sha256.New()
