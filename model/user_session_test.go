@@ -42,7 +42,10 @@ func (setMiniRedisTimeOnEvalHook) AfterProcessPipeline(context.Context, []redis.
 
 func setupUserSessionTest(t *testing.T) {
 	t.Helper()
-	require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}))
+	require.NoError(t, DB.AutoMigrate(&User{}, &UserSession{}, &SessionSigningKeyEpoch{}, &SystemInstance{}))
+	ResetUserSessionSigningKeyState()
+	t.Cleanup(ResetUserSessionSigningKeyState)
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
 	require.NoError(t, DB.Exec("DELETE FROM user_sessions").Error)
 	oldRedisEnabled := common.RedisEnabled
 	oldActiveLimit := common.UserSessionActiveLimit

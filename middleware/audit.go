@@ -119,6 +119,7 @@ var auditRouteActions = map[string]string{
 	"GET /api/account/export":                    "account.export",
 	"POST /api/account/import/credentials":       "account.import_credentials",
 	"GET /api/account/export/credentials":        "account.export_credentials",
+	"POST /api/cpa/credentials/import":           "cpa.credentials.import",
 }
 
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，
@@ -362,6 +363,12 @@ type accessTokenRequestAudit struct {
 // authentication (for example, rate limiting). It does not grant authentication.
 func AccessTokenAudit() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// This endpoint authenticates only an API key in its JSON body. Do not
+		// interpret a supplied bearer as a dashboard PAT before its own limits.
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/key-usage/lookup" {
+			c.Next()
+			return
+		}
 		raw, present := authorizationToken(c.GetHeader("Authorization"))
 		if present {
 			_, internal, _ := service.ParseDashboardAccessToken(raw)
