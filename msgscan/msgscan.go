@@ -43,6 +43,11 @@ type Scan struct {
 	ContainerKind ContainerKind
 	Start, End    int
 	Segments      []Segment
+	// BodySHA256 covers every original byte, including whitespace and any
+	// unread suffix after a syntax error. BodyComplete is false on an I/O
+	// failure so callers never mistake a partial digest for raw evidence.
+	BodySHA256   [32]byte
+	BodyComplete bool
 }
 
 func ScanMessages(body []byte) (Scan, error) {
@@ -58,15 +63,12 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 		return Scan{}, errors.New("invalid message source")
 	}
 	fallback := Scan{Start: 0, End: int(size)}
-	p := scanner{reader: io.NewSectionReader(r, 0, size), size: size, buffer: make([]byte, int(min(size, 32<<10)))}
-	if err := p.space(); err != nil {
-		return fallback, err
-	}
+	p := scanner{reader: io.NewSectionReader(r, 0, size), size: size, buffer: make([]byte, int(min(size, 32<<10))), bodyDigest: sha256.New()}
 	var candidates [4]Scan
-	var err error
-	if p.peek() == '{' {
+	err := p.space()
+	if err == nil && p.peek() == '{' {
 		err = p.object(0, nil, &candidates)
-	} else {
+	} else if err == nil {
 		err = p.value(0, nil)
 	}
 	if err == nil {
@@ -75,11 +77,30 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 	if err == nil && p.offset() != size {
 		err = errors.New("unexpected JSON suffix")
 	}
+	// The parser can stop before the end of malformed JSON. The already-read
+	// window has been hashed in peek; drain only the remaining windows once.
+	// Keep the syntax error, but an incomplete underlying read is authoritative.
+	if p.err != nil {
+		return fallback, p.err
+	}
+	if p.reader.Size() > 0 {
+		drained, readErr := io.CopyBuffer(p.bodyDigest, p.reader, p.buffer)
+		p.bodyRead += drained
+		if readErr != nil {
+			return fallback, readErr
+		}
+	}
+	if p.bodyRead != size {
+		return fallback, io.ErrUnexpectedEOF
+	}
+	p.bodyDigest.Sum(fallback.BodySHA256[:0])
+	fallback.BodyComplete = true
 	if err != nil {
 		return fallback, err
 	}
 	for _, candidate := range candidates {
 		if candidate.ContainerKind != ContainerNone {
+			candidate.BodySHA256, candidate.BodyComplete = fallback.BodySHA256, true
 			return candidate, nil
 		}
 	}
@@ -87,19 +108,23 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 }
 
 type scanner struct {
-	reader *io.SectionReader
-	size   int64
-	buffer []byte
-	base   int64
-	pos    int
-	n      int
-	err    error
+	reader     *io.SectionReader
+	size       int64
+	buffer     []byte
+	base       int64
+	pos        int
+	n          int
+	err        error
+	bodyDigest hash.Hash
+	bodyRead   int64
 
-	active    bool
-	hashStart int
-	digest    hash.Hash
-	canonical []byte
-	tooLarge  bool
+	active           bool
+	hashStart        int
+	digest           hash.Hash
+	canonical        []byte
+	canonicalReader  bytes.Reader
+	canonicalDecoder *json.Decoder
+	tooLarge         bool
 }
 
 func (p *scanner) offset() int64 { return p.base + int64(p.pos) }
@@ -136,6 +161,8 @@ func (p *scanner) peek() byte {
 	want := min(int64(len(p.buffer)), p.size-p.base)
 	n, err := io.ReadFull(p.reader, p.buffer[:int(want)])
 	p.n = n
+	_, _ = p.bodyDigest.Write(p.buffer[:n])
+	p.bodyRead += int64(n)
 	if err != nil {
 		p.err = err
 	}
@@ -329,6 +356,10 @@ func (p *scanner) stringValue(limit int) (string, error) {
 type messageRole struct {
 	role, kind         string
 	roleString, isType bool
+	canonicalObject    bool
+	canonicalFields    uint8
+	roleSpan           [2]int
+	contentSpan        [2]int
 }
 
 func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) error {
@@ -347,10 +378,12 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		if role != nil || candidates != nil {
 			keyLimit = 40
 		}
+		keyStart := p.offset()
 		key, err := p.stringValue(keyLimit)
 		if err != nil {
 			return err
 		}
+		literalKey := p.offset()-keyStart == int64(len(key)+2)
 		if err := p.space(); err != nil {
 			return err
 		}
@@ -360,6 +393,22 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		if err := p.space(); err != nil {
 			return err
 		}
+		var field uint8
+		if role != nil {
+			switch key {
+			case "role":
+				field = 1
+			case "content":
+				field = 2
+			}
+			// Only two unique literal keys with string values can use the
+			// typed codec. Everything else keeps exact map/UseNumber semantics.
+			if field == 0 || role.canonicalFields&field != 0 || !literalKey || p.peek() != '"' {
+				role.canonicalObject = false
+			}
+			role.canonicalFields |= field
+		}
+		valueStart := int(p.offset())
 		index := -1
 		if candidates != nil {
 			switch key {
@@ -399,6 +448,16 @@ func (p *scanner) object(depth int, role *messageRole, candidates *[4]Scan) erro
 		default:
 			if err := p.value(depth+1, nil); err != nil {
 				return err
+			}
+		}
+		if role != nil && role.canonicalObject {
+			// Keep offsets, not views of the input window, which can be
+			// overwritten before a long string or this object finishes.
+			span := [2]int{valueStart + 1, int(p.offset()) - 1}
+			if field == 1 {
+				role.roleSpan = span
+			} else {
+				role.contentSpan = span
 			}
 		}
 		if err := p.space(); err != nil {
@@ -487,7 +546,7 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		p.digest.Reset()
 	}
 	p.canonical = p.canonical[:0]
-	var role messageRole
+	role := messageRole{canonicalObject: kind == '{'}
 	if err := p.value(depth, &role); err != nil {
 		return Segment{}, err
 	}
@@ -502,14 +561,42 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		segment.Role = role.kind
 	}
 	if !p.tooLarge && (kind == '{' || kind == '[') {
-		// This is the bounded codec boundary: UseNumber retains exact numeric
-		// lexemes while Marshal normalizes whitespace, key order and escapes.
-		decoder := json.NewDecoder(bytes.NewReader(p.canonical))
-		decoder.UseNumber()
 		var value any
-		if err := decoder.Decode(&value); err != nil {
-			return Segment{}, err
+		if role.canonicalObject && role.canonicalFields == 3 {
+			content := p.canonical[role.contentSpan[0]-segment.Start : role.contentSpan[1]-segment.Start]
+			fullRole := p.canonical[role.roleSpan[0]-segment.Start : role.roleSpan[1]-segment.Start]
+			// The parser already validated these complete string spans. Only
+			// unescaped valid UTF-8 equals its decoded bytes; all other values
+			// keep the standard decoder's exact replacement/map/Number rules.
+			if bytes.IndexByte(content, '\\') < 0 && bytes.IndexByte(fullRole, '\\') < 0 && utf8.Valid(content) && utf8.Valid(fullRole) {
+				// Content precedes Role just as in std Marshal's sorted map.
+				// Both strings are owned and full length, not role metadata.
+				value = &struct {
+					Content string `json:"content"`
+					Role    string `json:"role"`
+				}{Content: string(content), Role: string(fullRole)}
+			}
 		}
+		if value == nil {
+			// Reuse the decoder's bounded input buffer within this scan. Each
+			// parser-proven object/array span is exactly one JSON value: no suffix
+			// can be buffered across the reader reset. Do not Decode again to test
+			// EOF, because that would leave the decoder with a sticky EOF error.
+			p.canonicalReader.Reset(p.canonical)
+			if p.canonicalDecoder == nil {
+				p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
+				p.canonicalDecoder.UseNumber()
+			}
+			if err := p.canonicalDecoder.Decode(&value); err != nil {
+				return Segment{}, err
+			}
+			var suffix [1]byte
+			if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
+				return Segment{}, errors.New("canonical message contains trailing bytes")
+			}
+		}
+		// Keep the existing codec and Number lexemes. Only the decoder's input
+		// allocation is reused, never decoded values or canonical hashes.
 		canonical, err := json.Marshal(value)
 		if err != nil {
 			return Segment{}, err

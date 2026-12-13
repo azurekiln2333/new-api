@@ -81,8 +81,9 @@ type memoryStorage struct {
 	size   int64
 	closed int32
 	mu     sync.Mutex
-	// snapshotID names this immutable buffer, including after it is closed.
-	// A replacement storage receives a different identity at construction.
+	// snapshotID names this immutable buffer. It is assigned at construction,
+	// so a cached scan can be reused without reading or hashing the bytes, and
+	// a replacement buffer is automatically a different identity.
 	snapshotID uint64
 }
 
@@ -150,7 +151,6 @@ func (m *memoryStorage) NewReader() (io.ReadCloser, error) {
 func (m *memoryStorage) Size() int64 {
 	return m.size
 }
-
 func (m *memoryStorage) IsDisk() bool {
 	return false
 }
@@ -163,7 +163,9 @@ type diskStorage struct {
 	closed   int32
 	readers  int
 	mu       sync.Mutex
-	// snapshotID names this immutable file, independently of reader cursors.
+	// snapshotID names this immutable file, assigned at construction so a
+	// cached scan is reused without re-reading the file and a new storage is
+	// automatically a different identity.
 	snapshotID uint64
 }
 
