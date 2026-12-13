@@ -33,6 +33,15 @@ func useAdmissionOverload(t *testing.T, overload *common.SystemOverload) {
 	t.Cleanup(func() { systemOverload = previous })
 }
 
+func useLegacyCPUAdmission(t *testing.T) {
+	t.Helper()
+	settings := performance_setting.GetPerformanceSetting()
+	previous := *settings
+	t.Cleanup(func() { *settings = previous; performance_setting.UpdateAndSync() })
+	require.NoError(t, config.UpdateConfigFromMap(settings, map[string]string{"cpu_queue_enabled": "false"}))
+	performance_setting.UpdateAndSync()
+}
+
 func newAdmissionTestEngine() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -108,6 +117,7 @@ func TestAdmissionNonCPUOverloadStillRejectsEverything(t *testing.T) {
 // CPU pressure a short interactive request is still served while a new giant
 // long-context request is refused with the existing overload error.
 func TestAdmissionCPUOverloadKeepsShortAndRejectsGiant(t *testing.T) {
+	useLegacyCPUAdmission(t)
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 93.5, Threshold: 90,
 	})
@@ -128,6 +138,7 @@ func TestAdmissionCPUOverloadKeepsShortAndRejectsGiant(t *testing.T) {
 // TestAdmissionThresholdBoundary pins the size boundary so a request exactly at
 // the threshold is already giant and one byte less is not.
 func TestAdmissionThresholdBoundary(t *testing.T) {
+	useLegacyCPUAdmission(t)
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 95, Threshold: 90,
 	})
@@ -146,6 +157,7 @@ func TestAdmissionThresholdBoundary(t *testing.T) {
 // admission by omitting Content-Length, and that a chunked short body still
 // reaches the relay with its bytes intact.
 func TestAdmissionUnknownLengthIsMeasured(t *testing.T) {
+	useLegacyCPUAdmission(t)
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 96, Threshold: 90,
 	})
@@ -193,6 +205,7 @@ func TestAdmissionReplayIsStableAcrossReads(t *testing.T) {
 // TestAdmissionClaudeAndOpenAIErrorShapes keeps each protocol's existing error
 // envelope for the giant rejection.
 func TestAdmissionClaudeAndOpenAIErrorShapes(t *testing.T) {
+	useLegacyCPUAdmission(t)
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 99, Threshold: 90,
 	})
@@ -344,6 +357,7 @@ var longContextCompressibleBody = sync.OnceValue(func() []byte {
 // a compressed request cannot hide a giant decompressed body, and that a short
 // compressed body still reaches the relay with its decompressed bytes intact.
 func TestAdmissionCompressedGiantBodyCannotBypass(t *testing.T) {
+	useLegacyCPUAdmission(t)
 	useAdmissionOverload(t, &common.SystemOverload{
 		Code: "system_cpu_overloaded", Resource: "cpu", Usage: 95, Threshold: 90,
 	})
@@ -464,5 +478,55 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 		performance_setting.UpdateAndSync()
 		legacy := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
 		assert.Equal(t, http.StatusServiceUnavailable, legacy.Code)
+	})
+}
+
+func TestAdmissionCPUQueueRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busy := true
+		previous := systemOverload
+		defer func() { systemOverload = previous }()
+		systemOverload = func() *common.SystemOverload {
+			if busy {
+				return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"}
+			}
+			return nil
+		}
+		engine := gin.New()
+		started := make(chan string, 4)
+		finish := make(chan struct{})
+		defer close(finish)
+		engine.POST("/queue", SystemPerformanceCheck(), func(c *gin.Context) {
+			started <- c.Query("id")
+			<-finish
+		})
+		body := overloadBytes(int(admissionGiantRequestBytes))
+		for i := range 4 {
+			go engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/queue?id="+strconv.Itoa(i), bytes.NewReader(body)))
+			synctest.Wait()
+		}
+		require.Empty(t, started)
+		busy = false
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Len(t, started, 1)
+		assert.Equal(t, "0", <-started)
+		finish <- struct{}{}
+		synctest.Wait()
+		require.Len(t, started, 2, "healthy completion increases the drain limit")
+		first, second := <-started, <-started
+		assert.ElementsMatch(t, []string{"1", "2"}, []string{first, second})
+		busy = true
+		finish <- struct{}{}
+		synctest.Wait()
+		require.Empty(t, started)
+		busy = false
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Empty(t, started, "renewed pressure halves the limit until the remaining request completes")
+		finish <- struct{}{}
+		synctest.Wait()
+		require.Len(t, started, 1)
+		assert.Equal(t, "3", <-started)
 	})
 }
