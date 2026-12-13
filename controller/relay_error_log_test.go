@@ -3,9 +3,11 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,6 +299,124 @@ func TestMidjourneyReturnedErrorSanitizesProviderProse(t *testing.T) {
 		"type":        "upstream_error",
 		"code":        float64(4),
 	}, wire)
+}
+
+func TestMidjourneySubmitErrorResponses(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Midjourney{}, &model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	previousPolicy := maps.Clone(model.CurrentRequestPolicy().Options)
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	maps.Copy(common.OptionMap, previousPolicy)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		require.NoError(t, model.UpdateRequestPolicyOptions(previousPolicy, i18n.LangEn))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, model.UpdateRequestPolicyOptions(map[string]string{
+		model.UpstreamErrorMessagesOption: `{"upstream_rate_limit":"Site MJ rate limit.","upstream_unavailable":"Site MJ unavailable.","upstream_rejected":"Site MJ rejected."}`,
+	}, i18n.LangEn))
+	savedConfig := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		savedConfig[key] = value
+		return nil
+	}))
+	savedPrices, savedQuotaPerUnit := ratio_setting.ModelPrice2JSONString(), common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfig))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+		common.QuotaPerUnit = savedQuotaPerUnit
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"group_ratio_setting.group_ratio": `{"default":1}`, "group_ratio_setting.group_group_ratio": `{}`,
+	}))
+	const privateDetail = "Buy credits at https://private.example/upgrade sk-mj-secret"
+	for _, tc := range []struct {
+		name, body, price, message string
+		status, code, calls        int
+		stored                    bool
+	}{
+		{name: "parsed rate limit", status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01",
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "local pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000",
+			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":`+tc.price+`}`))
+			user := &model.User{Username: "mj-" + strings.ReplaceAll(tc.name, " ", "-"), AffCode: tc.name, Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
+			require.NoError(t, db.Create(user).Error)
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, "/mj/submit/imagine", r.URL.Path)
+				var request taskdto.MidjourneyRequest
+				assert.NoError(t, common.DecodeJson(r.Body, &request))
+				assert.Equal(t, "a small test image", request.Prompt)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(upstream.Close)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"a small test image"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "mj-submit-error")
+			c.Set("id", user.Id)
+			c.Set("channel_id", 143)
+			c.Set("base_url", upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMidjourney)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)})
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "mj_imagine")
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			RelayMidjourney(c)
+			assert.Equal(t, tc.status, response.Code)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, map[string]any{"description": tc.message, "type": "upstream_error", "code": float64(tc.code)}, wire)
+			assert.NotContains(t, response.Body.String(), "private.example")
+			assert.NotContains(t, response.Body.String(), "sk-mj-secret")
+			assert.NotContains(t, response.Body.String(), "private-result")
+			assert.EqualValues(t, tc.calls, calls.Load())
+			assert.Equal(t, tc.calls, service.RequestPolicy(c).Attempts)
+			assert.False(t, service.RequestPolicy(c).Successful)
+			if tc.calls > 0 {
+				events := service.RequestPolicy(c).Events()
+				require.NotEmpty(t, events)
+				assert.Equal(t, tc.status, events[0].Status)
+				assert.Equal(t, fmt.Sprint(tc.code), events[0].ErrorCode, "policy keeps the original upstream failure")
+			}
+			var persisted model.User
+			require.NoError(t, db.First(&persisted, user.Id).Error)
+			assert.Equal(t, user.Quota, persisted.Quota, "rejected submissions never charge the user")
+			var tasks []model.Midjourney
+			require.NoError(t, db.Where("user_id = ?", user.Id).Find(&tasks).Error)
+			if !tc.stored {
+				assert.Empty(t, tasks)
+				return
+			}
+			require.Len(t, tasks, 1)
+			assert.Equal(t, tc.code, tasks[0].Code)
+			assert.Equal(t, privateDetail, tasks[0].Description)
+			assert.Equal(t, privateDetail, tasks[0].FailReason)
+			assert.Equal(t, "private-result", tasks[0].MjId)
+			assert.Zero(t, tasks[0].Quota)
+		})
+	}
 }
 
 func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
