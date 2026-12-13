@@ -220,7 +220,9 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
     name: 'Synthetic CPA Claude',
   })
   expect(within(cpaOneRow).getByText('CPA · Primary CPA')).toBeVisible()
-  expect(within(cpaOneRow).getByText('Usage has not been fetched')).toBeVisible()
+  expect(
+    within(cpaOneRow).getByText('Usage has not been fetched')
+  ).toBeVisible()
 
   const cpaTwoRow = await screen.findByRole('row', {
     name: 'Synthetic CPA Codex',
@@ -381,12 +383,16 @@ test('editing an existing CPA source keeps management key write-only and support
   })
 
   await mountAccounts()
-  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'CPA sources (2)' })
+  )
   const listDialog = screen.getByRole('dialog', { name: 'CPA sources' })
   expect(within(listDialog).getByText('Primary CPA')).toBeVisible()
   expect(within(listDialog).getByText('Backup CPA')).toBeVisible()
 
-  await user.click(within(listDialog).getAllByRole('button', { name: 'Edit' })[0])
+  await user.click(
+    within(listDialog).getAllByRole('button', { name: 'Edit' })[0]
+  )
   const editDialog = screen.getByRole('dialog', { name: 'Edit CPA source' })
   const keyInput = within(editDialog).getByLabelText('Management key', {
     exact: true,
@@ -410,7 +416,9 @@ test('editing an existing CPA source keeps management key write-only and support
     expect.any(Object)
   )
 
-  await user.clear(within(editDialog).getByLabelText('Source name', { exact: true }))
+  await user.clear(
+    within(editDialog).getByLabelText('Source name', { exact: true })
+  )
   await user.type(
     within(editDialog).getByLabelText('Source name', { exact: true }),
     'Renamed CPA'

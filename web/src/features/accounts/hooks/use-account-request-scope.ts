@@ -71,5 +71,9 @@ export function useAccountRequestScope() {
     () => ['accounts', viewerID, viewerRole, sessionID] as const,
     [viewerID, viewerRole, sessionID]
   )
-  return { begin, queryKey }
+  const nativeQueryKey = useMemo(
+    () => [...queryKey, 'native'] as const,
+    [queryKey]
+  )
+  return { begin, queryKey, nativeQueryKey }
 }

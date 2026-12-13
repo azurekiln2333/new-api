@@ -142,11 +142,7 @@ export function AccountsMutateDrawer(props: {
       const owner = scope.begin()
       try {
         if (!owner.isCurrent()) return null
-        const saved = await saveAccount(
-          input,
-          props.account?.id,
-          owner.signal
-        )
+        const saved = await saveAccount(input, props.account?.id, owner.signal)
         return { saved, owner }
       } catch (error) {
         if (owner.isCurrent()) handleServerError(error)

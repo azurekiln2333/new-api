@@ -33,57 +33,11 @@ import {
 } from '../cpa-api'
 import type { CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
-
-export function cpaErrorMessageKey(code?: string): string {
-  switch (code) {
-    case 'CPA_AUTH_FAILED':
-      return 'CPA rejected the management key'
-    case 'CPA_OUTCOME_UNKNOWN':
-      return 'CPA request outcome is unknown. Test the connection to resume.'
-    case 'CPA_SETTINGS_INVALID':
-      return 'Invalid parameters'
-    case 'CPA_TIMEOUT':
-      return 'Request failed'
-    case 'CPA_RATE_LIMITED':
-      return 'Too many requests'
-    case 'CPA_BUSY':
-      return 'Please try again later.'
-    default:
-      return 'Failed to load CPA credentials'
-  }
-}
-
-// A bare host such as "cpa.example.com" is treated as HTTPS, matching the server.
-export function normalizeCpaBaseUrl(value: string): string {
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.includes('://')) return trimmed
-  return `https://${trimmed}`
-}
-
-export function isValidCpaBaseUrl(value: string): boolean {
-  const trimmed = normalizeCpaBaseUrl(value)
-  if (!trimmed || trimmed.length > 2048) return false
-  try {
-    const url = new URL(trimmed)
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-    const unsafeCharacter = [...trimmed].some(
-      (character) =>
-        character === '\\' ||
-        character.charCodeAt(0) < 32 ||
-        character.charCodeAt(0) === 127
-    )
-    return (
-      (url.protocol === 'https:' || (local && url.protocol === 'http:')) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash &&
-      !unsafeCharacter
-    )
-  } catch {
-    return false
-  }
-}
+import {
+  cpaErrorMessageKey,
+  isValidCpaBaseUrl,
+  normalizeCpaBaseUrl,
+} from './cpa-source-utils'
 
 function buildSourceSchema(editing: boolean, t: (key: string) => string) {
   return z
@@ -321,6 +275,10 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
   const busy =
     saveMutation.isPending || testMutation.isPending || deleteMutation.isPending
 
+  let dialogTitle = t('Add CPA source')
+  if (mode === 'list') dialogTitle = t('CPA sources')
+  else if (editing) dialogTitle = t('Edit CPA source')
+
   const canTestForm =
     !busy &&
     isValidCpaBaseUrl(watchedBaseURL) &&
@@ -345,13 +303,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
         onOpenChange={(open) => {
           if (!open && !busy) props.onClose()
         }}
-        title={
-          mode === 'list'
-            ? t('CPA sources')
-            : editing
-              ? t('Edit CPA source')
-              : t('Add CPA source')
-        }
+        title={dialogTitle}
         description={t(
           'Connect one or more CPA servers. Management keys are encrypted and never returned to this browser.'
         )}
@@ -420,16 +372,16 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
             ) : (
               <div className='divide-y rounded-md border'>
                 {props.sources.map((source) => {
-                  const statusLabel = !source.enabled
-                    ? t('Disabled')
-                    : source.auth_failed_at > 0
-                      ? t('Auth failed')
-                      : t('Active')
-                  const statusVariant = !source.enabled
-                    ? 'neutral'
-                    : source.auth_failed_at > 0
-                      ? 'danger'
-                      : 'success'
+                  let statusLabel = t('Active')
+                  let statusVariant: 'neutral' | 'danger' | 'success' =
+                    'success'
+                  if (!source.enabled) {
+                    statusLabel = t('Disabled')
+                    statusVariant = 'neutral'
+                  } else if (source.auth_failed_at > 0) {
+                    statusLabel = t('Auth failed')
+                    statusVariant = 'danger'
+                  }
                   return (
                     <div
                       key={source.id}

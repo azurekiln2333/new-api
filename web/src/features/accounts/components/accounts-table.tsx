@@ -36,17 +36,15 @@ import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
 import type { Account, AccountUsage, UnifiedAccountRow } from '../types'
+import { canonicalPlatform, formatPlatformLabel } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
-import {
-  canonicalPlatform,
-  formatPlatformLabel,
-  useAccountsColumns,
-} from './accounts-columns'
+import { useAccountsColumns } from './accounts-columns'
 import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
 import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
-import { CpaSourcesDialog, cpaErrorMessageKey } from './cpa-sources-dialog'
+import { cpaErrorMessageKey } from './cpa-source-utils'
+import { CpaSourcesDialog } from './cpa-sources-dialog'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyAccounts: Account[] = []
@@ -162,13 +160,15 @@ function AccountsTableContent() {
   const cpaSourcesRevisionKey = useMemo(
     () =>
       enabledCpaSources
-        .map((source) => `${source.id}:${source.revision}:${source.auth_failed_at}`)
+        .map(
+          (source) => `${source.id}:${source.revision}:${source.auth_failed_at}`
+        )
         .join(','),
     [enabledCpaSources]
   )
 
   const nativeQuery = useQuery({
-    queryKey: [...scope.queryKey, params],
+    queryKey: [...scope.nativeQueryKey, params],
     queryFn: ({ signal }) => getAccounts(params, signal),
     enabled: isRoot && includeNative,
   })
@@ -386,7 +386,10 @@ function AccountsTableContent() {
     for (const item of rawCpaItems) {
       const canonical = canonicalPlatform(item.provider || item.type || '')
       if (canonical && !seen.has(canonical)) {
-        seen.set(canonical, formatPlatformLabel(item.provider || item.type || ''))
+        seen.set(
+          canonical,
+          formatPlatformLabel(item.provider || item.type || '')
+        )
       }
     }
     return [...seen.entries()].map(([value, label]) => ({ value, label }))
@@ -681,7 +684,8 @@ function AccountsTableContent() {
                     <ul className='list-inside list-disc text-sm'>
                       {cpaErrorAlerts.map((entry) => (
                         <li key={entry.sourceId}>
-                          {entry.sourceName}: {t(cpaErrorMessageKey(entry.code))}
+                          {entry.sourceName}:{' '}
+                          {t(cpaErrorMessageKey(entry.code))}
                         </li>
                       ))}
                     </ul>
