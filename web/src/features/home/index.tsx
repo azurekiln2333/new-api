@@ -37,7 +37,8 @@ export function Home() {
   const { resolvedTheme } = useTheme()
   const { siteStartedAt } = useSystemConfig()
   const { auth } = useAuthStore()
-  const isAuthenticated = !!auth.user
+  // The dashboard guard resolves the same pending session before granting access.
+  const showGuestActions = !auth.user && auth.bootstrapState !== 'checking'
   const { content, isUrl } = useHomePageContent()
 
   const syncIframePreferences = useCallback(() => {
@@ -117,7 +118,7 @@ export function Home() {
     <div className='kiln-public-home'>
       <PublicLayout showMainContainer={false}>
         <div className='kiln-shell'>
-          <KilnHome isAuthenticated={isAuthenticated} />
+          <KilnHome showGuestActions={showGuestActions} />
           <Footer
             className='kiln-footer'
             footerAddon={<SiteAge startedAt={siteStartedAt} compact />}
