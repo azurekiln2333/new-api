@@ -282,6 +282,31 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
 	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
 
+	// router/proxy-router.go: managed proxy administration is browser-session
+	// only. A personal access token has no dashboard session to bind a
+	// single-use step-up proof to, and every route exposes write-only proxy
+	// credentials or subscription secrets.
+	"GET /api/proxy/":                        accessTokenSessionRule,
+	"GET /api/proxy/subscriptions":           accessTokenSessionRule,
+	"GET /api/proxy/subscriptions/:id/nodes": accessTokenSessionRule,
+	"GET /api/proxy/mihomo":                  accessTokenSessionRule,
+	"GET /api/proxy/:id":                     accessTokenSessionRule,
+	"GET /api/proxy/:id/stats":               accessTokenSessionRule,
+	"GET /api/proxy/:id/accounts":            accessTokenSessionRule,
+	"POST /api/proxy/":                       accessTokenSessionRule,
+	"PUT /api/proxy/:id":                     accessTokenSessionRule,
+	"DELETE /api/proxy/:id":                  accessTokenSessionRule,
+	"POST /api/proxy/batch/create":           accessTokenSessionRule,
+	"POST /api/proxy/batch/delete":           accessTokenSessionRule,
+	"POST /api/proxy/:id/test":               accessTokenSessionRule,
+	"POST /api/proxy/:id/quality":            accessTokenSessionRule,
+	"POST /api/proxy/import":                 accessTokenSessionRule,
+	"POST /api/proxy/export":                 accessTokenSessionRule,
+	"POST /api/proxy/subscriptions/import":   accessTokenSessionRule,
+	"POST /api/proxy/nodes/:id/enable":       accessTokenSessionRule,
+	"PUT /api/proxy/mihomo":                  accessTokenSessionRule,
+	"POST /api/proxy/mihomo/sync":            accessTokenSessionRule,
+
 	// router/authz-router.go
 	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
 

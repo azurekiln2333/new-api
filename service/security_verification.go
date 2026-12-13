@@ -41,6 +41,9 @@ const (
 	VerificationScopePasswordSet               = "account.password.set"
 	VerificationScopePasswordChange            = "account.password.change"
 	VerificationScopeAccountDelete             = "account.delete"
+	// Managed proxy administration exposes write-only proxy credentials, so
+	// every mutation binds a single-use proof to its action and exact row IDs.
+	VerificationScopeProxyManage = "proxy.manage"
 
 	// Security audit operations are root-only and always need a fresh proof.
 	// clear and export bind to the action and session only; retention binds to
@@ -79,6 +82,21 @@ var (
 type VerificationOperation struct {
 	Scope   string          `json:"scope"`
 	Context json.RawMessage `json:"context,omitempty"`
+}
+
+// ProxyManagementContext binds a management proof to one action and the exact
+// row set it may touch. IDs are sorted and de-duplicated before hashing, so a
+// reordered request cannot look like a different operation.
+type ProxyManagementContext struct {
+	Action string `json:"action"`
+	IDs    []int  `json:"ids"`
+}
+
+// proxyManagementActions is the closed vocabulary of proven proxy actions.
+var proxyManagementActions = []string{
+	"create", "update", "delete", "batch_create", "batch_delete",
+	"import", "export", "subscription_import", "node_enable",
+	"mihomo_settings", "mihomo_sync", "test", "quality",
 }
 
 type ChannelKeyReadContext struct {
@@ -242,6 +260,17 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			common.GetJsonType(fields["auth_indexes"]) != "array" || common.Unmarshal(operation.Context, &context) != nil || context.Normalize() != nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
+		normalized = context
+	case VerificationScopeProxyManage:
+		var context ProxyManagementContext
+		if len(fields) != 2 || common.GetJsonType(fields["action"]) != "string" ||
+			common.Unmarshal(operation.Context, &context) != nil || context.IDs == nil || len(context.IDs) > 1000 ||
+			!slices.Contains(proxyManagementActions, context.Action) ||
+			slices.ContainsFunc(context.IDs, func(id int) bool { return id <= 0 }) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		slices.Sort(context.IDs)
+		context.IDs = slices.Compact(context.IDs)
 		normalized = context
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
@@ -462,7 +491,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 				methods = []string{VerificationMethodOAuth}
 			}
 		}
-	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
+	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup, VerificationScopeProxyManage,
 		VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage,
 		VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
@@ -517,7 +546,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeRequestPluginReviewUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeRequestPluginReviewUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -534,7 +563,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
-			case VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+			case VerificationScopeProxyManage,
+				VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
