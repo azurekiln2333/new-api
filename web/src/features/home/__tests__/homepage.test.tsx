@@ -21,18 +21,25 @@ import zhCN from '@/i18n/locales/zh.json'
 import { Home } from '..'
 import KilnEffects from '../components/kiln-effects'
 import { SiteAge } from '../components/site-age'
+import { useHomePageContent } from '../hooks/use-home-page-content'
 import { useHomeMotion } from '../hooks/use-home-motion'
 import { getSiteAgeParts } from '../lib/site-age'
 
 const state = vi.hoisted(() => ({
   content: '',
   contentRequest: null as Promise<string> | null,
+  contentApiResponse: null as Promise<{ success: boolean; data?: string }> | null,
   isUrl: false,
   authenticated: false,
   siteStartedAt: 1_700_000_000,
   footerHtml: '',
   systemName: 'Kiln Test Site',
   legalLinks: false,
+}))
+
+vi.mock('../api', () => ({
+  getHomePageContent: () =>
+    state.contentApiResponse ?? Promise.resolve({ success: true, data: '' }),
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -99,6 +106,7 @@ beforeEach(async () => {
   Object.assign(state, {
     content: '',
     contentRequest: null,
+    contentApiResponse: null,
     isUrl: false,
     authenticated: false,
     siteStartedAt: 1_700_000_000,
@@ -106,6 +114,7 @@ beforeEach(async () => {
     systemName: 'Kiln Test Site',
     legalLinks: false,
   })
+  localStorage.clear()
   await i18next.init({
     lng: 'en',
     fallbackLng: 'en',
@@ -122,6 +131,22 @@ afterEach(() => {
 })
 
 describe('kiln homepage', () => {
+  test('cached custom content renders immediately and clears when the API returns empty', async () => {
+    let resolveResponse!: (response: { success: boolean; data?: string }) => void
+    state.contentApiResponse = new Promise((resolve) => {
+      resolveResponse = resolve
+    })
+    localStorage.setItem('home_page_content', '<p>Cached home</p>')
+
+    const { result } = renderHook(() => useHomePageContent())
+
+    expect(result.current.content).toBe('<p>Cached home</p>')
+    await act(async () => resolveResponse({ success: true, data: '' }))
+
+    expect(result.current.content).toBe('')
+    expect(localStorage.getItem('home_page_content')).toBeNull()
+  })
+
   test('default homepage shows the glaze readout and retains console, model catalog, registration and blended attribution', () => {
     render(<Home />)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
