@@ -24,15 +24,12 @@ export async function getAccount(id: number, signal?: AbortSignal) {
 
 export async function saveAccount(
   input: AccountInput,
-  proof: string,
   id?: number,
   signal?: AbortSignal
 ) {
   const options = {
     ...authRequestOptions,
     signal,
-    headers: { 'X-Security-Proof': proof },
-    singleUseAuthorization: true,
   }
   if (id) {
     return authResult<Account>(api.put(`/api/account/${id}`, input, options))
@@ -81,10 +78,9 @@ export async function updateAccountCredentials(
   ids: number[],
   credentialsJSON: string,
   clear: string[],
-  proof: string,
   signal?: AbortSignal
 ) {
-  // Syntax/object validation happens before authorization. Preserve the original
+  // Syntax/object validation happens before submission. Preserve the original
   // credential bytes rather than rounding numeric credentials through JS.
   const body = `{"ids":${JSON.stringify(ids)},"credentials":${credentialsJSON},"clear_credentials":${JSON.stringify(clear)}}`
   return authResult<{ id: number; success: boolean; message: string }[]>(
@@ -93,19 +89,13 @@ export async function updateAccountCredentials(
       signal,
       transformRequest: [(value: string) => value],
       headers: {
-        'X-Security-Proof': proof,
         'Content-Type': 'application/json',
       },
-      singleUseAuthorization: true,
     })
   )
 }
 
-export async function importAccounts(
-  data: string,
-  proof: string,
-  signal?: AbortSignal
-) {
+export async function importAccounts(data: string, signal?: AbortSignal) {
   return authResult<AccountImportResult>(
     api.post('/api/account/import', data, {
       ...authRequestOptions,
@@ -114,10 +104,8 @@ export async function importAccounts(
       // number range. Parsing in the dialog validates syntax only.
       transformRequest: [(value: string) => value],
       headers: {
-        'X-Security-Proof': proof,
         'Content-Type': 'application/json',
       },
-      singleUseAuthorization: true,
     })
   )
 }

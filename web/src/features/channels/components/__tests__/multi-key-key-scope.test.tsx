@@ -36,6 +36,7 @@ import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useEffect, useState } from 'react'
 import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -3023,7 +3024,11 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
   await user.click(within(second).getByRole('checkbox', { name: 'model-c' }))
   await user.click(screen.getByRole('button', { name: 'Apply' }))
 
-  expect(await screen.findByText('Models synced')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Sync models from upstream' })
+    ).not.toBeInTheDocument()
+  )
   expect(post).toHaveBeenCalledWith(
     '/api/channel/multi_key/manage',
     expect.objectContaining({
@@ -3039,4 +3044,225 @@ test('upstream preview offers separate empty Key selectors and confirms only cho
     }),
     expect.anything()
   )
+})
+
+function mockSyncPreview(options: { failApply?: boolean } = {}) {
+  const post = vi.spyOn(api, 'post')
+  post.mockImplementation(async (url, body) => {
+    if (url !== '/api/channel/multi_key/manage') {
+      return { data: { success: true } }
+    }
+    const params = body as { action: string; apply?: boolean }
+    if (params.action === 'sync_key_models' && params.apply) {
+      if (options.failApply) {
+        return { data: { success: false, message: 'Key scope update failed' } }
+      }
+      return {
+        data: { success: true, data: { applied: true, added_models: [] } },
+      }
+    }
+    if (params.action === 'sync_key_models') {
+      return {
+        data: {
+          success: true,
+          data: {
+            results: [
+              {
+                key_index: 0,
+                key_entry_id: '101',
+                rev: 3,
+                models: ['alpha-one', 'alpha-two', 'beta-one'],
+              },
+              {
+                key_index: 1,
+                key_entry_id: '102',
+                rev: 7,
+                models: ['alpha-nine', 'beta-nine'],
+              },
+            ],
+            revision: 10,
+            preview_token: 'preview-9',
+            channel_models: ['channel-only'],
+            added_models: [],
+            applied: false,
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          keys: [keyStatus({ index: 0 }), keyStatus({ index: 1 })],
+          revision: 10,
+          total: 2,
+          page: 1,
+          page_size: 10,
+          total_pages: 1,
+          enabled_count: 2,
+        },
+      },
+    }
+  })
+  return post
+}
+
+async function openSyncPreview(options: { failApply?: boolean } = {}) {
+  const post = mockSyncPreview(options)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <DialogHarness />
+    </I18nextProvider>
+  )
+  await screen.findByText('Allowed Models')
+  const user = userEvent.setup()
+  await user.click(
+    screen.getByRole('button', { name: 'Sync models from upstream' })
+  )
+  const first = await screen.findByRole('group', { name: 'Models for Key 101' })
+  const second = screen.getByRole('group', { name: 'Models for Key 102' })
+  return { post, user, first, second }
+}
+
+test('per-Key Select all and Clear change only currently visible models and keep hidden selections', async () => {
+  const { post, user, first } = await openSyncPreview()
+  const searchName = 'Search models...'
+  const search = within(first).getByRole('textbox', { name: searchName })
+
+  await user.type(search, 'alpha')
+  expect(
+    within(first).queryByRole('checkbox', { name: 'beta-one' })
+  ).not.toBeInTheDocument()
+  await user.click(within(first).getByRole('button', { name: 'Select all' }))
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-one' })
+  ).toBeChecked()
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-two' })
+  ).toBeChecked()
+
+  // Narrowing the filter to one row proves Clear leaves hidden selections and
+  // untouched models alone, and that nothing is written before Save.
+  await user.clear(search)
+  await user.type(search, 'alpha-one')
+  await user.click(within(first).getByRole('button', { name: 'Clear' }))
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-one' })
+  ).not.toBeChecked()
+  await user.clear(search)
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-two' })
+  ).toBeChecked()
+  expect(
+    within(first).getByRole('checkbox', { name: 'beta-one' })
+  ).not.toBeChecked()
+  expect(
+    post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)
+  ).toHaveLength(0)
+})
+
+test('the global Select all and Clear apply to every Key only for its visible filtered models', async () => {
+  const { post, user, first, second } = await openSyncPreview()
+  const searchName = 'Search models...'
+  const toolbar = screen.getByRole('group', { name: 'All Keys' })
+  await user.type(
+    within(first).getByRole('textbox', { name: searchName }),
+    'alpha'
+  )
+  await user.type(
+    within(second).getByRole('textbox', { name: searchName }),
+    'beta'
+  )
+
+  await user.click(within(toolbar).getByRole('button', { name: 'Select all' }))
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-one' })
+  ).toBeChecked()
+  expect(
+    within(second).getByRole('checkbox', { name: 'beta-nine' })
+  ).toBeChecked()
+  await user.clear(within(second).getByRole('textbox', { name: searchName }))
+  expect(
+    within(second).getByRole('checkbox', { name: 'alpha-nine' })
+  ).not.toBeChecked()
+
+  // Narrowing one Key's filter proves its hidden neighbours survive a Clear
+  // that reaches every Key.
+  await user.clear(within(first).getByRole('textbox', { name: searchName }))
+  await user.type(
+    within(first).getByRole('textbox', { name: searchName }),
+    'alpha-one'
+  )
+  await user.click(within(toolbar).getByRole('button', { name: 'Clear' }))
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-one' })
+  ).not.toBeChecked()
+  expect(
+    within(second).getByRole('checkbox', { name: 'beta-nine' })
+  ).not.toBeChecked()
+  await user.clear(within(first).getByRole('textbox', { name: searchName }))
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-two' })
+  ).toBeChecked()
+
+  expect(
+    post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)
+  ).toHaveLength(0)
+  await user.type(
+    within(second).getByRole('textbox', { name: searchName }),
+    'beta'
+  )
+  await user.click(within(second).getByRole('button', { name: 'Select all' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'sync_key_models',
+        apply: true,
+        expected_revision: 10,
+        preview_token: 'preview-9',
+        model_selections: [
+          { key_entry_id: '101', rev: 3, models: ['alpha-two'] },
+          { key_entry_id: '102', rev: 7, models: ['beta-nine'] },
+        ],
+      }),
+      expect.anything()
+    )
+  )
+})
+
+test('a successful Apply closes the sync dialog and reports success', async () => {
+  const { user, first } = await openSyncPreview()
+  const success = vi.spyOn(toast, 'success')
+  await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Sync models from upstream' })
+    ).not.toBeInTheDocument()
+  )
+  expect(success).toHaveBeenCalledTimes(1)
+})
+
+test('a failed Apply keeps the sync dialog open with the error and the chosen models', async () => {
+  const { post, user, first } = await openSyncPreview({ failApply: true })
+  const error = vi.spyOn(toast, 'error')
+  await user.click(within(first).getByRole('checkbox', { name: 'alpha-one' }))
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+  expect(await screen.findByText('Key scope update failed')).toBeVisible()
+  expect(
+    screen.getByRole('dialog', { name: 'Sync models from upstream' })
+  ).toBeVisible()
+  expect(
+    within(first).getByRole('checkbox', { name: 'alpha-one' })
+  ).toBeChecked()
+  // The server leaves a rolled-back preview retryable, so Apply can be used again.
+  expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
+  expect(
+    post.mock.calls.filter(([, body]) => (body as { apply?: boolean }).apply)
+  ).toHaveLength(1)
+  expect(error).not.toHaveBeenCalled()
 })

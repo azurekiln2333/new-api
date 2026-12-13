@@ -45,7 +45,6 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { saveAccount } from '../api'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
-import { useAccounts } from '../hooks/use-accounts'
 import {
   accountFormDefaults,
   accountFormMissingRequiredCredential,
@@ -61,7 +60,6 @@ export function AccountsMutateDrawer(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const { authorize, verificationActive } = useAccounts()
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
@@ -143,17 +141,8 @@ export function AccountsMutateDrawer(props: {
       }
       const owner = scope.begin()
       try {
-        const proof = await authorize(
-          props.account ? 'update' : 'create',
-          props.account ? [props.account.id] : []
-        )
-        if (!proof || !owner.isCurrent()) return null
-        const saved = await saveAccount(
-          input,
-          proof,
-          props.account?.id,
-          owner.signal
-        )
+        if (!owner.isCurrent()) return null
+        const saved = await saveAccount(input, props.account?.id, owner.signal)
         return { saved, owner }
       } catch (error) {
         if (owner.isCurrent()) handleServerError(error)
@@ -207,7 +196,6 @@ export function AccountsMutateDrawer(props: {
   return (
     <Sheet
       open
-      modal={!verificationActive}
       onOpenChange={(open) => {
         if (!open) close()
       }}

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useStatus } from '@/hooks/use-status'
+
 import { ApiKeyRotateDialog } from './api-key-rotate-dialog'
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
@@ -23,7 +25,15 @@ import { useApiKeys } from './api-keys-provider'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 
 export function ApiKeysDialogs() {
-  const { open, setOpen, currentRow, resolvedKey } = useApiKeys()
+  const {
+    open,
+    setOpen,
+    currentRow,
+    resolvedKey,
+    setResolvedKey,
+    isCurrentSession,
+  } = useApiKeys()
+  const { status } = useStatus()
 
   return (
     <>
@@ -36,8 +46,17 @@ export function ApiKeysDialogs() {
       <ApiKeyRotateDialog />
       <CCSwitchDialog
         open={open === 'cc-switch'}
-        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setOpen(null)
+            setResolvedKey('')
+          }
+        }}
         tokenKey={resolvedKey}
+        isCurrentSession={isCurrentSession}
+        apiKeyId={currentRow?.id}
+        apiKeyName={currentRow?.name}
+        siteName={status?.system_name}
       />
     </>
   )

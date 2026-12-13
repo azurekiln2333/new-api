@@ -29,6 +29,8 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     // Every browser case uses a real root login; retries and themes exceed the
     // production issuance budget while still keeping the isolated cap finite.
     USER_SESSION_ISSUANCE_LIMIT: '1000',
+    // Key searches share the same root user across themes, viewports and browsers.
+    SEARCH_RATE_LIMIT: '100',
     // The full suite made 2,091 API calls before its first 429 at limit 2,000.
     // Keep the isolated test bucket finite while allowing that measured suite.
     // Routing specs still enforce the production-sized per-page read budget.

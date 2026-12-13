@@ -795,6 +795,7 @@ jobs:
               "TestCPAOrdinaryOptionsProtectUnconfiguredNamespace",
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
+              "TestCPASourcesMultiSourceAndDraftProbe",
               "TestPublicKeyUsageLookupUniformFailuresAndCurrentAuthorization",
               "TestPublicKeyUsageLookupProjectsOnlyItsDurableFactsAndSafeRecentRows",
               "TestPublicKeyUsageLookupLimitsKeysAndIPsAndFailsClosedOnRedisError",
@@ -1264,8 +1265,15 @@ jobs:
           run_stats_tests verification-task ./service -run '^TestSystemTaskUsageStatisticsVerificationProgressAndHistory$'
           run_stats_tests error-monitor -race ./model -run '^TestRequestErrorMonitorDatabaseMatrix$'
           run_stats_tests announcements ./model -run '^TestAnnouncementInteractionDatabaseMatrix$'
+          : "${TEST_MYSQL_DSN:?Required Notice MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required Notice PostgreSQL fixture DSN is missing}"
+          NOTICE_SELECTOR='^(TestNoticeAPIRevisionAndIndependentEngagement|TestNoticeAPIAuthenticationAndBoundedInput|TestNoticeAPIStorageRollbackAndConcurrentIdempotence|TestNoticeAPIWriteRateLimitAndUnavailableStore)$'
+          for DIALECT in sqlite mysql postgres; do
+            TEST_NOTICE_DIALECT="$DIALECT" run_stats_tests "notice-$DIALECT" ./controller -run "$NOTICE_SELECTOR"
+          done
+          TEST_NOTICE_DIALECT=sqlite run_stats_tests notice-sqlite-race -race ./controller -run "$NOTICE_SELECTOR"
           python3 - "${OUTPUT_DIR}" "${GITHUB_SHA}" <<'PY'
-          import collections, json, pathlib, sys
+          import collections, json, pathlib, re, sys
           output, source_sha = pathlib.Path(sys.argv[1]), sys.argv[2]
           expected = {
               "sources": ("github.com/QuantumNous/new-api/service", {
@@ -1302,6 +1310,14 @@ jobs:
                   "TestAnnouncementInteractionDatabaseMatrix", "TestAnnouncementInteractionDatabaseMatrix/sqlite", "TestAnnouncementInteractionDatabaseMatrix/mysql", "TestAnnouncementInteractionDatabaseMatrix/postgres",
               }),
           }
+          notice_names = {
+              "TestNoticeAPIRevisionAndIndependentEngagement",
+              "TestNoticeAPIAuthenticationAndBoundedInput",
+              "TestNoticeAPIStorageRollbackAndConcurrentIdempotence",
+              "TestNoticeAPIWriteRateLimitAndUnavailableStore",
+          }
+          for label in ("notice-sqlite", "notice-mysql", "notice-postgres", "notice-sqlite-race"):
+              expected[label] = ("github.com/QuantumNous/new-api/controller", notice_names)
           transition_names = {"TestUsageStatisticsTransitionDatabaseMatrix"}
           for engine in ("sqlite", "mysql", "postgres"):
               backfill = f"TestUsageEventBackfillBatchResumesAfterTransactionalFailure/{engine}"
@@ -1330,18 +1346,25 @@ jobs:
           for engine in ("sqlite", "mysql", "postgres", "clickhouse"):
               prefix = f"TestLogExportDatabaseMatrix/{engine}"
               expected["retained-log-api"][1].update({prefix, f"{prefix}/retained_lists_and_exports_empty_after_deletion"})
-          report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}}
+          report = {"source_sha": source_sha, "scope": "saved source/read/backfill/retention statistics and Notice HTTP engagement suites", "fixed_primary_and_log_dsn_matrix": ["sqlite-separate-log", "mysql-separate-log", "postgres-separate-log"], "passed": {}, "notice_database_versions": {}}
           for label, (package, names) in expected.items():
-              passed = collections.Counter(); skipped = []
+              passed = collections.Counter(); skipped = []; notice_versions = set()
               for line in (output / f"{label}.jsonl").read_text().splitlines():
                   try: event = json.loads(line)
                   except json.JSONDecodeError: continue
                   if event.get("Package") != package: continue
+                  if label.startswith("notice-"):
+                      notice_versions.update(re.findall(r"notice database: (sqlite|mysql|postgres) ([^\r\n]+)", event.get("Output", "")))
                   name, action = event.get("Test", ""), event.get("Action")
                   if action == "pass": passed[name] += 1
                   elif action in ("skip", "fail"): skipped.append((name, action))
               missing = sorted(name for name in names if passed[name] != 1)
               if missing or skipped: raise SystemExit(f"{label}: missing/repeated={missing}; skipped/failed={skipped}")
+              if label.startswith("notice-"):
+                  engine = label.split("-")[1]
+                  if not notice_versions or any(dialect != engine or not version.strip() for dialect, version in notice_versions):
+                      raise SystemExit(f"{label}: missing or mismatched actual Notice database version evidence={sorted(notice_versions)}")
+                  report["notice_database_versions"][label] = sorted(version for _, version in notice_versions)
               report["passed"][label] = sorted(names)
           (output / "required-branches.json").write_text(json.dumps(report, indent=2) + "\n")
           PY
@@ -1777,6 +1800,21 @@ jobs:
               summary.write("## Real Redis authentication controls\n\n```json\n" + encoded + "```\n")
           PY
 
+      - name: Verify security audit production routes on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './router')) }}
+        run: |
+          set -o pipefail
+          failed=0
+          for dialect in sqlite mysql postgres; do
+            echo "Security audit production routes on $dialect"
+            log="$RUNNER_TEMP/audit-router-$dialect.log"
+            TEST_SECURITY_DIALECT="$dialect" go test -p 1 -count=1 -v ./router -run '^TestSecurityAuditProduction(RoutesEnforcePermissionChanges|WritesRequireBrowserSession)$' | tee "$log" || failed=1
+            for test in TestSecurityAuditProductionRoutesEnforcePermissionChanges TestSecurityAuditProductionWritesRequireBrowserSession; do
+              grep -Fq -- "--- PASS: $test (" "$log" || { echo "::error::$test did not pass on $dialect"; failed=1; }
+            done
+          done
+          exit "$failed"
+
       - name: Verify sensitive-action proof and durable audit on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model')) }}
         run: |
@@ -1787,6 +1825,46 @@ jobs:
             if [ "$DIALECT" != sqlite ]; then
               TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./model -run '^TestSecurityAudit'
             fi
+          done
+
+      - name: Verify signing-key authority leases and retirement on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './model') || contains(needs.scope.outputs.db_packages, './service')) }}
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          : "${TEST_MYSQL_DSN:?Required signing-key MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required signing-key PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/signing-key-tests"
+          mkdir -p "$OUTPUT_DIR"
+          set -o pipefail
+          go test -json -race -p 1 -count=1 ./model -run '^(TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix|TestSigningKey.*|TestRetiredSigningKey.*|TestUserSessionSigningKey.*|TestAuthCacheIntegrityDatabaseMatrix)$' | tee "$OUTPUT_DIR/results.jsonl"
+          python3 - "$OUTPUT_DIR/results.jsonl" <<'PY'
+          import json, pathlib, sys
+          events = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+          passed = {e.get("Test") for e in events if e.get("Action") == "pass"}
+          required = set()
+          for engine in ("sqlite", "mysql", "postgres"):
+              required.add(f"TestAuthCacheIntegrityDatabaseMatrix/{engine}/cross_identity_copy_and_database_failure")
+              for upgrade in ("false", "true"):
+                  required.add(f"TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix/{engine}/upgrade={upgrade}")
+          missing = sorted(required - passed)
+          if missing:
+              raise SystemExit("Required signing-key branches missing: " + ", ".join(missing))
+          PY
+
+      - name: Upload signing-key lease and migration evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: signing-key-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/signing-key-tests/
+          if-no-files-found: warn
+
+      - name: Verify API key rotation and custom keys on MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: |
+          for DIALECT in mysql postgres; do
+            TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestNormalizeCustomTokenKey|TestRotateTokenKey|TestAddToken.*CustomKey|TestTokenKeyUniquenessErrorsStayValueFree'
           done
 
       - name: Verify per-turn goal routing and channel waiting on SQLite, MySQL and PostgreSQL
