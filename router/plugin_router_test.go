@@ -1113,6 +1113,26 @@ func performPluginRequest(handler http.Handler, method, path string) *httptest.R
 	return recorder
 }
 
+func TestHomepageBeforeSetup(t *testing.T) {
+	original := constant.Setup
+	t.Cleanup(func() { constant.Setup = original })
+	outer := gin.New()
+	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })
+
+	constant.Setup = false
+	response := performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusFound, response.Code)
+	assert.Equal(t, "/setup", response.Header().Get("Location"))
+	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	assert.NotContains(t, response.Body.String(), "dashboard")
+	assert.Equal(t, http.StatusOK, performPluginRequest(outer, http.MethodGet, "/setup").Code)
+
+	constant.Setup = true
+	response = performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "dashboard", response.Body.String())
+}
+
 func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 	outer := gin.New()
 	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })

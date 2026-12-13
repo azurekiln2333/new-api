@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
   }> | null,
   isUrl: false,
   authenticated: false,
+  checking: false,
   siteStartedAt: 1_700_000_000,
   footerHtml: '',
   systemName: 'Kiln Test Site',
@@ -64,7 +65,10 @@ vi.mock('@/context/theme-provider', () => ({
 }))
 vi.mock('@/stores/auth-store', () => ({
   useAuthStore: () => ({
-    auth: { user: state.authenticated ? { id: 1 } : null },
+    auth: {
+      user: state.authenticated ? { id: 1 } : null,
+      bootstrapState: state.checking ? 'checking' : 'complete',
+    },
   }),
 }))
 vi.mock('@/hooks/use-status', () => ({
@@ -112,6 +116,7 @@ beforeEach(async () => {
     contentApiResponse: null,
     isUrl: false,
     authenticated: false,
+    checking: false,
     siteStartedAt: 1_700_000_000,
     footerHtml: '',
     systemName: 'Kiln Test Site',
@@ -286,6 +291,28 @@ describe('kiln homepage', () => {
     expect(footer).toContainElement(timer)
     expect(copyright).not.toContainElement(timer)
     expect(copyright?.parentElement).toContainElement(timer)
+  })
+
+  test('keeps the console link stable while a returning session resolves', () => {
+    state.checking = true
+    const view = render(<Home />)
+    const consoleLink = screen.getByRole('link', { name: 'Enter console' })
+    expect(consoleLink).toHaveAttribute('href', '/dashboard')
+    expect(screen.queryByText('Create account')).not.toBeInTheDocument()
+
+    state.checking = false
+    state.authenticated = true
+    view.rerender(<Home />)
+    expect(consoleLink).toHaveAttribute('href', '/dashboard')
+    expect(screen.queryByText('Create account')).not.toBeInTheDocument()
+
+    state.authenticated = false
+    view.rerender(<Home />)
+    expect(consoleLink).toHaveAttribute('href', '/sign-in')
+    expect(screen.getByRole('link', { name: 'Create account' })).toHaveAttribute(
+      'href',
+      '/sign-up'
+    )
   })
 
   test('signed-in visitors enter the existing dashboard', () => {

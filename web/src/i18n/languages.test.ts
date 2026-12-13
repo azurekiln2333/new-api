@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import i18n, { i18nReady } from './config'
 import { convertDetectedLanguage } from './languages'
@@ -78,4 +78,35 @@ describe('convertDetectedLanguage', () => {
       await i18n.changeLanguage(originalLanguage)
     }
   })
+})
+
+test('a stalled locale cannot keep the application on its boot screen', async () => {
+  const previous = localStorage.getItem('i18nextLng')
+  localStorage.setItem('i18nextLng', 'fr')
+  vi.resetModules()
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.doMock('./locales/fr.json', async () => {
+    await pending
+    return vi.importActual('./locales/fr.json')
+  })
+  try {
+    const config = await import('./config')
+    await config.i18nReady
+    expect(config.default.t('Loading...')).toBe('Loading...')
+    release()
+    await vi.waitFor(() => {
+      expect(config.default.t('Loading...')).toBe('Chargement...')
+    })
+  } finally {
+    release()
+    vi.doUnmock('./locales/fr.json')
+    if (previous === null) {
+      localStorage.removeItem('i18nextLng')
+    } else {
+      localStorage.setItem('i18nextLng', previous)
+    }
+  }
 })
