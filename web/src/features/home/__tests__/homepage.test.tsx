@@ -21,14 +21,17 @@ import zhCN from '@/i18n/locales/zh.json'
 import { Home } from '..'
 import KilnEffects from '../components/kiln-effects'
 import { SiteAge } from '../components/site-age'
-import { useHomePageContent } from '../hooks/use-home-page-content'
 import { useHomeMotion } from '../hooks/use-home-motion'
+import { useHomePageContent } from '../hooks/use-home-page-content'
 import { getSiteAgeParts } from '../lib/site-age'
 
 const state = vi.hoisted(() => ({
   content: '',
   contentRequest: null as Promise<string> | null,
-  contentApiResponse: null as Promise<{ success: boolean; data?: string }> | null,
+  contentApiResponse: null as Promise<{
+    success: boolean
+    data?: string
+  }> | null,
   isUrl: false,
   authenticated: false,
   siteStartedAt: 1_700_000_000,
@@ -132,7 +135,10 @@ afterEach(() => {
 
 describe('kiln homepage', () => {
   test('cached custom content renders immediately and clears when the API returns empty', async () => {
-    let resolveResponse!: (response: { success: boolean; data?: string }) => void
+    let resolveResponse!: (response: {
+      success: boolean
+      data?: string
+    }) => void
     state.contentApiResponse = new Promise((resolve) => {
       resolveResponse = resolve
     })
