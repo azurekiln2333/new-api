@@ -8957,6 +8957,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Calendar periods": "Calendar periods",
+    "Rankings period: All time": "All time",
+    "Rankings period: Last 24 hours": "Last 24 hours",
+    "Rankings period: Last 30 days": "Last 30 days",
+    "Rankings period: Last 365 days": "Last 365 days",
+    "Rankings period: Last 7 days": "Last 7 days",
+    "Rankings period: This month": "This month",
+    "Rankings period: This week": "This week",
+    "Rankings period: This year": "This year",
+    "Rankings period: Today": "Today",
+    "Rolling periods": "Rolling periods",
+    "Token share by model author · {{period}}": "Token share by model author · {{period}}",
+    "Token usage by model · {{period}}": "Token usage by model · {{period}}"
   }
 }

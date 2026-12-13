@@ -8957,6 +8957,19 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Calendar periods": "自然時間範圍",
+    "Rankings period: All time": "全部時間",
+    "Rankings period: Last 24 hours": "24 小時內",
+    "Rankings period: Last 30 days": "30 天內",
+    "Rankings period: Last 365 days": "365 天內",
+    "Rankings period: Last 7 days": "7 天內",
+    "Rankings period: This month": "本月",
+    "Rankings period: This week": "本週",
+    "Rankings period: This year": "本年",
+    "Rankings period: Today": "今天",
+    "Rolling periods": "滾動時間範圍",
+    "Token share by model author · {{period}}": "各模型廠商 Token 佔比 · {{period}}",
+    "Token usage by model · {{period}}": "各模型 Token 用量 · {{period}}"
   }
 }

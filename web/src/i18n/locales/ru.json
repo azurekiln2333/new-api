@@ -8957,6 +8957,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Calendar periods": "Календарные периоды",
+    "Rankings period: All time": "За всё время",
+    "Rankings period: Last 24 hours": "Последние 24 часа",
+    "Rankings period: Last 30 days": "Последние 30 дней",
+    "Rankings period: Last 365 days": "Последние 365 дней",
+    "Rankings period: Last 7 days": "Последние 7 дней",
+    "Rankings period: This month": "В этом месяце",
+    "Rankings period: This week": "На этой неделе",
+    "Rankings period: This year": "В этом году",
+    "Rankings period: Today": "Сегодня",
+    "Rolling periods": "Скользящие периоды",
+    "Token share by model author · {{period}}": "Доля токенов по автору модели · {{period}}",
+    "Token usage by model · {{period}}": "Использование токенов по моделям · {{period}}"
   }
 }
