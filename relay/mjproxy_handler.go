@@ -201,6 +201,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		return &dto.MidjourneyResponse{
 			Code:        4,
 			Description: err.Error(),
+			LocalError:  true,
 		}
 	}
 
