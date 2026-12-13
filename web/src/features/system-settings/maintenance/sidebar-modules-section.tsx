@@ -73,13 +73,17 @@ export function SidebarModulesSection({
   >(null)
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
-    chat: {
-      title: t('Chat area'),
-      description: t('Playground experiments and live conversations.'),
+    general: {
+      title: t('General area'),
+      description: t('Dashboard, API keys, and Playground.'),
     },
     console: {
       title: t('Console area'),
-      description: t('Dashboards, tokens, and usage analytics.'),
+      description: t('Usage and audit logs.'),
+    },
+    'service-status': {
+      title: t('Service status'),
+      description: t('Official status and channel fingerprint.'),
     },
     personal: {
       title: t('Personal area'),
@@ -95,25 +99,21 @@ export function SidebarModulesSection({
     string,
     Record<string, { title: string; description: string }>
   > = {
-    chat: {
-      playground: {
-        title: t('Playground'),
-        description: t('Experiment with prompts and models in real time.'),
-      },
-      chat: {
-        title: t('Chat'),
-        description: t('Access previous conversations and start new ones.'),
-      },
-    },
-    console: {
-      detail: {
+    general: {
+      dashboard: {
         title: t('Dashboard'),
-        description: t('Aggregated usage metrics and trend charts.'),
+        description: t('System data statistics'),
       },
       token: {
         title: t('Token management'),
         description: t('Create, revoke, and audit API tokens.'),
       },
+      playground: {
+        title: t('Playground'),
+        description: t('Experiment with prompts and models in real time.'),
+      },
+    },
+    console: {
       log: {
         title: t('Usage logs'),
         description: t('Detailed request logs for investigations.'),
@@ -129,6 +129,16 @@ export function SidebarModulesSection({
       task: {
         title: t('Task logs'),
         description: t('Background job tracker for queued work.'),
+      },
+    },
+    'service-status': {
+      official: {
+        title: t('Official status'),
+        description: t('Official provider status and availability.'),
+      },
+      fingerprint: {
+        title: t('Channel fingerprint'),
+        description: t('Check channel model identity.'),
       },
     },
     personal: {
@@ -200,10 +210,15 @@ export function SidebarModulesSection({
   }
 
   const resetToDefault = () => {
-    form.reset(SIDEBAR_MODULES_DEFAULT)
+    form.reset({
+      ...SIDEBAR_MODULES_DEFAULT,
+      ...(formDefaults.chat ? { chat: { ...formDefaults.chat } } : {}),
+    })
   }
 
-  const sections = Object.entries(config)
+  const sections = Object.entries(config).filter(
+    ([sectionKey]) => sectionKey !== 'chat'
+  )
 
   return (
     <SettingsSection title={t('Sidebar modules')}>
