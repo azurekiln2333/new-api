@@ -53,9 +53,51 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
     preview: MultiKeyModelSyncResult | null
     models: Record<string, string[]>
   }>({ preview: props.preview, models: {} })
+  const [visibleModelsByKey, setVisibleModelsByKey] = useState<
+    Record<string, string[]>
+  >({})
+  // A Key's visible set is derived from its row list, search text and active
+  // tab, and the child reports whenever that set changes. Keeping the map
+  // across a preview swap is safe because the actions below intersect it with
+  // each row's current inventory; clearing it here would instead leave a
+  // remounted row's controls disabled until its own filter changed again.
   if (selectionState.preview !== props.preview) {
     setSelectionState({ preview: props.preview, models: {} })
   }
+  const selectionLocked =
+    props.isApplying || props.isFetching || !!props.preview?.applied
+  const applyToAllVisible = (mode: 'select' | 'clear') => {
+    if (selectionLocked) return
+    setSelectionState((previous) => {
+      const models = { ...previous.models }
+      for (const result of fetched) {
+        const key = result.key_entry_id ?? ''
+        // A visible set can only add what this row's inventory actually holds,
+        // so a refetched preview can never import another inventory's models.
+        const inventory = new Set(result.models ?? [])
+        const visible = (visibleModelsByKey[key] ?? []).filter((model) =>
+          inventory.has(model)
+        )
+        if (!result.key_entry_id || !result.rev || visible.length === 0) {
+          continue
+        }
+        const current = models[key] ?? []
+        if (mode === 'select') {
+          models[key] = [...new Set([...current, ...visible])]
+        } else {
+          const hidden = new Set(visible)
+          models[key] = current.filter((model) => !hidden.has(model))
+        }
+      }
+      return { preview: previous.preview, models }
+    })
+  }
+  const hasVisibleModels = fetched.some((result) => {
+    const inventory = new Set(result.models ?? [])
+    return (visibleModelsByKey[result.key_entry_id ?? ''] ?? []).some((model) =>
+      inventory.has(model)
+    )
+  })
   const selections = fetched.flatMap((result): MultiKeyModelSelection[] => {
     const models =
       selectionState.preview === props.preview
@@ -87,7 +129,6 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
         disabled={
           !canApply ||
           props.preview == null ||
-          !!props.error ||
           props.isApplying ||
           props.isFetching
         }
@@ -122,9 +163,11 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
       <div className='flex min-h-0 flex-col gap-3'>
         {props.isFetching && <LoadingState message={t('Fetching models...')} />}
         {props.error && (
-          <p className='text-destructive text-sm'>{props.error}</p>
+          <p role='alert' className='text-destructive text-sm'>
+            {props.error}
+          </p>
         )}
-        {!props.isFetching && !props.error && props.preview && (
+        {!props.isFetching && props.preview && (
           <>
             {props.preview.applied && (
               <p className='text-sm font-medium'>{t('Models synced')}</p>
@@ -172,6 +215,35 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
                 </p>
               )}
             </div>
+            {fetched.length > 0 && (
+              <div
+                role='group'
+                aria-label={t('All Keys')}
+                className='flex flex-wrap items-center gap-2'
+              >
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={selectionLocked || !hasVisibleModels}
+                  onClick={() => applyToAllVisible('select')}
+                >
+                  {t('Select all')}
+                </Button>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={selectionLocked || !hasVisibleModels}
+                  onClick={() => applyToAllVisible('clear')}
+                >
+                  {t('Clear')}
+                </Button>
+                <span className='text-muted-foreground text-xs'>
+                  {t('Only the models visible after filtering are changed.')}
+                </span>
+              </div>
+            )}
             {results.map((result) => {
               let content: ReactNode = (
                 <p className='text-muted-foreground text-xs'>
@@ -213,6 +285,24 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
                     }}
                     existingModels={[]}
                     showChanges={false}
+                    showVisibleSelectionControls
+                    selectionControlsDisabled={
+                      props.isApplying ||
+                      props.isFetching ||
+                      props.preview?.applied
+                    }
+                    onVisibleModelsChange={(models) => {
+                      setVisibleModelsByKey((previous) => {
+                        const key = result.key_entry_id ?? ''
+                        if (
+                          previous[key]?.join('\u0000') ===
+                          models.join('\u0000')
+                        ) {
+                          return previous
+                        }
+                        return { ...previous, [key]: models }
+                      })
+                    }}
                   />
                 )
               }

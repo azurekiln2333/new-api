@@ -1275,8 +1275,10 @@ export function MultiKeyManageDialog({
           count: response.data.added_models.length,
         })
       )
-      // The applied sync edits the channel models, so the list and its usage
-      // summaries must be refetched as well.
+      // The saved scope is committed: close the preview, then refresh both the
+      // channel catalog and the per-Key table so the list shows the new scopes.
+      setSyncOpen(false)
+      setSyncPreview(null)
       queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
       await loadKeyStatus()
     } catch (error: unknown) {

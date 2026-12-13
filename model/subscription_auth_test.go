@@ -20,6 +20,9 @@ import (
 func TestSubscriptionGroupTransitionsPreserveAuthVersionAndSessions(t *testing.T) {
 	truncateTables(t)
 	useUserCacheMiniRedis(t)
+	ResetUserSessionSigningKeyState()
+	t.Cleanup(ResetUserSessionSigningKeyState)
+	require.NoError(t, ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime))
 	now := time.Now().Unix()
 	user := User{
 		Username:    "subscription-auth-user",
