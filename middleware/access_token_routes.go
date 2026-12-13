@@ -200,6 +200,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/option/waffo-pancake/subscription-product":        accessTokenScopeRule("option:write"),
 	"GET /api/option/waffo-pancake/subscription-product-options": accessTokenScopeRule("option:read"),
 
+	// Upstream account enrollment belongs to the initiating root browser
+	// session; scoped and legacy access tokens cannot start or recover it.
+	"POST /api/account/oauth/start":    accessTokenSessionRule,
+	"POST /api/account/oauth/poll":     accessTokenSessionRule,
+	"POST /api/account/oauth/complete": accessTokenSessionRule,
+
 	// CPA holds a full upstream management credential. Only live root browser
 	// sessions may read its projection or authorize requests; legacy PATs too.
 	"GET /api/cpa/settings":                       accessTokenSessionRule,
