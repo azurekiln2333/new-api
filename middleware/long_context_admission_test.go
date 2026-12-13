@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -373,4 +377,92 @@ func TestAdmissionCompressedGiantBodyCannotBypass(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdmissionCPUQueuePriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var busy bool
+		previous := systemOverload
+		defer func() { systemOverload = previous }()
+		systemOverload = func() *common.SystemOverload {
+			if !busy {
+				return nil
+			}
+			return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded", Usage: 98, Threshold: 90}
+		}
+		engine := gin.New()
+		resume := make(chan struct{})
+		engine.POST("/relay", SystemPerformanceCheck(), func(c *gin.Context) {
+			if c.Query("stream") != "" {
+				c.String(200, "first")
+				c.Writer.Flush()
+				<-resume
+				c.String(200, "last")
+				return
+			}
+			_, err := io.Copy(c.Writer, c.Request.Body)
+			assert.NoError(t, err)
+		})
+		stream := httptest.NewRecorder()
+		go engine.ServeHTTP(stream, httptest.NewRequest("POST", "/relay?stream=1", nil))
+		synctest.Wait()
+		assert.Equal(t, "first", stream.Body.String())
+		busy = true
+		giant := bytes.Repeat([]byte("0123456789"), 30000)
+		req := httptest.NewRequest("POST", "/relay", bytes.NewReader(giant))
+		req.ContentLength = -1
+		waiting := httptest.NewRecorder()
+		go engine.ServeHTTP(waiting, req)
+		synctest.Wait()
+		assert.Zero(t, waiting.Body.Len(), "no error or synthetic stream bytes while queued")
+		short := admissionRequest(t, engine, "/relay", []byte("ping"), 4)
+		assert.Equal(t, "ping", short.Body.String())
+		close(resume)
+		synctest.Wait()
+		assert.Equal(t, "firstlast", stream.Body.String())
+		assert.Zero(t, waiting.Body.Len())
+		busy = false
+		time.Sleep(2 * time.Second) // advance the virtual clock to the next CPU recheck
+		synctest.Wait()
+		require.Equal(t, http.StatusOK, waiting.Code)
+		require.Equal(t, len(giant), waiting.Body.Len())
+		assert.True(t, bytes.Equal(giant, waiting.Body.Bytes()))
+	})
+}
+
+func TestAdmissionCPUQueueBounds(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded", Usage: 98, Threshold: 90})
+	settings := performance_setting.GetPerformanceSetting()
+	old := *settings
+	defer func() { *settings = old; performance_setting.UpdateAndSync() }()
+	require.NoError(t, config.UpdateConfigFromMap(settings, map[string]string{"cpu_queue_enabled": "true", "cpu_queue_max_length": "1", "cpu_queue_max_wait_seconds": "3"}))
+	performance_setting.UpdateAndSync()
+	synctest.Test(t, func(t *testing.T) {
+		engine := newAdmissionTestEngine()
+		body := overloadBytes(int(admissionGiantRequestBytes))
+		first := httptest.NewRecorder()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go engine.ServeHTTP(first, httptest.NewRequestWithContext(ctx, "POST", "/v1/messages", bytes.NewReader(body)))
+		synctest.Wait()
+		assert.Zero(t, first.Body.Len())
+		full := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
+		assert.Equal(t, http.StatusTooManyRequests, full.Code)
+		assert.NotEmpty(t, full.Header().Get("Retry-After"))
+		cancel()
+		synctest.Wait()
+		assert.Zero(t, first.Body.Len())
+		next := httptest.NewRecorder()
+		go engine.ServeHTTP(next, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+		synctest.Wait()
+		assert.Zero(t, next.Body.Len(), "disconnect frees the only slot")
+		time.Sleep(3 * time.Second) // virtual deadline
+		synctest.Wait()
+		assert.Equal(t, http.StatusTooManyRequests, next.Code)
+		assert.NotEmpty(t, next.Header().Get("Retry-After"))
+		require.NoError(t, config.UpdateConfigFromMap(settings, map[string]string{"cpu_queue_enabled": "false"}))
+		performance_setting.UpdateAndSync()
+		legacy := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
+		assert.Equal(t, http.StatusServiceUnavailable, legacy.Code)
+	})
 }

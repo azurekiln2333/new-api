@@ -428,7 +428,7 @@ func TestRequestContentRelayLogLifecycle(t *testing.T) {
 	}{
 		{"retry then success", http.StatusOK, []int{model.LogTypeError, model.LogTypeConsume}, true, common.RequestContentStatusRecorded},
 		{"final validation error", http.StatusBadRequest, []int{model.LogTypeError}, true, common.RequestContentStatusRecorded},
-		{"unread rejection", http.StatusTooManyRequests, []int{model.LogTypeError}, false, common.RequestContentStatusUnavailable},
+		{"unread rejection", http.StatusTooManyRequests, nil, false, ""},
 		{"excluded failure", http.StatusBadRequest, nil, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
