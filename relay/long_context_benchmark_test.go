@@ -259,6 +259,9 @@ func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
 // Exercise the lazy fallback only. Ten distinct short tails share a conversation
 // or edit its middle while retaining the same model, actor and leading text.
 func BenchmarkLongContextMissingUsage(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
 	previous := constant.CountToken
 	constant.CountToken = true
 	b.Cleanup(func() { constant.CountToken = previous })
@@ -267,7 +270,7 @@ func BenchmarkLongContextMissingUsage(b *testing.B) {
 		size    int
 		rewrite bool
 	}{
-		{"short", 256, false}, {"append", 2500000, false}, {"grow", 2500000, false}, {"rewrite", 2500000, true},
+		{"short", 256, false}, {"append", 2500000, false}, {"grow", 2500000, false}, {"interleaved", 2500000, false}, {"rewrite", 2500000, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			var contexts [10]*gin.Context
@@ -289,6 +292,9 @@ func BenchmarkLongContextMissingUsage(b *testing.B) {
 				require.NoError(b, common.Unmarshal(body, req))
 				c, info := promptBillingFixture(b, body, req)
 				info.UserId, info.TokenId = 7, 11
+				if tc.name == "interleaved" {
+					info.UserId += i % 2
+				}
 				contexts[i], infos[i] = c, info
 				n, err := service.CountRequestToken(c, req.GetTokenCountMeta(), info)
 				require.NoError(b, err)

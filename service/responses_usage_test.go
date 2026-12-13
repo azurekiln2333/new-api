@@ -556,3 +556,26 @@ func TestPromptPrefixIsolation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPromptPrefixInterleavedConversations(t *testing.T) {
+	var cache promptPrefixCache
+	history := strings.Repeat(" shared", 3000) + "\nassistant\n"
+	for turn, suffix := range []string{"reply", "reply\nuser\nnext"} {
+		for _, owner := range []struct {
+			user, token int
+			model       string
+		}{{7, 11, "gpt-4o"}, {8, 11, "gpt-4o"}, {7, 12, "gpt-4o"}, {7, 11, "gpt-4"}} {
+			info := &relaycommon.RelayInfo{UserId: owner.user, TokenId: owner.token}
+			text := history + suffix
+			counted := 0
+			got := cache.count(info, owner.model, text, func(model, part string) int {
+				counted += len(part)
+				return tokenkit.Count(model, part)
+			})
+			assert.Equal(t, tokenkit.Count(owner.model, text), got)
+			if turn == 1 {
+				assert.Equal(t, len(suffix), counted, "shared system prompts must not displace other users or encodings")
+			}
+		}
+	}
+}
