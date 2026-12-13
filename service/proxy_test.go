@@ -516,6 +516,35 @@ func TestManagedProxyMihomoDedicatedSettingsRejectGenericOptionWrites(t *testing
 	}
 }
 
+// A committed ordinary save may publish before the first full hydration created
+// the runtime snapshot. Assigning into a nil OptionMap panicked after the row and
+// its sync task had already committed, so the console showed a failure for a
+// value that was actually stored.
+func TestManagedProxyOrdinarySavePublishesBeforeFirstHydration(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.SystemTaskLock{}, &model.AuditEventOutbox{}))
+	common.OptionMapRWMutex.Lock()
+	previous := common.OptionMap
+	common.OptionMap = nil
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+	var err error
+	require.NotPanics(t, func() { err = model.UpdateOption("TestUnorderedUnicode代理", "retained") })
+	require.NoError(t, err)
+	common.OptionMapRWMutex.RLock()
+	published, exists := common.OptionMap["TestUnorderedUnicode代理"]
+	common.OptionMapRWMutex.RUnlock()
+	assert.True(t, exists, "a committed save publishes into a snapshot it creates on demand")
+	assert.Equal(t, "retained", published)
+	var stored model.Option
+	require.NoError(t, model.DB.Where(&model.Option{Key: "TestUnorderedUnicode代理"}).First(&stored).Error)
+	assert.Equal(t, "retained", stored.Value)
+}
+
 func TestManagedProxyMihomoOrdinaryOptionsRejectRealCollationAliasesBeforeFirstSave(t *testing.T) {
 	db := managedProxyStoreFixture(t)
 	require.NoError(t, db.AutoMigrate(&model.SystemTaskLock{}, &model.AuditEventOutbox{}))
