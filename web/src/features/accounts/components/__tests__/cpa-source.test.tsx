@@ -604,3 +604,62 @@ test('editing an existing CPA source keeps management key write-only and support
     screen.queryByRole('dialog', { name: 'Security verification' })
   ).not.toBeInTheDocument()
 })
+
+test('a successful CPA probe does not mask a save failure or prevent retry', async () => {
+  const user = userEvent.setup()
+  const saved = { ...sourceOne, id: 3, name: 'Third CPA' }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: { success: true, data: { items: [credOne, credTwo] } },
+    })
+    .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
+    .mockResolvedValueOnce({ data: { success: true, data: saved } })
+  await mountAccounts()
+  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
+  await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
+  await user.type(dialog.getByLabelText('Management key'), 'synthetic-test')
+  await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
+  await dialog.findByText('Connected (2 credentials)')
+  const save = dialog.getByRole('button', { name: 'Save changes' })
+  await user.click(save)
+  await dialog.findByText('Failed to save configuration')
+  expect(dialog.queryByText('Connected (2 credentials)')).not.toBeInTheDocument()
+  expect(dialog.queryByText('Failed to load CPA credentials')).not.toBeInTheDocument()
+  expect(dialog.getByLabelText('Management key')).toHaveValue('synthetic-test')
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  await user.click(save)
+  expect(await dialog.findByText(saved.name)).toBeVisible()
+  expect(dialog.queryByText('Failed to save configuration')).not.toBeInTheDocument()
+  expect(post.mock.calls.map(([url]) => url)).toEqual([
+    '/api/cpa/sources/test',
+    '/api/cpa/sources',
+    '/api/cpa/sources',
+  ])
+})
+
+test('a failed CPA probe still allows saving the source', async () => {
+  const user = userEvent.setup()
+  const saved = { ...sourceOne, id: 3, name: 'Offline CPA' }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockRejectedValueOnce(cpaError('CPA_TIMEOUT'))
+    .mockResolvedValueOnce({ data: { success: true, data: saved } })
+  await mountAccounts()
+  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
+  await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
+  await user.type(dialog.getByLabelText('Management key'), 'synthetic-test')
+  await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
+  await dialog.findByText('Request failed')
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+  expect(await dialog.findByText(saved.name)).toBeVisible()
+  expect(post.mock.calls.map(([url]) => url)).toEqual([
+    '/api/cpa/sources/test',
+    '/api/cpa/sources',
+  ])
+})
