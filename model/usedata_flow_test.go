@@ -190,9 +190,21 @@ func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
 					assert.Equal(t, keep, stored.Models)
 				}
 			case "verified_logs_cleared":
+				// Other migration fixtures share the store. Check both target logs
+				// explicitly and account for the entire eligible batch.
+				for _, requestID := range []string{"released-migration-usage", report.Input.RequestID} {
+					var count int64
+					require.NoError(t, logs.Model(&Log{}).Where("request_id = ? AND created_at <= ?", requestID, end).Count(&count).Error)
+					require.EqualValues(t, 1, count, requestID)
+				}
+				eligible, err := CountOldLog(t.Context(), end+1)
+				require.NoError(t, err)
 				deleted, err := DeleteOldLogBatch(t.Context(), end+1, 100)
 				require.NoError(t, err)
-				assert.EqualValues(t, 2, deleted, "released log and linked current log both have retained-set proof")
+				assert.Equal(t, eligible, deleted)
+				remaining, err := CountOldLog(t.Context(), end+1)
+				require.NoError(t, err)
+				assert.Zero(t, remaining)
 			case "replayed":
 				require.NoError(t, ConfirmUsageSourceReport(t.Context(), report, UsageEventSourceReady, "r53-released-finalized"))
 			}
