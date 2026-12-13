@@ -845,6 +845,26 @@ test.each([
   }
 )
 
+test('upstream endpoint menu fits long labels within the available width', async () => {
+  editingChannel.setting = '{"supported_endpoints":["responses"]}'
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(
+    screen.getByRole('combobox', { name: 'Supported upstream endpoints' })
+  )
+  const longest = await screen.findByRole('option', {
+    name: 'Chat Completions, Responses and Anthropic Messages',
+  })
+  expect(longest.closest('[data-slot="select-content"]')).toHaveClass(
+    'w-max',
+    'min-w-(--anchor-width)',
+    'max-w-(--available-width)'
+  )
+  expect(longest).toHaveClass('*:data-[slot=select-item-text]:whitespace-normal')
+})
+
 test('changing to an unsupported provider clears and disables upstream endpoints', async () => {
   editingChannel.setting = '{"supported_endpoints":["responses"]}'
   const put = vi
