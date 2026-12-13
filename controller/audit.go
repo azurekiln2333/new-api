@@ -186,7 +186,7 @@ func recordUserSecurityAudit(c *gin.Context, userId int, action string, params m
 		if params == nil {
 			params = map[string]any{}
 		}
-		params["token_ref"] = c.GetString("access_token_ref")
+		params["token_ref"] = model.NewAuditTokenReference(c.GetString("access_token_ref"))
 	}
 	var auditInfo *model.AuditRequestInfo
 	if success, ok := params["success"].(bool); ok {

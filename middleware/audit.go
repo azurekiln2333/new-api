@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -60,10 +61,14 @@ var auditRouteActions = map[string]string{
 	"PUT /api/custom-oauth-provider/:id":    "custom_oauth.update",
 	"DELETE /api/custom-oauth-provider/:id": "custom_oauth.delete",
 
-	// 性能/缓存（root）
+	// CPU/缓存（root）
 	"DELETE /api/performance/disk_cache": "performance.clear_disk_cache",
 	"POST /api/performance/gc":           "performance.gc",
 	"DELETE /api/performance/logs":       "performance.clear_logs",
+	// 诊断采样：启动、取消、删除都留痕；下载是只读，不在此列。
+	"POST /api/performance/profile":        "performance.profile_start",
+	"POST /api/performance/profile/cancel": "performance.profile_cancel",
+	"DELETE /api/performance/profile/:id":  "performance.profile_delete",
 
 	// 兑换码
 	"PUT /api/redemption/":           "redemption.update",
@@ -99,6 +104,21 @@ var auditRouteActions = map[string]string{
 
 	// 日志
 	"POST /api/system-task/log-cleanup": "log.cleanup_start",
+	// Root upstream account management. Parameters are restricted to counts and
+	// target IDs by the handlers; credentials are never copied into audit data.
+	"POST /api/account/":                         "account.create",
+	"PUT /api/account/:id":                       "account.update",
+	"DELETE /api/account/:id":                    "account.delete",
+	"POST /api/account/import":                   "account.import",
+	"POST /api/account/batch/delete":             "account.delete_batch",
+	"POST /api/account/batch/clear-error":        "account.clear_error",
+	"POST /api/account/batch/update-credentials": "account.update_credentials",
+	"POST /api/account/batch/refresh-usage":      "account.refresh_usage_batch",
+	"POST /api/account/:id/usage":                "account.refresh_usage",
+	"POST /api/account/:id/test":                 "account.test",
+	"GET /api/account/export":                    "account.export",
+	"POST /api/account/import/credentials":       "account.import_credentials",
+	"GET /api/account/export/credentials":        "account.export_credentials",
 }
 
 // beginAdminAudit 在管理/root 写操作进入 handler 前包装 ResponseWriter，
@@ -113,6 +133,12 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 	if method != "POST" && method != "PUT" && method != "PATCH" && method != "DELETE" {
 		return nil
 	}
+	// A nested privileged group (AdminAuth then RootAuth) would otherwise start a
+	// second writer and record the same mutation twice. The outermost middleware
+	// owns the single row for the request.
+	if _, started := c.Get(auditAdminWriterKey); started {
+		return nil
+	}
 	writer := &auditResponseWriter{
 		ResponseWriter: c.Writer,
 		body:           bytes.NewBuffer(nil),
@@ -121,8 +147,15 @@ func beginAdminAudit(c *gin.Context) *auditResponseWriter {
 			EventId: common.NewRequestId(), CreatedAt: common.GetTimestamp(),
 			UserId: c.GetInt("id"), Username: c.GetString("username"), ActorRole: c.GetInt("role"),
 			AuthMethod: auditAuthMethod(c), TokenRef: c.GetString("access_token_ref"),
+			// Snapshot the display email and the masked credential while the
+			// authenticated context is still available; the handler may change
+			// identity or the writer may be replaced downstream.
+			ActorEmail:       common.GetContextKeyString(c, constant.ContextKeyUserEmail),
+			CredentialMasked: common.MaskCredential(c.GetHeader("Authorization")),
 		},
 	}
+	c.Set(auditAdminStartKey, time.Now())
+	c.Set(auditAdminWriterKey, writer)
 	c.Writer = writer
 	return writer
 }
@@ -187,7 +220,9 @@ func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
 		EventId: writer.adminEntry.EventId, CreatedAt: writer.adminEntry.CreatedAt,
 		AuthMethod: writer.adminEntry.AuthMethod, TokenRef: writer.adminEntry.TokenRef,
 		UserId: operatorId, Username: operatorName, ActorRole: operatorRole,
-		Category: model.AuditCategoryOperation, Action: action, Content: content,
+		ActorEmail: writer.adminEntry.ActorEmail, CredentialMasked: writer.adminEntry.CredentialMasked,
+		LatencyMs: auditLatencyMillis(c),
+		Category:  model.AuditCategoryOperation, Action: action, Content: content,
 		Ip: ip, Status: status, Success: success,
 		Other: model.AuditOther{
 			Op:        &model.AuditOperation{Action: action, Params: opParams},
@@ -204,6 +239,32 @@ func auditAuthMethod(c *gin.Context) string {
 		return "access_token"
 	}
 	return "session"
+}
+
+// auditAdminStartKey stores the request start time so the audited latency is the
+// handler time, not the queue time.
+const auditAdminStartKey = "audit_admin_start"
+
+// auditAdminWriterKey marks that this request already began its fallback audit,
+// so a nested privileged group cannot start a second one.
+const auditAdminWriterKey = "audit_admin_writer"
+
+// auditLatencyMillis reports how long the request spent before the audit row was
+// written. A missing start marker yields zero instead of a misleading value.
+func auditLatencyMillis(c *gin.Context) int64 {
+	stored, exists := c.Get(auditAdminStartKey)
+	if !exists {
+		return 0
+	}
+	started, ok := stored.(time.Time)
+	if !ok {
+		return 0
+	}
+	elapsed := time.Since(started).Milliseconds()
+	if elapsed < 0 {
+		return 0
+	}
+	return elapsed
 }
 
 // auditResponseSuccess 依据 HTTP 状态码与响应体推断操作是否成功。
@@ -301,6 +362,12 @@ type accessTokenRequestAudit struct {
 // authentication (for example, rate limiting). It does not grant authentication.
 func AccessTokenAudit() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// This endpoint authenticates only an API key in its JSON body. Do not
+		// interpret a supplied bearer as a dashboard PAT before its own limits.
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/key-usage/lookup" {
+			c.Next()
+			return
+		}
 		raw, present := authorizationToken(c.GetHeader("Authorization"))
 		if present {
 			_, internal, _ := service.ParseDashboardAccessToken(raw)

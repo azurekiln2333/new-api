@@ -99,7 +99,7 @@ func GetOptions(c *gin.Context) {
 		if model.IsCPAOption(k) || model.IsLoginVerificationUserOption(k) {
 			continue
 		}
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
+		if k == request_plugin_setting.InstancesOption || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -210,6 +210,9 @@ var errTelegramOptionNotConfigured = common.NewMessage("Telegram OAuth is not co
 func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string) error {
 	if model.IsCPAOption(option.Key) {
 		return common.NewMessage("This setting must be saved through its dedicated settings API")
+	}
+	if err := model.ValidateOrdinaryOptionKey(option.Key); err != nil {
+		return err
 	}
 	switch option.Value.(type) {
 	case bool, float64, int:
@@ -371,6 +374,35 @@ func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string
 	return nil
 }
 
+// auditChangedSettings records the before/after of the saved ordinary options.
+// The live option map is the single source of the previous value; a secret key
+// is recorded as changed without any value by SecurityAuditSettingsDiff.
+func auditChangedSettings(values map[string]string) []model.SecurityAuditSettingChange {
+	if len(values) == 0 {
+		return nil
+	}
+	common.OptionMapRWMutex.RLock()
+	before := make(map[string]string, len(values))
+	for key := range values {
+		if value, ok := common.OptionMap[key]; ok {
+			before[key] = common.Interface2String(value)
+		}
+	}
+	common.OptionMapRWMutex.RUnlock()
+	changes := model.SecurityAuditSettingsDiff(before, values)
+	// Announcement drafts are private, but their presence must not hide the
+	// other settings changed by the same atomic save.
+	for i := range changes {
+		if changes[i].Key == "console_setting.announcements" {
+			changes[i].Secret, changes[i].Before, changes[i].After = true, nil, nil
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return changes
+}
+
 // UpdateOptionsBatch shares the existing option route's root/session/PAT guards.
 // It never dispatches specialized keys through the ordinary bulk store.
 func UpdateOptionsBatch(c *gin.Context) {
@@ -396,6 +428,10 @@ func UpdateOptionsBatch(c *gin.Context) {
 		case string, bool, float64:
 		default:
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"), gin.H{"key": option.Key})
+			return
+		}
+		if err := model.ValidateOrdinaryOptionKey(option.Key); err != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err, gin.H{"key": option.Key})
 			return
 		}
 		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
@@ -424,6 +460,7 @@ func UpdateOptionsBatch(c *gin.Context) {
 	// keys is structured context. Neither includes any setting value.
 	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
 		"key": strings.Join(keys, ", "), "keys": keys,
+		"changed_settings": auditChangedSettings(values),
 	})
 	if err := model.UpdateOrdinaryOptionsBatch(c.Request.Context(), options, draft); err != nil {
 		fields := gin.H{}
@@ -474,7 +511,10 @@ func UpdateOption(c *gin.Context) {
 		// Single-field saves need the same atomic audit and sync obligations as
 		// section saves. Otherwise the response waits for two more independent
 		// commits after the setting is already stored, even after cancellation.
-		draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{"key": option.Key})
+		draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
+			"key":              option.Key,
+			"changed_settings": auditChangedSettings(map[string]string{option.Key: option.Value.(string)}),
+		})
 		err = model.UpdateOrdinaryOptionsBatch(c.Request.Context(), []model.Option{{Key: option.Key, Value: option.Value.(string)}}, draft)
 		var message *common.Message
 		if err != nil && !errors.As(err, &message) {

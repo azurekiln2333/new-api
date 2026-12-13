@@ -190,7 +190,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		// clients treat message_delta as authoritative for the fields it
 		// carries, including a corrected input_tokens.
 		startUsage := &dto.ClaudeUsage{
-			InputTokens:  info.GetEstimatePromptTokens(),
+			InputTokens:  convmeta.KnownPromptTokens(info),
 			OutputTokens: 0,
 		}
 		if openAIResponse.Usage != nil && dto.HasOpenAIUsageTokens(openAIResponse.Usage) {

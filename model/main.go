@@ -394,6 +394,7 @@ func migrateDB() error {
 		&Proxy{},
 		&ProxyNode{},
 		&ProxySubscription{},
+		&ChannelAffinityBinding{},
 		&Account{},
 		&AccountProxyEscrow{},
 		&ChannelCapacityPolicy{},

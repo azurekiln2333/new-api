@@ -139,6 +139,30 @@ type requestErrorMonitorMigrationManifest struct {
 	ColumnMetadata map[string][]requestErrorMonitorMigrationColumnSnapshot `json:"column_metadata"`
 }
 
+type auditLogMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    migrationTableSnapshot                       `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
+type auditOutboxMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
+type responsesAffinityMigrationManifest struct {
+	Version  int                                          `json:"version"`
+	Database string                                       `json:"database"`
+	Stage    string                                       `json:"stage"`
+	Table    *migrationTableSnapshot                      `json:"table"`
+	Columns  []requestErrorMonitorMigrationColumnSnapshot `json:"columns"`
+}
+
 // A local interface compiles against the old source without referring to an
 // absent model symbol. Only current verification requires the overlay reader.
 type allocationMappingReader interface {
@@ -215,6 +239,7 @@ func main() {
 	verifyRequestErrorMonitorMigration(phase, shared, logTables)
 	verifyChannelCapacityMigration(phase, shared, logTables)
 	verifyProxyStoreMigration(phase, shared, logTables)
+	verifyResponsesAffinityMigration(phase, shared, logTables)
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
@@ -228,6 +253,8 @@ func main() {
 		if shared {
 			seedReleasedAllocations()
 		}
+		verifyAuditLogMigration(phase, shared, logTables)
+		verifyAuditOutboxMigration(phase)
 		return
 	}
 	if strings.HasPrefix(phase, "upgrade-") {
@@ -243,6 +270,392 @@ func main() {
 		}
 		verifyAllocationMigration()
 	}
+	verifyAuditLogMigration(phase, shared, logTables)
+	verifyAuditOutboxMigration(phase)
+}
+
+// Inspect the actual log handle in shared and independent stores. The released
+// binary compiles this file, so new fields are checked by stored names, not Go
+// model symbols. Shared fixtures are seeded by the allocation probe first.
+func verifyAuditLogMigration(phase string, shared bool, logTables []string) {
+	if model.LOG_DB.Dialector.Name() == "clickhouse" {
+		return
+	}
+	const table = "audit_logs"
+	if !slices.Contains(logTables, table) {
+		fail("log startup did not create audit_logs")
+	}
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if manifestPath == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	manifestPath += ".audit-log.json"
+	first := phase == "seed" || phase == "fresh-first"
+	previous := auditLogMigrationManifest{}
+	encoded, err := os.ReadFile(manifestPath)
+	if first {
+		if !os.IsNotExist(err) {
+			fail("audit log first phase requires a new manifest: %v", err)
+		}
+	}
+	if first && !shared {
+		var count int64
+		if err := model.LOG_DB.Table(table).Count(&count).Error; err != nil || count != 0 {
+			fail("new independent audit log must be empty: rows=%d error=%v", count, err)
+		}
+		row := map[string]any{
+			"event_id": "released-independent-audit", "user_id": 41, "username": "migration-owner",
+			"actor_role": 100, "created_at": int64(1_700_000_020),
+			"category": "operation", "action": "channel.update", "auth_method": "session",
+			"method": "PUT", "route": "/api/channel/", "status": 200, "success": true,
+			"request_id": "released-independent-request", "content": "Independent log migration fixture", "other": "{}",
+		}
+		if err := model.LOG_DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed independent audit log: %v", err)
+		}
+	} else if !first {
+		if err != nil {
+			fail("read audit log migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode audit log migration manifest: %v", err)
+		}
+		expectedStage := "first_verified"
+		if phase == "upgrade-first" {
+			expectedStage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != model.LOG_DB.Dialector.Name() ||
+			previous.Stage != expectedStage || previous.Table.Table != table ||
+			len(previous.Table.Rows) != 1 || len(previous.Columns) != len(previous.Table.Columns) {
+			fail("invalid audit log migration manifest identity or stage")
+		}
+	}
+	current := readMigrationTableFrom(model.LOG_DB, table)
+	metadata := readMigrationColumnMetadata(model.LOG_DB, table)
+	expectedEventID := "released-independent-audit"
+	if shared {
+		expectedEventID = "released-allocation-audit"
+	}
+	if len(current.Rows) != 1 || current.Rows[0]["event_id"] == nil || *current.Rows[0]["event_id"] != expectedEventID {
+		fail("audit log fixture was lost or startup inserted extra business rows")
+	}
+	if phase != "seed" {
+		for _, column := range []string{"latency_ms", "credential_masked", "actor_email", "chain_generation", "chain_seq", "chain_prev", "chain_hash"} {
+			if !slices.Contains(current.Columns, column) {
+				fail("audit log startup did not add %s", column)
+			}
+			want := ""
+			if column == "latency_ms" || column == "chain_generation" || column == "chain_seq" {
+				want = "0"
+			}
+			if value := current.Rows[0][column]; value == nil || *value != want {
+				fail("audit log legacy baseline has incorrect %s", column)
+			}
+		}
+		for _, column := range metadata {
+			if slices.Contains([]string{"latency_ms", "credential_masked", "actor_email"}, column.Name) &&
+				(!column.NullableKnown || column.Nullable) {
+				fail("audit log %s must be NOT NULL", column.Name)
+			}
+		}
+		if !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+			return slices.Equal(index.Columns, []string{"actor_email"})
+		}) || !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.Name == "idx_audit_chain" && slices.Equal(index.Columns, []string{"chain_generation", "chain_seq"})
+		}) {
+			fail("audit log email or ordered chain index is missing")
+		}
+	}
+	if !slices.ContainsFunc(current.Indexes, func(index migrationIndexSnapshot) bool {
+		return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"event_id"})
+	}) {
+		fail("audit log event_id uniqueness is missing")
+	}
+	if !first {
+		assertMigrationTable(previous.Table, current, 0)
+		for _, column := range previous.Columns {
+			if !slices.Contains(metadata, column) {
+				fail("audit log changed released column metadata for %s", column.Name)
+			}
+		}
+		if strings.HasSuffix(phase, "-second") &&
+			(!reflect.DeepEqual(previous.Table, current) || !slices.Equal(previous.Columns, metadata)) {
+			fail("second startup changed audit log rows, columns or indexes")
+		}
+	}
+	assertMigrationConstraintsOn(model.LOG_DB, current)
+	if !reflect.DeepEqual(current, readMigrationTableFrom(model.LOG_DB, table)) {
+		fail("audit log constraint probes changed stored rows or schema")
+	}
+	if phase == "seed" || strings.HasSuffix(phase, "-first") {
+		stage := "first_verified"
+		if phase == "seed" {
+			stage = "released_seeded"
+		}
+		manifest := auditLogMigrationManifest{
+			Version: 1, Database: model.LOG_DB.Dialector.Name(), Stage: stage, Table: current, Columns: metadata,
+		}
+		encoded, err := common.Marshal(manifest)
+		if err != nil {
+			fail("encode audit log migration manifest: %v", err)
+		}
+		if err := os.WriteFile(manifestPath+".tmp", encoded, 0o600); err != nil {
+			fail("write audit log migration manifest: %v", err)
+		}
+		if err := os.Rename(manifestPath+".tmp", manifestPath); err != nil {
+			fail("publish audit log migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified audit log phase=%s database=%s shared=%t legacy_rows=1 additive_columns=%t rows_schema_indexes_and_constraints=true\n", phase, model.LOG_DB.Dialector.Name(), shared, phase != "seed")
+}
+
+// The outbox belongs to the primary store even with an independent LOG_DB. Old
+// releases may predate it; record that absence, then require the current schema
+// and preserve all existing obligations on both current startups.
+func verifyAuditOutboxMigration(phase string) {
+	const table = "audit_event_outbox"
+	manifestPath := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".audit-outbox.json"
+	first := phase == "seed" || phase == "fresh-first"
+	previous := auditOutboxMigrationManifest{}
+	encoded, err := os.ReadFile(manifestPath)
+	if first {
+		if !os.IsNotExist(err) {
+			fail("audit outbox first phase requires a new manifest: %v", err)
+		}
+	} else {
+		if err != nil {
+			fail("read audit outbox migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(encoded, &previous); err != nil {
+			fail("decode audit outbox migration manifest: %v", err)
+		}
+		expectedStage := "first_verified"
+		if phase == "upgrade-first" {
+			expectedStage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != model.DB.Dialector.Name() || previous.Stage != expectedStage ||
+			(previous.Table == nil && len(previous.Columns) != 0) ||
+			(previous.Table != nil && (previous.Table.Table != table || len(previous.Table.Rows) == 0 || len(previous.Columns) != len(previous.Table.Columns))) ||
+			(expectedStage == "first_verified" && previous.Table == nil) {
+			fail("invalid audit outbox migration manifest identity or stage")
+		}
+	}
+	var current *migrationTableSnapshot
+	var metadata []requestErrorMonitorMigrationColumnSnapshot
+	if model.DB.Migrator().HasTable(table) {
+		snapshot := readMigrationTable(table)
+		if (first || phase == "upgrade-first" && previous.Table == nil) && len(snapshot.Rows) == 0 {
+			row := map[string]any{
+				"event_id": "released-primary-outbox", "actor_user_id": 41, "actor_username": "migration-owner",
+				"actor_role": 100, "created_at": int64(1_700_000_021),
+				"category": "operation", "action": "channel.update", "auth_method": "session",
+				"method": "PUT", "route": "/api/channel/", "status": 200, "success": true,
+				"request_id": "released-primary-request", "content": "Outbox migration fixture", "params_json": "{}",
+			}
+			if err := model.DB.Table(table).Create(&row).Error; err != nil {
+				fail("seed audit outbox migration obligation: %v", err)
+			}
+			snapshot = readMigrationTable(table)
+		}
+		current = &snapshot
+		metadata = readMigrationColumnMetadata(model.DB, table)
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && index.Unique && slices.Equal(index.Columns, []string{"event_id"})
+		}) {
+			fail("audit outbox event_id uniqueness is missing")
+		}
+		if phase != "seed" {
+			for _, column := range []string{"latency_ms", "credential_masked", "actor_email"} {
+				if !slices.Contains(snapshot.Columns, column) {
+					fail("audit outbox startup did not add %s", column)
+				}
+				if !slices.ContainsFunc(metadata, func(candidate requestErrorMonitorMigrationColumnSnapshot) bool {
+					return candidate.Name == column && candidate.NullableKnown && !candidate.Nullable
+				}) {
+					fail("audit outbox %s must be NOT NULL", column)
+				}
+				want := ""
+				if column == "latency_ms" {
+					want = "0"
+				}
+				for _, row := range snapshot.Rows {
+					if value := row[column]; value == nil || *value != want {
+						fail("audit outbox legacy obligation has incorrect %s", column)
+					}
+				}
+			}
+		}
+		if previous.Table != nil {
+			assertMigrationTable(*previous.Table, snapshot, 0)
+			for _, column := range previous.Columns {
+				if !slices.Contains(metadata, column) {
+					fail("audit outbox changed released column metadata for %s", column.Name)
+				}
+			}
+			if strings.HasSuffix(phase, "-second") &&
+				(!reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, metadata)) {
+				fail("second startup changed audit outbox rows, columns or indexes")
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table)) {
+			fail("audit outbox constraint probes changed stored obligations or schema")
+		}
+	} else if phase != "seed" || previous.Table != nil {
+		fail("audit outbox disappeared or current startup did not create it")
+	}
+	if phase == "seed" || strings.HasSuffix(phase, "-first") {
+		stage := "first_verified"
+		if phase == "seed" {
+			stage = "released_seeded"
+		}
+		manifest := auditOutboxMigrationManifest{
+			Version: 1, Database: model.DB.Dialector.Name(), Stage: stage, Table: current, Columns: metadata,
+		}
+		encoded, err := common.Marshal(manifest)
+		if err != nil {
+			fail("encode audit outbox migration manifest: %v", err)
+		}
+		if err := os.WriteFile(manifestPath+".tmp", encoded, 0o600); err != nil {
+			fail("write audit outbox migration manifest: %v", err)
+		}
+		if err := os.Rename(manifestPath+".tmp", manifestPath); err != nil {
+			fail("publish audit outbox migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified audit outbox phase=%s database=%s exists=%t additive_columns=%t rows_schema_indexes_and_constraints=true\n", phase, model.DB.Dialector.Name(), current != nil, phase != "seed")
+}
+
+// This physical-table probe also runs in the actual release, without requiring
+// the Responses producer model to exist in that checkout.
+func verifyResponsesAffinityMigration(phase string, shared bool, logTables []string) {
+	const table = "channel_affinity_bindings"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST")
+	if path == "" {
+		fail("REDEMPTION_INDEX_MANIFEST is required")
+	}
+	path += ".responses-affinity.json"
+	initial := phase == "seed" || phase == "fresh-first"
+	first := strings.HasSuffix(phase, "-first")
+	previous := responsesAffinityMigrationManifest{}
+	if initial {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			fail("Responses affinity first phase requires a new manifest: %v", err)
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail("read Responses affinity migration manifest: %v", err)
+		}
+		if err := common.Unmarshal(data, &previous); err != nil {
+			fail("decode Responses affinity migration manifest: %v", err)
+		}
+		stage := "first_verified"
+		if phase == "upgrade-first" {
+			stage = "released_seeded"
+		}
+		if previous.Version != 1 || previous.Database != string(common.MainDatabaseType()) || previous.Stage != stage ||
+			(stage == "first_verified" && previous.Table == nil) || (previous.Table == nil && len(previous.Columns) != 0) {
+			fail("invalid Responses affinity migration manifest identity or stage")
+		}
+	}
+	if !shared && slices.Contains(logTables, table) {
+		fail("primary-only Responses affinity table was created in LOG_DB")
+	}
+	current := responsesAffinityMigrationManifest{Version: 1, Database: string(common.MainDatabaseType()), Stage: "first_verified"}
+	if phase == "seed" {
+		current.Stage = "released_seeded"
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if !exists && phase != "seed" {
+		fail("Responses encrypted resume startup did not create channel_affinity_bindings")
+	}
+	if exists {
+		snapshot := readMigrationTable(table, "scope_key")
+		columns := readRequestErrorMonitorMigrationColumns(table)
+		if !slices.Equal(snapshot.Columns, []string{"channel_id", "expires_at", "key_entry_id", "key_fingerprint", "scope_key"}) ||
+			!slices.Equal(readPrimaryKey(table), []string{"scope_key"}) {
+			fail("Responses affinity must retain its exact producer fields and scope primary identity")
+		}
+		if !slices.ContainsFunc(snapshot.Indexes, func(index migrationIndexSnapshot) bool {
+			return index.UniqueKnown && !index.Unique && slices.Equal(index.Columns, []string{"expires_at"})
+		}) {
+			fail("Responses affinity expiry lookup index is missing")
+		}
+		for _, column := range columns {
+			if column.Name != "scope_key" && (!column.NullableKnown || column.Nullable) {
+				fail("Responses affinity producer field %s must be NOT NULL", column.Name)
+			}
+			if column.AutoIncrementKnown && column.AutoIncrement {
+				fail("Responses affinity must not generate or replace producer identities")
+			}
+		}
+		if previous.Table != nil {
+			if !reflect.DeepEqual(*previous.Table, snapshot) || !slices.Equal(previous.Columns, columns) {
+				fail("startup changed Responses producer rows, column metadata, primary key or indexes")
+			}
+		} else {
+			if len(snapshot.Rows) != 0 {
+				fail("first Responses affinity startup invented a conversation producer")
+			}
+			// Large stable allocation IDs and both live/expired TTLs survive a
+			// real second startup. These are digests, never sessions or secrets.
+			for i, expiry := range []int64{4_102_444_800, 1_700_000_000} {
+				row := map[string]any{"scope_key": strings.Repeat(strconv.Itoa(i+1), 64), "channel_id": int64(17 + i),
+					"key_entry_id": int64(9_007_199_254_740_993 + i), "key_fingerprint": strings.Repeat(strconv.Itoa(i+3), 32), "expires_at": expiry}
+				if err := model.DB.Table(table).Create(&row).Error; err != nil {
+					fail("seed Responses producer migration row: %v", err)
+				}
+			}
+			snapshot = readMigrationTable(table, "scope_key")
+			if len(snapshot.Rows) != 2 {
+				fail("Responses producer fixture lost a live or expired scope")
+			}
+			for i, row := range snapshot.Rows {
+				if row["scope_key"] == nil || *row["scope_key"] != strings.Repeat(strconv.Itoa(i+1), 64) ||
+					row["key_entry_id"] == nil || *row["key_entry_id"] != strconv.FormatInt(int64(9_007_199_254_740_993+i), 10) {
+					fail("Responses producer scope or 64-bit allocation identity changed on insert")
+				}
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		// Multiple sessions can share one producer. No accidental uniqueness
+		// constraint may bind an allocation to only one conversation.
+		rollback := errors.New("rollback distinct Responses scope probe")
+		row := map[string]any{}
+		for name, value := range snapshot.Rows[0] {
+			if value == nil {
+				fail("Responses producer fixture contains NULL")
+			}
+			row[name] = *value
+		}
+		row["scope_key"] = strings.Repeat("9", 64)
+		if err := model.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Table(table).Create(&row).Error; err != nil {
+				return err
+			}
+			return rollback
+		}); !errors.Is(err, rollback) {
+			fail("distinct Responses sessions cannot share a producer: %v", err)
+		}
+		if !reflect.DeepEqual(snapshot, readMigrationTable(table, "scope_key")) || !slices.Equal(columns, readRequestErrorMonitorMigrationColumns(table)) {
+			fail("Responses affinity constraint probes changed schema or producer rows")
+		}
+		current.Table, current.Columns = &snapshot, columns
+	}
+	if initial || first {
+		data, err := common.Marshal(current)
+		if err != nil {
+			fail("encode Responses affinity migration manifest: %v", err)
+		}
+		if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+			fail("write Responses affinity migration manifest: %v", err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			fail("publish Responses affinity migration manifest: %v", err)
+		}
+	}
+	fmt.Printf("verified Responses affinity migration phase=%s table_present=%t primary_only=%t producer_rows_schema_indexes_preserved=true\n", phase, exists, !shared)
 }
 
 // Use physical tables so this same probe compiles against releases predating
@@ -675,9 +1088,13 @@ func verifyRequestErrorMonitorMigration(phase string, shared bool, logTables []s
 // Keep monitor metadata out of the shared allocation snapshots and comparisons.
 // All of these ColumnTypes APIs are already used by the released-source probe.
 func readRequestErrorMonitorMigrationColumns(table string) []requestErrorMonitorMigrationColumnSnapshot {
-	columns, err := model.DB.Migrator().ColumnTypes(table)
+	return readMigrationColumnMetadata(model.DB, table)
+}
+
+func readMigrationColumnMetadata(db *gorm.DB, table string) []requestErrorMonitorMigrationColumnSnapshot {
+	columns, err := db.Migrator().ColumnTypes(table)
 	if err != nil {
-		fail("inspect request error monitor column metadata for %s: %v", table, err)
+		fail("inspect migration column metadata for %s: %v", table, err)
 	}
 	result := make([]requestErrorMonitorMigrationColumnSnapshot, 0, len(columns))
 	for _, column := range columns {
@@ -1720,10 +2137,14 @@ func writeAllocationManifest(manifest allocationMigrationManifest) {
 }
 
 func readMigrationTable(table string, expectedPrimary ...string) migrationTableSnapshot {
+	return readMigrationTableFrom(model.DB, table, expectedPrimary...)
+}
+
+func readMigrationTableFrom(db *gorm.DB, table string, expectedPrimary ...string) migrationTableSnapshot {
 	if len(expectedPrimary) == 0 {
 		expectedPrimary = []string{"id"}
 	}
-	columns, err := model.DB.Migrator().ColumnTypes(table)
+	columns, err := db.Migrator().ColumnTypes(table)
 	if err != nil {
 		fail("inspect %s columns: %v", table, err)
 	}
@@ -1739,7 +2160,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 	if !slices.Equal(result.PrimaryKeys, expectedPrimary) {
 		fail("%s must retain primary key %v; got %v", table, expectedPrimary, result.PrimaryKeys)
 	}
-	indexes, err := model.DB.Migrator().GetIndexes(table)
+	indexes, err := db.Migrator().GetIndexes(table)
 	if err != nil {
 		fail("inspect %s indexes: %v", table, err)
 	}
@@ -1751,7 +2172,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			Primary: primary, PrimaryKnown: primaryKnown,
 		})
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+	if db.Dialector.Name() == "sqlite" {
 		// GetIndexes omits UNIQUE-constraint autoindexes on this SQLite driver.
 		// PRAGMA table functions retain those real constraints as well.
 		var catalog []struct {
@@ -1759,13 +2180,13 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			IsUnique bool
 			Origin   string
 		}
-		if err := model.DB.Raw(`SELECT name, "unique" AS is_unique, origin FROM pragma_index_list(?) ORDER BY name`, table).Scan(&catalog).Error; err != nil {
+		if err := db.Raw(`SELECT name, "unique" AS is_unique, origin FROM pragma_index_list(?) ORDER BY name`, table).Scan(&catalog).Error; err != nil {
 			fail("inspect SQLite %s constraint/index catalog: %v", table, err)
 		}
 		result.Indexes = nil
 		for _, index := range catalog {
 			var columns []string
-			if err := model.DB.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", index.Name).Scan(&columns).Error; err != nil {
+			if err := db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", index.Name).Scan(&columns).Error; err != nil {
 				fail("inspect SQLite %s index %s: %v", table, index.Name, err)
 			}
 			result.Indexes = append(result.Indexes, migrationIndexSnapshot{
@@ -1774,7 +2195,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			})
 		}
 	}
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+	if db.Dialector.Name() == "postgres" {
 		// This pinned PostgreSQL driver's GetIndexes excludes constraint-backed
 		// indexes and does not order composite columns. Read the real catalog
 		// with ordinality so PK/UNIQUE constraints cannot disappear unnoticed.
@@ -1784,7 +2205,7 @@ func readMigrationTable(table string, expectedPrimary ...string) migrationTableS
 			IsUnique  bool
 			IsPrimary bool
 		}
-		if err := model.DB.Raw(`
+		if err := db.Raw(`
 SELECT index_class.relname AS name, index_meta.indisunique AS is_unique,
        index_meta.indisprimary AS is_primary,
        string_agg(attribute_meta.attname, ',' ORDER BY key_column.ordinality) AS columns
@@ -1812,7 +2233,12 @@ ORDER BY index_class.relname`, table).Scan(&catalog).Error; err != nil {
 
 	// Read raw stored columns, including optional future fields. String/NULL
 	// cells avoid float64 ID/quota loss when a JSON manifest crosses binaries.
-	query := model.DB.Table(table)
+	query := db.Table(table)
+	if table == "audit_logs" {
+		// The chain's single internal head is not a business event. Preserve
+		// every business row exactly while allowing the lazy checkpoint.
+		query = query.Where("event_id <> ?", "audit.chain.checkpoint")
+	}
 	for _, column := range expectedPrimary {
 		query = query.Order(clause.OrderByColumn{Column: clause.Column{Name: column}})
 	}
@@ -2573,6 +2999,10 @@ func assertAllocationMappings(manifest allocationMigrationManifest, saved bool) 
 }
 
 func assertMigrationConstraints(snapshot migrationTableSnapshot) {
+	assertMigrationConstraintsOn(model.DB, snapshot)
+}
+
+func assertMigrationConstraintsOn(db *gorm.DB, snapshot migrationTableSnapshot) {
 	if len(snapshot.Rows) == 0 {
 		fail("%s has no seeded migration rows", snapshot.Table)
 	}
@@ -2634,7 +3064,7 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 			}
 		}
 		accepted := fmt.Errorf("unexpected duplicate accepted")
-		err := model.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		err := db.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 			if err := tx.Table(snapshot.Table).Create(&duplicate).Error; err != nil {
 				return err
 			}
@@ -2647,7 +3077,7 @@ func assertMigrationConstraints(snapshot migrationTableSnapshot) {
 		if !strings.Contains(message, "unique constraint failed") && !strings.Contains(message, "duplicate entry") && !strings.Contains(message, "duplicate key value") {
 			fail("%s duplicate check failed for a non-uniqueness reason: %v", snapshot.Table, err)
 		}
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		if db.Dialector.Name() == "sqlite" {
 			for _, column := range constraint.Columns {
 				if !strings.Contains(message, strings.ToLower(snapshot.Table+"."+column)) {
 					fail("%s duplicate was rejected by a different constraint: %v", snapshot.Table, err)

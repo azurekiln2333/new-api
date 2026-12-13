@@ -1,6 +1,40 @@
 # Take over Kiro and Claude Code work
 
+## Unified credential priority — user, 2026-12-13
+
+- PR144 is the immediate delivery priority: one local/CPA credential table, multiple CPA nodes, domain-only CPA address input, and no step-up for routine account/CPA writes. Keep step-up for plaintext export and account deletion. Claude now owns the unified source work previously held by agy; pR owns CI, merge and release.
+- Read any failed PR144 job immediately and assign its concrete failure to a Pi. After every applicable check succeeds, run exactly one fresh-session review limited to bugs, resolve its findings, merge and follow release. This is the user-requested review for PR144, not another review gate for older account PRs.
+- After PR144 merges, integrate its unified source contract into PR134 CPA-to-local import, PR137 OAuth, and the multi-2API interface while retaining each existing feature.
+
+## Release preservation and audit continuation — user, 2026-12-13
+
+- Never manually cancel a running docker-fork.yml release that has no failed step, including run 49008795204. Preserve cancel-in-progress: false; later main merges queue naturally. Read release state and logs without cancellation.
+- After PR133 merged, PR109 passed the final head check and merged as 9a9efbca2f6e6b6f1c3ac181f9eab74f9389af2c; follow queued release 49009584931 to its actual result. Preserve its eight unfinished C2 files for separate delivery.
+- Continue R54 through PR136: Root/browser, target-bound fresh proof, transaction-authoritative actor checks, old credential revocation and durable audit; full three-engine security verification remains required.
+- PR114 ownership includes the existing export-logs-dialog.tsx and common-log-mobile-card.tsx open/close pause bindings, retaining all export, field inspection and other UI behavior.
+
+## Sprint priority and continuation — user, 2026-12-12 18:19 +08:00
+
+- Prioritize local verification, push, green CI, merge and release of account HTTP #130 and credentials UI #119. Keep original account-store/UI WIP intact and integrate in isolated recovery worktrees. Source credential import/export proofs use non-nil empty IDs under the frozen v3 contract; export query IDs are validated separately.
+- Allocate Actions slots first to performance #118/#113, account #130/#119, and near-green #99/#107/#109/#129/#122. Lower-priority PRs become green locally before pushing; avoid frequent pushes. Merge green PRs in a coordinated window to reduce duplicate Docker packaging. p2 separately received explicit authorization for #128.
+- All local Go/frontend checks use the current E:/MyNewProjects/Temp/local-ci-tools/verify.ps1 wrapper only, with shared mutex, 2.5GB free-memory guard, bounded focused tests and immediate artifact/junction cleanup. v2.1 announced hash: 60E8963F0D755DF56BD6987846C9A4778F2DC5F010C50DC83D790A5E17A26DA2. Do not bypass it or install dependencies per worktree.
+- Once a Pi finishes #130/#119, immediately continue approved Phase 0 CPA import and Phase 1 unified OAuth engine in 12-12-sub2api-pool-platforms-and-antiban, plus CNB organizations and POST /api/account/cnb/register in 12-12-multi-2api-credentials-and-cnb-org. Preserve scoped ownership and run the wrapper before delivery; no idle time while waiting for CI.
+
 ## Goal
+
+### Immediate shared-CI hotfix — 2026-12-13
+
+Repair the Pyroscope ownership fixture timeout inherited from PR113 through an
+isolated minimal PR. Preserve the production zero/default 15-second upload rate
+and all actual CPU-upload, ownership, heap/alloc and failed-start assertions; only
+the serial child-process fixture injects a shorter rate and restores it. PR132
+contains commit `7d31f692d` in `new-api-pyroscope-upload-test-20261212`. The approved
+v2.2 wrapper was rejected before vet/test by its 2500 MB memory guard (1354 MB
+available). The user authorized hosted verification instead; do not bypass the
+guard or stop user applications. Merge only after successful required checks and
+follow the Docker release. PR118 final R/W/main integration `a2aab8a3e` was pushed
+after focused model/common passed (5.410s/7.087s); final DB/race and five-sample
+performance evidence remain required.
 
 Recover and coordinate the existing new-api PRs and Pi queues handed over from Kiro and Claude Code without expanding feature scope.
 
@@ -226,3 +260,27 @@ User: "把路由炼成火，让每次请求成器。 / 每次请求都像新坯�
 - Acceptance: unit tests in `web/src/features/home/__tests__/homepage.test.tsx` and Playwright assertions in `e2e/web/tests/homepage.spec.ts` verifying (1) hero non-interactive copy/readout has `user-select: none` and `pointer-events: none` while action links keep `pointer-events: auto` and clicking over the headline/readout ignites the kiln effect without creating a text selection, and (2) both copyright notices live inside the same unified footer block with balanced layout at 1440px and 375px in light and dark themes. Owner: `wAC:pY` (R57 `home` owner).
 - R59c (Mobile touch ignite feedback): Split desktop hover cursor ring (keep `pointer: fine` only) from click/tap ignite effects. Allow `touch` and `pen` taps on `.kiln-hero` (excluding interactive `a, button` and distinguishing quick tap from vertical scroll/drag by movement threshold, e.g. <=10px) to trigger both the `GlazeCanvas` heat burst + temperature rise and a dedicated `.kiln-click-glow` ripple mounted outside the `pointer: coarse`-hidden `.kiln-cursor` container (still honoring `prefers-reduced-motion: reduce`). Never block native vertical scrolling.
 - R59d (Eliminate mobile scroll flicker): In `web/src/features/home/components/glaze-renderer.ts` and `glaze-canvas.tsx`, guard `resize()` so `canvas.width`/`canvas.height` are only reassigned when target pixel dimensions actually change (avoiding forced WebGL buffer clears during mobile address-bar resize), and immediately draw the current frame synchronously after any resize. Enable `preserveDrawingBuffer: true` on the WebGL context and promote `.kiln-glaze` to a stable GPU layer (`transform: translateZ(0); backface-visibility: hidden`) so 24fps throttling and mobile compositor scroll repaints never flash blank frames. Include mobile WebKit/Chromium Playwright verification at 375px confirming tap ignites without text selection and scrolling produces no blank/flashing canvas frames.
+
+## R54b — Root restore endpoint for soft-deleted users (user, 2026-12-12)
+
+R54's account deletion already soft-deletes the user and revokes token authentication, but the root HTTP restore operation is missing. Add a Root-only management endpoint that restores a specifically selected soft-deleted account through the existing user-management authorization and database lifecycle. The endpoint must not reveal soft-deleted accounts to non-root callers. Record a durable security-audit event identifying the acting Root and target user without secrets, and make restoration plus its audit record atomic where the existing audit outbox supports it. Restoring the account must not revive any pre-deletion browser session, personal access token, or API token; retained API-token rows should remain disabled and caches invalidated. Preserve account data and its configured status. Apply current OWASP ASVS and Authentication/Session Management/Logging guidance, including fresh re-authentication for the sensitive restore action using the existing target-bound proof mechanism.
+
+Acceptance: focused HTTP tests prove Root can restore a soft-deleted user, non-root callers and missing/wrong-target/expired proof are denied, active/nonexistent targets follow the established API error contract, restore audit has the correct actor and target, and pre-deletion browser sessions, PATs, and API tokens remain revoked after cache hydration; database integration covers SQLite, MySQL, and PostgreSQL. Include failure/rollback coverage proving an audit persistence failure cannot return a successful restore.
+
+## R60 — release runs are never cancelled to free a slot (user, 2026-12-13)
+
+The docker-fork.yml publish of a normally running release with no failed step MUST NOT be manually cancelled, especially run 49008795204, even when main has moved on. Keep `concurrency.cancel-in-progress: false` on release/main events so a new merge queues naturally behind the running publish. Release status and logs are read-only observations; the root owns Git and release actions.
+
+## R60–R62 (user, 2026-12-13)
+
+- R60 (user: "渠道卡片 并发数你读的到实时的并且没问题就直接显示 … 不要显示任何文本在那里 要么就是正确的1/10 黑色 过期了就显示蓝色紫色 … 不要显示什么无法展示已过期的文本在渠道卡片上面"). On channel cards the concurrency reading is only the number `live/limit`. Fresh readings use the normal foreground colour. A stale or unavailable reading keeps the last known number in a blue/purple tone, with the reason only in the tooltip/aria-label. No visible "无法展示" / "已过期" / "Unavailable" / "Stale" text anywhere on the card. Owner wAC:pJ (channels area); extends R41.
+- R61 (user: "渠道详情 那个模型状态 除了显示 输入token 输出token 总Token 请求数 最后使用 这些信息 能不能把模型广场那个模型状态5个小条也给搬过去"). In the channel details drawer, each model's status block also shows the five model-square status bars (24h/12h/6h/1h/10min success rate) with the same tooltip. Reuse the model-square component and data source; do not add a second computation. The bars are scoped to this channel's requests for that model. Owner wAC:pJ.
+- R62 (user: "为什么我现在主页打开加载 他那个进度条过完还会有白屏的情况排查一下原因 为什么主页加载总是会慢 以10000倍给我下去优化"). Measure first, then fix. Record the homepage load waterfall on production (HTML, JS/CSS chunks, fonts, `/api/status` and other startup calls, glaze shader init) at desktop and 375px. Find what renders white after the progress bar ends (route chunk still loading, data fetch blocking first paint, font or canvas init), and remove it. The page paints immediately with the inline loader, the route chunk is preloaded, and startup API calls are not on the critical path. Hashed assets get long-cache plus compression. Acceptance: before/after timings for first contentful paint and full interactivity in the PR, and no white frame between the loader and the page (Playwright screenshot sequence). Owner wAC:p1A (frontend load performance; coordinates with wAC:pY, which owns the home components).
+- R62 measurement clarification — user, 2026-12-13: p1A owns isolated loader/route preload/build/cache work; pY retains homepage component and shader ownership. Hosted desktop/375 Chromium/WebKit captures must record FCP, first actionable link, request waterfall, screenshot sequence, and first `canvas[data-ready=true]` after initial resize/draw; record WebGL context-loss state, viewport/DPR, and the renderer pixel cap (160,000 mobile / 260,000 desktop) separately from measured timings. The existing shader targets 24fps; source configuration is not a production timing result.
+- R63 (user, 2026-12-13: "多key管理 从上游同步模型 每个key就不能有一个全选取消全选的按钮吗 所有key就不能再有一个全选和取消全选的按钮吗"). In the multi-Key manager's sync-from-upstream model selection (added by #106), each Key's model list gets Select all / Clear buttons. A global Select all / Clear above all Keys applies to every Key's fetched models. Both buttons respect the current search filter, so only visible models change. Nothing is saved until Save, and the existing per-Key results and saved scopes are unchanged. Owner wAC:pJ (channels area). Vitest plus a Playwright case.
+- R63b (user, same session: "我拉取下来我选择完我点击完成保存了 为什么这个弹窗不会自动消失"). After the per-Key model sync selection is saved successfully, the dialog closes by itself and shows a success toast; the manager list refreshes. On a save error, the dialog stays open with the error. Regression test for both paths.
+
+## R64–R65 (user, 2026-12-13)
+
+- R64 (user: "网关拦截了错误响应消息返回给客户端 网关的通用日志还看不到上游给的错误响应消息 … 甚至在测试渠道链接也是一样"). Clients keep receiving the sanitised error with the original status code (`service.PrepareSafeClientError`, unchanged). Admins also see the upstream's original error response: status, the upstream error code/type/message and a bounded body excerpt (e.g. 4 KiB, secrets redacted). It is stored in the usage/error log under `other.admin_info.upstream_error`, so ordinary users never get it (`LogOther.SetAdmin`). It is shown in the usage-log detail and the error monitor for admins, and in the channel test result detail. One capture path is reused by relay and channel test, with no second store. Owner wAC:p14 (usage-logs area) for capture and log display; wAC:pJ for the channel test display.
+- R65 (user: "测试渠道链接 直接把响应结果放在那 把详情按钮去掉 直接点击响应结果就能弹窗详情框"). In the channel test dialog table, the result column shows the response result text directly (a truncated single line, with upstream error text for failures per R64). The separate Details button is removed. Clicking the result cell (keyboard accessible) opens the existing detail dialog. Owner wAC:pJ.
