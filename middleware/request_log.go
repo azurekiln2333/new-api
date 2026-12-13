@@ -19,38 +19,41 @@ import (
 // final authenticated rejection that no other relay path recorded.
 func RequestLogDiagnostics() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if (!common.LogConsumeEnabled && !constant.ErrorLogEnabled) || !common.BeginRequestContentCapture(c) {
-			c.Next()
-			return
+		capturing := (common.LogConsumeEnabled || constant.ErrorLogEnabled) && common.BeginRequestContentCapture(c)
+		if capturing {
+			defer model.TrackRequestContentWrites(c)()
 		}
-		defer model.TrackRequestContentWrites(c)()
 		c.Next()
-		if c.Writer.Status() < http.StatusBadRequest || c.GetBool("gateway_rejection_counted") {
-			return
-		}
-		// An upstream attempt error or a final rejection already wrote its log;
-		// the attempt/error switches also decide whether anything is recorded.
-		if c.GetBool("request_error_log_written") || c.GetBool("request_error_log_excluded") {
-			return
-		}
 		status := c.Writer.Status()
-		if c.GetInt("channel_id") == 0 && !common.RequestBodyReadAttempted(c) {
-			reason := "gateway_other"
-			switch status {
-			case http.StatusTooManyRequests:
-				reason = "rate_limit"
-			case http.StatusForbidden, http.StatusUnauthorized:
-				reason = "access_denied"
-			case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-				reason = "invalid_request"
-			}
-			countGatewayRejection(c, reason)
+		if !unrecordedRelayError(c, status) {
 			return
 		}
-		if !constant.ErrorLogEnabled {
+		if c.GetInt("channel_id") == 0 && !common.RequestBodyReadAttempted(c) {
+			countUnreadGatewayRejection(c, status)
+			return
+		}
+		if !capturing || !constant.ErrorLogEnabled {
 			return
 		}
 		err := types.NewErrorWithStatusCode(errors.New(http.StatusText(status)), types.ErrorCodeInvalidRequest, status)
 		service.RecordRelayErrorLog(c, c.GetInt("channel_id"), err, nil)
 	}
+}
+
+func unrecordedRelayError(c *gin.Context, status int) bool {
+	return status >= http.StatusBadRequest && !c.GetBool("gateway_rejection_counted") &&
+		!c.GetBool("request_error_log_written") && !c.GetBool("request_error_log_excluded")
+}
+
+func countUnreadGatewayRejection(c *gin.Context, status int) {
+	reason := "gateway_other"
+	switch status {
+	case http.StatusTooManyRequests:
+		reason = "rate_limit"
+	case http.StatusForbidden, http.StatusUnauthorized:
+		reason = "access_denied"
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		reason = "invalid_request"
+	}
+	countGatewayRejection(c, reason)
 }
