@@ -51,25 +51,36 @@ func streamResponsePaLM2OpenAI(palmResponse *PaLMChatResponse) *dto.ChatCompleti
 }
 
 func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError, string) {
+	closeBody := helper.CloseStreamBodyOnCancel(c.Request.Context(), resp)
+	defer closeBody()
 	responseText := ""
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
-	dataChan := make(chan string)
-	stopChan := make(chan bool)
-	go func() {
+	helper.SetEventStreamHeaders(c)
+	read := false
+	c.Stream(func(w io.Writer) bool {
+		if c.Request.Context().Err() != nil {
+			return false
+		}
+		if read {
+			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			return false
+		}
+		read = true
 		responseBody, err := io.ReadAll(resp.Body)
+		if c.Request.Context().Err() != nil {
+			return false
+		}
 		if err != nil {
 			common.SysLog(common.LogText("error reading stream response: %s", err.Error()))
-			stopChan <- true
-			return
+			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			return false
 		}
-		service.CloseResponseBodyGracefully(resp)
 		var palmResponse PaLMChatResponse
-		err = json.Unmarshal(responseBody, &palmResponse)
-		if err != nil {
+		if err = common.Unmarshal(responseBody, &palmResponse); err != nil {
 			common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
-			stopChan <- true
-			return
+			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			return false
 		}
 		fullTextResponse := streamResponsePaLM2OpenAI(&palmResponse)
 		fullTextResponse.Id = responseId
@@ -77,27 +88,15 @@ func palmStreamHandler(c *gin.Context, resp *http.Response) (*types.NewAPIError,
 		if len(palmResponse.Candidates) > 0 {
 			responseText = palmResponse.Candidates[0].Content
 		}
-		jsonResponse, err := json.Marshal(fullTextResponse)
+		jsonResponse, err := common.Marshal(fullTextResponse)
 		if err != nil {
 			common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
-			stopChan <- true
-			return
-		}
-		dataChan <- string(jsonResponse)
-		stopChan <- true
-	}()
-	helper.SetEventStreamHeaders(c)
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case data := <-dataChan:
-			c.Render(-1, common.CustomEvent{Data: "data: " + data})
-			return true
-		case <-stopChan:
 			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
 			return false
 		}
+		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+		return true
 	})
-	service.CloseResponseBodyGracefully(resp)
 	return nil, responseText
 }
 

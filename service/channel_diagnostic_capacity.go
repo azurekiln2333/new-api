@@ -13,6 +13,8 @@ import (
 // ChannelDiagnosticAdmission owns the waiting deadline for one trusted console
 // or background operation. It never selects a different channel or authorizes
 // access: callers revalidate current channel/key/model policy after a grant.
+type diagnosticCapacityContextKey struct{}
+
 type ChannelDiagnosticAdmission struct {
 	waiter *ChannelWaiter
 }
@@ -39,12 +41,9 @@ func (a *ChannelDiagnosticAdmission) Acquire(ctx context.Context, channelID int,
 	if channelID <= 0 {
 		return &ChannelCapacityLease{ctx: ctx}, nil
 	}
-	// Unlimited channels keep best-effort telemetry: a Redis outage must not
-	// turn an unset limit into an admission dependency or cancel their traffic.
-	if settings.MaxConcurrentRequests == nil || *settings.MaxConcurrentRequests <= 0 {
-		return AcquireChannelCapacity(ctx, channelID, settings)
-	}
-	return a.Wait(ctx, channelID, settings)
+	// Initial diagnostics return the atomic local refusal immediately. Only
+	// an explicitly classified upstream-busy retry enters Wait.
+	return AcquireChannelCapacity(ctx, channelID, settings)
 }
 
 // Wait is for an explicitly recognized upstream concurrency refusal. Unlike
@@ -87,6 +86,9 @@ func DiagnosticChannelAllocation(channel *model.Channel, position int, contexts 
 		channel.KeyEntryRevisions = current.KeyEntryRevisions
 		channel.KeyEntryIDStrings = current.KeyEntryIDStrings
 		channel.KeyEntryConcurrentRequests = current.KeyEntryConcurrentRequests
+		channel.ChannelInfo.ConcurrencyGroups = current.ChannelInfo.ConcurrencyGroups
+		channel.ChannelInfo.KeyConcurrencyGroups = current.ChannelInfo.KeyConcurrencyGroups
+		channel.ChannelInfo.ConcurrencyGroupSequence = current.ChannelInfo.ConcurrencyGroupSequence
 		channel.ChannelInfo.KeyEntryRevision = current.ChannelInfo.KeyEntryRevision
 		allocation, ok = channel.ChannelAllocationByPosition(max(0, position))
 	}
@@ -99,8 +101,11 @@ func DiagnosticChannelAllocation(channel *model.Channel, position int, contexts 
 // SameDiagnosticAllocation prevents an admitted operation from switching to a
 // sibling pool when its credentials or policy were edited while it waited.
 func SameDiagnosticAllocation(before, after model.ChannelAllocation) bool {
-	if before.ChannelID != after.ChannelID || before.EntryID != after.EntryID || before.Revision != after.Revision || before.Key != after.Key {
+	if before.ChannelID != after.ChannelID || before.EntryID != after.EntryID || before.AuthorizationEpoch != after.AuthorizationEpoch || before.Revision != after.Revision || before.Key != after.Key || before.CapacityPoolID() != after.CapacityPoolID() {
 		return false
+	}
+	if before.ConcurrencyGroupID > 0 {
+		return before.ConcurrencyGroupLimit != nil && after.ConcurrencyGroupLimit != nil && *before.ConcurrencyGroupLimit == *after.ConcurrencyGroupLimit
 	}
 	if before.MaxConcurrentRequests == nil || after.MaxConcurrentRequests == nil {
 		return before.MaxConcurrentRequests == nil && after.MaxConcurrentRequests == nil
@@ -118,21 +123,14 @@ func (a *ChannelDiagnosticAdmission) AcquireAllocation(ctx context.Context, allo
 	if a.waiter.ctx.Err() != nil {
 		return nil, channelWaitContextError(a.waiter.ctx)
 	}
-	limit := allocation.MaxConcurrentRequests
-	if limit == nil {
-		limit = settings.MaxConcurrentRequests
-	}
-	if limit == nil || *limit <= 0 {
-		return AcquireAllocationChannelCapacity(ctx, allocation)
-	}
-	return a.WaitAllocation(ctx, allocation, settings)
+	return AcquireAllocationChannelCapacity(context.WithValue(ctx, diagnosticCapacityContextKey{}, true), allocation)
 }
 
 func (a *ChannelDiagnosticAdmission) WaitAllocation(ctx context.Context, allocation model.ChannelAllocation, settings dto.ChannelSettings) (*ChannelCapacityLease, *types.NewAPIError) {
 	if allocation.EntryID <= 0 {
 		return a.Wait(ctx, allocation.ChannelID, settings)
 	}
-	grant, apiErr := a.waiter.Wait(ctx, []ChannelWaitCandidate{{ChannelID: allocation.ChannelID, Settings: settings, Allocation: allocation}})
+	grant, apiErr := a.waiter.Wait(context.WithValue(ctx, diagnosticCapacityContextKey{}, true), []ChannelWaitCandidate{{ChannelID: allocation.ChannelID, Settings: settings, Allocation: allocation}})
 	if apiErr != nil {
 		return nil, apiErr
 	}

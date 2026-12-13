@@ -159,7 +159,7 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, requestURL, reader)
+	req, err := http.NewRequestWithContext(c.Request.Context(), method, requestURL, reader)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -303,17 +303,27 @@ func (a *Adaptor) openWebSocket(c *gin.Context, info *relaycommon.RelayInfo, con
 	if err != nil {
 		return nil, err
 	}
-	// The converter closes the session when the client leaves, the idle
-	// timeout passes or the conversion ends.
+	// Install physical cancellation before the first potentially blocking
+	// frame. The response body retains that owner after this function returns.
 	converter := a.newStreamConverter(c, info, converted.State, session, session)
+	transferred := false
+	defer func() {
+		if !transferred {
+			_ = converter.Close()
+		}
+	}()
 	converter.source = &webSocketSource{session: session, touch: converter.touch, limit: streamLineLimit()}
 	for _, message := range request.Messages {
 		if err = writeWebSocketMessage(session, message); err != nil {
-			_ = session.Close()
 			return nil, types.NewError(fmt.Errorf("upstream WebSocket write failed: %w", err), types.ErrorCodeDoRequestFailed)
 		}
 	}
-	return converter.respond(c, http.Header{})
+	response, err := converter.respond(c, http.Header{})
+	if err != nil {
+		return nil, err
+	}
+	transferred = true
+	return response, nil
 }
 
 // dialWebSocket opens the upstream session of request.

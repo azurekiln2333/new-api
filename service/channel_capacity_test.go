@@ -348,7 +348,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 							// Registered before lease cleanup below, so actual owners
 							// release before only this fixture's Redis evidence is retired.
 							require.NoError(t, FlushChannelCapacityDrains(context.Background()))
-							keys := []string{channelCapacityKey(channelID), channelCapacityControlKey(channelID), channelCapacityMarkerKey(channelID)}
+							keys := []string{channelCapacityControlKey(channelID)}
 							for _, entryID := range []int64{0, allocations[1].EntryID, allocations[2].EntryID} {
 								keys = append(keys, channelCapacityPoolKey(channelID, entryID))
 							}
@@ -435,6 +435,8 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					peerPool, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocations[1])
 					require.Nil(t, apiErr, "an old active boot row does not gate new Key-pool admissions")
 					peerPool.Release()
+					// Model an inherited pending row; v3 configuration does not create one.
+					require.NoError(t, database.Model(&model.ChannelCapacityPolicy{}).Where("channel_id = ?", channelID).UpdateColumn("pending_fingerprint", "historical-pool-policy").Error)
 					require.ErrorIs(t, database.Transaction(func(tx *gorm.DB) error {
 						return model.RetireChannelCapacityParticipantTx(tx, channelID, "stopped-peer", state.Generation+1)
 					}), model.ErrChannelKeyEntryRevisionStale)
@@ -451,7 +453,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					require.Nil(t, apiErr)
 					leases = append(leases, replacement)
 					_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocations[0])
-					require.NotNil(t, apiErr, "the drained generation installs the new cap")
+					require.NotNil(t, apiErr, "retiring a historical boot cannot reset the live pool cap")
 					// Stale/deleted candidates in the first bounded page must not
 					// permanently hide an eligible pool beyond the old 256-row cap.
 					candidates := make([]ChannelWaitCandidate, channelWaitCandidateBatch+1)
@@ -532,6 +534,7 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 
 func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 	require.NoError(t, i18n.Init())
+	t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "on")
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			var driver gorm.Dialector
@@ -555,37 +558,34 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			connection.SetMaxOpenConns(1)
 			oldDB, oldType := model.DB, common.MainDatabaseType()
-			oldRedis, oldClient := common.RedisEnabled, common.RDB
 			model.DB = database
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
-			common.RedisEnabled, common.RDB = false, nil
 			t.Cleanup(func() {
-				require.NoError(t, FlushChannelCapacityDrains(context.Background()))
-				channelPoolPolicies.Lock()
-				for id, policy := range channelPoolPolicies.entries {
-					if policy.database == database {
-						delete(channelPoolPolicies.entries, id)
-					}
-				}
-				channelPoolPolicies.Unlock()
 				model.DB = oldDB
 				common.SetMainDatabaseType(oldType)
-				common.RedisEnabled, common.RDB = oldRedis, oldClient
 				require.NoError(t, connection.Close())
 			})
 			require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
-			for _, backend := range []string{"memory", "redis"} {
+			for _, backend := range []string{"fixture", "redis"} {
 				t.Run(backend, func(t *testing.T) {
-					if backend == "redis" {
+					if backend == "fixture" {
+						setupCapacityRedis(t)
+						common.RedisEnabled = false
+					} else {
 						address := os.Getenv("TEST_REDIS_ADDR")
 						if address == "" {
 							t.Skip("TEST_REDIS_ADDR missing")
 						}
 						client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
-						require.NoError(t, client.Ping(t.Context()).Err())
+						oldRedis, oldClient := common.RedisEnabled, common.RDB
 						common.RedisEnabled, common.RDB = true, client
-						t.Cleanup(func() { common.RedisEnabled, common.RDB = false, nil; require.NoError(t, client.Close()) })
+						t.Cleanup(func() {
+							common.RedisEnabled, common.RDB = oldRedis, oldClient
+							require.NoError(t, client.Close())
+						})
+						require.NoError(t, client.Ping(t.Context()).Err())
 					}
+					client := common.RDB
 					channel := model.Channel{Id: int(time.Now().UnixNano()), Key: "pending-hotfix-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
 					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
 					require.NoError(t, channel.Insert())
@@ -600,44 +600,84 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 					channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)})
 					require.NoError(t, channel.Update())
 					require.NoError(t, database.First(&channel, channel.Id).Error)
+					// v3 configuration no longer writes drain metadata. Seed the
+					// historical pending row explicitly to model an upgraded node.
+					require.NoError(t, database.Model(&model.ChannelCapacityPolicy{}).Where("channel_id = ?", channel.Id).UpdateColumn("pending_fingerprint", "historical-pending-hotfix").Error)
 					allocation, ok := channel.ChannelAllocationByPosition(0)
 					require.True(t, ok)
-					if common.RDB != nil {
-						client := common.RDB
-						require.NoError(t, client.HSet(t.Context(), channelCapacityControlKey(channel.Id), "generation", state.Generation, "0:generation", state.Generation, "0:count", 1).Err())
-						t.Cleanup(func() {
-							require.NoError(t, client.Del(context.Background(), channelCapacityKey(channel.Id), channelCapacityPoolKey(channel.Id, 0), channelCapacityControlKey(channel.Id), channelCapacityMarkerKey(channel.Id)).Err())
-						})
-					}
+					require.NoError(t, client.HSet(t.Context(), channelCapacityControlKey(channel.Id), "generation", state.Generation, "0:generation", state.Generation, "0:count", 1).Err())
+					t.Cleanup(func() {
+						// The v3 owner/marker sets are global. Leases clean up their
+						// exact members; only this channel's legacy hash is deleted.
+						require.NoError(t, client.Del(context.Background(), channelCapacityControlKey(channel.Id)).Err())
+					})
 					t.Run("dead_boot_does_not_block_admission_or_diagnostic", func(t *testing.T) {
 						first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 						require.Nil(t, apiErr, "SQL pending is advisory even when the old boot never reported drained")
+						require.NotNil(t, first)
 						t.Cleanup(first.Release)
-						var participant model.ChannelCapacityParticipant
-						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).First(&participant).Error)
-						assert.True(t, participant.Active, "the admitted boot remains visible while pending")
+						// The admitted owner is visible in the shared Redis pool,
+						// without adding a new SQL participant or clearing old state.
+						now, err := client.Time(t.Context()).Result()
+						require.NoError(t, err)
+						expiry, err := client.ZScore(t.Context(), channelCapacityOwnersKey, first.owner).Result()
+						require.NoError(t, err)
+						assert.Greater(t, expiry, float64(now.UnixMilli()))
+						var participants []model.ChannelCapacityParticipant
+						require.NoError(t, database.Where("channel_id = ?", channel.Id).Find(&participants).Error)
+						assert.Equal(t, []model.ChannelCapacityParticipant{{ChannelID: channel.Id, BootID: "dead-boot-hotfix", Active: true}}, participants)
+						var policy model.ChannelCapacityPolicy
+						require.NoError(t, database.Where("channel_id = ?", channel.Id).First(&policy).Error)
+						assert.Equal(t, state.Generation, policy.Generation)
+						assert.Equal(t, "historical-pending-hotfix", policy.PendingFingerprint)
 						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 						defer cancel()
 						admission := NewChannelDiagnosticAdmission(ctx, 1)
 						defer admission.Close()
 						second, apiErr := admission.AcquireAllocation(ctx, allocation, channel.GetSetting())
-						require.Nil(t, apiErr, "channel test must leave WaitAllocation with a lease while capacity is free")
+						require.Nil(t, apiErr, "channel test returns a lease immediately while capacity is free")
+						require.NotNil(t, second)
 						t.Cleanup(second.Release)
-						sample := ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
-						require.NotNil(t, sample.Current)
-						assert.Equal(t, 2, *sample.Current)
+						channels, keys := ReadChannelAndKeyConcurrency(t.Context(), []int{channel.Id})
+						assert.Equal(t, common.GetPointer(2), channels[channel.Id].Current)
+						assert.Equal(t, common.GetPointer(2), keys[allocation.EntryID].Current)
+						assert.Equal(t, channels[channel.Id].SampleTime, keys[allocation.EntryID].SampleTime)
 						require.NoError(t, database.Transaction(func(tx *gorm.DB) error {
 							return model.RetireChannelCapacityParticipantTx(tx, channel.Id, "dead-boot-hotfix", state.Generation)
 						}))
-						_, apiErr = AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.True(t, first.renew(), "retiring the SQL boot cannot invalidate a live Redis owner")
+						assert.NoError(t, second.Context().Err())
+						refused, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.Nil(t, refused)
 						require.NotNil(t, apiErr, "real occupied leases still enforce the configured limit")
 						assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+						var evidence ChannelCapacityEvidence
+						require.NoError(t, common.Unmarshal(apiErr.Metadata, &evidence))
+						assert.Equal(t, ChannelCapacityEvidence{ResourceType: "channel_pool", ChannelID: channel.Id, PoolID: "0", LiveCount: common.GetPointer(2), Limit: 2}, evidence)
+						refused, apiErr = admission.AcquireAllocation(ctx, allocation, channel.GetSetting())
+						require.Nil(t, refused)
+						require.NotNil(t, apiErr, "a saturated channel test returns the same immediate local refusal")
+						assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+						var diagnosticEvidence ChannelCapacityEvidence
+						require.NoError(t, common.Unmarshal(apiErr.Metadata, &diagnosticEvidence))
+						assert.Equal(t, evidence, diagnosticEvidence)
+						first.Release()
+						successor, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.Nil(t, apiErr)
+						require.NotNil(t, successor)
+						t.Cleanup(successor.Release)
+						first.Release()
+						assert.Equal(t, common.GetPointer(2), ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id].Current, "an old release cannot erase its live successor")
+						successor.Release()
+						second.Release()
+						assert.Equal(t, common.GetPointer(0), ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id].Current)
 					})
 					t.Run("off_counts_beyond_limit_and_bypasses_queue", func(t *testing.T) {
 						t.Setenv("CHANNEL_CAPACITY_ENFORCEMENT", "off")
 						stale := allocation
 						stale.Revision++
-						_, apiErr := AcquireAllocationChannelCapacity(t.Context(), stale)
+						refused, apiErr := AcquireAllocationChannelCapacity(t.Context(), stale)
+						require.Nil(t, refused)
 						require.NotNil(t, apiErr, "the emergency switch disables capacity, not saved allocation validation")
 						assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
 						var leases []*ChannelCapacityLease
@@ -649,6 +689,7 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 						for range 3 {
 							lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 							require.Nil(t, apiErr)
+							require.NotNil(t, lease)
 							leases = append(leases, lease)
 						}
 						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -658,19 +699,24 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 						waiter.maxTotal, waiter.maxUser = 0, 0
 						grant, apiErr := waiter.Wait(ctx, []ChannelWaitCandidate{{ChannelID: channel.Id, Settings: channel.GetSetting(), Allocation: allocation}})
 						require.Nil(t, apiErr, "off never registers a queue ticket or applies queue bounds")
+						require.NotNil(t, grant)
+						require.NotNil(t, grant.Lease)
 						leases = append(leases, grant.Lease)
+						assert.Empty(t, waiter.ticketID, "the bypass never created a queue ticket")
 						sample := ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id]
-						require.NotNil(t, sample.Current)
-						assert.Equal(t, 4, *sample.Current)
-						if backend == "redis" {
-							client := common.RDB
-							common.RDB = nil
-							lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
-							common.RDB = client
-							require.Nil(t, apiErr, "off still serves when counting Redis is unavailable")
+						assert.Equal(t, common.GetPointer(4), sample.Current)
+						common.RDB = nil
+						lease, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
+						common.RDB = client
+						require.Nil(t, apiErr, "off still serves when counting Redis is unavailable")
+						require.NotNil(t, lease)
+						lease.Release()
+						assert.NoError(t, leases[0].Context().Err())
+						assert.Equal(t, common.GetPointer(4), ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id].Current)
+						for _, lease := range leases {
 							lease.Release()
-							assert.NoError(t, leases[0].Context().Err())
 						}
+						assert.Equal(t, common.GetPointer(0), ReadChannelConcurrency(t.Context(), []int{channel.Id})[channel.Id].Current)
 					})
 				})
 			}
@@ -1523,6 +1569,36 @@ func waitForChannelCapacityReleaseCleanup(t *testing.T, lease *ChannelCapacityLe
 	}
 }
 
+// channelCapacityAdmissionForTest uses the same full resource vector as the host
+// while allowing exact-owner replay and deterministic renewal fault injection.
+func channelCapacityAdmissionForTest(ctx context.Context, client *redis.Client, channelID, limit int, owner string, ttl time.Duration) *redis.Cmd {
+	keys := []string{channelCapacityOwnersKey, channelCapacityEpochKey, channelPoolQueueKey(channelID, 0), channelWaitGlobalKey, channelAccountQueueKey(0), "new-api:capacity:{leases}:admission:" + owner}
+	return channelCapacityAcquireScript.Run(ctx, client, keys, limit, owner, ttl.Milliseconds(), 0, 1)
+}
+
+func channelWaitReceiptForTest(t *testing.T, owner string) string {
+	t.Helper()
+	parts := strings.SplitN(owner, ":", 4)
+	require.Len(t, parts, 4)
+	nonce, _, ok := strings.Cut(parts[3], "|")
+	require.True(t, ok)
+	return channelWaitGrantKey(nonce)
+}
+
+func cleanupChannelCapacityForTest(t *testing.T, client *redis.Client, channelID int) {
+	t.Helper()
+	prefix := fmt.Sprintf("%d:", channelID)
+	for _, key := range []string{channelCapacityOwnersKey, channelCapacityIncompleteKey} {
+		members, err := client.ZRange(context.Background(), key, 0, -1).Result()
+		require.NoError(t, err)
+		for _, member := range members {
+			if strings.HasPrefix(member, prefix) {
+				require.NoError(t, client.ZRem(context.Background(), key, member).Err())
+			}
+		}
+	}
+}
+
 func TestChannelCapacityRedis(t *testing.T) {
 	address := os.Getenv("TEST_REDIS_ADDR")
 	if address == "" {
@@ -1692,24 +1768,28 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NotNil(t, apiErr)
 	})
 	t.Run("same live owner replay preserves its slot before cap and queue checks", func(t *testing.T) {
-		const owner = "capacity-replay-owner"
 		replayChannel := channelID + 1
+		owner := fmt.Sprintf("%d:0:0:capacity-replay-owner|0", replayChannel)
+		otherOwner := fmt.Sprintf("%d:0:0:capacity-other-owner|0", replayChannel)
 		key := channelCapacityKey(replayChannel)
-		keys := []string{key, channelWaitQueueKey(replayChannel), channelWaitGlobalKey}
 		busyKey := channelWaitBusyKey(replayChannel)
-		t.Cleanup(func() { require.NoError(t, client.Del(ctx, key, busyKey).Err()) })
-		admitted, err := channelCapacityAcquireScript.Run(ctx, client, keys, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		t.Cleanup(func() {
+			cleanupChannelCapacityForTest(t, client, replayChannel)
+			require.NoError(t, client.Del(ctx, busyKey).Err())
+		})
+		admitted, err := channelCapacityAdmissionForTest(ctx, client, replayChannel, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		require.Equal(t, 1, admitted)
+		require.Len(t, admitted, 5)
+		require.EqualValues(t, 1, admitted[0])
 		score, err := client.ZScore(ctx, key, owner).Result()
 		require.NoError(t, err)
 		require.NoError(t, client.PExpire(ctx, key, 15*time.Second).Err())
-		replayed, err := channelCapacityAcquireScript.Run(ctx, peer, keys, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		replayed, err := channelCapacityAdmissionForTest(ctx, peer, replayChannel, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Equal(t, 1, replayed, "the occupied slot belongs to this same admitted operation")
-		other, err := channelCapacityAcquireScript.Run(ctx, peer, keys, 1, "capacity-other-owner", channelCapacityLeaseTTL.Milliseconds()).Int()
+		assert.EqualValues(t, 1, replayed[0], "the occupied slot belongs to this same admitted operation")
+		other, err := channelCapacityAdmissionForTest(ctx, peer, replayChannel, 1, otherOwner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Zero(t, other, "a different owner cannot exceed the cap")
+		assert.Zero(t, other[0], "a different owner cannot exceed the cap")
 
 		coordinator := newChannelWaitCoordinator(peer)
 		coordinator.running = true
@@ -1720,12 +1800,12 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NoError(t, err)
 		probe := map[string]any{"probe": "existing-probe", "probe_until": 123, "until": 456}
 		require.NoError(t, client.HSet(ctx, busyKey, probe).Err())
-		replayed, err = channelCapacityAcquireScript.Run(ctx, peer, keys, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		replayed, err = channelCapacityAdmissionForTest(ctx, peer, replayChannel, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Equal(t, 1, replayed, "a later waiter cannot invalidate an already admitted owner")
-		other, err = channelCapacityAcquireScript.Run(ctx, peer, keys, 2, "capacity-other-owner", channelCapacityLeaseTTL.Milliseconds()).Int()
+		assert.EqualValues(t, 1, replayed[0], "a later waiter cannot invalidate an already admitted owner")
+		other, err = channelCapacityAdmissionForTest(ctx, peer, replayChannel, 2, otherOwner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Zero(t, other, "a new owner still respects the queue even with spare capacity")
+		assert.EqualValues(t, -3, other[0], "a new owner still respects the queue even with spare capacity")
 		retainedScore, err := client.ZScore(ctx, key, owner).Result()
 		require.NoError(t, err)
 		assert.Equal(t, score, retainedScore, "replay confirms ownership without renewing it")
@@ -1743,9 +1823,9 @@ func TestChannelCapacityRedis(t *testing.T) {
 
 		require.NoError(t, client.Del(ctx, busyKey).Err())
 		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: 0, Member: owner}).Err())
-		replayed, err = channelCapacityAcquireScript.Run(ctx, peer, keys, 2, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		replayed, err = channelCapacityAdmissionForTest(ctx, peer, replayChannel, 2, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Zero(t, replayed, "an expired owner cannot bypass a waiting request")
+		assert.EqualValues(t, -4, replayed[0], "an expired owner cannot bypass a waiting request")
 		dispatchChannelWaitTest(coordinator)
 		var granted channelWaitResult
 		select {
@@ -1756,9 +1836,9 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.Nil(t, granted.err)
 		require.NotNil(t, granted.grant)
 		t.Cleanup(granted.grant.Lease.Release)
-		replayed, err = channelCapacityAcquireScript.Run(ctx, peer, keys, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		replayed, err = channelCapacityAdmissionForTest(ctx, peer, replayChannel, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		assert.Zero(t, replayed, "an expired owner cannot displace the admitted successor")
+		assert.EqualValues(t, -4, replayed[0], "an expired owner cannot displace the admitted successor")
 		assert.EqualValues(t, 1, client.ZCard(ctx, key).Val())
 		_, err = client.ZScore(ctx, key, owner).Result()
 		assert.ErrorIs(t, err, redis.Nil)
@@ -1772,7 +1852,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply}, nil
+				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply, replyHead: "*5\r\n"}, nil
 			},
 		})
 		t.Cleanup(func() { _ = isolated.Close() })
@@ -1803,7 +1883,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply, replyHead: ":"}, nil
+				return &capacityLostReplyConn{Conn: conn, reader: bufio.NewReader(conn), loseReply: &loseReply, replyHead: "*2\r\n"}, nil
 			},
 		})
 		t.Cleanup(func() { _ = isolated.Close() })
@@ -1821,9 +1901,10 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NoError(t, err)
 		expiry, err := peer.ZScore(ctx, channelWaitGlobalKey, entry.id).Result()
 		require.NoError(t, err)
-		registered, err := channelWaitRegisterScript.Run(ctx, peer, []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitSequenceKey, channelWaitQueueKey(queuedChannel)}, entry.id, time.Hour.Milliseconds(), 1000, 1).Int()
+		registrationKeys := append([]string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitSequenceKey, channelWaitTicketKey(entry.id)}, entry.queueKeys...)
+		registered, err := channelWaitRegisterScript.Run(ctx, peer, registrationKeys, entry.id, time.Hour.Milliseconds(), 1000, 1, entry.sequence, channelCapacityLeaseTTL.Milliseconds(), entry.redisDeadline).Int64Slice()
 		require.NoError(t, err)
-		assert.Equal(t, 1, registered, "same ticket is not rejected by its own per-user queue count")
+		assert.Equal(t, []int64{entry.sequence, entry.redisDeadline}, registered, "same ticket retains its original sequence and deadline despite its own per-user queue count")
 		assert.Equal(t, position, peer.ZScore(ctx, channelWaitQueueKey(queuedChannel), entry.id).Val())
 		assert.Equal(t, expiry, peer.ZScore(ctx, channelWaitGlobalKey, entry.id).Val(), "replay never extends the original queue deadline")
 		rejected := coordinator.register(channelWaitTestEntry(entry.userID, entry.candidates...), 1000, 1)
@@ -1871,7 +1952,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				t.Cleanup(lease.Release)
 				assert.False(t, loseReply.Load(), "the real Redis grant reply was lost before pipeline retry")
 				assert.EqualValues(t, 1, peer.ZCard(ctx, channelCapacityKey(queuedChannel)).Val())
-				assert.Zero(t, peer.Exists(ctx, channelWaitGrantKey(lease.owner)).Val(), "a delivered receipt is cleaned after the pipeline completes")
+				assert.Zero(t, peer.Exists(ctx, channelWaitReceiptForTest(t, lease.owner)).Val(), "a delivered receipt is cleaned after the pipeline completes")
 				assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
 				if withProbe {
 					assert.Equal(t, lease.owner, lease.waitProbeOwner)
@@ -1891,9 +1972,13 @@ func TestChannelCapacityRedis(t *testing.T) {
 	t.Run("queued grant replay cannot renew or revive lost slot and probe ownership", func(t *testing.T) {
 		queuedChannel := channelID + 6
 		key, busyKey := channelCapacityKey(queuedChannel), channelWaitBusyKey(queuedChannel)
-		const owner = "queue-replay-owner"
-		receiptKey := channelWaitGrantKey(owner)
-		t.Cleanup(func() { require.NoError(t, peer.Del(ctx, key, busyKey, receiptKey).Err()) })
+		const attemptOwner = "queue-replay-owner"
+		owner := fmt.Sprintf("%d:0:0:%s|0", queuedChannel, attemptOwner)
+		receiptKey := channelWaitGrantKey(attemptOwner)
+		t.Cleanup(func() {
+			cleanupChannelCapacityForTest(t, peer, queuedChannel)
+			require.NoError(t, peer.Del(ctx, busyKey, receiptKey).Err())
+		})
 		coordinator := newChannelWaitCoordinator(client)
 		coordinator.running = true
 		candidate := ChannelWaitCandidate{ChannelID: queuedChannel, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
@@ -1901,8 +1986,10 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.Nil(t, coordinator.register(entry, 1000, 20))
 		t.Cleanup(func() { coordinator.remove(entry) })
 		require.NoError(t, peer.HSet(ctx, busyKey, "until", 0).Err())
-		keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), receiptKey, channelWaitQueueKey(queuedChannel), key, busyKey}
-		args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, 1}
+		keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), receiptKey, channelCapacityOwnersKey, channelCapacityEpochKey, channelAccountQueueKey(0), channelWaitTicketKey(entry.id)}
+		keys = append(keys, entry.queueKeys...)
+		keys = append(keys, candidate.queueKey(), candidate.busyKey())
+		args := []any{entry.id, attemptOwner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, entry.sequence, entry.redisDeadline, strings.Join(entry.queueKeys, "\n"), len(entry.queueKeys), 1, 0, owner}
 		granted, err := client.Eval(ctx, channelWaitAcquireLua, keys, args...).Int64Slice()
 		require.NoError(t, err)
 		require.Equal(t, []int64{1, 1}, granted)
@@ -1952,7 +2039,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		isolated.AddHook(fault)
 		queuedChannel := channelID + 7
 		key, busyKey := channelCapacityKey(queuedChannel), channelWaitBusyKey(queuedChannel)
-		t.Cleanup(func() { require.NoError(t, peer.Del(ctx, key, busyKey).Err()) })
+		t.Cleanup(func() { require.NoError(t, peer.Del(ctx, busyKey).Err()) })
 		settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)}
 		other, apiErr := acquireRedisChannelCapacity(ctx, peer, queuedChannel, 2)
 		require.Nil(t, apiErr)
@@ -1979,7 +2066,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NotNil(t, result.err)
 		assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
 		require.NotEmpty(t, unconfirmedOwner, "the lost reply followed an actual Redis grant")
-		assert.Zero(t, peer.Exists(ctx, channelWaitGrantKey(unconfirmedOwner)).Val())
+		assert.Zero(t, peer.Exists(ctx, channelWaitReceiptForTest(t, unconfirmedOwner)).Val())
 		owners, err := peer.ZRange(ctx, key, 0, -1).Result()
 		require.NoError(t, err)
 		assert.Equal(t, []string{other.owner}, owners, "failed admission cleanup cannot release another live owner")
@@ -2002,7 +2089,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				isolated.AddHook(fault)
 				queuedChannel := channelID + 8
 				key, busyKey := channelCapacityKey(queuedChannel), channelWaitBusyKey(queuedChannel)
-				t.Cleanup(func() { require.NoError(t, peer.Del(ctx, key, busyKey).Err()) })
+				t.Cleanup(func() { require.NoError(t, peer.Del(ctx, busyKey).Err()) })
 				const foreignEntryID = int64(9007199254740993)
 				foreign, apiErr := acquireRedisChannelCapacityForEntry(ctx, peer, queuedChannel, 2, foreignEntryID)
 				require.Nil(t, apiErr)
@@ -2065,7 +2152,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 				assert.NotContains(t, output.String(), "phase=queue_acquire", "dispatch never writes diagnostics under the coordinator lock")
 				releaseGate.Do(func() { close(allowZRem) })
 				require.Eventually(t, func() bool { return coordinator.cleanupWorkers.Load() == 0 }, 3*time.Second, 10*time.Millisecond)
-				assert.Zero(t, peer.Exists(ctx, channelWaitGrantKey(owner)).Val(), "retry removes the exact receipt")
+				assert.Zero(t, peer.Exists(ctx, channelWaitReceiptForTest(t, owner)).Val(), "retry removes the exact receipt")
 				assert.Zero(t, peer.ZCard(ctx, channelWaitQueueKey(queuedChannel)).Val())
 				assert.Zero(t, peer.ZCard(ctx, channelWaitUserKey(entry.userID)).Val())
 				_, err := peer.ZScore(ctx, channelWaitGlobalKey, entry.id).Result()
@@ -2153,21 +2240,22 @@ func TestChannelCapacityRedis(t *testing.T) {
 		// caller cancels; the actual renewal still fails closed at its deadline.
 		detached := newChannelCapacityLease(requestCtx, diagnosticChannel)
 		defer detached.cancel(context.Canceled)
-		detached.client = isolated
-		detached.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
+		detached.client, detached.key = isolated, channelCapacityOwnersKey
+		detached.renewalBudget = time.Now().Add(channelCapacityLeaseTTL)
 		cancel()
 		assert.Nil(t, detached.control.Err(), "caller cancellation must not cancel detached ownership")
 		assert.True(t, detached.renew(), "a transient command failure retains the existing bounded retry")
 		assert.Nil(t, detached.Err())
-		detached.leaseExpiry.Store(time.Now().Add(channelCapacityRenewalSafetyMargin / 2).UnixNano())
+		detached.renewalBudget = time.Now().Add(-time.Nanosecond)
 		assert.False(t, detached.renew())
 		require.NotNil(t, detached.Err())
 		assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, detached.Err().GetErrorCode())
 		logged := output.String()
-		for _, phase := range []string{"admission", "queue_register", "queue_acquire", "busy_report", "renewal"} {
+		for _, phase := range []string{"admission", "queue_register", "busy_report", "renewal"} {
 			assert.Contains(t, logged, "phase="+phase+" error_class=redis_command")
 		}
-		assert.Contains(t, logged, "phase=renewal error_class=ownership_deadline")
+		assert.Contains(t, logged, "phase=queue_acquire error_class=queue_coordination")
+		assert.Contains(t, logged, "phase=renewal error_class=renewal_budget_exhausted")
 		assert.Equal(t, 6, strings.Count(logged, "| capacity-redis-request |"))
 		for _, hidden := range []string{secret, "private-user", "capacity-secret", "private-redis.invalid", "owner-secret", entry.id, channelCapacityKey(diagnosticChannel)} {
 			assert.NotContains(t, logged, hidden)
@@ -2218,7 +2306,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 			lease.client = peer
 			lease.Release()
 		}()
-		t.Cleanup(func() { require.NoError(t, client.Del(ctx, lease.key).Err()) })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, channelID) })
 		require.NoError(t, isolated.Close())
 		assert.False(t, lease.renew())
 		assert.True(t, errors.Is(lease.Context().Err(), context.Canceled))
@@ -2232,32 +2320,33 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { _ = isolated.Close() })
 		fault := &capacityRedisFaultHook{}
 		isolated.AddHook(fault)
-		key, owner := channelCapacityKey(channelID), t.Name()
+		key, owner := channelCapacityKey(channelID), fmt.Sprintf("%d:0:0:%s|0", channelID, t.Name())
 		started := time.Now()
-		admitted, err := channelCapacityAcquireScript.Run(ctx, isolated, []string{key, channelWaitQueueKey(channelID), channelWaitGlobalKey}, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		admitted, err := channelCapacityAdmissionForTest(ctx, isolated, channelID, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		require.Equal(t, 1, admitted)
+		require.Len(t, admitted, 5)
+		require.EqualValues(t, 1, admitted[0])
 		// Manual maintenance makes the deadline transitions deterministic; no
 		// background timer races the fault injections.
 		lease := newChannelCapacityLease(ctx, channelID)
 		lease.client, lease.key, lease.owner, lease.done = isolated, key, owner, make(chan struct{})
 		close(lease.done)
-		lease.leaseExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())
+		lease.renewalBudget = started.Add(channelCapacityLeaseTTL - channelCapacityRenewalSafetyMargin)
 		t.Cleanup(lease.Release)
-		confirmed := lease.leaseExpiry.Load()
+		confirmed := lease.renewalDeadline()
 		fault.before.Store(true)
 		require.True(t, lease.renew(), "a transient failure inside the confirmed TTL can retry")
 		assert.NoError(t, lease.Context().Err())
-		assert.Equal(t, confirmed, lease.leaseExpiry.Load())
+		assert.Equal(t, confirmed, lease.renewalDeadline())
 		fault.before.Store(false)
 		fault.after.Store(true)
 		require.True(t, lease.renew(), "a successful write with a lost reply remains ambiguous")
-		assert.Equal(t, confirmed, lease.leaseExpiry.Load(), "a lost reply cannot extend the confirmed deadline")
+		assert.Equal(t, confirmed, lease.renewalDeadline(), "a lost reply cannot extend the confirmed deadline")
 		fault.after.Store(false)
 		require.True(t, lease.renew(), "a confirmed recovery keeps the same admitted attempt alive")
 		assert.NoError(t, lease.Context().Err())
-		assert.GreaterOrEqual(t, lease.leaseExpiry.Load(), confirmed)
-		lease.leaseExpiry.Store(time.Now().Add(channelCapacityRenewalSafetyMargin / 2).UnixNano())
+		assert.False(t, lease.renewalDeadline().Before(confirmed))
+		lease.renewalBudget = time.Now().Add(-time.Nanosecond)
 		fault.before.Store(true)
 		assert.False(t, lease.renew(), "unknown renewal must stop before another gateway can reuse its slot")
 		require.NotNil(t, lease.Err())
@@ -2272,22 +2361,22 @@ func TestChannelCapacityRedis(t *testing.T) {
 	})
 	t.Run("expired probe cannot renew or admit overlapping work", func(t *testing.T) {
 		output := captureCapacityDiagnostics(t)
-		key, owner := channelCapacityKey(channelID), t.Name()
-		admitted, err := channelCapacityAcquireScript.Run(ctx, client, []string{key, channelWaitQueueKey(channelID), channelWaitGlobalKey}, 1, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		key, owner := channelCapacityKey(channelID), fmt.Sprintf("%d:0:0:%s|0", channelID, t.Name())
+		admitted, err := channelCapacityAdmissionForTest(ctx, client, channelID, 1, owner, channelCapacityLeaseTTL).Int64Slice()
 		require.NoError(t, err)
-		require.Equal(t, 1, admitted)
+		require.Len(t, admitted, 5)
+		require.EqualValues(t, 1, admitted[0])
 		lease := newChannelCapacityLease(ctx, channelID)
 		lease.client, lease.key, lease.owner, lease.done = client, key, owner, make(chan struct{})
 		close(lease.done)
-		lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
+		lease.renewalBudget = time.Now().Add(channelCapacityLeaseTTL - channelCapacityRenewalSafetyMargin)
 		lease.waitCoordinator, lease.waitProbeOwner = newChannelWaitCoordinator(client), owner
-		lease.probeExpiry.Store(time.Now().Add(channelCapacityRenewalSafetyMargin / 2).UnixNano())
 		t.Cleanup(lease.Release)
 		require.NoError(t, client.HSet(ctx, channelWaitBusyKey(channelID), "probe", owner, "probe_until", 0).Err())
 		t.Cleanup(func() { require.NoError(t, client.Del(ctx, channelWaitBusyKey(channelID)).Err()) })
 		assert.False(t, lease.renew(), "probe ownership bounds renewal even when capacity TTL remains")
 		require.NotNil(t, lease.Err())
-		assert.Contains(t, output.String(), "phase=probe_renewal error_class=ownership_deadline")
+		assert.Contains(t, output.String(), "phase=probe_renewal error_class=owner_missing_or_expired")
 		assert.NotContains(t, output.String(), owner)
 		renewed, err := channelWaitProbeRenewScript.Run(ctx, client, []string{channelWaitBusyKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 		require.NoError(t, err)
@@ -2320,7 +2409,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		samples = ReadChannelConcurrency(ctx, []int{unlimitedChannel})
 		require.NotNil(t, samples[unlimitedChannel].Current)
 		assert.Equal(t, 0, *samples[unlimitedChannel].Current)
-		require.NoError(t, client.Del(ctx, channelCapacityKey(unlimitedChannel)).Err())
+		cleanupChannelCapacityForTest(t, client, unlimitedChannel)
 	})
 	t.Run("unlimited registration failure preserves traffic and an honest sample", func(t *testing.T) {
 		previousRedis, previousClient := common.RedisEnabled, common.RDB
@@ -2361,15 +2450,17 @@ func TestChannelCapacityRedis(t *testing.T) {
 		readChannel := int(time.Now().UnixNano())
 		key := channelCapacityKey(readChannel)
 		const expiredEntry, liveEntry = int64(9007199254740993), int64(9007199254740994)
-		const expiredOwner, liveOwner = "expired-owner|9007199254740993", "live-owner|9007199254740994"
+		expiredOwner := fmt.Sprintf("%d:0:0:expired-owner|9007199254740993", readChannel)
+		liveOwner := fmt.Sprintf("%d:0:0:live-owner|9007199254740994", readChannel)
+		unattributedOwner := fmt.Sprintf("%d:0:0:unattributed-owner|0", readChannel)
 		liveScore := float64(time.Now().Add(time.Minute).UnixMilli())
 		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: 0, Member: expiredOwner}).Err())
 		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: liveScore, Member: liveOwner}).Err())
-		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: liveScore, Member: "legacy-unattributed-owner"}).Err())
-		t.Cleanup(func() { _ = client.Del(ctx, key).Err() })
+		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: liveScore, Member: unattributedOwner}).Err())
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, readChannel) })
 		samples := ReadChannelConcurrency(ctx, []int{readChannel})
 		require.NotNil(t, samples[readChannel].Current)
-		assert.Equal(t, 2, *samples[readChannel].Current, "unexpired attributed and legacy owners both count in channel totals")
+		assert.Equal(t, 2, *samples[readChannel].Current, "unexpired attributed and unattributed owners both count in channel totals")
 		keySamples := ReadChannelKeyConcurrency(ctx, []int{readChannel})
 		require.Len(t, keySamples, 1)
 		assert.NotContains(t, keySamples, expiredEntry)
@@ -2389,7 +2480,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { _ = isolated.Close() })
 		common.RedisEnabled, common.RDB = true, isolated
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
-		t.Cleanup(func() { _ = client.Del(ctx, channelCapacityKey(channelID)).Err() })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, channelID) })
 		const entryID = int64(710231)
 		acquireRequestKeyCapacityForTest(t, t.Context(), channelID, entryID, dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
 		require.NoError(t, isolated.Close())
@@ -2409,7 +2500,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		const entryID = int64(710261)
 		lease := acquireRequestKeyCapacityForTest(t, t.Context(), recoveringChannel, entryID, dto.ChannelSettings{})
 		t.Cleanup(func() {
-			_ = client.Del(ctx, channelCapacityKey(recoveringChannel), channelCapacityMarkerKey(recoveringChannel)).Err()
+			cleanupChannelCapacityForTest(t, client, recoveringChannel)
 		})
 		// Simulate the coordinator losing this live owner's entry; the owner is
 		// still running, so it must return to the shared count.
@@ -2449,8 +2540,8 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		remoteChannel := int(time.Now().UnixNano())
 		key, markerKey := channelCapacityKey(remoteChannel), channelCapacityMarkerKey(remoteChannel)
-		t.Cleanup(func() { _ = client.Del(ctx, key, markerKey).Err() })
-		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(time.Now().Add(time.Minute).UnixMilli()), Member: "peer-owner|710241"}).Err())
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, remoteChannel) })
+		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(time.Now().Add(time.Minute).UnixMilli()), Member: fmt.Sprintf("%d:0:0:peer-owner|710241", remoteChannel)}).Err())
 		samples := ReadChannelConcurrency(ctx, []int{remoteChannel})
 		require.NotNil(t, samples[remoteChannel].Current)
 		assert.Equal(t, 1, *samples[remoteChannel].Current)
@@ -2458,7 +2549,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		require.NotNil(t, keySamples[int64(710241)].Current)
 		assert.Equal(t, 1, *keySamples[int64(710241)].Current)
 		// Another gateway publishes the marker for its own lost owner.
-		_, err := channelCapacityMarkerScript.Run(ctx, client, []string{markerKey}, "peer-lost-owner", channelCapacityMarkerTTL.Milliseconds()).Int()
+		_, err := channelCapacityMarkerScript.Run(ctx, client, []string{markerKey}, fmt.Sprintf("%d:0:0:peer-lost-owner|0", remoteChannel), channelCapacityMarkerTTL.Milliseconds()).Int()
 		require.NoError(t, err)
 		samples = ReadChannelConcurrency(ctx, []int{remoteChannel})
 		assert.Nil(t, samples[remoteChannel].Current, "a peer's incomplete marker is visible here too")
@@ -2466,11 +2557,11 @@ func TestChannelCapacityRedis(t *testing.T) {
 		keySamples = ReadChannelKeyConcurrency(ctx, []int{remoteChannel})
 		require.Contains(t, keySamples, int64(710241))
 		assert.Nil(t, keySamples[int64(710241)].Current, "a peer marker invalidates per-Key counts too")
-		require.NoError(t, client.ZAdd(ctx, markerKey, &redis.Z{Score: 0, Member: "peer-lost-owner"}).Err())
+		require.NoError(t, client.ZAdd(ctx, markerKey, &redis.Z{Score: 0, Member: fmt.Sprintf("%d:0:0:peer-lost-owner|0", remoteChannel)}).Err())
 		keySamples = ReadChannelKeyConcurrency(ctx, []int{remoteChannel})
 		require.NotNil(t, keySamples[int64(710241)].Current)
 		assert.Equal(t, 1, *keySamples[int64(710241)].Current)
-		markerScore, err := client.ZScore(ctx, markerKey, "peer-lost-owner").Result()
+		markerScore, err := client.ZScore(ctx, markerKey, fmt.Sprintf("%d:0:0:peer-lost-owner|0", remoteChannel)).Result()
 		require.NoError(t, err, "sampling ignores expired markers without reaping them")
 		assert.Zero(t, markerScore)
 	})
@@ -2480,7 +2571,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		ambiguousChannel := int(time.Now().UnixNano())
 		key := channelCapacityKey(ambiguousChannel)
-		t.Cleanup(func() { _ = client.Del(ctx, key, channelCapacityMarkerKey(ambiguousChannel)).Err() })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, ambiguousChannel) })
 		lease, apiErr := AcquireChannelCapacity(ctx, ambiguousChannel, dto.ChannelSettings{})
 		require.Nil(t, apiErr)
 		// The owner entry exists even though a lost registration reply means the
@@ -2498,8 +2589,8 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		countChannel := int(time.Now().UnixNano())
 		key := channelCapacityKey(countChannel)
-		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(time.Now().Add(time.Minute).UnixMilli()), Member: "owner|710251"}).Err())
-		t.Cleanup(func() { _ = client.Del(ctx, key).Err() })
+		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(time.Now().Add(time.Minute).UnixMilli()), Member: fmt.Sprintf("%d:0:0:owner|710251", countChannel)}).Err())
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, client, countChannel) })
 		require.NoError(t, client.ScriptFlush(ctx).Err())
 		keySamples := ReadChannelKeyConcurrency(ctx, []int{countChannel})
 		require.NotNil(t, keySamples[int64(710251)].Current, "per-Key reads do not depend on the Redis script cache")
@@ -2514,7 +2605,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		releaseChannel := int(time.Now().UnixNano())
 		key := channelCapacityKey(releaseChannel)
-		t.Cleanup(func() { _ = peer.Del(ctx, key).Err() })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, peer, releaseChannel) })
 		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 		t.Cleanup(func() { _ = isolated.Close() })
 		allowZRem := make(chan struct{})
@@ -2561,8 +2652,8 @@ func TestChannelCapacityRedis(t *testing.T) {
 	})
 	t.Run("expired confirmed deadline still cleans an ambiguously renewed owner", func(t *testing.T) {
 		releaseChannel := int(time.Now().UnixNano())
-		key, owner := channelCapacityKey(releaseChannel), t.Name()
-		t.Cleanup(func() { _ = peer.Del(ctx, key).Err() })
+		key, owner := channelCapacityKey(releaseChannel), fmt.Sprintf("%d:0:0:%s|0", releaseChannel, t.Name())
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, peer, releaseChannel) })
 		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 		t.Cleanup(func() { _ = isolated.Close() })
 		allowZRem := make(chan struct{})
@@ -2575,9 +2666,10 @@ func TestChannelCapacityRedis(t *testing.T) {
 		isolated.AddHook(fault)
 		started := time.Now()
 		initialTTL := channelCapacityLeaseTTL / 3
-		admitted, err := channelCapacityAcquireScript.Run(ctx, isolated, []string{key, channelWaitQueueKey(releaseChannel), channelWaitGlobalKey}, 1, owner, initialTTL.Milliseconds()).Int()
+		admitted, err := channelCapacityAdmissionForTest(ctx, isolated, releaseChannel, 1, owner, initialTTL).Int64Slice()
 		require.NoError(t, err)
-		require.Equal(t, 1, admitted)
+		require.Len(t, admitted, 5)
+		require.EqualValues(t, 1, admitted[0])
 		originalScore, err := peer.ZScore(ctx, key, owner).Result()
 		require.NoError(t, err)
 		// Drive maintenance explicitly so the lost renewal reply and the old
@@ -2585,7 +2677,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		lease := newChannelCapacityLease(ctx, releaseChannel)
 		lease.client, lease.key, lease.owner, lease.done = isolated, key, owner, make(chan struct{})
 		close(lease.done)
-		lease.leaseExpiry.Store(started.Add(initialTTL).UnixNano())
+		lease.renewalBudget = started.Add(initialTTL - channelCapacityRenewalSafetyMargin)
 		t.Cleanup(func() {
 			fault.after.Store(false)
 			fault.beforeZRem.Store(false)
@@ -2596,15 +2688,15 @@ func TestChannelCapacityRedis(t *testing.T) {
 			}
 		})
 		require.NoError(t, channelCapacityRenewScript.Load(ctx, isolated).Err())
-		confirmed := lease.leaseExpiry.Load()
+		confirmed := lease.renewalDeadline()
 		fault.after.Store(true)
 		require.True(t, lease.renew(), "Redis applied renewal but its acknowledgement was lost")
 		fault.after.Store(false)
-		assert.Equal(t, confirmed, lease.leaseExpiry.Load(), "an ambiguous reply never extends admitted ownership")
+		assert.Equal(t, confirmed, lease.renewalDeadline(), "an ambiguous reply never extends admitted ownership")
 		renewedScore, err := peer.ZScore(ctx, key, owner).Result()
 		require.NoError(t, err)
 		require.Greater(t, renewedScore, originalScore, "the ambiguous renewal actually extended Redis ownership")
-		lease.leaseExpiry.Store(time.Now().Add(-time.Second).UnixNano())
+		lease.renewalBudget = time.Now().Add(-time.Second)
 		require.False(t, lease.renew(), "the old confirmed deadline still fails closed")
 		require.NotNil(t, lease.Err())
 		assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, lease.Err().GetErrorCode())
@@ -2632,7 +2724,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		releaseChannel := int(time.Now().UnixNano())
 		key := channelCapacityKey(releaseChannel)
-		t.Cleanup(func() { _ = peer.Del(ctx, key).Err() })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, peer, releaseChannel) })
 		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 		t.Cleanup(func() { _ = isolated.Close() })
 		allowZRem := make(chan struct{})
@@ -2675,7 +2767,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 		t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
 		releaseChannel := int(time.Now().UnixNano())
 		key, markerKey := channelCapacityKey(releaseChannel), channelCapacityMarkerKey(releaseChannel)
-		t.Cleanup(func() { _ = peer.Del(ctx, key, markerKey).Err() })
+		t.Cleanup(func() { cleanupChannelCapacityForTest(t, peer, releaseChannel) })
 		isolated := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 		t.Cleanup(func() { _ = isolated.Close() })
 		fault := &capacityRedisFaultHook{failure: errors.New("release pipeline failure")}

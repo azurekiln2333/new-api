@@ -54,7 +54,7 @@ func GetChannelConcurrency(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid channel ID")
 		return
 	}
-	channels, err := model.GetChannelConcurrencySettings(channelIds)
+	channels, err := model.GetChannelConcurrencyAllocations(c.Request.Context(), channelIds)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -70,13 +70,7 @@ func GetChannelConcurrency(c *gin.Context) {
 				return
 			}
 		}
-		limit := settings.MaxConcurrentRequests
-		if limit != nil && *limit <= 0 {
-			// A stored zero is unlimited admission, so the API reports null
-			// rather than a limit of zero.
-			limit = nil
-		}
-		limits[channel.Id] = limit
+		limits[channel.Id] = channelConcurrencyTotalLimit(channel, settings)
 	}
 	samples := service.ReadChannelConcurrency(c.Request.Context(), channelIds)
 	items := make([]ChannelConcurrencyEntry, 0, len(channels))
@@ -95,4 +89,43 @@ func GetChannelConcurrency(c *gin.Context) {
 		})
 	}
 	common.ApiSuccess(c, gin.H{"items": items})
+}
+
+// channelConcurrencyTotalLimit sums the configured caps of the distinct pools
+// that can actually serve a request. The default channel cap is one pool of
+// its own and is only counted while an enabled Key inherits it. A Key with its
+// own limit or a named group contributes its own pool; a disabled Key
+// contributes nothing. Any serving pool without a configured numeric cap makes
+// the channel total unlimited, which the API reports as a nil limit rather than
+// a fabricated number.
+func channelConcurrencyTotalLimit(channel *model.Channel, settings dto.ChannelSettings) *int {
+	if !channel.ChannelInfo.IsMultiKey {
+		total := settings.MaxConcurrentRequests
+		if total != nil && *total <= 0 {
+			total = nil
+		}
+		return total
+	}
+	pools := make(map[int64]*int, len(channel.KeyEntryIDs)+1)
+	for position := range channel.KeyEntryIDs {
+		if status, set := channel.ChannelInfo.MultiKeyStatusList[position]; set && status != common.ChannelStatusEnabled {
+			continue
+		}
+		allocation, exists := channel.ChannelAllocationByPosition(position)
+		if !exists {
+			continue
+		}
+		if _, seen := pools[allocation.CapacityPoolID()]; seen {
+			continue
+		}
+		pools[allocation.CapacityPoolID()] = allocation.CapacityLimit(settings.MaxConcurrentRequests)
+	}
+	total := 0
+	for _, poolLimit := range pools {
+		if poolLimit == nil || *poolLimit <= 0 {
+			return nil
+		}
+		total += *poolLimit
+	}
+	return common.GetPointer(total)
 }

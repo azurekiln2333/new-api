@@ -379,6 +379,16 @@ export interface ResetChannelBudgetParams {
   operation_id: string
 }
 
+export interface KeyConcurrencyGroup {
+  id: string
+  name: string
+  max_concurrent_requests: number
+  assigned_keys: number
+  current: number | null
+  scope: 'instance' | 'cluster'
+  sample_time: number
+}
+
 export interface KeyStatus {
   index: number
   /** Stable allocation ID as a decimal string; survives add, reorder, delete. */
@@ -408,6 +418,7 @@ export interface KeyStatus {
   effective_model_mapping?: string
   /** Null inherits the channel pool; zero is unlimited; positive is independent. */
   max_concurrent_requests?: number | null
+  concurrency_group_id?: string
   /** Stable display name for this allocation; independent from the remark. */
   name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
@@ -450,6 +461,7 @@ export interface MultiKeyStatusResponse {
     auto_disabled_count: number
     /** Current ledger activation, independent of the filtered rows. */
     quota_supported?: boolean
+    concurrency_groups?: KeyConcurrencyGroup[]
   }
 }
 
@@ -576,6 +588,11 @@ export interface CopyChannelParams {
 }
 
 export type MultiKeyManageAction =
+  | 'create_concurrency_group'
+  | 'update_concurrency_group'
+  | 'delete_concurrency_group'
+  | 'set_key_concurrency_group'
+  | 'get_concurrency_groups'
   | 'append_keys'
   | 'get_key_status'
   | 'disable_key'
@@ -625,6 +642,9 @@ export interface MultiKeyManageParams {
   remark?: string // set_key_remark: empty clears the note
   reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  concurrency_group_id?: string
+  group_id?: string
+  confirm_assigned?: boolean
   name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean

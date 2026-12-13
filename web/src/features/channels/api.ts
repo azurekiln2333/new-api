@@ -54,6 +54,7 @@ import type {
   GetChannelsParams,
   GetChannelsResponse,
   KeyModelMappingMode,
+  KeyConcurrencyGroup,
   MultiKeyDedupResult,
   MultiKeyManageParams,
   MultiKeyModelSelection,
@@ -671,6 +672,7 @@ export async function manageMultiKeys(
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const write =
     params.action !== 'get_key_status' &&
+    params.action !== 'get_concurrency_groups' &&
     params.action !== 'fetch_key_models' &&
     !(
       (params.action === 'deduplicate_keys' ||
@@ -683,6 +685,15 @@ export async function manageMultiKeys(
     channelActionConfig({ singleUseAuthorization: write, signal })
   )
   return res.data
+}
+
+export async function getKeyConcurrencyGroups(channelId: number, signal?: AbortSignal): Promise<{ revision: number; concurrency_groups: KeyConcurrencyGroup[] }> {
+  const response = await api.post<{ success: boolean; data: { revision: number; concurrency_groups: KeyConcurrencyGroup[] } }>(
+    '/api/channel/multi_key/manage',
+    { channel_id: channelId, action: 'get_concurrency_groups' },
+    channelActionConfig({ signal, disableDuplicate: true })
+  )
+  return requireServerSuccess(response.data).data
 }
 
 /** Pin one stable allocation's upstream protocol; never mutate by index. */

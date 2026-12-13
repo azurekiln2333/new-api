@@ -122,18 +122,19 @@ type responsesWSSession struct {
 	workers        sync.WaitGroup
 	closeOnce      sync.Once
 
-	clientWriteMu    sync.Mutex
-	targetWriteMu    sync.Mutex
-	connectionMu     sync.Mutex
-	target           *websocket.Conn
-	targetClosed     chan struct{}
-	targetReaderDone chan struct{}
-	unregister       func()
-	targetLease      *service.ChannelCapacityLease
-	stopLeaseClose   func() bool
-	capacityErr      *types.NewAPIError
-	stateMu          sync.Mutex
-	current          *responsesWSCallState
+	clientWriteMu      sync.Mutex
+	targetWriteMu      sync.Mutex
+	connectionMu       sync.Mutex
+	target             *websocket.Conn
+	targetClosed       chan struct{}
+	targetReaderDone   chan struct{}
+	unregister         func()
+	targetLease        *service.ChannelCapacityLease
+	releaseTargetLease context.CancelFunc
+	stopLeaseClose     func() bool
+	capacityErr        *types.NewAPIError
+	stateMu            sync.Mutex
+	current            *responsesWSCallState
 
 	// clientWriteBudget is guarded by clientWriteMu.
 	clientWriteBudget helper.StreamWriteBudget
@@ -148,6 +149,7 @@ type responsesWSSession struct {
 	lockedKeyIndex           int
 	lockedAllocationID       int64
 	lockedAllocationRevision int64
+	lockedAuthorizationEpoch int64
 	lockedContext            map[appconstant.ContextKey]any
 	lockedRoute              dto.AdvancedCustomRoute
 	goalHeaderUsed           bool
@@ -170,6 +172,18 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 		// Gorilla already answered a client close frame, so this tells the upstream.
 		s.shutdown(websocket.CloseNormalClosure, "")
 		s.workers.Wait()
+		// Only this outer owner joins: shutdown also runs inside workers and
+		// lease callbacks, so joining or releasing there would self-deadlock
+		// or expose free capacity while settlement/preprocessing still runs.
+		s.connectionMu.Lock()
+		lease := s.targetLease
+		releaseTargetLease := s.releaseTargetLease
+		s.targetLease, s.releaseTargetLease = nil, nil
+		s.connectionMu.Unlock()
+		lease.Release()
+		if releaseTargetLease != nil {
+			releaseTargetLease()
+		}
 	}()
 
 	for {
@@ -311,7 +325,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if coordinationErr := pendingLease.Err(); coordinationErr != nil {
 				apiErr = coordinationErr
 			}
-			pendingLease.Release()
+			// Refund/report/deferred-log cleanup below still belongs to this
+			// attempt, even when preparation or dialing never opened a socket.
+			defer pendingLease.Release()
 		}
 		s.connectionMu.Lock()
 		if s.capacityErr != nil && !policy.Successful {
@@ -474,6 +490,9 @@ retryEncrypted:
 					}
 					lastBusy = selectionErr
 				}
+				// The session lease already covers media preprocessing and payload
+				// conversion, not only the later WebSocket dial.
+				c.Request = c.Request.WithContext(pendingLease.Context())
 				if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
 					draft.Write(nil)
 				}
@@ -509,14 +528,12 @@ retryEncrypted:
 				}
 				adaptor := GetAdaptor(info.ApiType)
 				adaptor.Init(info)
-				originalRequest := c.Request
-				c.Request = originalRequest.WithContext(pendingLease.Context())
 				target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
-				c.Request = originalRequest
 				if dialErr != nil {
 					coordinationErr := pendingLease.Err()
 					pendingLease.Release()
 					pendingLease = nil
+					c.Request = originalCallRequest
 					if coordinationErr != nil {
 						return coordinationErr
 					}
@@ -566,6 +583,7 @@ retryEncrypted:
 				s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 				allocation, _ := common.GetContextKeyType[appmodel.ChannelAllocation](c, appconstant.ContextKeyChannelAllocation)
 				s.lockedAllocationID, s.lockedAllocationRevision = allocation.EntryID, allocation.Revision
+				s.lockedAuthorizationEpoch = allocation.AuthorizationEpoch
 				s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 				s.lockedContext = make(map[appconstant.ContextKey]any)
 				for _, key := range []appconstant.ContextKey{
@@ -947,10 +965,26 @@ func responsesWSErrorEndsRequest(event responsesWSErrorEvent, streamID, response
 }
 
 func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model string) *types.NewAPIError {
-	// The channel type is not rechecked: a locked channel keeps its type, and
-	// the FilterResponsesWebSocket rules were applied when it was selected.
-	channel, err := appmodel.CacheGetChannel(s.lockedChannelID)
-	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled || !channel.GetSetting().ResponsesWebSocketEnabled {
+	// Reused turns authorize against the same current DB snapshot as admission;
+	// a delayed node cache cannot hide revoke/restore ABA or a capacity edit.
+	channel, err := appmodel.ReadChannelKeyEntriesSnapshot(c.Request.Context(), s.lockedChannelID)
+	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled {
+		return types.NewErrorWithStatusCode(errors.New("Responses WebSocket is disabled for this channel"), types.ErrorCode(appdto.FilterResponsesWebSocket), http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	// Authorization reads fail closed on corrupt persisted documents. The
+	// legacy getters repair malformed JSON, so validate before any filter or
+	// getter can mutate configuration during a reused turn.
+	var settings dto.ChannelSettings
+	var storedOtherSettings dto.ChannelOtherSettings
+	if channel.Setting != nil && *channel.Setting != "" {
+		if common.UnmarshalJsonStr(*channel.Setting, &settings) != nil {
+			return types.NewErrorWithStatusCode(errors.New("channel settings are invalid; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if channel.OtherSettings != "" && common.UnmarshalJsonStr(channel.OtherSettings, &storedOtherSettings) != nil {
+		return types.NewErrorWithStatusCode(errors.New("channel settings are invalid; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	if !settings.ResponsesWebSocketEnabled {
 		return types.NewErrorWithStatusCode(errors.New("Responses WebSocket is disabled for this channel"), types.ErrorCode(appdto.FilterResponsesWebSocket), http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	// Validate this turn against the same channel snapshot used for connection
@@ -967,7 +1001,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		// only the allocation that authorized the established upstream socket.
 		keyIndex = slices.Index(channel.KeyEntryIDs, s.lockedAllocationID)
 		allocation, keyEnabled = channel.ChannelAllocationByPosition(keyIndex)
-		keyEnabled = keyEnabled && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
+		keyEnabled = keyEnabled && allocation.AuthorizationEpoch == s.lockedAuthorizationEpoch && channel.AcceptsPinCompatibleRevision(allocation.EntryID, s.lockedAllocationRevision, allocation.Revision) && allocation.Key == s.lockedKey &&
 			(allocation.UserID == 0 || allocation.UserID == c.GetInt("id"))
 	} else if channel.ChannelInfo.KeyEntryRevision == 0 {
 		// Only a legacy, unmigrated channel can reuse its old credential pin
@@ -986,7 +1020,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	}
 	// Changes that alter the physical upstream connection require a new
 	// handshake. Request-level settings can be refreshed without rotating keys.
-	baseURLs := channel.GetSetting().BaseURLs
+	baseURLs := settings.BaseURLs
 	lockedBaseURL, _ := s.lockedContext[appconstant.ContextKeyChannelBaseUrl].(string)
 	baseURLMatches := channel.GetBaseURL() == lockedBaseURL
 	if channel.Type == appconstant.ChannelTypeOpenAI || channel.Type == appconstant.ChannelTypeAnthropic {
@@ -1003,7 +1037,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		!reflect.DeepEqual(channel.GetHeaderOverride(), s.lockedContext[appconstant.ContextKeyChannelHeaderOverride]) {
 		return types.NewErrorWithStatusCode(errors.New("upstream connection settings changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
-	if previous, ok := s.lockedContext[appconstant.ContextKeyChannelSetting].(dto.ChannelSettings); ok && previous.Proxy != channel.GetSetting().Proxy {
+	if previous, ok := s.lockedContext[appconstant.ContextKeyChannelSetting].(dto.ChannelSettings); ok && previous.Proxy != settings.Proxy {
 		return types.NewErrorWithStatusCode(errors.New("upstream proxy changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	// An advanced custom connection was dialed through the route matched for
@@ -1033,7 +1067,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 			group = s.lockedGroup
 			common.SetContextKey(c, appconstant.ContextKeyAutoGroup, group)
 		}
-		if !appmodel.IsChannelEnabledForGroupModel(group, model, s.lockedChannelID) {
+		if !slices.Contains(channel.EligibleModelsForUserGroup(group, c.GetInt("id")), model) {
 			return types.NewErrorWithStatusCode(errors.New("the connection channel is no longer allowed for this group and model"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 	}
@@ -1047,7 +1081,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		service.SetSelectedChannelAllocation(c, allocation.EntryID, allocation.Revision)
 		common.SetContextKey(c, appconstant.ContextKeyChannelAllocation, allocation)
 	}
-	common.SetContextKey(c, appconstant.ContextKeyChannelSetting, channel.GetSetting())
+	common.SetContextKey(c, appconstant.ContextKeyChannelSetting, settings)
 	common.SetContextKey(c, appconstant.ContextKeyChannelOtherSetting, otherSettings)
 	common.SetContextKey(c, appconstant.ContextKeyChannelParamOverride, channel.GetParamOverride())
 	mapping, mappingErr := channel.GetModelMappingForKey(keyIndex)
@@ -1220,7 +1254,20 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn, lease *service.Ch
 	s.target = target
 	s.targetClosed = make(chan struct{})
 	s.targetReaderDone = make(chan struct{})
+	if previous := s.targetLease; previous != nil && previous != lease {
+		// A reconnect supersedes the socket owner; drop its handle so the old
+		// session lease can drain instead of leaking.
+		if s.releaseTargetLease != nil {
+			s.releaseTargetLease()
+		}
+		previous.Release()
+	}
 	s.targetLease = lease
+	// The connection takes its own counting handle. runCall's local
+	// pendingLease is nilled at the transfer point, so without this handle the
+	// session's own Release would be the last one and physical socket close
+	// would free capacity while settlement still runs.
+	_, s.releaseTargetLease = service.RetainChannelCapacityHandle(lease.Context())
 	s.stopLeaseClose = context.AfterFunc(lease.Context(), func() {
 		s.connectionMu.Lock()
 		s.capacityErr = lease.Err()
@@ -1237,10 +1284,12 @@ func (s *responsesWSSession) disconnectEncryptedTarget() {
 	s.targetWriteMu.Lock()
 	s.connectionMu.Lock()
 	target, lease, unregister, stop, done := s.target, s.targetLease, s.unregister, s.stopLeaseClose, s.targetReaderDone
+	releaseTargetLease := s.releaseTargetLease
 	if s.targetClosed != nil {
 		close(s.targetClosed)
 	}
 	s.target, s.targetLease, s.unregister, s.stopLeaseClose, s.targetClosed = nil, nil, nil, nil, nil
+	s.targetReaderDone, s.releaseTargetLease = nil, nil
 	s.connectionMu.Unlock()
 	if stop != nil {
 		stop()
@@ -1255,11 +1304,14 @@ func (s *responsesWSSession) disconnectEncryptedTarget() {
 		<-done
 	}
 	lease.Release()
+	if releaseTargetLease != nil {
+		releaseTargetLease()
+	}
 	s.targetWriteMu.Unlock()
 	// Response IDs are scoped to an upstream connection. The replacement
 	// provider may legitimately issue the same ID as the retired connection.
 	s.lastResponseID = ""
-	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision = 0, 0, 0
+	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision, s.lockedAuthorizationEpoch = 0, 0, 0, 0
 	s.lockedKey, s.lockedGroup, s.lockedContext = "", "", nil
 }
 
@@ -1299,14 +1351,15 @@ func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.N
 // why, bounded to one second, and both sockets close even if a write failed.
 // Close frames are control writes, which gorilla allows alongside a blocked
 // data writer, so shutdown takes no write lock and never waits for workers.
+// It only ends network activity; the outer session joins and releases capacity.
 func (s *responsesWSSession) shutdown(code int, reason string) {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.connectionMu.Lock()
 		target, unregister := s.target, s.unregister
-		lease, stopLeaseClose := s.targetLease, s.stopLeaseClose
+		stopLeaseClose := s.stopLeaseClose
 		s.target, s.unregister = nil, nil
-		s.targetLease, s.stopLeaseClose = nil, nil
+		s.stopLeaseClose = nil
 		s.connectionMu.Unlock()
 		if stopLeaseClose != nil {
 			stopLeaseClose()
@@ -1320,7 +1373,6 @@ func (s *responsesWSSession) shutdown(code int, reason string) {
 			_ = target.WriteControl(websocket.CloseMessage, closeMessage, time.Now().Add(time.Second))
 			_ = target.Close()
 		}
-		lease.Release()
 		_ = s.client.Close()
 	})
 }

@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -157,6 +158,11 @@ type TaskAdaptor struct {
 	pollKey string
 	// bodySHA256 hashes the submit body for signRequest.
 	bodySHA256 string
+	// The host owns the parse and submit usage context independently of the
+	// network body. Both retain the same lease until their respective releases.
+	submitContinuationMu      sync.Mutex
+	submitContinuationContext context.Context
+	submitContinuationRelease context.CancelFunc
 }
 
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }
@@ -308,12 +314,35 @@ func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskDat
 	if err := common.Unmarshal(taskData, &data); err != nil {
 		data = string(taskData)
 	}
-	ratios, err := a.usageRatios(context.Background(), []string{info.UpstreamModelName, info.OriginModelName}, "extractUsageOnSubmit", a.submitContext(nil, info), data)
+	ctx := context.Background()
+	a.submitContinuationMu.Lock()
+	if a.submitContinuationContext != nil {
+		ctx = a.submitContinuationContext
+	}
+	a.submitContinuationMu.Unlock()
+	ratios, err := a.usageRatios(ctx, []string{info.UpstreamModelName, info.OriginModelName}, "extractUsageOnSubmit", a.submitContext(nil, info), data)
 	if err != nil {
 		a.logRejectedUsage("extractUsageOnSubmit", err)
 		return nil
 	}
 	return ratios
+}
+
+// ReleaseSubmitContinuation ends the host's parse and submit usage work.
+// The controller holds the base admission through persistence and settlement.
+func (a *TaskAdaptor) ReleaseSubmitContinuation() {
+	a.setSubmitContinuation(nil, nil)
+}
+
+func (a *TaskAdaptor) setSubmitContinuation(ctx context.Context, release context.CancelFunc) {
+	a.submitContinuationMu.Lock()
+	previous := a.submitContinuationRelease
+	a.submitContinuationContext = ctx
+	a.submitContinuationRelease = release
+	a.submitContinuationMu.Unlock()
+	if previous != nil {
+		previous()
+	}
 }
 
 func (a *TaskAdaptor) AdjustBillingOnComplete(task *model.Task, result *relaycommon.TaskInfo) int {
@@ -604,23 +633,30 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// keeps reading to the end and settles. Keep-alive comments reset the
 	// idle timeout, so the upstream request is bounded by the submission
 	// deadline of the host protocols (TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS).
-	var release context.CancelFunc
+	var detached *http.Request
+	var deadline time.Time
+	var releaseNetwork context.CancelFunc
 	if a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
-		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
-		upstreamContext, releaseCapacityContext := service.WithChannelCapacityCancellation(detached.Context())
+		detached = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
 		if timeout <= 0 {
 			timeout = 10 * time.Minute
 		}
-		var upstream context.Context
-		var releaseTimeout context.CancelFunc
-		upstream, releaseTimeout = context.WithTimeout(upstreamContext, timeout)
-		release = func() {
-			releaseTimeout()
-			releaseCapacityContext()
+		deadline = time.Now().Add(timeout)
+		network, releaseCapacity := service.WithChannelCapacityCancellation(detached.Context())
+		upstream, cancel := context.WithDeadline(network, deadline)
+		releaseNetwork = func() {
+			cancel()
+			releaseCapacity()
 		}
+		defer func() {
+			c.Request = detached
+			// Errors and panics before body transfer still own the network handle.
+			if releaseNetwork != nil {
+				releaseNetwork()
+			}
+		}()
 		c.Request = detached.WithContext(upstream)
-		defer func() { c.Request = detached }()
 	}
 	if a.submit != nil && strings.TrimSpace(a.submit.Method) != "" {
 		originalMethod := c.Request.Method
@@ -628,27 +664,42 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		defer func() { c.Request.Method = originalMethod }()
 	}
 	resp, err := channel.DoTaskApiRequest(a, c, info, body)
-	if release != nil {
-		if err != nil || resp == nil {
-			release()
-		} else {
-			resp.Body = deadlineBody{ReadCloser: resp.Body, release: release}
+	if releaseNetwork != nil && err == nil && resp != nil && resp.Body != nil {
+		resp.Body = &deadlineBody{
+			ReadCloser:  resp.Body,
+			release:     releaseNetwork,
+			parseParent: detached.Context(),
+			deadline:    deadline,
 		}
+		releaseNetwork = nil // ownership transferred to Close
 	}
 	return resp, err
 }
 
-// deadlineBody releases the deadline of a relayed submission's upstream
-// request once its reply is closed.
+// deadlineBody owns the network handle even when the host skips parsing.
+// The stream reader and host can both close it.
 type deadlineBody struct {
 	io.ReadCloser
-	release context.CancelFunc
+	release     context.CancelFunc
+	parseParent context.Context
+	deadline    time.Time
+	once        sync.Once
+	closeErr    error
 }
 
-func (b deadlineBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.release()
-	return err
+func (b *deadlineBody) Close() error {
+	b.once.Do(func() {
+		defer b.release()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				// Close must not discard facts already delivered to the client.
+				b.closeErr = fmt.Errorf("upstream response body Close panicked")
+				logger.LogWarn(context.Background(), common.LogText("task plugin response body Close panicked; counted continuation released"))
+			}
+		}()
+		b.closeErr = b.ReadCloser.Close()
+	})
+	return b.closeErr
 }
 
 // relaysSubmitEvents reports whether the submission came through a native
@@ -672,6 +723,23 @@ func submitReplyLimit(c *gin.Context) int64 {
 }
 
 func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (submitted *channel.TaskSubmitResponse, taskErr *dto.TaskError) {
+	if body, ok := resp.Body.(*deadlineBody); ok {
+		// Retain a sibling of the network handle, not its child: body Close
+		// must not cancel the usage hook. Lease loss and the original deadline
+		// still apply to both, even after a client disconnect.
+		originalRequest := c.Request
+		parseContext, releaseParse := service.RetainChannelCapacityHandle(body.parseParent)
+		parseContext, releaseTimeout := context.WithDeadline(parseContext, body.deadline)
+		a.setSubmitContinuation(parseContext, func() { releaseTimeout(); releaseParse() })
+		defer func() {
+			c.Request = originalRequest
+			if submitted == nil {
+				// No usage hook follows a failed or panicking parse.
+				a.ReleaseSubmitContinuation()
+			}
+		}()
+		c.Request = originalRequest.WithContext(parseContext)
+	}
 	started := time.Now()
 	var responseBody any
 	var err error
@@ -1943,6 +2011,12 @@ func (a *TaskAdaptor) usageRatios(ctx context.Context, models []string, hook str
 	}
 	started := time.Now()
 	value, err := a.plugin.Engine.Call(ctx, hook, args...)
+	if err == nil && ctx.Err() != nil {
+		err = context.Cause(ctx)
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
 	if err != nil {
 		logger.LogDebug(ctx, "task_plugin subsystem=adaptor event=usage_hook_failed plugin=%q hook=%q reason=hook_failed elapsed_ms=%d", a.plugin.Meta.Key, hook, time.Since(started).Milliseconds())
 		return nil, fmt.Errorf("plugin usage hook failed")

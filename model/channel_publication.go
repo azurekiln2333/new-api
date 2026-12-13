@@ -328,6 +328,7 @@ func BatchInsertChannelsWithAudit(channels []Channel, publication BatchChannelPu
 		}
 		for _, chunkChannel := range chunk {
 			chunkChannel.ChannelInfo.KeyEntryRevision = 0
+			chunkChannel.ChannelInfo.AuthorizationEpoch = 0
 			if err := CreateChannelKeyEntries(tx, chunkChannel); err != nil {
 				tx.Rollback()
 				return err
@@ -486,6 +487,7 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 		if stored.Status == status && !overridesKeyExhaustion {
 			return nil
 		}
+		previous := *stored
 		// A multi-key channel keeps its per-allocation state: the same handler the
 		// in-place path uses decides whether the channel status follows its keys,
 		// so no key status, reason or cursor is overwritten by this write.
@@ -502,6 +504,10 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 			updates["status"] = stored.Status
 			updates["other_info"] = stored.OtherInfo
 		}
+		if err := stored.ReconcileAuthorizationEpoch(&previous); err != nil {
+			return err
+		}
+		updates["channel_info"] = stored.ChannelInfo
 		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 			return err
 		}

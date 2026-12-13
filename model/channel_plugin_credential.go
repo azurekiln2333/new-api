@@ -48,6 +48,7 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // the same allocations. Both UpdateChannelLocked and the atomic configuration
 // edit call it, so their invariants cannot drift apart.
 func reconcileLockedKeyEdit(tx *gorm.DB, channel *Channel, update func(channel *Channel) error) (updates map[string]any, keyChanged, statusChanged, publish bool, err error) {
+	previous := *channel
 	key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
 	channel.Keys = nil
 	priorKeys := allocationKeyList(channel)
@@ -69,6 +70,9 @@ func reconcileLockedKeyEdit(tx *gorm.DB, channel *Channel, update func(channel *
 	}
 	pollingIndex := channel.ChannelInfo.MultiKeyPollingIndex
 	if err = update(channel); err != nil {
+		return nil, false, false, false, err
+	}
+	if err = channel.ReconcileAuthorizationEpoch(&previous); err != nil {
 		return nil, false, false, false, err
 	}
 	channel.Keys = nil
@@ -208,6 +212,7 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 		if target == nil {
 			return gorm.ErrRecordNotFound
 		}
+		previous := *target
 		status := target.Status
 		key := target.Key
 		target.Keys = nil
@@ -226,6 +231,9 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 			return err
 		}
 		if err := update(target, others); err != nil {
+			return err
+		}
+		if err := target.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
 		statusChanged, enabled = target.Status != status, target.Status == common.ChannelStatusEnabled
@@ -338,6 +346,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return err
 		}
+		previous := channel
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
 		channel.Keys = nil
 		priorKeys := allocationKeyList(&channel)
@@ -355,6 +364,9 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			return err
 		}
 		if err := update(&channel); err != nil {
+			return err
+		}
+		if err := channel.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
 		channel.Keys = nil

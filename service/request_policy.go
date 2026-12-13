@@ -45,31 +45,32 @@ type PolicyEvent struct {
 // alongside the decision flow shown to administrators in log details. Channel
 // selection and retry decisions stay in the relay flows.
 type RequestPolicyState struct {
-	FinalLogged                bool
-	StartedAt                  time.Time
-	Attempts                   int
-	SelectedGroup              string
-	SessionMode                string
-	SessionModeSource          string
-	RuleName                   string
-	Successful                 bool
-	OutcomeRecorded            bool
-	FailureRecorded            bool
-	CurrentChannelID           int
-	FailedChannelIDs           []int
-	TriedKeyEntryIDs           []int64
-	UpstreamBusyKeyEntryIDs    []int64
-	KeyRouteEntryID            int64
-	SaturatedChannelIDs        []int
-	CapacityRejectedChannelIDs []int
-	UpstreamBusyChannelIDs     []int
-	BudgetRejectedChannelIDs   []int
-	EncryptedContextChannelIDs []int
-	AffinityReleased           bool
-	selectedAutoGroupRetry     *autoGroupAdmissionRetry
-	channel429Recorded         bool
-	mu                         sync.Mutex
-	events                     []PolicyEvent
+	FinalLogged                 bool
+	StartedAt                   time.Time
+	Attempts                    int
+	SelectedGroup               string
+	SessionMode                 string
+	SessionModeSource           string
+	RuleName                    string
+	Successful                  bool
+	OutcomeRecorded             bool
+	FailureRecorded             bool
+	CurrentChannelID            int
+	FailedChannelIDs            []int
+	TriedKeyEntryIDs            []int64
+	UpstreamBusyKeyEntryIDs     []int64
+	KeyRouteEntryID             int64
+	SaturatedChannelIDs         []int
+	CapacityRejectedChannelIDs  []int
+	EncryptedContextChannelIDs  []int
+	CapacityRejectedKeyEntryIDs []int64
+	UpstreamBusyChannelIDs      []int
+	BudgetRejectedChannelIDs    []int
+	AffinityReleased            bool
+	selectedAutoGroupRetry      *autoGroupAdmissionRetry
+	channel429Recorded          bool
+	mu                          sync.Mutex
+	events                      []PolicyEvent
 }
 
 // KeyRouteChannelExclusions keeps channel-wide admission refusals separate

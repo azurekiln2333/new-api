@@ -55,6 +55,22 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
+// CloseStreamBodyOnCancel binds dedicated provider readers to their admitted
+// request lifetime. The caller defers the returned cleanup before any Read or
+// downstream write, so cancellation, early return and panic all close once.
+func CloseStreamBodyOnCancel(ctx context.Context, resp *http.Response) func() {
+	var once sync.Once
+	closeBody := func() {
+		once.Do(func() {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	stop := context.AfterFunc(ctx, closeBody)
+	return func() { stop(); closeBody() }
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return

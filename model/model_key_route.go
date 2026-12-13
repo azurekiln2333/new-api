@@ -542,12 +542,20 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking, al
 			if keyName == "" {
 				keyName = entry.Remark
 			}
+			concurrency := entry.MaxConcurrentRequests
+			if groupID := channel.ChannelInfo.KeyConcurrencyGroups[formatKeyEntryID(entry.Id)]; groupID > 0 {
+				group, exists := channel.ConcurrencyGroup(groupID)
+				if !exists {
+					return modelKeyRouteSnapshot{}, ErrModelKeyRouteInvalid
+				}
+				concurrency = common.GetPointer(group.MaxConcurrentRequests)
+			}
 			snapshot.Candidates = append(snapshot.Candidates, modelKeyRouteCandidate{
 				Item: ModelKeyRouteItem{
 					ChannelID: channel.Id, ChannelName: channel.Name, ChannelType: channel.Type,
 					ChannelStatus: channel.Status, ChannelPriority: priority, EntryID: entry.Id,
 					KeyIndex: index, KeyName: keyName, KeyStatus: entry.Status, BoundUserID: entry.BoundUserId,
-					ConcurrencyOverride: entry.MaxConcurrentRequests,
+					ConcurrencyOverride: concurrency,
 				},
 				Weight: weight, EntryRevision: entry.ConfigRevision, ChannelRevision: channel.ChannelInfo.KeyEntryRevision,
 			})

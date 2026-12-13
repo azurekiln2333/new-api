@@ -53,7 +53,10 @@ func channelCapacityFingerprint(channel *Channel) string {
 	var fingerprint strings.Builder
 	fmt.Fprintf(&fingerprint, "%d;", limit)
 	for _, id := range ids {
-		if configured := channel.KeyEntryConcurrentRequests[id]; configured != nil {
+		if groupID := channel.ChannelInfo.KeyConcurrencyGroups[formatKeyEntryID(id)]; groupID > 0 {
+			group, _ := channel.ConcurrencyGroup(groupID)
+			fmt.Fprintf(&fingerprint, "%d:group:%d:%d;", id, groupID, group.MaxConcurrentRequests)
+		} else if configured := channel.KeyEntryConcurrentRequests[id]; configured != nil {
 			fmt.Fprintf(&fingerprint, "%d:%d;", id, *configured)
 		} else {
 			fmt.Fprintf(&fingerprint, "%d:inherit;", id)
@@ -63,16 +66,10 @@ func channelCapacityFingerprint(channel *Channel) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// markChannelCapacityPolicyPendingTx runs in the configuration transaction.
-// Only serving channels have a policy row; fresh, never-served allocations do
-// not need a drain. Older migration fixtures can lack the additive policy table.
-func markChannelCapacityPolicyPendingTx(tx *gorm.DB, channel *Channel) error {
-	if !tx.Migrator().HasTable(&ChannelCapacityPolicy{}) {
-		return nil
-	}
-	desired := channelCapacityFingerprint(channel)
-	return tx.Model(&ChannelCapacityPolicy{}).Where("channel_id = ? AND fingerprint <> ?", channel.Id, desired).Update("pending_fingerprint", desired).Error
-}
+// markChannelCapacityPolicyPendingTx is a compatibility no-op. Configuration
+// commits affect the next Redis admission directly; historical policy rows are
+// not a second source of live ownership and are never a drain requirement.
+func markChannelCapacityPolicyPendingTx(_ *gorm.DB, _ *Channel) error { return nil }
 
 // UpdateChannelCapacityParticipant serializes new local active epochs with
 // policy changes on the channel's existing row lock. Policy activation requires
@@ -97,6 +94,9 @@ func UpdateChannelCapacityParticipant(ctx context.Context, channelID int, bootID
 		}
 		var channel Channel
 		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
+			return err
+		}
+		if err := channel.ValidateConcurrencyGroups(); err != nil {
 			return err
 		}
 		state.EntryLimits = channel.KeyEntryConcurrentRequests
