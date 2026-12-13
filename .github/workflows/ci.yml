@@ -1781,6 +1781,21 @@ jobs:
               summary.write("## Real Redis authentication controls\n\n```json\n" + encoded + "```\n")
           PY
 
+      - name: Verify security audit production routes on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './router')) }}
+        run: |
+          set -o pipefail
+          failed=0
+          for dialect in sqlite mysql postgres; do
+            echo "Security audit production routes on $dialect"
+            log="$RUNNER_TEMP/audit-router-$dialect.log"
+            TEST_SECURITY_DIALECT="$dialect" go test -p 1 -count=1 -v ./router -run '^TestSecurityAuditProduction(RoutesEnforcePermissionChanges|WritesRequireBrowserSession)$' | tee "$log" || failed=1
+            for test in TestSecurityAuditProductionRoutesEnforcePermissionChanges TestSecurityAuditProductionWritesRequireBrowserSession; do
+              grep -Fq -- "--- PASS: $test (" "$log" || { echo "::error::$test did not pass on $dialect"; failed=1; }
+            done
+          done
+          exit "$failed"
+
       - name: Verify sensitive-action proof and durable audit on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model')) }}
         run: |
