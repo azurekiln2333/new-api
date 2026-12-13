@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
@@ -138,6 +139,7 @@ func setupNoticeAPI(t *testing.T, content string) announcementAPIFixture {
 				assert.NoError(t, pool.Close())
 			}
 		})
+		testutil.PrepareSessionSigningKey(t, db)
 	}
 	var version string
 	versionQuery := "SELECT VERSION()"
