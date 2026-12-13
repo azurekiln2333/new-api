@@ -2356,6 +2356,8 @@ jobs:
     env:
       CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       E2E_BASE_URL: http://127.0.0.1:3000
+      # Exercise site-local midnight at a non-hour UTC offset in rankings.
+      TZ: Asia/Kathmandu
       E2E_ROOT_PASSWORD: E2e-Root-Passw0rd!
       CGO_ENABLED: '1'
       GOWORK: 'off'

@@ -19,6 +19,53 @@ const periods = [
   ['all', 'All time'],
 ] as const
 
+// The worker and gateway inherit the same TZ. Keep the browser in a different
+// zone from the CI site so browser-local boundaries cannot pass as site dates.
+test.use({ timezoneId: 'UTC' })
+
+type RankingPeriod = (typeof periods)[number][0]
+type Coverage = { start_timestamp: number; end_timestamp: number }
+
+const rollingSeconds = {
+  rolling_24h: 24 * 3600,
+  rolling_7d: 7 * 24 * 3600,
+  rolling_30d: 30 * 24 * 3600,
+  rolling_365d: 365 * 24 * 3600,
+} as const
+
+function expectCalendarWindow(
+  period: Extract<RankingPeriod, `calendar_${string}`>,
+  bounds: Coverage
+) {
+  // Validate the actual snapshot, not the runner's current time: a cached
+  // response and the live drawer can have different end timestamps.
+  const start = new Date(bounds.start_timestamp * 1000)
+  const end = new Date(bounds.end_timestamp * 1000)
+  expect(bounds.start_timestamp).toBeGreaterThan(0)
+  expect(bounds.start_timestamp).toBeLessThanOrEqual(bounds.end_timestamp)
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    // Kathmandu midnight is 18:15 UTC. Don't let an unpinned UTC job pass.
+    expect([start.getUTCHours(), start.getUTCMinutes()]).toEqual([18, 15])
+  }
+  expect([start.getHours(), start.getMinutes(), start.getSeconds()]).toEqual([
+    0, 0, 0,
+  ])
+  if (period === 'calendar_today') {
+    expect(start.toDateString()).toBe(end.toDateString())
+  } else if (period === 'calendar_week') {
+    expect(start.getDay()).toBe(1)
+    const nextMonday = new Date(start)
+    nextMonday.setDate(start.getDate() + 7)
+    expect(end.getTime()).toBeLessThan(nextMonday.getTime())
+  } else {
+    expect(start.getDate()).toBe(1)
+    expect(start.getFullYear()).toBe(end.getFullYear())
+    expect(start.getMonth()).toBe(
+      period === 'calendar_year' ? 0 : end.getMonth()
+    )
+  }
+}
+
 type RankingUsage = {
   model_name: string
   period: string
@@ -271,9 +318,19 @@ test('rankings periods retain real usage, model drawer and reload selection at d
         const ranking = (await response.json()) as {
           success: boolean
           data: { models: Array<{ model_name: string; total_tokens: number }> }
-          coverage: { start_timestamp: number; end_timestamp: number }
+          coverage: Coverage
+          previous_coverage: Coverage
         }
         expect(ranking.success).toBe(true)
+        const current = ranking.coverage
+        const previous = ranking.previous_coverage
+        expect(current.end_timestamp).toBeGreaterThan(0)
+        if (period === 'all') {
+          expect(current.start_timestamp).toBe(0)
+          expect(previous).toMatchObject({ start_timestamp: 0, end_timestamp: 0 })
+        } else {
+          expect(previous.end_timestamp).toBe(current.start_timestamp - 1)
+        }
         const ranked = ranking.data.models.find(
           (row) => row.model_name === model
         )
@@ -306,7 +363,17 @@ test('rankings periods retain real usage, model drawer and reload selection at d
             url.searchParams.get('model') === model
           )
         })
-        await page.getByRole('button', { name: model, exact: true }).click()
+        const modelButton = page.getByRole('button', {
+          name: model,
+          exact: true,
+        })
+        // At 375px, reloading retains the previous scroll position. The first
+        // leaderboard row can then sit underneath the fixed navigation bar;
+        // center it in the viewport before using a normal, actionable click.
+        await modelButton.evaluate((element) =>
+          element.scrollIntoView({ block: 'center' })
+        )
+        await modelButton.click()
         const drawerResponse = await drawerLoaded
         expect(drawerResponse.ok()).toBe(true)
         const usage = (await drawerResponse.json()) as {
@@ -319,12 +386,11 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           period === 'rolling_24h' || period === 'rolling_7d' ||
           period === 'rolling_30d' || period === 'rolling_365d'
         ) {
-          const seconds = {
-            rolling_24h: 24 * 3600,
-            rolling_7d: 7 * 24 * 3600,
-            rolling_30d: 30 * 24 * 3600,
-            rolling_365d: 365 * 24 * 3600,
-          }[period]
+          const seconds = rollingSeconds[period]
+          expect(current.end_timestamp - current.start_timestamp).toBe(seconds)
+          expect(previous.start_timestamp).toBe(
+            current.start_timestamp - seconds
+          )
           expect(usage.data.end_time - usage.data.start_time).toBe(seconds)
           expect(usage.data.start_time).toBeGreaterThanOrEqual(
             ranking.coverage.start_timestamp
@@ -334,6 +400,10 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           )
         } else {
           expect(usage.data.start_time).toBe(ranking.coverage.start_timestamp)
+          if (period !== 'all') {
+            expectCalendarWindow(period, current)
+            expectCalendarWindow(period, previous)
+          }
         }
         expect(usage.data.end_time).toBeGreaterThanOrEqual(
           ranking.coverage.end_timestamp
@@ -364,6 +434,9 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           .toBe(true)
         await drawer.getByRole('button', { name: 'Close', exact: true }).click()
         await expect(drawer).toHaveCount(0)
+        await expect(
+          page.locator('[data-slot="sheet-content"], [data-slot="sheet-overlay"]')
+        ).toHaveCount(0)
 
         if (period === 'all') {
           await expect(
@@ -374,7 +447,10 @@ test('rankings periods retain real usage, model drawer and reload selection at d
           ).toHaveCount(0)
         }
         if (period === 'calendar_month' || period === 'rolling_7d') {
+          await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+          await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
           await page.screenshot({
+            animations: 'disabled',
             path: testInfo.outputPath(`rankings-${period}-${width}.png`),
             fullPage: true,
           })
@@ -383,8 +459,19 @@ test('rankings periods retain real usage, model drawer and reload selection at d
 
       await selector.focus()
       await page.keyboard.press('Enter')
-      await expect(page.getByRole('listbox')).toBeVisible()
-      await page.keyboard.press('Home')
+      const list = page.getByRole('listbox')
+      await expect(list).toBeVisible()
+      // The popup can still be opening when the listbox first becomes visible.
+      await expect(page.locator('[data-slot="select-content"][data-starting-style]')).toHaveCount(0)
+      await expect(list.getByRole('option', { name: 'All time', exact: true })).toBeFocused()
+      // Move from the selected final option through the full list with real
+      // combobox keyboard input. In the failed trace, Home left the URL on
+      // `all`, so walk the options with the select's supported arrow keys.
+      for (let index = 0; index < periods.length - 1; index++) {
+        await page.keyboard.press('ArrowUp')
+        const name = periods[periods.length - 2 - index][1]
+        await expect(list.getByRole('option', { name, exact: true })).toBeFocused()
+      }
       await page.keyboard.press('Enter')
       await expect
         .poll(() => new URL(page.url()).searchParams.get('period'))
@@ -415,7 +502,7 @@ test('old rankings URLs keep their rolling meaning instead of becoming calendar 
     ['week', 'rolling_7d', 'Last 7 days'],
     ['month', 'rolling_30d', 'Last 30 days'],
     ['year', 'rolling_365d', 'Last 365 days'],
-  ]) {
+  ] as const) {
     const loaded = page.waitForResponse((response) => {
       const url = new URL(response.url())
       return (
@@ -424,7 +511,16 @@ test('old rankings URLs keep their rolling meaning instead of becoming calendar 
       )
     })
     await page.goto(`/rankings?period=${legacy}`)
-    expect((await loaded).ok()).toBe(true)
+    const response = await loaded
+    expect(response.ok()).toBe(true)
+    const ranking = (await response.json()) as {
+      success: boolean
+      coverage: Coverage
+    }
+    expect(ranking.success).toBe(true)
+    expect(
+      ranking.coverage.end_timestamp - ranking.coverage.start_timestamp
+    ).toBe(rollingSeconds[canonical])
     await expect(
       page.getByRole('combobox', { name: 'Period', exact: true })
     ).toHaveText(label)
