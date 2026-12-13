@@ -230,6 +230,29 @@ describe('ApiInfoSection', () => {
     })
   })
 
+  it('keeps address identities distinct at the safe integer boundary', async () => {
+    const put = savedApiInfo(null).spy
+    const user = userEvent.setup()
+    const large = { ...configuredEntries[0], id: Number.MAX_SAFE_INTEGER + 1 }
+    const view = renderSection(JSON.stringify([large]))
+    await user.click(addressRow(large.url).getByRole('button', { name: 'Hide' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const saved = JSON.parse((put.mock.calls[0][1] as { value: string }).value)
+    expect(Number.isSafeInteger(saved[0].id)).toBe(true)
+    view.unmount()
+
+    const duplicate = { ...configuredEntries[1], id: large.id }
+    renderSection(JSON.stringify([large, duplicate]))
+    await user.click(
+      addressRow(duplicate.url).getByRole('button', { name: 'Hide' })
+    )
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    const rows = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
+    expect(rows[0].id).not.toBe(rows[1].id)
+    expect(rows[0].hidden).toBeUndefined()
+    expect(rows[1].hidden).toBe(true)
+  })
+
   it('a pending visibility save prevents repeated clicks and failure retains the saved visibility for retry', async () => {
     const put = savedApiInfo(null).spy
     let rejectSave!: (error: Error) => void
@@ -361,90 +384,95 @@ describe('ApiInfoSection', () => {
     ])
   })
 
-  it('keeps new draft identities distinct from an address whose save is still pending', async () => {
-    const put = savedApiInfo(null).spy
-    let finishSave!: (value: {
-      data: { success: boolean; message: string }
-    }) => void
-    put.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishSave = resolve
+  it.each([12, Number.MAX_SAFE_INTEGER])(
+    'keeps pending and replacement draft IDs distinct with maximum %s',
+    async (maxId) => {
+      const put = savedApiInfo(null).spy
+      let finishSave!: (value: {
+        data: { success: boolean; message: string }
+      }) => void
+      put.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSave = resolve
+          })
+      )
+      const user = userEvent.setup()
+      renderSection(
+        JSON.stringify([configuredEntries[0], { ...configuredEntries[1], id: maxId }])
+      )
+      await user.click(screen.getByRole('button', { name: 'Add API' }))
+      let dialog = await screen.findByRole('dialog')
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'API URL' }),
+        'https://submitted.example.com'
+      )
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'Route Description' }),
+        'Submitted route'
+      )
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'Description' }),
+        'Submitted address'
+      )
+      await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      )
+      await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+      const submitted = screen
+        .getByText('https://submitted.example.com')
+        .closest('tr') as HTMLElement
+      await user.click(within(submitted).getByRole('checkbox'))
+      await user.click(screen.getByRole('button', { name: 'Delete (1)' }))
+      await user.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', {
+          name: 'Delete',
         })
-    )
-    const user = userEvent.setup()
-    renderSection()
-    await user.click(screen.getByRole('button', { name: 'Add API' }))
-    let dialog = await screen.findByRole('dialog')
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'API URL' }),
-      'https://submitted.example.com'
-    )
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'Route Description' }),
-      'Submitted route'
-    )
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'Description' }),
-      'Submitted address'
-    )
-    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    )
-    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    const submitted = screen
-      .getByText('https://submitted.example.com')
-      .closest('tr') as HTMLElement
-    await user.click(within(submitted).getByRole('checkbox'))
-    await user.click(screen.getByRole('button', { name: 'Delete (1)' }))
-    await user.click(
-      within(screen.getByRole('alertdialog')).getByRole('button', {
-        name: 'Delete',
-      })
-    )
-    await user.click(screen.getByRole('button', { name: 'Add API' }))
-    dialog = await screen.findByRole('dialog')
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'API URL' }),
-      'https://replacement.example.com'
-    )
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'Route Description' }),
-      'Replacement route'
-    )
-    await user.type(
-      within(dialog).getByRole('textbox', { name: 'Description' }),
-      'Replacement address'
-    )
-    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    )
-    await act(async () => finishSave({ data: { success: true, message: '' } }))
-    await waitFor(() =>
+      )
+      await user.click(screen.getByRole('button', { name: 'Add API' }))
+      dialog = await screen.findByRole('dialog')
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'API URL' }),
+        'https://replacement.example.com'
+      )
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'Route Description' }),
+        'Replacement route'
+      )
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'Description' }),
+        'Replacement address'
+      )
+      await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      )
+      await act(async () => finishSave({ data: { success: true, message: '' } }))
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: 'Save Settings' })
+        ).toBeEnabled()
+      )
+      const replacement = screen
+        .getByText('https://replacement.example.com')
+        .closest('tr') as HTMLElement
       expect(
-        screen.getByRole('button', { name: 'Save Settings' })
-      ).toBeEnabled()
-    )
-    const replacement = screen
-      .getByText('https://replacement.example.com')
-      .closest('tr') as HTMLElement
-    expect(
-      within(replacement).getByRole('button', { name: 'Hide' })
-    ).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-    const stored = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
-    expect(
-      stored.map((entry: { id: number; url: string }) => [entry.id, entry.url])
-    ).toEqual([
-      [7, configuredEntries[0].url],
-      [12, configuredEntries[1].url],
-      [14, 'https://replacement.example.com'],
-    ])
-  })
+        within(replacement).getByRole('button', { name: 'Hide' })
+      ).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+      const stored = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
+      expect(
+        stored.map((entry: { id: number; url: string }) => [entry.id, entry.url])
+      ).toEqual([
+        [7, configuredEntries[0].url],
+        [maxId, configuredEntries[1].url],
+        [maxId === 12 ? 14 : 2, 'https://replacement.example.com'],
+      ])
+    }
+  )
 
   it('the shortcut dialog puts Show / Hide before API URL and omits the two redundant descriptions', async () => {
     const user = userEvent.setup()
