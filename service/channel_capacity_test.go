@@ -1464,9 +1464,18 @@ type capacityRedisFaultHook struct {
 	allowZRem             <-chan struct{}
 }
 
+// ownerZRem restricts fault injection to the canonical owner set. Release also
+// removes the telemetry marker and queue keys through the same client; letting
+// those consume the hold gate blocks the caller before it can open the gate.
+func (h *capacityRedisFaultHook) ownerZRem(cmd redis.Cmder) bool {
+	args := cmd.Args()
+	return len(args) > 1 && fmt.Sprint(args[1]) == channelCapacityOwnersKey
+}
+
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if cmd.Name() == "zrem" {
-		if h.beforeZRem.CompareAndSwap(true, false) {
+		owner := h.ownerZRem(cmd)
+		if owner && h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
 				h.holdZRem.Store(true)
 			}
@@ -1475,7 +1484,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 			}
 			return ctx, context.DeadlineExceeded
 		}
-		if h.holdZRem.CompareAndSwap(true, false) {
+		if owner && h.holdZRem.CompareAndSwap(true, false) {
 			if h.zremBlocked != nil {
 				close(h.zremBlocked)
 			}
@@ -1493,7 +1502,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 
 func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
 	if cmd.Name() == "zrem" {
-		if h.afterZRem.CompareAndSwap(true, false) {
+		if h.ownerZRem(cmd) && h.afterZRem.CompareAndSwap(true, false) {
 			if h.holdAfterZRem.Load() {
 				h.holdZRem.Store(true)
 			}

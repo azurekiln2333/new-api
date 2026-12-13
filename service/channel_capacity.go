@@ -844,10 +844,12 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 }
 func (l *ChannelCapacityLease) maintainUnlimited() {
 	defer close(l.done)
+	l.telemetryMu.Lock()
 	delay := channelCapacityLeaseTTL / 3
 	if !l.telemetryRegistered {
 		delay = 0
 	}
+	l.telemetryMu.Unlock()
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	for {
