@@ -616,7 +616,9 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
-  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'CPA sources (2)' })
+  )
   const dialog = within(screen.getByRole('dialog'))
   await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
   await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
@@ -626,13 +628,19 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
   const save = dialog.getByRole('button', { name: 'Save changes' })
   await user.click(save)
   await dialog.findByText('Failed to save configuration')
-  expect(dialog.queryByText('Connected (2 credentials)')).not.toBeInTheDocument()
-  expect(dialog.queryByText('Failed to load CPA credentials')).not.toBeInTheDocument()
+  expect(
+    dialog.queryByText('Connected (2 credentials)')
+  ).not.toBeInTheDocument()
+  expect(
+    dialog.queryByText('Failed to load CPA credentials')
+  ).not.toBeInTheDocument()
   expect(dialog.getByLabelText('Management key')).toHaveValue('synthetic-test')
   vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
   await user.click(save)
   expect(await dialog.findByText(saved.name)).toBeVisible()
-  expect(dialog.queryByText('Failed to save configuration')).not.toBeInTheDocument()
+  expect(
+    dialog.queryByText('Failed to save configuration')
+  ).not.toBeInTheDocument()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/cpa/sources/test',
     '/api/cpa/sources',
@@ -648,7 +656,9 @@ test('a failed CPA probe still allows saving the source', async () => {
     .mockRejectedValueOnce(cpaError('CPA_TIMEOUT'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
-  await user.click(await screen.findByRole('button', { name: 'CPA sources (2)' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'CPA sources (2)' })
+  )
   const dialog = within(screen.getByRole('dialog'))
   await user.click(dialog.getByRole('button', { name: 'Add CPA source' }))
   await user.type(dialog.getByLabelText('Base URL'), saved.base_url)
