@@ -147,10 +147,12 @@ test('measures an untested model once from the drawer and refreshes the result',
     const row = section.getByRole('listitem', { name: FIXTURE_MODEL, exact: true })
     const recheck = row.getByRole('button', { name: `Recheck ${FIXTURE_MODEL} fingerprint` })
     let starts = 0
+    let applies = 0
     const reads: string[] = []
     page.on('request', (request) => {
       const path = new URL(request.url()).pathname
       if (request.method() === 'POST' && path === `${base}/recheck`) starts++
+      if (request.method() === 'POST' && path === `${base}/mapping`) applies++
       if (request.method() === 'GET' && path.startsWith(`${base}/`)) reads.push(path)
     })
     let rejected = 0
@@ -211,9 +213,45 @@ test('measures an untested model once from the drawer and refreshes the result',
       await expect(recheck).toBeEnabled()
       expect(starts).toBe(rejected + 1)
       await row.scrollIntoViewIfNeeded()
-      await testInfo.attach(`channel-drawer-fingerprints-${width}`, {
-        body: await page.screenshot(), contentType: 'image/png',
-      })
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((value) => {
+          document.documentElement.classList.toggle('dark', value === 'dark')
+          document.documentElement.classList.toggle('light', value === 'light')
+        }, theme)
+        await testInfo.attach(`channel-drawer-fingerprints-${width}-${theme}`, {
+          body: await page.screenshot(), contentType: 'image/png',
+        })
+      }
+      expect(measured.is_routed_mismatch).toBe(true)
+      const detected = measured.top_matched_model
+      const target = measured.effective_upstream_model
+      await row.getByRole('button', { name: 'Set mapping' }).click()
+      const preview = page.getByRole('alertdialog', { name: 'Preview model mapping' })
+      await expect(preview).toContainText(`${detected} → ${target}`)
+      await expect(preview.getByRole('checkbox', {
+        name: 'Remove the requested model from this channel',
+      })).toBeChecked()
+      expect(applies).toBe(0)
+      const readChannel = async () => (await apiRequest<{ models: string; model_mapping: string }>(
+        page, `/api/channel/${channelId}`
+      )).data
+      expect((await readChannel())?.models.split(',')).toContain(FIXTURE_MODEL)
+      if (width === 1440) {
+        await preview.getByRole('button', { name: 'Cancel' }).click()
+        await expect(preview).toBeHidden()
+        expect(applies).toBe(0)
+        continue
+      }
+      await preview.getByRole('button', { name: 'Apply mapping' }).click()
+      await expect(preview).toBeHidden()
+      expect(applies).toBe(1)
+      const saved = await readChannel()
+      if (!saved) throw new Error('Missing channel after mapping correction')
+      expect(saved.models.split(',')).toContain(detected)
+      expect(saved.models.split(',')).toContain('gpt-4.1')
+      expect(saved.models.split(',')).not.toContain(FIXTURE_MODEL)
+      expect(JSON.parse(saved.model_mapping)).toEqual({ [detected]: target })
+      expect(starts).toBe(rejected + 1)
     }
   } catch (error) {
     failures.push(error)
