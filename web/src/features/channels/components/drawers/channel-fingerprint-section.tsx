@@ -398,7 +398,8 @@ export function ChannelFingerprintSection(props: {
     if (jobTerminal) {
       setPendingSnapshot({
         model: activeRecheckJob.model,
-        reads: queryClient.getQueryState(snapshotsQueryKey)?.dataUpdateCount ?? 0,
+        reads:
+          queryClient.getQueryState(snapshotsQueryKey)?.dataUpdateCount ?? 0,
       })
       void queryClient.invalidateQueries({
         queryKey: snapshotsQueryKey,
@@ -499,6 +500,88 @@ export function ChannelFingerprintSection(props: {
     previewData === undefined ||
     (needsOverwrite && !confirmOverwrite)
 
+  // A failed preview keeps the dialog open with only its error, an absent one
+  // shows the loading state, and a loaded one renders the exact next state.
+  let previewBody: ReactNode = null
+  if (preview.isError) {
+    previewBody = null
+  } else if (previewData === undefined) {
+    previewBody = <LoadingState message={t('Loading...')} />
+  } else {
+    previewBody = (
+      <>
+        <dl className='grid grid-cols-[auto_1fr] gap-x-3 gap-y-1'>
+          <dt className='text-muted-foreground'>{t('Detected model')}</dt>
+          <dd className='font-mono wrap-anywhere'>
+            {previewData.detected_model}
+          </dd>
+          <dt className='text-muted-foreground'>{t('Mapping')}</dt>
+          <dd className='font-mono wrap-anywhere'>
+            {previewData.detected_model} →{' '}
+            {previewData.effective_upstream_model}
+          </dd>
+          <dt className='text-muted-foreground'>{t('Models after saving')}</dt>
+          <dd className='font-mono wrap-anywhere'>
+            {previewData.models.join(', ')}
+          </dd>
+        </dl>
+
+        <div className='flex items-start gap-2'>
+          <Checkbox
+            id='fingerprint-remove-requested'
+            aria-label={t('Remove the requested model from this channel')}
+            checked={removeRequested}
+            onCheckedChange={(checked) => {
+              const next = checked === true
+              setRemoveRequested(next)
+              if (mappingModel !== null) {
+                preview.mutate({ model: mappingModel, remove: next })
+              }
+            }}
+          />
+          <Label
+            htmlFor='fingerprint-remove-requested'
+            className='text-muted-foreground text-sm leading-5 font-normal'
+          >
+            {t('Remove the requested model from this channel')}
+          </Label>
+        </div>
+
+        {needsOverwrite ? (
+          <div className='space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2'>
+            <p className='text-sm'>
+              {t(
+                'An existing mapping for {{model}} currently targets {{target}}.',
+                {
+                  model: previewData.detected_model,
+                  target: previewData.previous_target ?? '-',
+                }
+              )}
+            </p>
+            <div className='flex items-start gap-2'>
+              <Checkbox
+                id='fingerprint-confirm-overwrite'
+                aria-label={t(
+                  'I understand this replaces the existing mapping'
+                )}
+                checked={confirmOverwrite}
+                onCheckedChange={(checked) =>
+                  setConfirmOverwrite(checked === true)
+                }
+              />
+              <Label
+                htmlFor='fingerprint-confirm-overwrite'
+                className='text-muted-foreground text-sm leading-5 font-normal'
+              >
+                {t('I understand this replaces the existing mapping')}
+              </Label>
+            </div>
+          </div>
+        ) : null}
+      </>
+    )
+  }
+
   let body: ReactNode
   if (snapshots.isPending) {
     body = <LoadingState message={t('Loading...')} />
@@ -578,86 +661,7 @@ export function ChannelFingerprintSection(props: {
       >
         {mappingModel === null ? null : (
           <div className='space-y-3 px-1 text-sm'>
-            {preview.isError ? null : previewData === undefined ? (
-              <LoadingState message={t('Loading...')} />
-            ) : (
-              <>
-                <dl className='grid grid-cols-[auto_1fr] gap-x-3 gap-y-1'>
-                  <dt className='text-muted-foreground'>
-                    {t('Detected model')}
-                  </dt>
-                  <dd className='font-mono wrap-anywhere'>
-                    {previewData.detected_model}
-                  </dd>
-                  <dt className='text-muted-foreground'>{t('Mapping')}</dt>
-                  <dd className='font-mono wrap-anywhere'>
-                    {previewData.detected_model} →{' '}
-                    {previewData.effective_upstream_model}
-                  </dd>
-                  <dt className='text-muted-foreground'>
-                    {t('Models after saving')}
-                  </dt>
-                  <dd className='font-mono wrap-anywhere'>
-                    {previewData.models.join(', ')}
-                  </dd>
-                </dl>
-
-                <div className='flex items-start gap-2'>
-                  <Checkbox
-                    id='fingerprint-remove-requested'
-                    aria-label={t(
-                      'Remove the requested model from this channel'
-                    )}
-                    checked={removeRequested}
-                    onCheckedChange={(checked) => {
-                      const next = checked === true
-                      setRemoveRequested(next)
-                      if (mappingModel !== null) {
-                        preview.mutate({ model: mappingModel, remove: next })
-                      }
-                    }}
-                  />
-                  <Label
-                    htmlFor='fingerprint-remove-requested'
-                    className='text-muted-foreground text-sm leading-5 font-normal'
-                  >
-                    {t('Remove the requested model from this channel')}
-                  </Label>
-                </div>
-
-                {needsOverwrite ? (
-                  <div className='space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2'>
-                    <p className='text-sm'>
-                      {t(
-                        'An existing mapping for {{model}} currently targets {{target}}.',
-                        {
-                          model: previewData.detected_model,
-                          target: previewData.previous_target ?? '-',
-                        }
-                      )}
-                    </p>
-                    <div className='flex items-start gap-2'>
-                      <Checkbox
-                        id='fingerprint-confirm-overwrite'
-                        aria-label={t(
-                          'I understand this replaces the existing mapping'
-                        )}
-                        checked={confirmOverwrite}
-                        onCheckedChange={(checked) =>
-                          setConfirmOverwrite(checked === true)
-                        }
-                      />
-                      <Label
-                        htmlFor='fingerprint-confirm-overwrite'
-                        className='text-muted-foreground text-sm leading-5 font-normal'
-                      >
-                        {t('I understand this replaces the existing mapping')}
-                      </Label>
-                    </div>
-                  </div>
-                ) : null}
-              </>
-            )}
+            {previewBody}
             {applyError ? (
               <p role='alert' className='text-destructive text-sm'>
                 {applyError}
