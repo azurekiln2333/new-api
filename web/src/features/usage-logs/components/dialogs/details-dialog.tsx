@@ -287,11 +287,7 @@ function UpstreamErrorSection(props: {
         />
       </CollapsibleTrigger>
       <CollapsibleContent className='bg-muted/30 min-w-0 space-y-1.5 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
-        <DetailRow
-          label={t('Upstream HTTP status')}
-          value={statusText}
-          mono
-        />
+        <DetailRow label={t('Upstream HTTP status')} value={statusText} mono />
         {alteredGatewayStatus && (
           <DetailRow
             label={t('Gateway status')}
