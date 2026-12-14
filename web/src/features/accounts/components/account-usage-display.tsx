@@ -118,12 +118,31 @@ function rollingUsageBuckets(
       }
     }
   }
-  if (provider === 'openai') {
-    for (const [id, label, window] of [
-      ['primary', 'Primary window', snapshot?.rate_limit?.primary_window],
-      ['secondary', 'Secondary window', snapshot?.rate_limit?.secondary_window],
+  if (provider === 'openai' && snapshot?.rate_limit) {
+    const { primary_window, secondary_window } = snapshot.rate_limit
+    const windows = [primary_window, secondary_window].filter(
+      (window) => window != null
+    )
+    for (const [id, label, seconds] of [
+      ['primary', '5h', 18000],
+      ['secondary', '7d', 604800],
     ] as const) {
-      if (window) {
+      const window = windows.find((item) => item.limit_window_seconds === seconds)
+      buckets.push({
+        id,
+        label,
+        unit: 'percent',
+        status: window?.used_percent == null ? 'unfetched' : 'ready',
+        wireState: window?.used_percent == null ? 'unknown' : 'known',
+        utilization: window?.used_percent,
+        reset_at: window?.reset_at,
+      })
+    }
+    for (const [id, label, window] of [
+      ['primary-other', 'Primary window', primary_window],
+      ['secondary-other', 'Secondary window', secondary_window],
+    ] as const) {
+      if (window && ![18000, 604800].includes(window.limit_window_seconds)) {
         buckets.push({
           id,
           label,
