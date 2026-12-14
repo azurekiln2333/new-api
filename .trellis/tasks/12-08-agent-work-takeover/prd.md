@@ -624,3 +624,21 @@ p1A 核实：#104 只合并了账号候选筛选，main 上账号池转发没有
 - 账号凭证的导入、新增、不显示明文的编辑、测试和探测、刷新用量
 - CPA 凭证的探测、导入、启停
 - 替换渠道密钥或账号凭证的真实密钥：只写入、不回显旧值，不需要二步验证，照常写审计
+
+## R92 usage_events 无限增长（2026-12-14，owner p1S，R91 之后）
+
+生产实测（2026-12-14 23:20）：new-api 库共 3.2 GB。各表大小：
+- logs：1228 MB
+- **usage_events：940 MB**
+- audit_logs：252 MB
+- log_request_manifests、blobs、chunk_refs、details：合计约 490 MB
+- **usage_legacy_acknowledgements：130 MB**
+
+origin/main 里没有找到 usage_events 的保留或清理逻辑。
+
+验收：
+- 说清楚 usage_events 和 usage_legacy_acknowledgements 存的是什么、被谁读取、能不能汇总。
+- 给出保留策略：明细保留 N 天（可配置）；过期的明细汇总成按小时或按天的聚合，统计页结果不变。清理分批进行，不长时间锁表。
+- legacy acknowledgement 如果已经没用了，给出安全的清理路径。
+- 管理后台显示各大表的占用和保留设置。
+- 动计费相关代码前，先完整读 .agents/rules/billing.md。三库 CI。
