@@ -181,6 +181,86 @@ test('a successful model keeps the Success badge beside the printed result', asy
   )
 })
 
+test('a successful formatted JSON response shows its contents on one line and keeps the original details', async () => {
+  const user = userEvent.setup()
+  const body = JSON.stringify(
+    { choices: [{ message: { content: 'Hello' } }] },
+    null,
+    2
+  )
+  testResponse = {
+    success: true,
+    upstream_status: 200,
+    response_body: body,
+  }
+  render(<DialogHarness channel={channel()} />)
+
+  await probeDefaultModel(user)
+  const result = await screen.findByTestId('channel-test-result-model-a')
+  expect(result.textContent).toBe(
+    '{ "choices": [ { "message": { "content": "Hello" } } ] }'
+  )
+  expect(result).toHaveClass('truncate')
+
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
+  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  expect(
+    within(details).getByTestId('channel-test-response-body').textContent
+  ).toBe(body)
+})
+
+test.each([
+  {
+    name: 'R64 code-only error',
+    body: '{"error":{"code":"model_not_found"}}',
+    summary: '{"error":{"code":"model_not_found"}}',
+    r64: true,
+  },
+  {
+    name: 'R64 formatted JSON without a message',
+    body: JSON.stringify({ detail: 'model is not supported' }, null, 2),
+    summary: '{ "detail": "model is not supported" }',
+    r64: true,
+  },
+  {
+    name: 'legacy JSON without a message',
+    body: '{"reason":"model is not supported"}',
+    summary: '{"reason":"model is not supported"}',
+    r64: false,
+  },
+])(
+  '$name keeps the sanitized response instead of a gateway fallback',
+  async ({ body, summary, r64 }) => {
+    const user = userEvent.setup()
+    testResponse = {
+      success: false,
+      message: 'Request failed',
+      upstream_status: 400,
+      ...(r64
+        ? { upstream_error: { status: 400, body } }
+        : { response_body: body }),
+    }
+    render(<DialogHarness channel={channel()} />)
+
+    await probeDefaultModel(user)
+    const result = await screen.findByTestId('channel-test-result-model-a')
+    expect(result.textContent).toBe(summary)
+    expect(result).toHaveClass('truncate')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Response details: model-a' })
+    )
+    const details = await screen.findByRole('dialog', {
+      name: 'Response details',
+    })
+    expect(
+      within(details).getByTestId('channel-test-response-body').textContent
+    ).toBe(body)
+  }
+)
+
 test('a failed model keeps the Failed badge while the result prints the upstream text', async () => {
   const user = userEvent.setup()
   testResponse = {
@@ -238,7 +318,9 @@ test.each([true, false])(
     const details = await screen.findByRole('dialog', {
       name: 'Response details',
     })
-    expect(within(details).getByText(response, { selector: 'code' })).toBeVisible()
+    expect(
+      within(details).getByText(response, { selector: 'code' })
+    ).toBeVisible()
   }
 )
 
