@@ -10,7 +10,7 @@ type KeyGroupStatus = {
 }
 
 for (const width of [1440, 375]) {
-  test(`named concurrency groups create, assign, edit and confirm deletion at ${width}px`, async ({ page }, testInfo) => {
+  test(`named concurrency groups create, assign, edit and confirm deletion at ${width}px`, { tag: '@redis' }, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 375 ? 812 : 1000 })
     await loginAsRoot(page)
     const channelName = `e2e-r36-${width}-${Date.now()}`

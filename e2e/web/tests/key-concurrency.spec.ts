@@ -13,7 +13,7 @@ type KeyCapacity = {
 }
 
 for (const width of [1440, 375]) {
-  test(`an overdue concurrency sample uses colour and accessibility, not inline Stale, at ${width}px`, async ({ page }, testInfo) => {
+  test(`an overdue concurrency sample uses colour and accessibility, not inline Stale, at ${width}px`, { tag: '@redis' }, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
     const name = `r41-stale-${randomUUID().slice(0, 8)}`

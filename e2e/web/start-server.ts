@@ -14,11 +14,11 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     PORT: process.env.PORT ?? '3000',
     SQLITE_PATH: sqlitePath,
     // Keep the child isolated from a developer or hosted runner's deployment
-    // environment. The E2E contract is a fresh SQLite primary with no log DB
-    // and no Redis; SQLITE_PATH is consumed when SQL_DSN is unset.
+    // environment. Only the capacity suite uses the isolated CI Redis service.
+    // SQLITE_PATH is consumed when SQL_DSN is unset.
     SQL_DSN: '',
     LOG_SQL_DSN: '',
-    REDIS_CONN_STRING: '',
+    REDIS_CONN_STRING: process.env.E2E_CAPACITY_REDIS === '1' ? 'redis://127.0.0.1:6379/0' : '',
     NODE_TYPE: 'master',
     SESSION_SECRET: process.env.SESSION_SECRET ?? 'e2e-session-secret-change-me',
     CRYPTO_SECRET: process.env.CRYPTO_SECRET ?? 'e2e-crypto-secret-change-me',

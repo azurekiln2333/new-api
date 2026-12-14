@@ -2443,6 +2443,16 @@ jobs:
     if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_e2e_web == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=12
     env:
       CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       E2E_BASE_URL: http://127.0.0.1:3000
@@ -2536,10 +2546,19 @@ jobs:
         working-directory: e2e/web
         run: bun run test tests/subscription-codes.spec.ts
 
+      - name: Run live concurrency checks with Redis
+        if: ${{ !cancelled() }}
+        working-directory: e2e/web
+        env:
+          E2E_CAPACITY_REDIS: '1'
+          E2E_SQLITE_PATH: ${{ runner.temp }}/capacity-e2e.sqlite
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/capacity-report
+        run: bun run test --grep '@redis' --output "$RUNNER_TEMP/capacity-results"
+
       - name: Run Playwright smoke suite
         if: ${{ !cancelled() }}
         working-directory: e2e/web
-        run: bun run test
+        run: bun run test --grep-invert '@redis'
 
       - name: Upload Playwright report
         if: always()
@@ -2549,6 +2568,8 @@ jobs:
           path: |
             e2e/web/playwright-report/
             e2e/web/test-results/
+            ${{ runner.temp }}/capacity-report/
+            ${{ runner.temp }}/capacity-results/
             ${{ runner.temp }}/pr94-production-mobile/
           if-no-files-found: warn
 
