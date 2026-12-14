@@ -259,10 +259,17 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/system-task/history":                accessTokenScopeRule("ops:write"),
 	"GET /api/system-task/current":                   accessTokenScopeRule("ops:read"),
 	"GET /api/system-task/:task_id":                  accessTokenScopeRule("ops:read"),
-	"GET /api/system-info/instances":                 accessTokenScopeRule("ops:read"),
-	"GET /api/system-info/sync":                      accessTokenScopeRule("ops:read"),
-	"DELETE /api/system-info/stale-instances":        accessTokenScopeRule("ops:write"),
-	"DELETE /api/system-info/instances/:node_name":   accessTokenScopeRule("ops:write"),
+
+	// DNS bindings are restricted to an interactive root session.
+	"GET /api/system-info/cloudflare":                     accessTokenSessionRule,
+	"PUT /api/system-info/cloudflare":                     accessTokenSessionRule,
+	"POST /api/system-info/cloudflare/test":               accessTokenSessionRule,
+	"POST /api/system-info/instances/:node_name/rotation": accessTokenSessionRule,
+
+	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
+	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),
+	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
+	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
 
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),

@@ -56,6 +56,9 @@ export type SecurityProofScope =
   | 'admin.account.manage'
   | 'cpa.settings.update'
   | 'cpa.connection.test'
+  | 'instance_dns.update'
+  | 'instance_dns.test'
+  | 'instance_dns.rotation'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -89,6 +92,13 @@ export type VerificationOperation =
       }
     }
   | { scope: 'cpa.connection.test'; context: { revision: string } }
+  | {
+      scope:
+        | 'instance_dns.update'
+        | 'instance_dns.test'
+        | 'instance_dns.rotation'
+      context: { digest: string }
+    }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'
@@ -148,6 +158,9 @@ export type VerificationOperation =
         | 'admin.account.manage'
         | 'cpa.settings.update'
         | 'cpa.connection.test'
+        | 'instance_dns.update'
+        | 'instance_dns.test'
+        | 'instance_dns.rotation'
       >
       context?: Record<string, never>
     }

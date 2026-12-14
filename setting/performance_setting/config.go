@@ -17,7 +17,10 @@ type PerformanceSetting struct {
 	DiskCachePath string `json:"disk_cache_path"`
 
 	// MonitorEnabled 是否启用性能监控
-	MonitorEnabled bool `json:"monitor_enabled"`
+	MonitorEnabled         bool `json:"monitor_enabled"`
+	CPUQueueEnabled        bool `json:"cpu_queue_enabled"`
+	CPUQueueMaxLength      int  `json:"cpu_queue_max_length"`
+	CPUQueueMaxWaitSeconds int  `json:"cpu_queue_max_wait_seconds"`
 	// MonitorCPUThreshold CPU 使用率阈值（%）
 	MonitorCPUThreshold int `json:"monitor_cpu_threshold"`
 	// MonitorMemoryThreshold 内存使用率阈值（%）
@@ -34,6 +37,9 @@ var performanceSetting = PerformanceSetting{
 	DiskCachePath:        "",   // 空表示使用系统临时目录
 
 	MonitorEnabled:         true,
+	CPUQueueEnabled:        true,
+	CPUQueueMaxLength:      64,
+	CPUQueueMaxWaitSeconds: 60,
 	MonitorCPUThreshold:    90,
 	MonitorMemoryThreshold: 90,
 	MonitorDiskThreshold:   95,
@@ -56,10 +62,13 @@ func syncToCommon() {
 	})
 
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
-		Enabled:         performanceSetting.MonitorEnabled,
-		CPUThreshold:    performanceSetting.MonitorCPUThreshold,
-		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
-		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
+		Enabled:                performanceSetting.MonitorEnabled,
+		CPUQueueEnabled:        performanceSetting.CPUQueueEnabled,
+		CPUQueueMaxLength:      min(1024, max(1, performanceSetting.CPUQueueMaxLength)),
+		CPUQueueMaxWaitSeconds: min(3600, max(1, performanceSetting.CPUQueueMaxWaitSeconds)),
+		CPUThreshold:           performanceSetting.MonitorCPUThreshold,
+		MemoryThreshold:        performanceSetting.MonitorMemoryThreshold,
+		DiskThreshold:          performanceSetting.MonitorDiskThreshold,
 	})
 }
 

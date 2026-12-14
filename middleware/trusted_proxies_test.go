@@ -749,6 +749,8 @@ func TestConsoleForwarderScope(t *testing.T) {
 		{method: http.MethodGet, path: "/api/performance/profile/sample-1/download", forwarded: true},
 		{method: http.MethodDelete, path: "/api/performance/profile/sample-1", forwarded: true},
 		{method: http.MethodGet, path: "/api/status/test", forwarded: false},
+		{method: http.MethodGet, path: "/api/instance-health", forwarded: false},
+		{method: http.MethodGet, path: "/api/system-info/cloudflare", forwarded: true},
 		{method: http.MethodPost, path: "/v1/chat/completions", forwarded: false},
 		{method: http.MethodGet, path: "/v1beta/openai/models", forwarded: false},
 		{method: http.MethodPost, path: "/pg/chat/completions", forwarded: false},
