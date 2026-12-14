@@ -108,6 +108,7 @@ import {
 } from '../../lib/utils'
 import {
   USAGE_BILLING_PATH,
+  type AdminLogUserScope,
   type GatewayErrorInfo,
   type LogOtherData,
   type UpstreamErrorInfo,
@@ -706,6 +707,8 @@ interface DetailsDialogProps {
   isRoot: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
+  onOpenSession?: (sessionId: string) => void
+  userScope?: AdminLogUserScope
 }
 
 export function DetailsDialog(props: DetailsDialogProps) {
@@ -1711,6 +1714,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <RequestContentSection
               key={adminInfo?.request_content?.ref ?? 'legacy'}
               metadata={adminInfo?.request_content}
+              userScope={props.userScope}
+              onOpenSession={props.onOpenSession}
             />
           )}
       </div>

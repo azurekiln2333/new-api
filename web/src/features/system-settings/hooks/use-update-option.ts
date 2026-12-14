@@ -45,6 +45,8 @@ const STATUS_RELATED_KEYS = new Set([
   'console_setting.sidebar_personal_settings_enabled',
   'console_setting.announcements',
   'console_setting.announcements_enabled',
+  'console_setting.api_info',
+  'console_setting.api_info_enabled',
   'Notice',
   'RegisterEnabled',
   'InviteRegisterEnabled',

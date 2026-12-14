@@ -603,7 +603,7 @@ func makeConsoleRequestNonReplayable(request *http.Request) {
 
 func shouldForwardConsoleRequest(request *http.Request) bool {
 	path := request.URL.Path
-	if !isConsoleAPIPath(path) || request.Method == http.MethodGet && path == "/api/status/test" {
+	if !isConsoleAPIPath(path) || request.Method == http.MethodGet && (path == "/api/status/test" || path == "/api/instance-health") {
 		return false
 	}
 	return !ambiguousConsolePath(request)

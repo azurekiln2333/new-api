@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -57,6 +39,25 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
@@ -77,6 +78,7 @@ import {
   type NodeSyncState,
 } from '../lib/node-sync'
 import type { NodeSync, SystemInstance, SystemInstanceStatus } from '../types'
+import { InstanceRotationControls } from './instance-rotation-controls'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
 const INSTANCE_SKELETON_KEYS = [
@@ -234,12 +236,94 @@ type SystemInstancesTableProps = {
   onDeleteStaleInstance: (instance: SystemInstance) => void
 }
 
+function InstanceIdentity({ instance }: { instance: SystemInstance }) {
+  const { t } = useTranslation()
+  const shouldConfigure =
+    instance.info?.node?.should_configure_manually === true
+  return (
+    <div className='flex min-w-0 items-center gap-2'>
+      <span
+        className={cn(
+          'size-2 shrink-0 rounded-full',
+          STATUS_DOT_CLASS_NAME[instance.status]
+        )}
+        aria-hidden='true'
+      />
+      <div className='min-w-0'>
+        <div className='flex min-w-0 items-center gap-1.5'>
+          <span className='truncate text-sm font-medium'>
+            {getNodeName(instance)}
+          </span>
+          {shouldConfigure && (
+            <Popover>
+              <PopoverTrigger
+                className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
+                aria-label={t('Configure NODE_NAME')}
+              >
+                <Badge
+                  variant='outline'
+                  className='border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
+                >
+                  <AlertTriangle className='size-3' aria-hidden='true' />
+                </Badge>
+              </PopoverTrigger>
+              <PopoverContent align='start' className='w-80'>
+                <PopoverHeader>
+                  <PopoverTitle>{t('Configure NODE_NAME')}</PopoverTitle>
+                  <PopoverDescription>
+                    {t(
+                      'This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.'
+                    )}
+                  </PopoverDescription>
+                </PopoverHeader>
+                <div className='space-y-2 text-xs'>
+                  <div>
+                    <div className='mb-1 font-medium'>{t('Example')}</div>
+                    <code className='bg-muted block rounded-md px-2 py-1.5 font-mono text-[11px] break-all'>
+                      NODE_NAME=new-api-master-1
+                    </code>
+                  </div>
+                  <p className='text-muted-foreground'>
+                    {t(
+                      'Use a different stable value for each instance, then restart the service.'
+                    )}
+                  </p>
+                </div>
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+        <div className='text-muted-foreground truncate font-mono text-[11px]'>
+          {instance.info?.host?.hostname || '-'}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function InstanceRole({ instance }: { instance: SystemInstance }) {
+  const { t } = useTranslation()
+  return (
+    <TooltipProvider delay={100}>
+      <Tooltip>
+        <TooltipTrigger
+          className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
+          aria-label={t('Node role')}
+        >
+          <Badge variant='outline'>{roleLabel(instance)}</Badge>
+        </TooltipTrigger>
+        <TooltipContent>{t(roleDescriptionKey(instance))}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
 function SystemInstancesList(props: SystemInstancesTableProps) {
   const { t, i18n } = useTranslation()
 
   return (
     <div className='overflow-x-auto rounded-md border'>
-      <Table className='min-w-[1340px]'>
+      <Table className='min-w-[1720px]'>
         <TableHeader>
           <TableRow className='bg-muted/40 hover:bg-muted/40'>
             <TableHead className='h-9 min-w-[240px] px-4 text-xs'>
@@ -251,6 +335,15 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             <TableHead className='h-9 w-[100px] text-xs'>{t('Role')}</TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Sync status')}
+            </TableHead>
+            <TableHead className='h-9 w-[150px] text-xs'>
+              {t('Public IPv4')}
+            </TableHead>
+            <TableHead className='h-9 min-w-[230px] text-xs'>
+              {t('DNS rotation')}
+            </TableHead>
+            <TableHead className='h-9 w-[100px] text-xs'>
+              {t('Queue')}
             </TableHead>
             <TableHead className='h-9 w-[96px] text-xs'>{t('CPU')}</TableHead>
             <TableHead className='h-9 w-[96px] text-xs'>
@@ -278,8 +371,6 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
         </TableHeader>
         <TableBody>
           {props.instances.map((instance) => {
-            const shouldConfigure =
-              instance.info?.node?.should_configure_manually === true
             const resources = instance.info?.resources
             const storage = resources?.storage
             const isDeletingThisInstance =
@@ -288,70 +379,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             return (
               <TableRow key={instance.node_name} className='hover:bg-muted/30'>
                 <TableCell className='px-4 py-2.5 align-middle'>
-                  <div className='flex min-w-0 items-center gap-2'>
-                    <span
-                      className={cn(
-                        'size-2 shrink-0 rounded-full',
-                        STATUS_DOT_CLASS_NAME[instance.status]
-                      )}
-                      aria-hidden='true'
-                    />
-                    <div className='min-w-0'>
-                      <div className='flex min-w-0 items-center gap-1.5'>
-                        <span className='truncate text-sm font-medium'>
-                          {getNodeName(instance)}
-                        </span>
-                        {shouldConfigure && (
-                          <Popover>
-                            <PopoverTrigger
-                              className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
-                              aria-label={t('Configure NODE_NAME')}
-                            >
-                              <Badge
-                                variant='outline'
-                                className='border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
-                              >
-                                <AlertTriangle
-                                  className='size-3'
-                                  aria-hidden='true'
-                                />
-                              </Badge>
-                            </PopoverTrigger>
-                            <PopoverContent align='start' className='w-80'>
-                              <PopoverHeader>
-                                <PopoverTitle>
-                                  {t('Configure NODE_NAME')}
-                                </PopoverTitle>
-                                <PopoverDescription>
-                                  {t(
-                                    'This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.'
-                                  )}
-                                </PopoverDescription>
-                              </PopoverHeader>
-                              <div className='space-y-2 text-xs'>
-                                <div>
-                                  <div className='mb-1 font-medium'>
-                                    {t('Example')}
-                                  </div>
-                                  <code className='bg-muted block rounded-md px-2 py-1.5 font-mono text-[11px] break-all'>
-                                    NODE_NAME=new-api-master-1
-                                  </code>
-                                </div>
-                                <p className='text-muted-foreground'>
-                                  {t(
-                                    'Use a different stable value for each instance, then restart the service.'
-                                  )}
-                                </p>
-                              </div>
-                            </PopoverContent>
-                          </Popover>
-                        )}
-                      </div>
-                      <div className='text-muted-foreground truncate font-mono text-[11px]'>
-                        {instance.info?.host?.hostname || '-'}
-                      </div>
-                    </div>
-                  </div>
+                  <InstanceIdentity instance={instance} />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <Badge
@@ -372,22 +400,31 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   </Badge>
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
-                  <TooltipProvider delay={100}>
-                    <Tooltip>
-                      <TooltipTrigger
-                        className='inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none'
-                        aria-label={t('Node role')}
-                      >
-                        <Badge variant='outline'>{roleLabel(instance)}</Badge>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {t(roleDescriptionKey(instance))}
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  <InstanceRole instance={instance} />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <SyncCell instance={instance} sync={props.sync} />
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <div className='font-mono text-xs'>
+                    {instance.info?.host?.public_ip || '-'}
+                  </div>
+                  {instance.info?.host?.ip_source && (
+                    <div className='text-muted-foreground text-[11px]'>
+                      {t(instance.info.host.ip_source)}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <InstanceRotationControls
+                    nodeName={instance.node_name}
+                    rotation={instance.rotation}
+                  />
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Not enabled')}
+                  </span>
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <ResourceUsage value={resources?.cpu?.usage_percent} />
@@ -497,8 +534,152 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
   )
 }
 
+function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
+  const { t, i18n } = useTranslation()
+
+  return (
+    <div className='space-y-3'>
+      {props.instances.map((instance) => {
+        const resources = instance.info?.resources
+        const storage = resources?.storage
+        const isDeletingThisInstance =
+          props.isDeletingInstance &&
+          props.deletingNodeName === instance.node_name
+        return (
+          <article
+            key={instance.node_name}
+            className='bg-background space-y-3 rounded-lg border p-3'
+          >
+            <div className='flex items-start justify-between gap-3'>
+              <InstanceIdentity instance={instance} />
+              <Badge
+                variant='secondary'
+                className={cn('shrink-0', STATUS_CLASS_NAME[instance.status])}
+              >
+                {t(instance.status)}
+              </Badge>
+            </div>
+            <dl className='grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 text-xs'>
+              <div>
+                <dt className='text-muted-foreground'>{t('Public IPv4')}</dt>
+                <dd className='font-mono break-all'>
+                  {instance.info?.host?.public_ip || '-'}
+                  {instance.info?.host?.ip_source && (
+                    <div>{t(instance.info.host.ip_source)}</div>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Role')}</dt>
+                <dd>
+                  <InstanceRole instance={instance} />
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Sync status')}</dt>
+                <dd>
+                  <SyncCell instance={instance} sync={props.sync} />
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Queue')}</dt>
+                <dd>{t('Not enabled')}</dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('CPU')}</dt>
+                <dd>
+                  <ResourceUsage value={resources?.cpu?.usage_percent} />
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Memory')}</dt>
+                <dd>
+                  <ResourceUsage value={resources?.memory?.usage_percent} />
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Storage')}</dt>
+                <dd>
+                  {storage ? (
+                    <ResourceUsage
+                      value={storage.used_percent}
+                      tooltip={
+                        <div className='space-y-1 text-xs'>
+                          {t('Used')}: {formatBytes(storage.used_bytes)} ·{' '}
+                          {t('Free')}: {formatBytes(storage.free_bytes)} ·{' '}
+                          {t('Total')}: {formatBytes(storage.total_bytes)}
+                        </div>
+                      }
+                    />
+                  ) : (
+                    '-'
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Version')}</dt>
+                <dd className='font-mono break-all'>
+                  {instance.info?.runtime?.version || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Runtime')}</dt>
+                <dd className='break-all'>{runtimeLabel(instance)}</dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Started')}</dt>
+                <dd>{formatTimestampToDate(instance.started_at)}</dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Last Seen')}</dt>
+                <dd>
+                  {formatTimestampRelative(
+                    instance.last_seen_at,
+                    'seconds',
+                    toIntlLocale(i18n.language)
+                  )}
+                </dd>
+              </div>
+            </dl>
+            <div className='border-t pt-3'>
+              <div className='mb-2 text-xs font-medium'>
+                {t('DNS rotation')}
+              </div>
+              <InstanceRotationControls
+                nodeName={instance.node_name}
+                rotation={instance.rotation}
+                compact
+              />
+            </div>
+            {instance.status === 'stale' && (
+              <Button
+                type='button'
+                variant='destructive'
+                size='sm'
+                className='w-full'
+                disabled={props.isDeletingInstance || isDeletingThisInstance}
+                onClick={() => props.onDeleteStaleInstance(instance)}
+              >
+                {isDeletingThisInstance && (
+                  <Loader2
+                    data-icon='inline-start'
+                    className='size-3.5 animate-spin'
+                    aria-hidden='true'
+                  />
+                )}
+                {t('Delete stale instance')}
+              </Button>
+            )}
+          </article>
+        )
+      })}
+    </div>
+  )
+}
+
 export function SystemInstancesPanel() {
   const { t } = useTranslation()
+  const mobile = useMediaQuery('(max-width: 639px)')
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
   const [deleteTarget, setDeleteTarget] = useState<SystemInstance | null>(null)
@@ -585,6 +766,7 @@ export function SystemInstancesPanel() {
   const isMutatingInstance =
     deletingNodeName !== null || deleteStaleInstanceMutation.isPending
 
+  const InstanceList = mobile ? SystemInstancesMobileCards : SystemInstancesList
   let instancesContent: ReactNode
   if (loading) {
     instancesContent = (
@@ -626,7 +808,7 @@ export function SystemInstancesPanel() {
   } else {
     instancesContent = (
       <div className='p-4 sm:p-5'>
-        <SystemInstancesList
+        <InstanceList
           instances={instances}
           sync={syncQuery.data}
           deletingNodeName={deletingNodeName}

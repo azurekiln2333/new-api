@@ -151,6 +151,7 @@ func (usageStatisticsVerifyHandler) Run(ctx context.Context, task *model.SystemT
 }
 
 func init() {
+	RegisterSystemTaskHandler(instanceDNSHandler{})
 	RegisterSystemTaskHandler(logCleanupHandler{})
 	RegisterSystemTaskHandler(usageStatisticsVerifyHandler{})
 }

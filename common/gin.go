@@ -37,6 +37,15 @@ func IsRequestBodyTooLargeError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
+// RequestBodyReadAttempted distinguishes early admission rejections from
+// parse failures even when capture is disabled or storage was already closed.
+func RequestBodyReadAttempted(c *gin.Context) bool {
+	_, stored := c.Get(KeyBodyStorage)
+	_, cached := c.Get(KeyRequestBody)
+	_, failed := c.Get(keyBodyReadError)
+	return stored || cached || failed
+}
+
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	// 首先检查是否有 BodyStorage 缓存
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {

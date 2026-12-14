@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { SystemBehaviorSection } from '../general/system-behavior-section'
+import { CloudflareDNSSection } from '../integrations/cloudflare-dns-section'
 import { EmailSettingsSection } from '../integrations/email-settings-section'
 import { MonitoringSettingsSection } from '../integrations/monitoring-settings-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
@@ -84,6 +85,11 @@ const OPERATIONS_SECTIONS = [
     ),
   },
   {
+    id: 'cloudflare',
+    titleKey: 'Cloudflare DNS rotation',
+    build: () => <CloudflareDNSSection />,
+  },
+  {
     id: 'worker',
     titleKey: 'Worker Proxy',
     build: (settings: OperationsSettings) => (
@@ -118,6 +124,8 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.request_content_max_bytes'] ?? 262144,
           'log_setting.request_content_capacity_bytes':
             settings['log_setting.request_content_capacity_bytes'] ?? 0,
+          'log_setting.record_ip_enabled':
+            settings['log_setting.record_ip_enabled'] ?? true,
           'system_task_setting.retention_days':
             settings['system_task_setting.retention_days'] ?? 30,
         }}
@@ -140,6 +148,12 @@ const OPERATIONS_SECTIONS = [
             settings['performance_setting.disk_cache_path'] ?? '',
           'performance_setting.monitor_enabled':
             settings['performance_setting.monitor_enabled'] ?? false,
+          'performance_setting.cpu_queue_enabled':
+            settings['performance_setting.cpu_queue_enabled'] ?? true,
+          'performance_setting.cpu_queue_max_length':
+            settings['performance_setting.cpu_queue_max_length'] ?? 64,
+          'performance_setting.cpu_queue_max_wait_seconds':
+            settings['performance_setting.cpu_queue_max_wait_seconds'] ?? 60,
           'performance_setting.monitor_cpu_threshold':
             settings['performance_setting.monitor_cpu_threshold'] ?? 90,
           'performance_setting.monitor_memory_threshold':
