@@ -48,6 +48,14 @@ func channelFingerprintAdmission(ctx context.Context, channelID int, modelName s
 	if status := common.GetSystemStatus(); !status.CPUValid() || status.CPUUsage >= channelFingerprintCPUThreshold {
 		return nil, model.ChannelAllocation{}, ErrChannelFingerprintBusy
 	}
+	allocation, ok := fingerprintSnapshotAllocation(channel, modelName)
+	if !ok {
+		return nil, model.ChannelAllocation{}, model.ErrChannelModelFingerprintStale
+	}
+	return channel, allocation, nil
+}
+
+func fingerprintSnapshotAllocation(channel *model.Channel, modelName string) (model.ChannelAllocation, bool) {
 	for position := range channel.GetKeys() {
 		if channel.ChannelInfo.IsMultiKey {
 			if status, recorded := channel.ChannelInfo.MultiKeyStatusList[position]; recorded && status != common.ChannelStatusEnabled {
@@ -61,9 +69,9 @@ func channelFingerprintAdmission(ctx context.Context, channelID int, modelName s
 		if !channel.KeyServesModel(position, modelName) {
 			continue
 		}
-		return channel, allocation, nil
+		return allocation, true
 	}
-	return nil, model.ChannelAllocation{}, model.ErrChannelModelFingerprintStale
+	return model.ChannelAllocation{}, false
 }
 
 // channelFingerprintProbeAdmission re-runs the fixed gate before every paid

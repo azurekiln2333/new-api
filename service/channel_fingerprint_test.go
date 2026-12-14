@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1215,6 +1217,29 @@ func TestChannelFingerprintRunHonorsCallerCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFingerprintSnapshotPrefersEligiblePublicKey(t *testing.T) {
+	channel := &model.Channel{
+		Id: 42, Key: "bound\npublic", Models: "m", Status: common.ChannelStatusEnabled,
+		KeyEntryIDs: []int64{101, 102}, KeyEntryRevisions: []int64{4, 7},
+		ChannelInfo: model.ChannelInfo{
+			IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{0: 9},
+		},
+	}
+	selected, ok := fingerprintSnapshotAllocation(channel, "m")
+	require.True(t, ok)
+	assert.Equal(t, int64(102), selected.EntryID)
+	assert.Equal(t, int64(7), selected.Revision)
+
+	// A private-only model remains measurable for the administrator.
+	channel.ChannelInfo.MultiKeyModels = map[int][]string{1: {"another-model"}}
+	selected, ok = fingerprintSnapshotAllocation(channel, "m")
+	require.True(t, ok)
+	assert.Equal(t, int64(101), selected.EntryID)
+	channel.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
+	_, ok = fingerprintSnapshotAllocation(channel, "m")
+	assert.False(t, ok)
 }
 
 // TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe pins that the fixed
