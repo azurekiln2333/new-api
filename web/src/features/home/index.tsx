@@ -63,11 +63,7 @@ export function Home() {
     }
   }, [isUrl, syncIframePreferences])
 
-  if (
-    !content &&
-    !isLoaded &&
-    document.documentElement.dataset.customHomePage === 'true'
-  ) {
+  if (!isLoaded && document.documentElement.dataset.customHomePage === 'true') {
     return (
       <main data-home-pending>
         <LoadingState className='min-h-screen' />
@@ -75,7 +71,7 @@ export function Home() {
     )
   }
 
-  if (content) {
+  if (isLoaded && content) {
     if (isUrl) {
       return (
         <PublicLayout showMainContainer={false}>
