@@ -170,20 +170,51 @@ func TestGeminiResponsesStreamHandlerReturnsOpenAIResponsesSSE(t *testing.T) {
 	)
 }
 
-func TestGeminiResponsesHandlerCapturesPromptBlockReason(t *testing.T) {
+func TestGeminiHandlersCapturePromptBlockReason(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	info := newGeminiResponsesRelayInfo(false)
-	captured := false
-	c.Request = c.Request.WithContext(service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, body []byte) {
-		captured = true
-		assert.Equal(t, http.StatusOK, status)
-		assert.Contains(t, string(body), "private-safety-reason")
-	}))
-	_, apiErr := GeminiResponsesHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"promptFeedback":{"blockReason":"private-safety-reason"}}`))})
-	require.Error(t, apiErr)
-	assert.True(t, captured)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const body = `{"promptFeedback":{"blockReason":"private-safety-reason"}}`
+	for _, tc := range []struct {
+		name   string
+		format types.RelayFormat
+		stream bool
+		handle func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"responses", types.RelayFormatOpenAIResponses, false, GeminiResponsesHandler},
+		{"chat", types.RelayFormatOpenAI, false, GeminiChatHandler},
+		{"native", types.RelayFormatGemini, false, GeminiTextGenerationHandler},
+		{"stream", types.RelayFormatGemini, true, GeminiTextGenerationStreamHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := newGeminiResponsesRelayInfo(tc.stream)
+			info.RelayFormat = tc.format
+			var captured string
+			c.Request = c.Request.WithContext(service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, data []byte) {
+				assert.Equal(t, http.StatusOK, status)
+				captured = string(data)
+			}))
+			raw := body
+			if tc.stream {
+				raw = "data: " + body + "\n\ndata: [DONE]\n\n"
+			}
+			_, apiErr := tc.handle(c, info, &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(raw))})
+			if tc.name == "responses" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, types.ErrorCodePromptBlocked, apiErr.GetErrorCode())
+			} else {
+				require.Nil(t, apiErr)
+			}
+			if tc.name == "chat" {
+				assert.NotContains(t, recorder.Body.String(), "private-safety-reason")
+			}
+			assert.Equal(t, body, captured)
+		})
+	}
 }
 
 func TestGeminiResponsesHandlerPreservesReceivedStatusOnRejection(t *testing.T) {
