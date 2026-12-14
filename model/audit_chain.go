@@ -67,7 +67,17 @@ type AuditChainHead struct {
 	KeyChanged        bool
 	// OutboxFenceSeq excludes outbox entries at or below a completed clear.
 	// It is monotonic across chain generations and authenticated by the MAC.
-	OutboxFenceSeq int64
+	OutboxFenceSeq   int64
+	PreviousSegments []AuditSealedSegment
+}
+
+// AuditSealedSegment records the retained extent at recovery. Its checkpoint
+// signature attests to the boundary, never to the contents of the old rows.
+type AuditSealedSegment struct {
+	Generation int64  `json:"generation"`
+	Rows       int64  `json:"rows"`
+	Seq        int64  `json:"seq"`
+	Hash       string `json:"hash"`
 }
 
 // AuditChainVerification is the honest result of one verification pass. Every
@@ -90,6 +100,7 @@ type AuditChainVerification struct {
 	VerifiedRows    int64
 	TotalRows       int64
 	LegacyRows      int64
+	PreviousKeyRows int64
 
 	FirstBrokenSeq int64
 	FirstBrokenId  string
@@ -99,18 +110,19 @@ type AuditChainVerification struct {
 
 // AuditChainMetadata is stored in the checkpoint row's Other.Chain.
 type AuditChainMetadata struct {
-	Generation     int64  `json:"generation"`
-	Seq            int64  `json:"seq"`
-	Hash           string `json:"hash"`
-	Fingerprint    string `json:"fingerprint,omitempty"`
-	PriorHash      string `json:"prior_hash,omitempty"`
-	PriorSeq       int64  `json:"prior_seq,omitempty"`
-	SealedAt       int64  `json:"sealed_at,omitempty"`
-	Reason         string `json:"reason,omitempty"`
-	MAC            string `json:"mac,omitempty"`
-	MACFingerprint string `json:"mac_fingerprint,omitempty"`
-	KeyChanged     bool   `json:"key_changed,omitempty"`
-	OutboxFenceSeq int64  `json:"outbox_fence_seq,omitempty"`
+	Generation       int64                `json:"generation"`
+	Seq              int64                `json:"seq"`
+	Hash             string               `json:"hash"`
+	Fingerprint      string               `json:"fingerprint,omitempty"`
+	PriorHash        string               `json:"prior_hash,omitempty"`
+	PriorSeq         int64                `json:"prior_seq,omitempty"`
+	SealedAt         int64                `json:"sealed_at,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	MAC              string               `json:"mac,omitempty"`
+	MACFingerprint   string               `json:"mac_fingerprint,omitempty"`
+	KeyChanged       bool                 `json:"key_changed,omitempty"`
+	OutboxFenceSeq   int64                `json:"outbox_fence_seq,omitempty"`
+	PreviousSegments []AuditSealedSegment `json:"previous_segments,omitempty"`
 }
 
 // AuditChainStatusSnapshot is the compact result overview readers consume. It is
@@ -387,6 +399,7 @@ func loadAuditChainHead(tx *gorm.DB, lock bool) (*AuditChainHead, error) {
 		head.MACFingerprint = metadata.MACFingerprint
 		head.KeyChanged = metadata.KeyChanged
 		head.OutboxFenceSeq = metadata.OutboxFenceSeq
+		head.PreviousSegments = metadata.PreviousSegments
 		head.SecretFingerprint = checkpoint.Other.Chain.Fingerprint
 		head.SealedHash = checkpoint.Other.Chain.PriorHash
 		head.SealedSeq = checkpoint.Other.Chain.PriorSeq
@@ -475,17 +488,18 @@ func RaiseAuditChainOutboxFence(tx *gorm.DB, head *AuditChainHead, seq int64) er
 // AdvanceAuditChainHead moves the head to seq/hash on the caller's transaction.
 func AdvanceAuditChainHead(tx *gorm.DB, head *AuditChainHead, seq int64, hash string) error {
 	metadata := AuditChainMetadata{
-		Generation:     head.Generation,
-		Seq:            seq,
-		Hash:           hash,
-		Fingerprint:    head.SecretFingerprint,
-		PriorHash:      head.SealedHash,
-		PriorSeq:       head.SealedSeq,
-		SealedAt:       head.SealedAt,
-		Reason:         head.SealReason,
-		MACFingerprint: AuditChainSecretFingerprint(),
-		KeyChanged:     head.KeyChanged || head.SecretFingerprint != AuditChainSecretFingerprint() || head.MACFingerprint != AuditChainSecretFingerprint(),
-		OutboxFenceSeq: head.OutboxFenceSeq,
+		Generation:       head.Generation,
+		Seq:              seq,
+		Hash:             hash,
+		Fingerprint:      head.SecretFingerprint,
+		PriorHash:        head.SealedHash,
+		PriorSeq:         head.SealedSeq,
+		SealedAt:         head.SealedAt,
+		Reason:           head.SealReason,
+		MACFingerprint:   AuditChainSecretFingerprint(),
+		KeyChanged:       head.KeyChanged || head.SecretFingerprint != AuditChainSecretFingerprint() || head.MACFingerprint != AuditChainSecretFingerprint(),
+		OutboxFenceSeq:   head.OutboxFenceSeq,
+		PreviousSegments: head.PreviousSegments,
 	}
 	metadata.MAC = auditChainCheckpointMAC(metadata)
 	if err := tx.Model(&AuditLog{}).Where("id = ?", head.CheckpointId).Updates(map[string]any{
@@ -521,6 +535,9 @@ func SealAuditChainGeneration(tx *gorm.DB, head *AuditChainHead, reason string) 
 		MACFingerprint: AuditChainSecretFingerprint(),
 		OutboxFenceSeq: head.OutboxFenceSeq,
 	}
+	if reason == SecurityAuditActionStartSegment {
+		metadata.PreviousSegments = head.PreviousSegments
+	}
 	metadata.MAC = auditChainCheckpointMAC(metadata)
 	if err := tx.Model(&AuditLog{}).Where("id = ?", head.CheckpointId).Updates(map[string]any{
 		"chain_generation": head.Generation + 1,
@@ -538,6 +555,7 @@ func SealAuditChainGeneration(tx *gorm.DB, head *AuditChainHead, reason string) 
 	head.SealedSeq = metadata.PriorSeq
 	head.SealedAt = sealedAt
 	head.SealReason = reason
+	head.PreviousSegments = metadata.PreviousSegments
 	head.SecretFingerprint = metadata.Fingerprint
 	head.CheckpointMAC = metadata.MAC
 	head.MetadataValid = true
@@ -712,9 +730,7 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 		result.Reason = reason
 		return result, nil
 	}
-	// Rows outside the current generation must belong to the one generation the
-	// checkpoint records as sealed. Otherwise a rewritten checkpoint could point
-	// at an empty generation and make older signed rows disappear from the walk.
+	// Only the active generation and explicitly sealed ranges are admissible.
 	if reason, err := auditChainForeignGeneration(tx, head); err != nil {
 		return result, err
 	} else if reason != "" {
@@ -724,6 +740,9 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 		return result, nil
 	}
 
+	for _, segment := range head.PreviousSegments {
+		result.PreviousKeyRows += segment.Rows
+	}
 	var retained struct {
 		FromSeq  int64
 		ToSeq    int64
@@ -816,13 +835,40 @@ func verifyAuditChainSnapshot(ctx context.Context, tx *gorm.DB, result AuditChai
 	return result, nil
 }
 
-// auditChainForeignGeneration reports signed rows that belong to neither the
-// current generation nor the one the checkpoint records as sealed. A checkpoint
-// moved to generation 999 with no rows cannot justify leaving generation 1 rows
-// outside the walk, so this is reported as a broken anchor.
+// Old signing keys can be lost. Check the retained range and tail committed
+// at each recovery without counting these rows as cryptographically verified.
 func auditChainForeignGeneration(tx *gorm.DB, head *AuditChainHead) (string, error) {
 	query := tx.Model(&AuditLog{}).
 		Where("chain_seq > 0 AND chain_generation <> ? AND event_id <> ?", head.Generation, AuditChainCheckpointEventId)
+	if len(head.PreviousSegments) > 0 {
+		if head.SealReason != SecurityAuditActionStartSegment {
+			return AuditChainStatusCheckpointInvalid, nil
+		}
+		var ranges []struct {
+			Generation, RowsRetained, LastSeq int64
+		}
+		if err := query.Select("chain_generation AS generation, COUNT(*) AS rows_retained, MAX(chain_seq) AS last_seq").
+			Group("chain_generation").Order("chain_generation").Scan(&ranges).Error; err != nil {
+			return "", err
+		}
+		if len(ranges) != len(head.PreviousSegments) {
+			return AuditChainStatusAnchorBehind, nil
+		}
+		for i, segment := range head.PreviousSegments {
+			if segment.Generation != head.Generation-int64(len(ranges)-i) || segment.Generation <= 0 ||
+				ranges[i].Generation != segment.Generation || ranges[i].RowsRetained != segment.Rows || ranges[i].LastSeq != segment.Seq {
+				return AuditChainStatusAnchorBehind, nil
+			}
+			var tail AuditLog
+			if err := tx.Select("chain_hash").Where("chain_generation = ? AND chain_seq = ? AND event_id <> ?", segment.Generation, segment.Seq, AuditChainCheckpointEventId).Limit(1).Find(&tail).Error; err != nil {
+				return "", err
+			}
+			if tail.ChainHash != segment.Hash || segment.Hash == "" {
+				return AuditChainStatusAnchorBehind, nil
+			}
+		}
+		return "", nil
+	}
 	if head.Generation > 1 {
 		// A sealed generation is expected to still hold the rows that were sealed,
 		// so only that generation is exempt.
@@ -868,7 +914,8 @@ func auditChainCheckpointFault(head *AuditChainHead) string {
 	if head.MACFingerprint == AuditChainSecretFingerprint() {
 		metadata := AuditChainMetadata{Generation: head.Generation, Seq: head.Seq, Hash: head.Hash,
 			Fingerprint: head.SecretFingerprint, PriorHash: head.SealedHash, PriorSeq: head.SealedSeq,
-			SealedAt: head.SealedAt, Reason: head.SealReason, MACFingerprint: head.MACFingerprint, KeyChanged: head.KeyChanged, OutboxFenceSeq: head.OutboxFenceSeq}
+			SealedAt: head.SealedAt, Reason: head.SealReason, MACFingerprint: head.MACFingerprint, KeyChanged: head.KeyChanged, OutboxFenceSeq: head.OutboxFenceSeq,
+			PreviousSegments: head.PreviousSegments}
 		if !hmac.Equal([]byte(auditChainCheckpointMAC(metadata)), []byte(head.CheckpointMAC)) {
 			return AuditChainStatusCheckpointInvalid
 		}
