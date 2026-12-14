@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi } from '@tanstack/react-router'
 import { Loader2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -37,7 +37,7 @@ import {
 } from '../../lib/export'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
-import { useLogsViewScope } from '../usage-logs-provider'
+import { useLogsViewScope, useUsageLogsContext } from '../usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -57,8 +57,15 @@ export function ExportLogsDialog() {
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
   const [exportedCount, setExportedCount] = useState<number | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const { setDetailDialogCount } = useUsageLogsContext()
+  const visible = canManageScope || status?.log_export_enabled !== false
+  useEffect(() => {
+    if (!open || !visible) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [open, visible, setDetailDialogCount])
 
-  if (!canManageScope && status?.log_export_enabled === false) return null
+  if (!visible) return null
 
   const maxDays = status?.log_max_range_days || DEFAULT_MAX_RANGE_DAYS
   const startMs = range.start?.getTime()

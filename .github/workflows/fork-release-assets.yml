@@ -2,7 +2,7 @@ name: Publish fork release assets
 
 # Runs after the image workflow succeeds, on the exact image commit. Release
 # creation, server binaries, desktop installers and publication live here so a
-# release-side permission failure can never redden or block the image push.
+# release-side permission failure cannot fail the image workflow.
 
 on:
   workflow_run:
@@ -94,6 +94,13 @@ jobs:
             echo "Reusing existing release $CUSTOM_VERSION" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # An ancestor of main can still differ in workflow files. Report the
+          # restriction, but never block recovery: main moves constantly, and a
+          # GITHUB_TOKEN rejection already fails this step with the API message.
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          if ! git diff --quiet --no-renames --diff-filter=AM FETCH_HEAD HEAD -- .github/workflows/; then
+            echo "::warning::Release $CUSTOM_VERSION differs from main in .github/workflows; draft creation may require workflow write permission."
+          fi
           NOTES="$RUNNER_TEMP/fork-release-notes.md"
           printf 'Automated custom build of new-api.\n\nCommit: `%s`\n\nDocker image (Linux AMD64 / ARM64):\n```text\n%s:%s\n```\n\nWindows and Linux Electron installers, updater manifests and SHA-256 checksums are attached. macOS x64 DMG/ZIP assets are also attached when the optional unsigned macOS job succeeds.\n\nLinux, macOS, and Windows server and usage-statistics operator binaries and SHA-256 checksums are attached.\n' \
             "$RELEASE_SOURCE_SHA" "$IMAGE" "$CUSTOM_VERSION" > "$NOTES"
@@ -144,16 +151,16 @@ jobs:
        (needs.release_binaries.result == 'skipped' && needs.draft_release.outputs.published == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One repository-wide queue for the mutable downloads-latest pointer, so an
-    # older commit cannot promote itself after a newer one has.
+    # Share the main image queue only for the final check and publication.
     concurrency:
-      group: fork-downloads-latest-${{ github.repository }}
+      group: fork-image-refs/heads/main
       cancel-in-progress: false
       queue: max
     permissions:
       contents: write
+      actions: read
     steps:
-      - name: Verify downloads, then publish and promote only the newest image
+      - name: Verify downloads and publish against the latest successful image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
@@ -185,31 +192,46 @@ jobs:
               fi
             done
           fi
-          # The image workflow owns the mutable GHCR latest tag.
+          # The main image workflow cannot finish another push during promotion.
           NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // ""')
+          [[ "$NEWEST_IMAGE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Missing successful image SHA'; exit 1; }
+          PROMOTION=no
           if [[ "$NEWEST_IMAGE_SHA" != "$RELEASE_SOURCE_SHA" ]]; then
-            echo "::notice::A newer image build exists; leaving downloads latest untouched"
+            echo "::notice::A newer image build exists ($NEWEST_IMAGE_SHA); keeping downloads latest unchanged"
           fi
           if [[ '${{ needs.draft_release.outputs.published }}' != true ]]; then
-            # Re-check inside the serialized job, right before writing: a newer
-            # image may have succeeded while this run was uploading assets.
-            NEWEST_IMAGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker-fork.yml/runs?branch=main&status=success&per_page=1"               --jq '.workflow_runs[0].head_sha // ""')
-            # Promoting an older commit would push a newer release off latest.
             if [[ "$NEWEST_IMAGE_SHA" == "$RELEASE_SOURCE_SHA" ]]; then
               gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+              PROMOTION=yes
             else
-              gh release edit "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+              RELEASE_ID=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json databaseId --jq '.databaseId')
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=false > /dev/null
             fi
           fi
-          IS_LATEST=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json isLatest --jq '.isLatest')
-          if [[ "$IS_LATEST" == true ]]; then
-            DOWNLOADS_LATEST="$CUSTOM_VERSION"
-          else
-            DOWNLOADS_LATEST='not promoted (the release page still points at a newer or equal image build)'
-          fi
+          # Allow a missing latest on recovery, but verify a requested promotion.
+          for attempt in 1 2 3; do
+            if ! LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>&1); then
+              if [[ "$LATEST_TAG" != *'(HTTP 404)'* ]]; then
+                echo "$LATEST_TAG" >&2
+                exit 1
+              fi
+              LATEST_TAG=none
+            fi
+            if [[ "$PROMOTION" == no || "$LATEST_TAG" == "$CUSTOM_VERSION" ]]; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              echo "::error::Expected downloads latest $CUSTOM_VERSION, observed $LATEST_TAG"
+              exit 1
+            fi
+            sleep 2
+          done
+          RELEASE_URL=$(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
           {
-            echo "Image latest = \`$NEWEST_IMAGE_SHA\`"
-            echo "Downloads latest = $DOWNLOADS_LATEST"
-            echo "Release = $(gh release view "$CUSTOM_VERSION" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')"
+            echo "Newest successful image at check = \`$NEWEST_IMAGE_SHA\`"
+            echo "Release source = \`$RELEASE_SOURCE_SHA\`"
+            echo "Promotion requested = $PROMOTION"
+            echo "Downloads latest = $LATEST_TAG"
+            echo "Release = $RELEASE_URL"
           } >> "$GITHUB_STEP_SUMMARY"

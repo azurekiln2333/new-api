@@ -459,7 +459,16 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if keys.count > 1 {
 		return nil, errors.New("model must be provided once")
 	}
-	values, err := common.ReadBodyJSONFields(storage, "model", "group", service.GoalTurnMetadataJSONPath())
+	// Only ask for keys found during validation. A missing path forces another
+	// walk to the end of the conversation, even when model is the first key.
+	paths := []string{"model"}
+	if keys.hasGroup {
+		paths = append(paths, "group")
+	}
+	if keys.metadataCount == 1 {
+		paths = append(paths, keys.metadataKey)
+	}
+	values, err := common.ReadBodyJSONFields(storage, paths...)
 	if err != nil {
 		return nil, err
 	}
@@ -467,18 +476,25 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	group, err := getJSONStringValue(values[1], "group")
-	if err != nil {
-		return nil, err
+	var group string
+	if keys.hasGroup {
+		group, err = getJSONStringValue(values[1], "group")
+		if err != nil {
+			return nil, err
+		}
 	}
-	// The goal-turn classification reads the descriptor this scan already
-	// located, so neither the distributor nor channel selection decodes the
-	// conversation a second time to find it. A wanted top-level key that this
-	// scan could not keep or locate falls back to the full decode.
-	rawMetadata := values[2].Raw
-	scan := service.ReadGoalTurnMetadata([]byte(rawMetadata))
-	if keys.overflowed || keys.metadataCount > 1 || (keys.metadataCount == 1 && rawMetadata == "") {
+	var scan service.GoalTurnMetadataScan
+	if keys.metadataCount > 1 {
+		// Repeated objects merge during decoding. A single lookup cannot
+		// reproduce that behavior.
 		scan = service.AmbiguousGoalTurnMetadataScan()
+	} else if keys.metadataCount == 1 {
+		raw := values[len(values)-1].Raw
+		if raw == "" {
+			scan = service.AmbiguousGoalTurnMetadataScan()
+		} else {
+			scan = service.ReadGoalTurnMetadata([]byte(raw))
+		}
 	}
 	service.RecordGoalTurnMetadataScan(c, scan)
 
@@ -497,22 +513,18 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 // classification need while JSON validation reads the body. An escaped spelling
 // of a 15-letter key occupies at most 92 bytes with quotes.
 type jsonModelKeyCounter struct {
-	depth        int
-	rootObject   bool
-	inString     bool
-	escaped      bool
-	expectingKey bool
-	isKey        bool
-	key          [96]byte
-	keyLen       int
-	count        int
-	// metadataCount counts top-level client_metadata members. A body may spell
-	// only the first one, so two members make the scan unable to stand in for a
-	// full decode.
+	depth         int
+	rootObject    bool
+	inString      bool
+	escaped       bool
+	expectingKey  bool
+	isKey         bool
+	key           [96]byte
+	keyLen        int
+	count         int
+	hasGroup      bool
 	metadataCount int
-	// overflowed reports a top-level key too long to keep, so an escaped
-	// spelling of a wanted key may have gone unrecognized.
-	overflowed bool
+	metadataKey   string
 }
 
 func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
@@ -537,16 +549,18 @@ func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
 			}
 			c.inString = false
 			if c.isKey {
-				if c.keyLen > len(c.key) {
-					c.overflowed = true
-				} else {
+				// Even fully escaped, none of the routing keys can overflow key.
+				if c.keyLen <= len(c.key) {
 					var key string
 					if common.Unmarshal(c.key[:c.keyLen], &key) == nil {
 						switch {
 						case key == "model":
 							c.count++
-						case strings.EqualFold(key, "client_metadata"):
+						case key == "group":
+							c.hasGroup = true
+						case strings.EqualFold(key, service.GoalTurnMetadataJSONPath()):
 							c.metadataCount++
+							c.metadataKey = key
 						}
 					}
 				}
