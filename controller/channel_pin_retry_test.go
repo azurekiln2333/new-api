@@ -1745,6 +1745,8 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			common.RetryTimes = tc.retries
 			var initialUserQuota, initialTokenQuota int
+			checkRefusal := tc.wantSecond > 0 && strings.Contains(tc.streamBody, "response.failed")
+			constant.ErrorLogEnabled = checkRefusal
 			reservedQuotas := make(chan int, 2)
 			if tc.firstByte || tc.streamBody != "" {
 				previousPrices := ratio_setting.ModelPrice2JSONString()
@@ -1859,6 +1861,21 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
 			assert.Equal(t, int32(1), firstCalls.Load(), "a failed channel is not retried after eligible channels are exhausted")
 			assert.Equal(t, tc.wantSecond, secondCalls.Load())
+			if checkRefusal {
+				var refusal model.Log
+				require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeError).First(&refusal).Error)
+				var other struct {
+					Admin struct {
+						Upstream upstreamErrorDetail `json:"upstream_error"`
+					} `json:"admin_info"`
+				}
+				require.NoError(t, common.UnmarshalJsonStr(refusal.Other, &other))
+				assert.Equal(t, http.StatusOK, other.Admin.Upstream.Status)
+				assert.Equal(t, "server_error", other.Admin.Upstream.Code)
+				assert.Equal(t, "upstream crashed", other.Admin.Upstream.Message)
+				assert.Contains(t, other.Admin.Upstream.Body, "response.failed")
+				assert.NotContains(t, recorder.Body.String(), "upstream crashed")
+			}
 			if tc.wantStatus == http.StatusOK && tc.wantSecond > 0 {
 				assert.Contains(t, recorder.Body.String(), "response-from-B")
 			}

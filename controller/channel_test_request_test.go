@@ -1051,6 +1051,8 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 		wantTruncated bool
 	}{
 		{name: "successful response", upstream: http.StatusOK, wantSuccess: true},
+		{name: "JSON refusal over HTTP 200", upstream: http.StatusOK},
+		{name: "redirect refusal without location", upstream: http.StatusFound},
 		{name: "400 mapped to 503", upstream: http.StatusBadRequest, mapped: http.StatusServiceUnavailable},
 		{name: "401 mapped to 429", upstream: http.StatusUnauthorized, mapped: http.StatusTooManyRequests},
 		{name: "402 mapped to 500", upstream: http.StatusPaymentRequired, mapped: http.StatusInternalServerError},
@@ -1105,7 +1107,7 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 			if tc.stream {
 				payload = map[string]any{
 					"type": "response.failed", "diagnostic": secrets,
-					"response": map[string]any{"id": "diagnostic-upstream", "status": "failed", "error": map[string]any{"code": "provider_refusal", "message": refusal}},
+					"response": map[string]any{"id": "diagnostic-upstream", "status": "failed", "error": map[string]any{"code": "provider_refusal", "message": refusal, "type": "api_error"}},
 				}
 			}
 			body, err := common.Marshal(payload)
@@ -1188,7 +1190,7 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 				BodyTruncated bool            `json:"response_body_truncated"`
 			}
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
-			if tc.upstream >= 400 {
+			if !tc.wantSuccess && !tc.local && !tc.disconnect {
 				require.Contains(t, fields, "upstream_error")
 				var upstreamError struct {
 					Status  int    `json:"status"`
