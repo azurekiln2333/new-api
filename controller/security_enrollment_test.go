@@ -190,6 +190,155 @@ func assertAccessTokensUnchanged(t *testing.T, userID int, scopedID int, legacy 
 	assert.Equal(t, userID, stored.Id)
 }
 
+func TestManagedProxyNodeResponsesRedactNestedCredentialsAndIsolateUnreadableRows(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	t.Setenv("CRYPTO_SECRET", "synthetic-proxy-node-controller-secret")
+	require.NoError(t, model.DB.AutoMigrate(&model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}))
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	_, err := model.UpdateProxyMihomoSettings(context.Background(), model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer("http://mihomo:9090"),
+		Secret:        common.GetPointer("synthetic-mihomo-controller-secret"),
+	})
+	require.NoError(t, err)
+	subscription, err := model.CreateProxySubscription(context.Background(), model.ProxySubscriptionInput{
+		Name: "synthetic node inventory", Source: "file", Groups: "[]",
+	})
+	require.NoError(t, err)
+
+	const nestedToken = "synthetic-nested-auth-token"
+	const nestedAPIKey = "synthetic-nested-api-key"
+	const privateKey = "synthetic-reality-private-key"
+	const password = "synthetic-node-password"
+	createNode := func(name, server, nodePassword string) *model.ProxyNode {
+		t.Helper()
+		config, err := common.Marshal(map[string]any{
+			"name": name, "type": "ss", "server": server, "port": 1080,
+			"cipher": "aes-256-gcm", "password": nodePassword,
+			"ws-opts":      map[string]any{"headers": map[string]any{"Authorization": "Bearer " + nestedToken, "X-Api-Key": nestedAPIKey, "Proxy-Authorization": "Basic synthetic-nested-basic-token"}},
+			"reality-opts": map[string]any{"private-key": privateKey},
+		})
+		require.NoError(t, err)
+		node, _, err := model.UpsertProxyNode(context.Background(), model.ProxyNodeInput{
+			SubscriptionId: subscription.Id, Name: name, Type: "ss", Server: server, Port: 1080,
+			Config: config, Supported: true,
+		})
+		require.NoError(t, err)
+		return node
+	}
+	goodNode := createNode("node-"+nestedToken, "synthetic-node-password.proxy.invalid", password)
+	corruptNode := createNode("synthetic-corrupt-name", "corrupt.proxy.invalid", "synthetic-corrupt-password")
+	require.NoError(t, model.DB.Model(&model.ProxyNode{}).Where("id = ?", corruptNode.Id).Update("config", "corrupt-envelope").Error)
+	_, err = model.GetProxySubscription(context.Background(), subscription.Id)
+	require.NoError(t, err)
+	rows, total, err := model.ListProxyNodes(context.Background(), subscription.Id, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.EqualValues(t, 2, total)
+	opened, err := goodNode.OpenConfig()
+	require.NoError(t, err)
+	clear(opened)
+
+	listResponse := managedProxyNodeControllerRequest(identity, user.Username, http.MethodGet,
+		"/api/proxy/subscriptions/"+fmt.Sprint(subscription.Id)+"/nodes", "", fmt.Sprint(subscription.Id), GetManagedProxyNodes)
+	assert.Equal(t, http.StatusOK, listResponse.Code, listResponse.Body.String())
+	var listed struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Total int `json:"total"`
+			Items []struct {
+				ID                int    `json:"id"`
+				Name              string `json:"name"`
+				Type              string `json:"type"`
+				Server            string `json:"server"`
+				Port              int    `json:"port"`
+				Supported         bool   `json:"supported"`
+				UnsupportedReason string `json:"unsupported_reason"`
+				Enabled           bool   `json:"enabled"`
+				SyncStatus        string `json:"sync_status"`
+				SyncError         string `json:"sync_error"`
+				ListenerPort      *int   `json:"listener_port"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listResponse.Body.Bytes(), &listed))
+	assert.True(t, listed.Success, listResponse.Body.String())
+	assert.Equal(t, 2, listed.Data.Total)
+	var listedGood, listedCorrupt bool
+	for _, item := range listed.Data.Items {
+		switch item.ID {
+		case goodNode.Id:
+			listedGood = true
+			assert.NotContains(t, item.Name, nestedToken)
+			assert.NotContains(t, item.Server, password)
+		case corruptNode.Id:
+			listedCorrupt = true
+			assert.Equal(t, "Unavailable", item.Name)
+			assert.Empty(t, item.Type)
+			assert.Empty(t, item.Server)
+			assert.False(t, item.Supported)
+			assert.False(t, item.Enabled)
+			assert.Equal(t, "unavailable", item.SyncError)
+			assert.Nil(t, item.ListenerPort)
+		}
+	}
+	assert.True(t, listedGood)
+	assert.True(t, listedCorrupt)
+	for _, secret := range []string{
+		password, nestedToken, nestedAPIKey, privateKey, "synthetic-nested-basic-token", "synthetic-corrupt-name", "synthetic-corrupt-password",
+	} {
+		assert.NotContains(t, listResponse.Body.String(), secret)
+	}
+
+	corruptProof, err := service.VerifySecurityInput(identity, service.VerificationInput{
+		Scope:   service.VerificationScopeProxyManage,
+		Context: []byte(fmt.Sprintf(`{"action":"node_enable","ids":[%d]}`, corruptNode.Id)),
+		Method:  service.VerificationMethodPassword, Password: "enrollment-password",
+	})
+	require.NoError(t, err)
+	corruptEnableResponse := managedProxyNodeControllerRequest(identity, user.Username, http.MethodPost,
+		"/api/proxy/nodes/"+fmt.Sprint(corruptNode.Id)+"/enable", corruptProof.ProofToken, fmt.Sprint(corruptNode.Id), SetManagedProxyNodeEnabled)
+	assert.Equal(t, http.StatusConflict, corruptEnableResponse.Code, corruptEnableResponse.Body.String())
+	assert.NotContains(t, corruptEnableResponse.Body.String(), "synthetic-corrupt")
+	var storedCorrupt model.ProxyNode
+	require.NoError(t, model.DB.First(&storedCorrupt, corruptNode.Id).Error)
+	assert.False(t, storedCorrupt.Enabled, "unreadable stored configuration must not be activated")
+
+	proof, err := service.VerifySecurityInput(identity, service.VerificationInput{
+		Scope:   service.VerificationScopeProxyManage,
+		Context: []byte(fmt.Sprintf(`{"action":"node_enable","ids":[%d]}`, goodNode.Id)),
+		Method:  service.VerificationMethodPassword, Password: "enrollment-password",
+	})
+	require.NoError(t, err)
+	enableResponse := managedProxyNodeControllerRequest(identity, user.Username, http.MethodPost,
+		"/api/proxy/nodes/"+fmt.Sprint(goodNode.Id)+"/enable", proof.ProofToken, fmt.Sprint(goodNode.Id), SetManagedProxyNodeEnabled)
+	assert.Equal(t, http.StatusOK, enableResponse.Code, enableResponse.Body.String())
+	assert.Contains(t, enableResponse.Body.String(), `"success":true`)
+	for _, secret := range []string{password, nestedToken, nestedAPIKey, privateKey, "synthetic-nested-basic-token", "proxy_nodes/config"} {
+		assert.NotContains(t, enableResponse.Body.String(), secret)
+	}
+}
+
+func managedProxyNodeControllerRequest(identity service.AuthIdentity, username, method, path, proof, id string, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(method, path, strings.NewReader(`{"enabled":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	if proof != "" {
+		c.Request.Header.Set("X-Security-Proof", proof)
+	}
+	c.Params = gin.Params{{Key: "id", Value: id}}
+	c.Set("id", identity.UserID)
+	c.Set("username", username)
+	c.Set("role", common.RoleRootUser)
+	c.Set("session_id", identity.SessionID)
+	c.Set("auth_version", identity.UserAuthVersion)
+	c.Set("session_version", identity.SessionVersion)
+	c.Set("auth_identity", identity)
+	handler(c)
+	return response
+}
+
 func TestSecurityEnrollmentAccessTokenRequiresProofBeforeMutation(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
 	require.NoError(t, model.DB.Model(user).Update("access_token", "existing-system-token").Error)
