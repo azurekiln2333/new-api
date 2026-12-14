@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -598,6 +599,53 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 	return providers, nil
 }
 
+func verificationWindow(identity AuthIdentity) time.Duration {
+	if _, pat := model.ParseAccessTokenSessionID(identity.SessionID); pat || identity.SessionID == "" {
+		return 0
+	}
+	seconds := common.GetEnvOrDefault("SECURITY_VERIFICATION_WINDOW_SECONDS", 600)
+	return time.Duration(max(0, min(seconds, 86400))) * time.Second
+}
+
+// RememberVerification runs only after the original factor's audit is durable.
+func RememberVerification(identity AuthIdentity, method, provider string) error {
+	window := verificationWindow(identity)
+	if window == 0 || method == VerificationMethodSession {
+		return nil
+	}
+	payload, err := common.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	_, _, err = model.CreateAuthFlow(model.AuthFlowCreate{
+		Purpose: model.AuthFlowPurposeRecentVerification, Intent: method, Provider: provider,
+		UserId: identity.UserID, SessionId: identity.SessionID, Payload: string(payload), ExpiresAt: time.Now().Add(window),
+	})
+	return err
+}
+
+// RecentVerificationMethod never substitutes a weaker factor for the current
+// policy. The target operation still receives its own one-use, bound proof.
+func RecentVerificationMethod(identity AuthIdentity, requirements *VerificationRequirements) (string, error) {
+	window := verificationWindow(identity)
+	if window == 0 {
+		return "", nil
+	}
+	flow, err := model.RecentVerification(identity, window)
+	if err != nil || flow == nil {
+		return "", err
+	}
+	if flow.Intent == VerificationMethodOAuth && !slices.ContainsFunc(requirements.OAuthProviders, func(p VerificationOAuthProvider) bool { return p.Slug == flow.Provider }) {
+		return "", nil
+	}
+	for _, option := range requirements.Methods {
+		if option.Available && option.Method == flow.Intent {
+			return option.Method, nil
+		}
+	}
+	return "", nil
+}
+
 func RequireVerificationMethod(identity AuthIdentity, scope, method string) (*VerificationRequirements, error) {
 	requirements, err := GetVerificationRequirements(identity, scope)
 	if err != nil {
@@ -703,6 +751,25 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	binding, err := BindVerificationOperation(VerificationOperation{Scope: input.Scope, Context: input.Context})
 	if err != nil {
 		return nil, err
+	}
+	if input.Method == VerificationMethodSession {
+		requirements, err := GetVerificationRequirements(identity, input.Scope)
+		if err != nil {
+			return nil, err
+		}
+		method, err := RecentVerificationMethod(identity, requirements)
+		if err != nil {
+			return nil, err
+		}
+		if method == "" {
+			return nil, ErrProofMethod
+		}
+		proof, err := CompleteSecurityVerification(identity, binding, method)
+		if err != nil {
+			return nil, err
+		}
+		proof.Method = VerificationMethodSession
+		return proof, nil
 	}
 	if _, err := RequireVerificationMethod(identity, input.Scope, input.Method); err != nil {
 		return nil, err
