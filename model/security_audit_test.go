@@ -173,6 +173,50 @@ func appendSecurityAuditRow(t *testing.T, entry AuditLog) *AuditLog {
 	return &entry
 }
 
+func TestSecurityAuditStartSegment(t *testing.T) {
+	db := securityAuditFixture(t, "sqlite")
+	actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator", RequestId: "segment-request"}
+	old := appendSecurityAuditRow(t, AuditLog{EventId: "before-rotation", Content: "original evidence", Category: AuditCategorySecurity})
+	_, err := StartSecurityAuditSegment(t.Context(), actor, 1)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	common.CryptoSecret = "synthetic-audit-second"
+	common.CryptoSecretStable = false
+	_, err = StartSecurityAuditSegment(t.Context(), actor, 1)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	common.CryptoSecretStable = true
+	assert.Equal(t, AuditChainStatusSecretChanged, GetSecurityAuditChainState(t.Context()).Reason)
+	for generation := int64(1); generation <= 2; generation++ {
+		started, err := StartSecurityAuditSegment(t.Context(), actor, generation)
+		require.NoError(t, err)
+		assert.Equal(t, generation+1, started.Generation)
+		var event AuditLog
+		require.NoError(t, db.Where("event_id = ?", started.EventID).Take(&event).Error)
+		assert.Equal(t, "audit.segment.start", event.Action)
+		assert.Equal(t, actor.UserId, event.UserId)
+		assert.Equal(t, actor.RequestId, event.RequestId)
+		assert.Equal(t, generation+1, event.ChainGeneration)
+		assert.EqualValues(t, 1, event.ChainSeq)
+		assert.Empty(t, event.ChainPrev)
+		appendSecurityAuditRow(t, AuditLog{Content: "after rotation", Category: AuditCategorySecurity})
+		state := GetSecurityAuditChainState(t.Context())
+		require.True(t, state.Verifiable, state.Reason)
+		assert.EqualValues(t, 2, state.VerifiedRows)
+		assert.Equal(t, 2*generation-1, state.PreviousKeyRows)
+		assert.Equal(t, state.VerifiedRows+state.PreviousKeyRows, state.TotalRows)
+		common.CryptoSecret = "synthetic-audit-third"
+		_, err = StartSecurityAuditSegment(t.Context(), actor, generation)
+		require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	}
+	var retained AuditLog
+	require.NoError(t, db.Where("event_id = ?", old.EventId).Take(&retained).Error)
+	assert.Equal(t, old.Content, retained.Content)
+	assert.Equal(t, old.ChainHash, retained.ChainHash)
+	require.NoError(t, db.Model(&AuditLog{}).Where("chain_generation = 3 AND chain_seq = 1 AND event_id <> ?", AuditChainCheckpointEventId).Update("content", "changed").Error)
+	assert.Equal(t, "hash_mismatch", GetSecurityAuditChainState(t.Context()).Reason)
+	_, err = StartSecurityAuditSegment(t.Context(), actor, 3)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+}
+
 func securityAuditQueryPage(t *testing.T, filter SecurityAuditQuery, page, pageSize int) SecurityAuditPage {
 	t.Helper()
 	result, err := QuerySecurityAuditLogs(context.Background(), filter, page, pageSize, common.RoleRootUser)
