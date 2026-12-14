@@ -402,9 +402,15 @@ func TestExecuteTaskSubmissionCallerCancellationDuringSubmitRefundsBeforeDurable
 	requestContext, cancel := context.WithCancel(c.Request.Context())
 	c.Request = c.Request.WithContext(requestContext)
 	info := taskSubmissionRelayInfo(billing)
-	previousRedis := common.RedisEnabled
-	common.RedisEnabled = false
-	t.Cleanup(func() { common.RedisEnabled = previousRedis })
+	server := miniredis.RunT(t)
+	redisClient := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	previousRedis, previousRedisClient := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = false, redisClient
+	require.NoError(t, redisClient.HSet(t.Context(), "new-api:capacity:{leases}:epoch:v3", "run_id", "", "ready_at", 0).Err())
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB = previousRedis, previousRedisClient
+		assert.NoError(t, redisClient.Close())
+	})
 	settings := kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, settings)
 	submitStarted := make(chan struct{})
