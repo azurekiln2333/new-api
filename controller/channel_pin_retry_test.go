@@ -2900,6 +2900,7 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
 				require.Nil(t, apiErr)
 				assert.Contains(t, recorder.Body.String(), "response.failed")
+				assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
 			case "interrupted HTTP":
 				resp.StatusCode = http.StatusBadGateway
 				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))
