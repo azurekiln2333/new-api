@@ -2675,6 +2675,7 @@
     "Edit invitation code": "Изменить код приглашения",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Редактируйте JSON-объект напрямую. Подходит для простых переопределений параметров.",
     "Edit JSON text directly. Format will be validated on save.": "Редактируйте JSON-текст напрямую. Формат будет проверен при сохранении.",
+    "Edit Key": "Изменить ключ",
     "Edit mapping": "Изменить сопоставление",
     "Edit model": "Редактировать модель",
     "Edit Model": "Редактировать модель",

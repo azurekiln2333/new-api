@@ -2675,6 +2675,7 @@
     "Edit invitation code": "Modifier le code d’invitation",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Modifier l'objet JSON directement. Adapté aux substitutions de paramètres simples.",
     "Edit JSON text directly. Format will be validated on save.": "Modifier le texte JSON directement. Le format sera validé à l'enregistrement.",
+    "Edit Key": "Modifier la clé",
     "Edit mapping": "Modifier les correspondances",
     "Edit model": "Modifier le modèle",
     "Edit Model": "Modifier le modèle",

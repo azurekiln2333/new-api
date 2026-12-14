@@ -2675,6 +2675,7 @@
     "Edit invitation code": "編輯邀請碼",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "直接編輯 JSON 物件。適合簡單覆蓋參數的場景。",
     "Edit JSON text directly. Format will be validated on save.": "直接編輯 JSON 文字，儲存時會校驗格式。",
+    "Edit Key": "編輯金鑰",
     "Edit mapping": "編輯映射",
     "Edit model": "編輯模型",
     "Edit Model": "編輯模型",

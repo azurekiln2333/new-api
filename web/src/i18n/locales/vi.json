@@ -2675,6 +2675,7 @@
     "Edit invitation code": "Sửa mã mời",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Chỉnh sửa đối tượng JSON trực tiếp. Phù hợp cho ghi đè tham số đơn giản.",
     "Edit JSON text directly. Format will be validated on save.": "Chỉnh sửa văn bản JSON trực tiếp. Định dạng sẽ được kiểm tra khi lưu.",
+    "Edit Key": "Chỉnh sửa khóa",
     "Edit mapping": "Chỉnh sửa ánh xạ",
     "Edit model": "Chỉnh sửa mô hình",
     "Edit Model": "Chỉnh sửa Mô hình",

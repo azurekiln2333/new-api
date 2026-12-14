@@ -2675,6 +2675,7 @@
     "Edit invitation code": "招待コードを編集",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "JSONオブジェクトを直接編集します。シンプルなパラメータオーバーライドに適しています。",
     "Edit JSON text directly. Format will be validated on save.": "JSONテキストを直接編集します。保存時にフォーマットが検証されます。",
+    "Edit Key": "キーを編集",
     "Edit mapping": "マッピングを編集",
     "Edit model": "モデルを編集",
     "Edit Model": "モデルを編集",
