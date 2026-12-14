@@ -255,6 +255,57 @@ proxy-groups:
 	assert.Equal(t, before.Groups, after.Groups)
 }
 
+func TestManagedProxyClashReimportRetiresRemovedNodes(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	ctx := t.Context()
+	const first = `proxies:
+  - {name: A, type: http, server: a.invalid, port: 80}`
+	const both = first + `
+  - {name: B, type: http, server: b.invalid, port: 80}`
+	input := ClashSubscriptionImport{Name: "Inventory", Source: "file", Data: []byte(both)}
+	result, err := ImportClashSubscription(ctx, input)
+	require.NoError(t, err)
+	input.SubscriptionID = result.SubscriptionID
+	var removed model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ? AND name = ?", result.SubscriptionID, "B").First(&removed).Error)
+	_, err = model.UpdateProxyMihomoSettings(ctx, model.ProxyMihomoSettingsInput{
+		ControllerURL: common.GetPointer("http://mihomo:9090"), Secret: common.GetPointer("synthetic-controller-key"),
+	})
+	require.NoError(t, err)
+	enabled, err := model.SetProxyNodeEnabled(ctx, removed.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, enabled.ListenerPort)
+	var listener model.Proxy
+	require.NoError(t, db.Where("node_id = ?", removed.Id).First(&listener).Error)
+	input.Data = []byte(first)
+	_, err = ImportClashSubscription(ctx, input)
+	require.NoError(t, err)
+	nodes, total, err := model.ListProxyNodes(ctx, result.SubscriptionID, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, "A", nodes[0].Name)
+	subscription, err := model.GetProxySubscription(ctx, result.SubscriptionID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, subscription.NodeCount)
+	assert.ErrorIs(t, db.First(&model.Proxy{}, listener.Id).Error, gorm.ErrRecordNotFound)
+	input.Data = []byte(both)
+	restored, err := ImportClashSubscription(ctx, input)
+	require.NoError(t, err)
+	assert.Equal(t, 1, restored.Created)
+	assert.Equal(t, 1, restored.Updated)
+	var replacement model.ProxyNode
+	require.NoError(t, db.Where("subscription_id = ? AND name = ?", result.SubscriptionID, "B").First(&replacement).Error)
+	assert.NotEqual(t, removed.Id, replacement.Id)
+	assert.False(t, replacement.Enabled)
+	input.Data = []byte("proxies: []")
+	_, err = ImportClashSubscription(ctx, input)
+	require.NoError(t, err)
+	subscription, err = model.GetProxySubscription(ctx, result.SubscriptionID)
+	require.NoError(t, err)
+	assert.Zero(t, subscription.NodeCount)
+}
+
 func TestManagedProxyClashParserRejectsMalformedAndSecretBearingErrors(t *testing.T) {
 	for _, data := range []string{
 		"proxies: [synthetic-secret",
