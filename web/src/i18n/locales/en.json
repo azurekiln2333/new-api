@@ -804,6 +804,7 @@
     "Maximum wait (seconds)": "Maximum wait (seconds)",
     "Memory overload": "Memory overload",
     "MiniMax Code": "MiniMax Code",
+    "Oldest queued wait (ms)": "Oldest queued wait (ms)",
     "OMP": "OMP",
     "OpenClaw": "OpenClaw",
     "Application": "Application",

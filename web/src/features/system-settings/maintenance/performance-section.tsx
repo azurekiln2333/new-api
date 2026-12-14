@@ -173,6 +173,7 @@ type PerformanceStats = {
   admission?: {
     depth: number
     limit: number
+    oldest_wait_ms?: number
     last_wait_ms: number
     rejections: Record<string, number>
   }
@@ -669,6 +670,14 @@ export function PerformanceSection(props: Props) {
               <div>
                 <dt>{t('Last queue wait (ms)')}</dt>
                 <dd>{formatNumber(stats.admission.last_wait_ms)}</dd>
+              </div>
+              <div>
+                <dt>{t('Oldest queued wait (ms)')}</dt>
+                <dd>
+                  {typeof stats.admission.oldest_wait_ms === 'number'
+                    ? formatNumber(stats.admission.oldest_wait_ms)
+                    : '—'}
+                </dd>
               </div>
               <div>
                 <dt>{t('Current admission limit')}</dt>

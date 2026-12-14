@@ -804,6 +804,7 @@
     "Maximum wait (seconds)": "Thời gian chờ tối đa (giây)",
     "Memory overload": "Bộ nhớ quá tải",
     "MiniMax Code": "MiniMax Code",
+    "Oldest queued wait (ms)": "Thời gian chờ của yêu cầu lâu nhất trong hàng đợi (ms)",
     "OMP": "OMP",
     "OpenClaw": "OpenClaw",
     "Application": "Ứng dụng",

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"container/list"
+	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -24,23 +25,59 @@ type admissionQueue struct {
 	rejected               map[string]uint64
 }
 
+type admissionQueueEntry struct {
+	wake      chan struct{}
+	startedAt time.Time
+}
+
+type admissionWaitKey struct{}
+
+// AdmissionWait lets a WebSocket cancel only the queued part of one turn.
+// Only the request worker records and reads whether the queue consumed it.
+type AdmissionWait struct {
+	cancel    chan struct{}
+	cancelled bool
+}
+
+func WithAdmissionWait(ctx context.Context) (context.Context, *AdmissionWait) {
+	wait := &AdmissionWait{cancel: make(chan struct{}, 1)}
+	return context.WithValue(ctx, admissionWaitKey{}, wait), wait
+}
+
+func (wait *AdmissionWait) Cancel() {
+	select {
+	case wait.cancel <- struct{}{}:
+	default:
+	}
+}
+
+func (wait *AdmissionWait) Cancelled() bool {
+	return wait.cancelled
+}
+
 var cpuQueue = admissionQueue{limit: 1, rejected: make(map[string]uint64)}
 
 type AdmissionStats struct {
-	Depth      int               `json:"depth"`
-	Limit      int               `json:"limit"`
-	LastWaitMS int64             `json:"last_wait_ms"`
-	Rejections map[string]uint64 `json:"rejections"`
+	Depth        int               `json:"depth"`
+	Limit        int               `json:"limit"`
+	OldestWaitMS int64             `json:"oldest_wait_ms"`
+	LastWaitMS   int64             `json:"last_wait_ms"`
+	Rejections   map[string]uint64 `json:"rejections"`
 }
 
 func GetAdmissionStats() AdmissionStats {
 	cpuQueue.mu.Lock()
 	defer cpuQueue.mu.Unlock()
+	var oldestWait time.Duration
+	if first := cpuQueue.waiting.Front(); first != nil {
+		oldestWait = max(0, time.Since(first.Value.(*admissionQueueEntry).startedAt))
+	}
 	return AdmissionStats{
-		Depth:      cpuQueue.waiting.Len(),
-		Limit:      cpuQueue.limit,
-		LastWaitMS: cpuQueue.lastWait.Milliseconds(),
-		Rejections: maps.Clone(cpuQueue.rejected),
+		Depth:        cpuQueue.waiting.Len(),
+		Limit:        cpuQueue.limit,
+		OldestWaitMS: oldestWait.Milliseconds(),
+		LastWaitMS:   cpuQueue.lastWait.Milliseconds(),
+		Rejections:   maps.Clone(cpuQueue.rejected),
 	}
 }
 
@@ -56,7 +93,7 @@ func countGatewayRejection(c *gin.Context, reason string) {
 func (q *admissionQueue) notifyHead() {
 	if head := q.waiting.Front(); head != nil {
 		select {
-		case head.Value.(chan struct{}) <- struct{}{}:
+		case head.Value.(*admissionQueueEntry).wake <- struct{}{}:
 		default:
 		}
 	} else if q.active == 0 {
@@ -78,9 +115,14 @@ func (q *admissionQueue) serve(c *gin.Context) {
 		return
 	}
 	q.draining.Store(true)
-	entry := q.waiting.PushBack(wake)
+	entry := q.waiting.PushBack(&admissionQueueEntry{wake: wake, startedAt: start})
 	q.mu.Unlock()
 	ctx := c.Request.Context()
+	wait, _ := ctx.Value(admissionWaitKey{}).(*AdmissionWait)
+	var cancel <-chan struct{}
+	if wait != nil {
+		cancel = wait.cancel
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -88,6 +130,8 @@ func (q *admissionQueue) serve(c *gin.Context) {
 		case <-ctx.Done():
 		case <-wake:
 		case <-timer.C:
+		case <-cancel:
+			wait.cancelled = true
 		}
 		q.mu.Lock()
 		remaining := time.Until(deadline)
@@ -97,7 +141,13 @@ func (q *admissionQueue) serve(c *gin.Context) {
 		if head || !enabled {
 			overload = systemOverload()
 		}
-		cancelled := ctx.Err() != nil
+		// A hand-off or CPU recheck can wake at the same time as a cancel.
+		select {
+		case <-cancel:
+			wait.cancelled = true
+		default:
+		}
+		cancelled := ctx.Err() != nil || wait != nil && wait.cancelled
 		blocked := !head || q.active >= q.limit || overload != nil
 		hardStop := overload != nil && overload.Resource != "cpu"
 		if !cancelled && remaining > 0 && enabled && !hardStop && blocked {
@@ -107,8 +157,7 @@ func (q *admissionQueue) serve(c *gin.Context) {
 		}
 		q.waiting.Remove(entry)
 		q.lastWait = time.Since(start)
-		admitted := !cancelled && remaining > 0 && overload == nil
-		if admitted {
+		if !cancelled && remaining > 0 && overload == nil {
 			q.active++
 		}
 		if head {

@@ -804,6 +804,7 @@
     "Maximum wait (seconds)": "Attente maximale (secondes)",
     "Memory overload": "Surcharge de la mémoire",
     "MiniMax Code": "MiniMax Code",
+    "Oldest queued wait (ms)": "Attente de la requête la plus ancienne (ms)",
     "OMP": "OMP",
     "OpenClaw": "OpenClaw",
     "Application": "Application",

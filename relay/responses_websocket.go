@@ -102,10 +102,12 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
-	inbox    chan responsesWSMessage
-	controls chan responsesWSControl
-	done     chan struct{}
-	terminal *responsesWSMessage
+	inbox         chan responsesWSMessage
+	controls      chan responsesWSControl
+	done          chan struct{}
+	admissionWait *middleware.AdmissionWait
+	streamID      string
+	terminal      *responsesWSMessage
 	// A nonzero closeCode ends the connection after this request.
 	closeCode   int
 	closeReason string
@@ -191,6 +193,12 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
 				continue
 			}
+			// A queued turn has no upstream response ID. Never cancel it on a
+			// control for another response or stream. Active turns still own
+			// their original control frame, including any upstream error.
+			if (streamID == "" || streamID == state.streamID) && !ojson.GetBytesNoCopy(message, "response_id").Exists() {
+				state.admissionWait.Cancel()
+			}
 			select {
 			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
 			case <-state.done:
@@ -201,18 +209,26 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			}
 			continue
 		}
-		state := &responsesWSCallState{inbox: make(chan responsesWSMessage), controls: make(chan responsesWSControl, 1), done: make(chan struct{})}
+		requestContext, wait := middleware.WithAdmissionWait(s.ctx)
+		state := &responsesWSCallState{
+			inbox:         make(chan responsesWSMessage),
+			controls:      make(chan responsesWSControl, 1),
+			done:          make(chan struct{}),
+			admissionWait: wait,
+			streamID:      streamID,
+		}
 		if !s.tryReserveCurrent(state) {
 			s.sendError(envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
 			continue
 		}
 		requestID := fmt.Sprintf("%s-ws-%d", s.requestID, s.nextEventIndex)
 		s.nextEventIndex++
-		s.workers.Go(func() { s.runRequest(state, message, envelope, streamID, requestID) })
+		s.workers.Go(func() { s.runRequest(requestContext, state, message, envelope, requestID) })
 	}
 }
 
-func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, streamID string, requestID string) {
+func (s *responsesWSSession) runRequest(requestContext context.Context, state *responsesWSCallState, message []byte, envelope responsesWSCreateEvent, requestID string) {
+	streamID := state.streamID
 	create, parseErr := normalizeResponsesWSCreateEvent(message, envelope, streamID)
 	var apiErr *types.NewAPIError
 	var clientError *types.NewAPIError
@@ -258,7 +274,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
 	}()
-	request := s.request.Clone(context.WithValue(s.ctx, responsesWSErrorLogKey{}, errorLog))
+	request := s.request.Clone(context.WithValue(requestContext, responsesWSErrorLogKey{}, errorLog))
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
@@ -276,6 +292,17 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		}
 		return callErr
 	})
+	if apiErr == nil && state.admissionWait.Cancelled() {
+		event := gin.H{"type": "response.cancelled", "response": gin.H{"status": "cancelled", "output": []any{}}}
+		if envelope.EventID != "" {
+			event["event_id"] = envelope.EventID
+		}
+		if streamID != "" {
+			event["stream_id"] = streamID
+		}
+		body, _ := common.Marshal(event)
+		state.terminal = &responsesWSMessage{kind: websocket.TextMessage, body: body}
+	}
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
 		state.closeCode = websocket.ClosePolicyViolation
 	}

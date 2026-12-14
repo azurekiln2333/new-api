@@ -804,6 +804,7 @@
     "Maximum wait (seconds)": "最长等待时间（秒）",
     "Memory overload": "内存过载",
     "MiniMax Code": "MiniMax Code",
+    "Oldest queued wait (ms)": "最早排入队列的等待时间（毫秒）",
     "OMP": "OMP",
     "OpenClaw": "OpenClaw",
     "Application": "应用",
