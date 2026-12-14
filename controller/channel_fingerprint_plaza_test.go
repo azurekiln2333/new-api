@@ -384,6 +384,17 @@ func TestChannelFingerprintMappingRejectsStaleProvenance(t *testing.T) {
 				`{"stale-provenance-requested":"stale-provenance-upstream"}`)
 			params := gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}}
 			tc.mutate(t, channel)
+			list := performFingerprintRequest(t, GetChannelFingerprintSnapshots, http.MethodGet,
+				"/api/channel/"+fmt.Sprint(channel.Id)+"/fingerprint/snapshots", params, nil, 0)
+			require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+			var response struct {
+				Data struct {
+					Items []model.ChannelModelFingerprintFreshAt `json:"items"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(list.Body.Bytes(), &response))
+			require.Len(t, response.Data.Items, 1)
+			assert.False(t, response.Data.Items[0].Fresh, "a changed provider or allocation invalidates the measurement")
 			preview := performFingerprintRequest(t, PreviewChannelFingerprintMapping, http.MethodPost,
 				"/api/channel/"+fmt.Sprint(channel.Id)+"/fingerprint/mapping/preview", params,
 				map[string]any{"model": "stale-provenance-requested"}, 0)
