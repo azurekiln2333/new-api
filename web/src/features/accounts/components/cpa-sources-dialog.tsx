@@ -189,13 +189,15 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
           ...(editing ? { revision: editing.revision } : {}),
         }
         let proof: string | undefined
-        if (editing && (values.management_key || values.clear_key)) {
+        if (values.management_key || values.clear_key) {
           const token = await accounts.authorizeOperation(
             {
               scope: 'cpa.settings.update',
               context: {
                 base_url: payload.base_url,
-                revision: `source:${editing.id}:${editing.revision}`,
+                revision: editing
+                  ? `source:${editing.id}:${editing.revision}`
+                  : 'source:create',
                 key_action: values.clear_key ? 'clear' : 'replace',
               },
             },
@@ -207,7 +209,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
         }
         const saved = editing
           ? await updateCpaSource(editing.id, payload, owner.signal, proof)
-          : await createCpaSource(payload, owner.signal)
+          : await createCpaSource(payload, owner.signal, proof)
         return { saved, owner }
       } finally {
         owner.finish()
