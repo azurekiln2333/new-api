@@ -125,6 +125,64 @@ func TestTaskErrorResponseSanitizesOnlyUpstreamCopies(t *testing.T) {
 	}
 }
 
+func TestNativeTaskSubmissionErrorUsesSafeUpstreamProjection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const source = `
+export const meta = {apiVersion:1,key:"safe-native-error",name:"Safe native error",version:"1.0.0",author:{name:"Test"},models:["model"],fetchMode:"per_task"};
+export function buildSubmitRequest(){return {url:"https://example.com"};}
+export function parseSubmitResponse(){return {taskId:"one"};}
+export function buildQueryRequest(){return {url:"https://example.com"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}
+`
+	const privateDetail = "Private account https://private.example/job sk-native-secret"
+	for _, renderer := range []string{"fallback", "native"} {
+		pluginSource := source
+		if renderer == "native" {
+			pluginSource += `export const native = {error:function(ctx,error){return {message:error.message,requestId:error.requestId};}};`
+		}
+		plugin, err := pluginruntime.CompilePlugin(pluginSource, pluginruntime.Options{})
+		require.NoError(t, err)
+		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
+			t.Run(fmt.Sprintf("%s/%d", renderer, status), func(t *testing.T) {
+				response := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(response)
+				c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", nil)
+				c.Request.Header.Set("Accept-Language", i18n.LangEn)
+				c.Set(common.RequestIdKey, "native-safe-response")
+				c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin})
+				c.Set(pluginruntime.ContextKeyRouteRequest, pluginruntime.RouteRequestContext{Path: "/vendor/jobs", Method: http.MethodPost})
+				original := &taskdto.TaskError{Code: "provider_code", Message: privateDetail, Data: privateDetail, StatusCode: status}
+				before := *original
+				respondTaskSubmissionError(c, original)
+				assert.Equal(t, status, response.Code)
+				var wire map[string]any
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+				baseMessage := model.CurrentRequestPolicy().UpstreamErrorMessage(model.UpstreamErrorRejected, i18n.LangEn)
+				if renderer == "native" {
+					assert.Equal(t, map[string]any{
+						"message":   baseMessage,
+						"requestId": "native-safe-response",
+					}, wire)
+				} else {
+					expectedCode := map[int]string{
+						http.StatusBadRequest:   "invalid_request",
+						http.StatusUnauthorized: "authentication_error",
+						http.StatusForbidden:    "permission_denied",
+					}[status]
+					assert.Equal(t, map[string]any{
+						"code":    expectedCode,
+						"message": baseMessage + " (request id: native-safe-response)",
+						"data":    nil,
+					}, wire)
+				}
+				assert.NotContains(t, response.Body.String(), "private.example")
+				assert.NotContains(t, response.Body.String(), "sk-native-secret")
+				assert.Equal(t, before, *original, "projection must not alter retry, logging or accounting input")
+			})
+		}
+	}
+}
+
 func TestTaskPricingErrorsPreserveLocalResponses(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	savedConfig := map[string]string{}
@@ -353,6 +411,12 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
 		{name: "non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01",
 			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "SwapFace HTTP 200 business rate limit", upstreamStatus: http.StatusOK, status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01", swapFace: true,
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "SwapFace queued", status: http.StatusOK, code: 22, calls: 1, price: "0.01", swapFace: true,
+			body: `{"code":22,"description":"queued","result":"job-22"}`},
+		{name: "SwapFace non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01", swapFace: true,
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
 		{name: "local pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000",
 			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
 		{name: "local SwapFace pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000", swapFace: true,
@@ -376,9 +440,16 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				assert.Equal(t, path, r.URL.Path)
-				var request taskdto.MidjourneyRequest
-				assert.NoError(t, common.DecodeJson(r.Body, &request))
-				assert.Equal(t, "a small test image", request.Prompt)
+				if tc.swapFace {
+					var request taskdto.SwapFaceRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, "c291cmNl", request.SourceBase64)
+					assert.Equal(t, "dGFyZ2V0", request.TargetBase64)
+				} else {
+					var request taskdto.MidjourneyRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, "a small test image", request.Prompt)
+				}
 				w.WriteHeader(upstreamStatus)
 				_, _ = w.Write([]byte(tc.body))
 			}))
@@ -403,6 +474,13 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			assert.Equal(t, tc.status, response.Code)
 			var wire map[string]any
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			if tc.code == 22 {
+				assert.Equal(t, float64(tc.code), wire["code"])
+				assert.Equal(t, "job-22", wire["result"])
+				assert.Equal(t, "queued", wire["description"])
+				assert.True(t, service.RequestPolicy(c).Successful)
+				return
+			}
 			assert.Equal(t, map[string]any{"description": tc.message, "type": "upstream_error", "code": float64(tc.code)}, wire)
 			assert.NotContains(t, response.Body.String(), "private.example")
 			assert.NotContains(t, response.Body.String(), "sk-mj-secret")
@@ -435,7 +513,9 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			require.Len(t, tasks, 1)
 			assert.Equal(t, tc.code, tasks[0].Code)
 			assert.Equal(t, privateDetail, tasks[0].Description)
-			assert.Equal(t, privateDetail, tasks[0].FailReason)
+			if !tc.swapFace {
+				assert.Equal(t, privateDetail, tasks[0].FailReason)
+			}
 			assert.Equal(t, "private-result", tasks[0].MjId)
 			assert.Zero(t, tasks[0].Quota)
 		})
