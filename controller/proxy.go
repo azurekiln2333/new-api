@@ -1040,7 +1040,11 @@ func ImportManagedClash(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusRequestEntityTooLarge, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "subscription_import", []int{}); !ok {
+	ids := []int{}
+	if request.SubscriptionID > 0 {
+		ids = append(ids, request.SubscriptionID)
+	}
+	if _, ok := requireProxyProof(c, "subscription_import", ids); !ok {
 		return
 	}
 	result, err := service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{

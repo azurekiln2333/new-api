@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -26,6 +27,7 @@ import { formatNumber } from '@/lib/format'
 import { getProxyNodes, getProxySubscriptions } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import type { ProxySubscription } from '../types'
+import { ClashImportDialog } from './clash-import-dialog'
 import { ProxyNodeEnableButton } from './proxy-node-enable-button'
 
 export function ProxySubscriptions() {
@@ -95,6 +97,8 @@ export function ProxySubscriptions() {
 function SubscriptionCard(props: { subscription: ProxySubscription }) {
   const { t, i18n } = useTranslation()
   const subscription = props.subscription
+  const queryClient = useQueryClient()
+  const [editing, setEditing] = useState(false)
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const session = useProxySession()
@@ -139,7 +143,28 @@ function SubscriptionCard(props: { subscription: ProxySubscription }) {
             {t('{{count}} nodes', { count: subscription.node_count })}
           </span>
         </CardDescription>
+        <CardAction>
+          <Button
+            variant='outline'
+            size='sm'
+            aria-label={t('Edit {{name}}', { name: subscription.name })}
+            onClick={() => setEditing(true)}
+          >
+            {t('Edit')}
+          </Button>
+        </CardAction>
       </CardHeader>
+      {editing && (
+        <ClashImportDialog
+          open
+          subscription={subscription}
+          onOpenChange={setEditing}
+          onImported={() => {
+            setEditing(false)
+            void queryClient.invalidateQueries({ queryKey: session.queryKey })
+          }}
+        />
+      )}
       <CardContent>
         <Collapsible open={open} onOpenChange={setOpen}>
           <CollapsibleTrigger

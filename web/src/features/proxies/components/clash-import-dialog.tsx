@@ -12,18 +12,23 @@ import { handleServerError } from '@/lib/handle-server-error'
 
 import { importClash } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import type { ProxySubscription } from '../types'
 
 const MAX_YAML_BYTES = 5 * 1024 * 1024
 
 export function ClashImportDialog(props: {
   open: boolean
+  subscription?: ProxySubscription
   onOpenChange: (open: boolean) => void
   onImported: () => void
 }) {
   const { t } = useTranslation()
   const session = useProxySession()
-  const [source, setSource] = useState<'file' | 'url'>('file')
-  const [name, setName] = useState('')
+  const { subscription } = props
+  const [source, setSource] = useState<'file' | 'url'>(
+    subscription?.source ?? 'file'
+  )
+  const [name, setName] = useState(subscription?.name ?? '')
   const [url, setURL] = useState('')
   const [yaml, setYAML] = useState('')
   const [fileName, setFileName] = useState('')
@@ -51,11 +56,15 @@ export function ClashImportDialog(props: {
     }
     setSubmitting(true)
     try {
-      const authorized = await session.authorize('subscription_import', [])
+      const authorized = await session.authorize(
+        'subscription_import',
+        subscription ? [subscription.id] : []
+      )
       if (!authorized) return
       try {
         await importClash(
           {
+            ...(subscription && { subscription_id: subscription.id }),
             name: name.trim(),
             source,
             ...(source === 'url' ? { url: url.trim() } : { data: yaml }),
