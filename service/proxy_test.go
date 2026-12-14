@@ -1122,7 +1122,7 @@ func managedProxyDataFixture(t *testing.T) (model.AuthSessionIdentity, func(stri
 
 func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {
 	identity, audit := managedProxyDataFixture(t)
-	const backupName = "Data backup"
+	backupName := strings.Repeat("备", 100)
 	payload := ProxyDataPayload{
 		Type: "sub2api-data", Version: 1, Accounts: []AccountDataAccount{},
 		Proxies: []AccountDataProxy{
