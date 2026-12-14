@@ -117,6 +117,46 @@ func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
 	return tokens, err
 }
 
+type ReviewTokenOption struct {
+	Id   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Scope both the picker and the live lookup to the administrator who bound the token.
+func usableReviewTokens(userID int) *gorm.DB {
+	return DB.Model(&Token{}).Where("user_id = ? AND status = ?", userID, common.TokenStatusEnabled).
+		Where("(expired_time = -1 OR expired_time >= ?)", common.GetTimestamp()).
+		Where("(unlimited_quota = ? OR remain_quota > 0)", true).
+		Not(map[string]any{"key": ""})
+}
+
+func GetReviewTokenOptions(userID, offset, limit int) ([]ReviewTokenOption, int64, error) {
+	if userID <= 0 || offset < 0 || limit <= 0 || limit > 100 {
+		return nil, 0, ErrTokenInvalid
+	}
+	query := usableReviewTokens(userID)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, ErrDatabase
+	}
+	items := make([]ReviewTokenOption, 0, limit)
+	if err := query.Select("id", "name").Order("id desc").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
+		return nil, 0, ErrDatabase
+	}
+	return items, total, nil
+}
+
+func GetReviewTokenByID(id, userID int) (*Token, error) {
+	if id <= 0 || userID <= 0 {
+		return nil, ErrTokenInvalid
+	}
+	var token Token
+	if err := usableReviewTokens(userID).Where("id = ?", id).Take(&token).Error; err != nil || strings.ContainsAny(token.Key, "- \r\n\t") {
+		return nil, ErrTokenInvalid
+	}
+	return &token, nil
+}
+
 // sanitizeLikePattern 校验并清洗用户输入的 LIKE 搜索模式。
 // 规则：
 //  1. 转义 ! 和 _（使用 ! 作为 ESCAPE 字符，兼容 MySQL/PostgreSQL/SQLite）

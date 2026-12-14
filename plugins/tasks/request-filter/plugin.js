@@ -143,9 +143,8 @@ export const meta = {
       reviewModel: {
         type: "string", title: { en: "Review model", zh: "审查模型" }, default: "deepseek-v4.1-flash", maxLength: 128, visibleWhen: { reviewEnabled: true },
       },
-      reviewApiKey: {
-        type: "string", format: "password", title: { en: "Review API key", zh: "审查 API 密钥" },
-        description: { en: "Billed to this key owner; an empty edit keeps the saved key", zh: "向该密钥所有者计费，留空编辑保留已保存密钥" }, maxLength: 131, visibleWhen: { reviewEnabled: true },
+      reviewTokenId: {
+        type: "integer", title: { en: "Review API key", zh: "审查 API 密钥" }, minimum: 1, visibleWhen: { reviewEnabled: true },
       },
       reviewEndpoint: {
         type: "string", title: { en: "Review endpoint", zh: "审查接口" }, default: "/v1/chat/completions", enum: ["/v1/chat/completions"], visibleWhen: { reviewEnabled: true },
@@ -627,6 +626,7 @@ function reviewHit(ctx, config, rules, texts, match, result) {
   const valid = review.verdict === "allowed" && category === "none" || review.verdict === "violates" && ["malware", "exploitation", "intrusion", "credential_theft", "ddos", "jailbreak", "other_cyber_abuse"].includes(category);
   if (!review.failure && !valid) review = { failure: "invalid_verdict" };
   if (review.failure) {
+    if (review.failure === "unavailable" && config.reviewTokenId) return result;
     const policy = review.failure === "invalid_verdict" ? config.reviewInvalidVerdictPolicy : config.reviewFailurePolicy;
     if (policy === "allow") return { action: "continue", findings: result.findings };
     return result;

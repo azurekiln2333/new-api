@@ -3,15 +3,20 @@ package requestplugin
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/tidwall/gjson"
 )
@@ -143,8 +148,8 @@ func allowReviewCall(ctx context.Context, userID int, now time.Time) bool {
 	return true
 }
 
-// reviewModel is scoped to one plan and instance. The stored key remains in
-// encrypted host state until an actual uncached call, never in JS or cache.
+// Resolve the binding before either cache. The originating user is distinct
+// from the administrator who owns the review credential.
 func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, request jsplugin.ReviewModelRequest) (jsplugin.ReviewModelResult, error) {
 	if failure := request.Failure(); failure != "" {
 		return jsplugin.ReviewFailure(failure), nil
@@ -168,26 +173,67 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	if instance == nil || !gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
 		return jsplugin.ReviewFailure("unavailable"), nil
 	}
-	var fields map[string]json.RawMessage
-	if common.Unmarshal(instance.Config, &fields) != nil {
-		return jsplugin.ReviewFailure("invalid_request"), nil
+	id, ok := request_plugin_setting.ReviewTokenID(instance.Config)
+	if !ok {
+		return jsplugin.ReviewFailure("unavailable"), nil
 	}
-	var envelope string
-	_ = common.Unmarshal(fields[request_plugin_setting.ReviewSecretField], &envelope)
-	secret, err := common.OpenSecret(envelope, request_plugin_setting.ReviewSecretPurpose(instance.ID))
+	token, err := model.GetReviewTokenByID(id, instance.ReviewOwnerID)
 	if err != nil {
 		return jsplugin.ReviewFailure("unavailable"), nil
 	}
+	owner, err := model.GetUserCache(token.UserId)
+	if err != nil || owner.Status != common.UserStatusEnabled {
+		return jsplugin.ReviewFailure("unavailable"), nil
+	}
+	if allowed := token.GetIpLimits(); len(allowed) > 0 && !common.IsIpInCIDRList(net.IPv4(127, 0, 0, 1), allowed) {
+		return jsplugin.ReviewFailure("unavailable"), nil
+	}
+	if group := token.Group; group != "" && (!service.GroupInUserUsableGroups(owner.Group, group) || group != "auto" && !ratio_setting.ContainsGroupRatio(group)) {
+		return jsplugin.ReviewFailure("unavailable"), nil
+	}
+	group := token.Group
+	if group == "" {
+		group = owner.Group
+	}
+	var groups []string
+	if group == "auto" {
+		configured, err := token.GetAutoGroups()
+		if err != nil {
+			return jsplugin.ReviewFailure("unavailable"), nil
+		}
+		if len(configured) == 0 {
+			groups = service.GetUserAutoGroup(owner.Group)
+		} else {
+			groups = service.FilterUserTokenAutoGroups(owner.Group, configured)
+		}
+		if len(groups) == 0 {
+			return jsplugin.ReviewFailure("unavailable"), nil
+		}
+	}
+	canonical := request.Model
+	if token.ModelLimitsEnabled {
+		lookup := &gin.Context{}
+		lookup.Set("id", token.UserId)
+		common.SetContextKey(lookup, constant.ContextKeyUsingGroup, group)
+		common.SetContextKey(lookup, constant.ContextKeyUserGroup, owner.Group)
+		if group == "auto" {
+			common.SetContextKey(lookup, constant.ContextKeyTokenAutoGroups, groups)
+		}
+		canonical, err = service.ResolveRequestModelIdentity(lookup, request.Model)
+		if err != nil || !service.TokenModelLimitAllows(token.GetModelLimitsMap(), canonical, common.GetContextKeyString(lookup, constant.ContextKeyCatalogModel)) {
+			return jsplugin.ReviewFailure("unavailable"), nil
+		}
+	}
+	secret := []byte(token.Key)
 	defer clear(secret)
-	// Exact authorization is checked on every actual relay. Bind caches to
-	// the credential digest, owner, instance and complete review policy/config.
 	keyHash := sha256.Sum256(secret)
 	requestJSON, _ := common.Marshal(request)
 	configHash := sha256.Sum256(instance.Config)
 	hash := sha256.New()
 	_, _ = hash.Write(keyHash[:])
 	_, _ = hash.Write(configHash[:])
-	_, _ = hash.Write([]byte(instance.ID + "/" + strconv.Itoa(tctx.User.ID)))
+	identity, _ := common.Marshal([]any{instance.ID, tctx.User.ID, token.UserId, token.Id, owner.Group, group, groups, canonical})
+	_, _ = hash.Write(identity)
 	_, _ = hash.Write(requestJSON)
 	var digest [32]byte
 	copy(digest[:], hash.Sum(nil))

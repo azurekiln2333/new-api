@@ -25,21 +25,20 @@ const InstancesOption = "request_plugin_setting.instances"
 // update that narrows its scope applies at once, and one that widens it
 // reaches the new requests once an administrator confirms it again.
 type Instance struct {
-	ID      string          `json:"id"`
-	Name    string          `json:"name"`
-	Plugin  string          `json:"plugin"`
-	Enabled bool            `json:"enabled"`
-	Global  bool            `json:"global"`
-	Groups  []string        `json:"groups"`
-	Models  []string        `json:"models"`
-	Config  json.RawMessage `json:"config"`
+	// ReviewOwnerID is server-owned binding metadata. It is overwritten on save
+	// and excluded from the public instance and JavaScript config.
+	ReviewOwnerID int             `json:"review_owner_id,omitempty"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Plugin        string          `json:"plugin"`
+	Enabled       bool            `json:"enabled"`
+	Global        bool            `json:"global"`
+	Groups        []string        `json:"groups"`
+	Models        []string        `json:"models"`
+	Config        json.RawMessage `json:"config"`
 	// PluginScope is the confirmed scope of a plugin scope instance; nil for
 	// an instance placed by hand.
 	PluginScope *Scope `json:"plugin_scope,omitempty"`
-	// These are API-only inputs/projections, never persisted credentials.
-	ReviewKeyConfigured bool   `json:"review_key_configured,omitempty"`
-	ClearReviewKey      bool   `json:"clear_review_key,omitempty"`
-	ReviewSecret        string `json:"-"`
 }
 
 // Scope is a plugin's scope as an administrator confirmed it: its models
@@ -65,6 +64,7 @@ func (list *Instances) UnmarshalJSON(data []byte) error {
 		if decoded[index].Models == nil {
 			decoded[index].Models = []string{}
 		}
+		decoded[index].Config = SanitizeReviewConfig(decoded[index].Plugin, decoded[index].Config)
 	}
 	instancesMu.Lock()
 	*list = decoded
