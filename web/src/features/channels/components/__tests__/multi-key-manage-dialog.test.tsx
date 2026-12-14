@@ -604,7 +604,9 @@ test('operating permission controls power separately from sensitive menu edits',
       within(restrictedMenu).getByRole('menuitem', { name })
     ).toHaveAttribute('aria-disabled', 'true')
   }
-  expect(post).toHaveBeenCalledTimes(1)
+  expect(
+    post.mock.calls.map(([, body]) => (body as { action: string }).action)
+  ).toEqual(['get_key_status', 'get_key_status'])
 })
 
 test('the bound Key menu offers Unbind and confirms before clearing only its own binding', async () => {
@@ -3446,25 +3448,74 @@ test('an active budget with no current-period usage explains why reset is unavai
 })
 
 test('R36 creates, edits and deletes an assigned concurrency group with confirmation and restores the Key fallback', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   let revision = 10
-  let key = { ...editableAllocation, max_concurrent_requests: 0, concurrency_group_id: '' }
-  let groups: { id: string; name: string; max_concurrent_requests: number; assigned_keys: number; current: number; scope: string; sample_time: number }[] = []
+  let key = {
+    ...editableAllocation,
+    max_concurrent_requests: 0,
+    concurrency_group_id: '',
+  }
+  let groups: {
+    id: string
+    name: string
+    max_concurrent_requests: number
+    assigned_keys: number
+    current: number
+    scope: string
+    sample_time: number
+  }[] = []
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-    const request = body as { action: string; name: string; max_concurrent_requests: number; concurrency_group_id: string; confirm_assigned?: boolean }
+    const request = body as {
+      action: string
+      name: string
+      max_concurrent_requests: number
+      concurrency_group_id: string
+      confirm_assigned?: boolean
+    }
     if (request.action === 'get_key_status') {
-      return { data: { success: true, data: { ...keyStatusResponse([key]).data.data, revision, concurrency_groups: groups } } }
+      return {
+        data: {
+          success: true,
+          data: {
+            ...keyStatusResponse([key]).data.data,
+            revision,
+            concurrency_groups: groups,
+          },
+        },
+      }
     }
     if (request.action === 'get_concurrency_groups') {
-      return { data: { success: true, data: { revision, concurrency_groups: groups } } }
+      return {
+        data: { success: true, data: { revision, concurrency_groups: groups } },
+      }
     }
     revision++
     if (request.action === 'create_concurrency_group') {
-      groups = [{ id: '1', name: request.name, max_concurrent_requests: request.max_concurrent_requests, assigned_keys: 0, current: 0, scope: 'instance', sample_time: 1 }]
+      groups = [
+        {
+          id: '1',
+          name: request.name,
+          max_concurrent_requests: request.max_concurrent_requests,
+          assigned_keys: 0,
+          current: 0,
+          scope: 'instance',
+          sample_time: 1,
+        },
+      ]
     } else if (request.action === 'update_concurrency_group') {
-      groups = groups.map((group) => ({ ...group, name: request.name, max_concurrent_requests: request.max_concurrent_requests }))
+      groups = groups.map((group) => ({
+        ...group,
+        name: request.name,
+        max_concurrent_requests: request.max_concurrent_requests,
+      }))
     } else if (request.action === 'set_key_concurrency_group') {
-      key = { ...key, rev: 5, concurrency_group_id: request.concurrency_group_id }
+      key = {
+        ...key,
+        rev: 5,
+        concurrency_group_id: request.concurrency_group_id,
+      }
       groups = groups.map((group) => ({ ...group, assigned_keys: 1 }))
     } else if (request.action === 'delete_concurrency_group') {
       expect(request.confirm_assigned).toBe(true)
@@ -3474,12 +3525,24 @@ test('R36 creates, edits and deletes an assigned concurrency group with confirma
     return { data: { success: true, data: { revision, group_id: '1' } } }
   })
   const user = userEvent.setup()
-  render(<QueryClientProvider client={new QueryClient()}><ChannelsProvider><OpenDialog channel={channelSchema.parse(multiKeyChannel)} /></ChannelsProvider></QueryClientProvider>)
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
   await screen.findByText('9007199254740995')
   await user.click(screen.getByRole('button', { name: 'Concurrency groups' }))
-  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
-  await user.click(within(manager).getByRole('button', { name: 'Create concurrency group' }))
-  let editor = await screen.findByRole('dialog', { name: 'Create concurrency group' })
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(
+    within(manager).getByRole('button', { name: 'Create concurrency group' })
+  )
+  let editor = await screen.findByRole('dialog', {
+    name: 'Create concurrency group',
+  })
   expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
   await user.type(within(editor).getByLabelText('Group name'), 'A')
   await user.clear(within(editor).getByLabelText('Concurrency limit'))
@@ -3488,35 +3551,93 @@ test('R36 creates, edits and deletes an assigned concurrency group with confirma
   await user.clear(within(editor).getByLabelText('Concurrency limit'))
   await user.type(within(editor).getByLabelText('Concurrency limit'), '10')
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create concurrency group' })).not.toBeInTheDocument())
-  expect(post).toHaveBeenCalledWith('/api/channel/multi_key/manage', expect.objectContaining({ action: 'create_concurrency_group', expected_revision: 10, name: 'A', max_concurrent_requests: 10 }), expect.objectContaining({ singleUseAuthorization: true }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Create concurrency group' })
+    ).not.toBeInTheDocument()
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/multi_key/manage',
+    expect.objectContaining({
+      action: 'create_concurrency_group',
+      expected_revision: 10,
+      name: 'A',
+      max_concurrent_requests: 10,
+    }),
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
   await user.click(within(manager).getByRole('button', { name: 'Close' }))
   const row = screen.getByRole('row', { name: /^9007199254740995 / })
   await selectKeyMenuAction(user, 'Key concurrency limit', row)
   editor = await screen.findByRole('dialog', { name: 'Key concurrency limit' })
-  await user.click(within(editor).getByRole('combobox', { name: 'Concurrency group' }))
+  await user.click(
+    within(editor).getByRole('combobox', { name: 'Concurrency group' })
+  )
   await user.click(await screen.findByRole('option', { name: 'A' }))
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Key concurrency limit' })).not.toBeInTheDocument())
-  expect(post).toHaveBeenCalledWith('/api/channel/multi_key/manage', expect.objectContaining({ action: 'set_key_concurrency_group', expected_revision: 11, key_entry_id: editableAllocation.id, expected_rev: 4, concurrency_group_id: '1' }), expect.objectContaining({ singleUseAuthorization: true }))
-  expect(within(screen.getByRole('row', { name: /^9007199254740995 / })).getByText('A')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Key concurrency limit' })
+    ).not.toBeInTheDocument()
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/multi_key/manage',
+    expect.objectContaining({
+      action: 'set_key_concurrency_group',
+      expected_revision: 11,
+      key_entry_id: editableAllocation.id,
+      expected_rev: 4,
+      concurrency_group_id: '1',
+    }),
+    expect.objectContaining({ singleUseAuthorization: true })
+  )
+  expect(
+    within(screen.getByRole('row', { name: /^9007199254740995 / })).getByText(
+      'A'
+    )
+  ).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Concurrency groups' }))
-  await user.click(within(screen.getByRole('dialog', { name: 'Concurrency groups' })).getByRole('button', { name: 'Edit' }))
+  await user.click(
+    within(
+      screen.getByRole('dialog', { name: 'Concurrency groups' })
+    ).getByRole('button', { name: 'Edit' })
+  )
   editor = await screen.findByRole('dialog', { name: 'Edit concurrency group' })
   await user.clear(within(editor).getByLabelText('Group name'))
   await user.type(within(editor).getByLabelText('Group name'), 'Renamed A')
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit concurrency group' })).not.toBeInTheDocument())
-  const groupManager = screen.getByRole('dialog', { name: 'Concurrency groups' })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit concurrency group' })
+    ).not.toBeInTheDocument()
+  )
+  const groupManager = screen.getByRole('dialog', {
+    name: 'Concurrency groups',
+  })
   await user.click(within(groupManager).getByRole('button', { name: 'Delete' }))
-  let confirm = await screen.findByRole('alertdialog', { name: 'Delete concurrency group' })
-  expect(confirm).toHaveTextContent('Assigned Keys return to their saved channel or independent concurrency policy.')
+  let confirm = await screen.findByRole('alertdialog', {
+    name: 'Delete concurrency group',
+  })
+  expect(confirm).toHaveTextContent(
+    'Assigned Keys return to their saved channel or independent concurrency policy.'
+  )
   await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
-  expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'delete_concurrency_group')).toHaveLength(0)
+  expect(
+    post.mock.calls.filter(
+      ([, body]) =>
+        (body as { action: string }).action === 'delete_concurrency_group'
+    )
+  ).toHaveLength(0)
   await user.click(within(groupManager).getByRole('button', { name: 'Delete' }))
-  confirm = await screen.findByRole('alertdialog', { name: 'Delete concurrency group' })
+  confirm = await screen.findByRole('alertdialog', {
+    name: 'Delete concurrency group',
+  })
   await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
-  await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Delete concurrency group' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('alertdialog', { name: 'Delete concurrency group' })
+    ).not.toBeInTheDocument()
+  )
   expect(key.max_concurrent_requests).toBe(0)
   expect(key.concurrency_group_id).toBe('')
 })
@@ -3524,71 +3645,168 @@ test('R36 creates, edits and deletes an assigned concurrency group with confirma
 test.each(['failure', 'conflict'] as const)(
   'R36 a %s group creation preserves saved state and never replays the write',
   async (outcome) => {
-    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     const error = vi.spyOn(toast, 'error')
-    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-      const request = body as { action: string }
-      if (request.action === 'get_key_status') return keyStatusResponse([editableAllocation])
-      if (request.action === 'get_concurrency_groups') return { data: { success: true, data: { revision: 10, concurrency_groups: [] } } }
-      return { data: { success: false, message: 'Group rejected', error_code: outcome === 'conflict' ? 'channel_key_revision_conflict' : undefined } }
-    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const request = body as { action: string }
+        if (request.action === 'get_key_status') {
+          return keyStatusResponse([editableAllocation])
+        }
+        if (request.action === 'get_concurrency_groups') {
+          return {
+            data: {
+              success: true,
+              data: { revision: 10, concurrency_groups: [] },
+            },
+          }
+        }
+        return {
+          data: {
+            success: false,
+            message: 'Group rejected',
+            error_code:
+              outcome === 'conflict'
+                ? 'channel_key_revision_conflict'
+                : undefined,
+          },
+        }
+      })
     const user = userEvent.setup()
-    render(<QueryClientProvider client={new QueryClient()}><ChannelsProvider><OpenDialog channel={channelSchema.parse(multiKeyChannel)} /></ChannelsProvider></QueryClientProvider>)
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    )
     await screen.findByText('9007199254740995')
     await user.click(screen.getByRole('button', { name: 'Concurrency groups' }))
-    const groups = await screen.findByRole('dialog', { name: 'Concurrency groups' })
-    await user.click(within(groups).getByRole('button', { name: 'Create concurrency group' }))
-    const editor = await screen.findByRole('dialog', { name: 'Create concurrency group' })
-    await user.type(within(editor).getByLabelText('Group name'), 'Rejected draft')
+    const groups = await screen.findByRole('dialog', {
+      name: 'Concurrency groups',
+    })
+    await user.click(
+      within(groups).getByRole('button', { name: 'Create concurrency group' })
+    )
+    const editor = await screen.findByRole('dialog', {
+      name: 'Create concurrency group',
+    })
+    await user.type(
+      within(editor).getByLabelText('Group name'),
+      'Rejected draft'
+    )
     await user.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(error).toHaveBeenCalled())
     if (outcome === 'failure') {
-      expect(within(editor).getByLabelText('Group name')).toHaveValue('Rejected draft')
+      expect(within(editor).getByLabelText('Group name')).toHaveValue(
+        'Rejected draft'
+      )
       expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
     } else {
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create concurrency group' })).not.toBeInTheDocument())
-      expect(screen.queryByRole('dialog', { name: 'Concurrency groups' })).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: 'Create concurrency group' })
+        ).not.toBeInTheDocument()
+      )
+      expect(
+        screen.queryByRole('dialog', { name: 'Concurrency groups' })
+      ).not.toBeInTheDocument()
     }
-    expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'create_concurrency_group')).toHaveLength(1)
-    expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'get_key_status')).toHaveLength(outcome === 'conflict' ? 2 : 1)
+    expect(
+      post.mock.calls.filter(
+        ([, body]) =>
+          (body as { action: string }).action === 'create_concurrency_group'
+      )
+    ).toHaveLength(1)
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      )
+    ).toHaveLength(outcome === 'conflict' ? 2 : 1)
   }
 )
 
 test('R36 a pending group creation blocks repeated saves and its late response cannot alter another channel', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   let finish!: (value: { data: { success: boolean } }) => void
-  const pending = new Promise<Parameters<typeof finish>[0]>((resolve) => { finish = resolve })
+  const pending = new Promise<Parameters<typeof finish>[0]>((resolve) => {
+    finish = resolve
+  })
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const request = body as { action: string; channel_id: number }
-    if (request.action === 'get_key_status') return keyStatusResponse([{ ...editableAllocation, name: `Account ${request.channel_id}` }])
-    if (request.action === 'get_concurrency_groups') return { data: { success: true, data: { revision: 10, concurrency_groups: [] } } }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([
+        { ...editableAllocation, name: `Account ${request.channel_id}` },
+      ])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return {
+        data: { success: true, data: { revision: 10, concurrency_groups: [] } },
+      }
+    }
     return pending
   })
   const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
   const client = new QueryClient()
-  const view = (id: number) => <QueryClientProvider client={client}><ChannelsProvider><OpenDialog channel={channelSchema.parse({ ...multiKeyChannel, id })} /></ChannelsProvider></QueryClientProvider>
+  const view = (id: number) => (
+    <QueryClientProvider client={client}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse({ ...multiKeyChannel, id })} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
   const { rerender } = render(view(7))
   await screen.findByText('Account 7')
   await user.click(screen.getByRole('button', { name: 'Concurrency groups' }))
-  const groups = await screen.findByRole('dialog', { name: 'Concurrency groups' })
-  await user.click(within(groups).getByRole('button', { name: 'Create concurrency group' }))
-  const editor = await screen.findByRole('dialog', { name: 'Create concurrency group' })
+  const groups = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(
+    within(groups).getByRole('button', { name: 'Create concurrency group' })
+  )
+  const editor = await screen.findByRole('dialog', {
+    name: 'Create concurrency group',
+  })
   await user.type(within(editor).getByLabelText('Group name'), 'Pending')
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
   expect(within(editor).getByRole('button', { name: 'Cancel' })).toBeDisabled()
   expect(within(editor).getByLabelText('Group name')).toBeDisabled()
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'create_concurrency_group')).toHaveLength(1)
+  expect(
+    post.mock.calls.filter(
+      ([, body]) =>
+        (body as { action: string }).action === 'create_concurrency_group'
+    )
+  ).toHaveLength(1)
   rerender(view(8))
   await screen.findByText('Account 8')
-  await act(async () => { finish({ data: { success: true } }); await pending })
+  await act(async () => {
+    finish({ data: { success: true } })
+    await pending
+  })
   expect(screen.getByText('Account 8')).toBeVisible()
   expect(success).not.toHaveBeenCalled()
-  expect(screen.queryByRole('dialog', { name: 'Concurrency groups' })).not.toBeInTheDocument()
-  expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'get_key_status')).toHaveLength(2)
-  expect(post.mock.calls.filter(([, body]) => (body as { action: string }).action === 'create_concurrency_group')).toHaveLength(1)
+  expect(
+    screen.queryByRole('dialog', { name: 'Concurrency groups' })
+  ).not.toBeInTheDocument()
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'get_key_status'
+    )
+  ).toHaveLength(2)
+  expect(
+    post.mock.calls.filter(
+      ([, body]) =>
+        (body as { action: string }).action === 'create_concurrency_group'
+    )
+  ).toHaveLength(1)
 })
 
 test('Key concurrency blocks edits, cancel and repeated saves while a write is pending', async () => {
@@ -4553,7 +4771,7 @@ test.each([2, 3])(
     expect(reason).toHaveValue('界'.repeat(21845))
     expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
     await user.paste('a')
-    expect(reason).toHaveValue('界'.repeat(21845) + 'a')
+    expect(reason).toHaveValue(`${'界'.repeat(21845)}a`)
     expect(reason).toHaveAttribute('aria-invalid', 'true')
     expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
     await user.clear(reason)
@@ -5385,24 +5603,37 @@ function renderManager(client: QueryClient) {
 }
 
 test('S1 a same-user session change discards the group snapshot and its late write result', async () => {
-  setAuthBundle('sid-a', operateOnlyPermissions)
+  const editPermissions = {
+    admin_permissions: { channel: { operate: true, sensitive_write: true } },
+  }
+  setAuthBundle('sid-a', editPermissions)
   const successToast = vi.spyOn(toast, 'success')
-  let resolveSave!: (value: { data: { success: boolean; data: { revision: number } } }) => void
-  const groupSave = new Promise<{ data: { success: boolean; data: { revision: number } } }>(
-    (resolve) => {
-      resolveSave = resolve
-    }
-  )
+  let resolveSave!: (value: {
+    data: { success: boolean; data: { revision: number } }
+  }) => void
+  const groupSave = new Promise<{
+    data: { success: boolean; data: { revision: number } }
+  }>((resolve) => {
+    resolveSave = resolve
+  })
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const action = (body as { action: string }).action
-    if (action === 'get_key_status') return keyStatusResponse([editableAllocation])
-    if (action === 'get_concurrency_groups') return groupPayload(10, 'Session A')
+    if (action === 'get_key_status') {
+      return keyStatusResponse([editableAllocation])
+    }
+    if (action === 'get_concurrency_groups') {
+      return groupPayload(10, 'Session A')
+    }
     return groupSave
   })
   renderManager(new QueryClient())
   const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
-  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
   expect(await within(manager).findByText('Session A')).toBeVisible()
   await user.click(
     within(manager).getByRole('button', { name: 'Create concurrency group' })
@@ -5424,7 +5655,7 @@ test('S1 a same-user session change discards the group snapshot and its late wri
 
   // Same user id, new session: no user=null transition, so only sid changes.
   await act(async () => {
-    setAuthBundle('sid-b', operateOnlyPermissions)
+    setAuthBundle('sid-b', editPermissions)
   })
   await waitFor(() =>
     expect(screen.queryByText('Session A')).not.toBeInTheDocument()
@@ -5441,19 +5672,28 @@ test('S2 revoking operate hides the privileged payload and stops further group r
   setAuthBundle('sid-c', operateOnlyPermissions)
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const action = (body as { action: string }).action
-    if (action === 'get_key_status') return keyStatusResponse([editableAllocation])
-    if (action === 'get_concurrency_groups') return groupPayload(10, 'Privileged')
+    if (action === 'get_key_status') {
+      return keyStatusResponse([editableAllocation])
+    }
+    if (action === 'get_concurrency_groups') {
+      return groupPayload(10, 'Privileged')
+    }
     return { data: { success: true, data: { revision: 11 } } }
   })
   const client = new QueryClient()
   renderManager(client)
   const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
-  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
   expect(await within(manager).findByText('Privileged')).toBeVisible()
   const reads = () =>
     post.mock.calls.filter(
-      ([, body]) => (body as { action: string }).action === 'get_concurrency_groups'
+      ([, body]) =>
+        (body as { action: string }).action === 'get_concurrency_groups'
     ).length
   const before = reads()
   await act(async () => {
@@ -5463,7 +5703,9 @@ test('S2 revoking operate hides the privileged payload and stops further group r
     expect(screen.queryByText('Privileged')).not.toBeInTheDocument()
   )
   await act(async () => {
-    await client.invalidateQueries({ queryKey: ['channel-key-concurrency-groups'] })
+    await client.invalidateQueries({
+      queryKey: ['channel-key-concurrency-groups'],
+    })
     await new Promise((resolve) => setTimeout(resolve, 50))
   })
   expect(reads()).toBe(before)
@@ -5485,22 +5727,21 @@ test('S3 closing the manager aborts the in-flight status read', async () => {
     return groupPayload(10, 'Unrelated')
   })
   const client = new QueryClient()
-  function Closeable() {
-    const [open, setOpen] = useState(true)
+  const channel = channelSchema.parse(multiKeyChannel)
+  function manager(open: boolean) {
     return (
       <QueryClientProvider client={client}>
         <ChannelsProvider>
-          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} open={open} />
-          <Button onClick={() => setOpen(false)}>close-manager</Button>
+          <OpenDialog channel={channel} open={open} />
         </ChannelsProvider>
       </QueryClientProvider>
     )
   }
-  render(<Closeable />)
+  const { rerender } = render(manager(true))
   await waitFor(() => expect(signals.length).toBeGreaterThan(0))
-  const signal = signals[signals.length - 1]
+  const signal = signals.at(-1)
   expect(signal?.aborted).toBe(false)
-  await userEvent.setup().click(screen.getByRole('button', { name: 'close-manager' }))
+  rerender(manager(false))
   await waitFor(() => expect(signal?.aborted).toBe(true))
   await act(async () => {
     resolveStatus(keyStatusResponse([editableAllocation]))
@@ -5533,8 +5774,12 @@ test('A17 a higher revision from another node reconciles instead of keeping the 
   })
   renderManager(new QueryClient())
   const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Concurrency groups' }))
-  const manager = await screen.findByRole('dialog', { name: 'Concurrency groups' })
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
   await waitFor(() =>
     expect(within(manager).getByText('From node at 12')).toBeVisible()
   )

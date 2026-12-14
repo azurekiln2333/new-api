@@ -77,7 +77,9 @@ export function MultiKeyConcurrencyGroups(props: {
   const save = async () => {
     if (!editor || !valid || props.busy || !props.canEdit) return
     const saved = await props.onSave({
-      action: editor.id ? 'update_concurrency_group' : 'create_concurrency_group',
+      action: editor.id
+        ? 'update_concurrency_group'
+        : 'create_concurrency_group',
       ...(editor.id ? { group_id: editor.id } : {}),
       name: editor.name.trim(),
       max_concurrent_requests: parsed,
@@ -190,7 +192,11 @@ export function MultiKeyConcurrencyGroups(props: {
         onOpenChange={(next) => {
           if (!next && !props.busy) setEditor(null)
         }}
-        title={editor?.id ? t('Edit concurrency group') : t('Create concurrency group')}
+        title={
+          editor?.id
+            ? t('Edit concurrency group')
+            : t('Create concurrency group')
+        }
         footer={
           <>
             <Button
@@ -217,22 +223,30 @@ export function MultiKeyConcurrencyGroups(props: {
                 id='concurrency-group-name'
                 value={editor.name}
                 disabled={props.busy}
-                onChange={(event) => setEditor({ ...editor, name: event.target.value })}
+                onChange={(event) =>
+                  setEditor({ ...editor, name: event.target.value })
+                }
               />
             </div>
             <div className='space-y-2'>
-              <Label htmlFor='concurrency-group-limit'>{t('Concurrency limit')}</Label>
+              <Label htmlFor='concurrency-group-limit'>
+                {t('Concurrency limit')}
+              </Label>
               <Input
                 id='concurrency-group-limit'
                 inputMode='numeric'
                 value={editor.limit}
                 disabled={props.busy}
-                onChange={(event) => setEditor({ ...editor, limit: event.target.value })}
+                onChange={(event) =>
+                  setEditor({ ...editor, limit: event.target.value })
+                }
               />
             </div>
             {!valid && (
               <p role='alert' className='text-destructive text-sm'>
-                {t('Use a unique group name of up to 64 characters and a limit from 1 to 1000000.')}
+                {t(
+                  'Use a unique group name of up to 64 characters and a limit from 1 to 1000000.'
+                )}
               </p>
             )}
           </div>
@@ -244,7 +258,9 @@ export function MultiKeyConcurrencyGroups(props: {
           if (!next && !props.busy) setDeleting(null)
         }}
         title={t('Delete concurrency group')}
-        desc={t('Assigned Keys return to their saved channel or independent concurrency policy.')}
+        desc={t(
+          'Assigned Keys return to their saved channel or independent concurrency policy.'
+        )}
         confirmText={t('Delete')}
         destructive
         isLoading={props.busy}

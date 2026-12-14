@@ -138,7 +138,10 @@ import {
   type KeyAppendDraft,
 } from './multi-key-append-fields'
 import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
-import { MultiKeyConcurrencyGroups, type ConcurrencyGroupChange } from './multi-key-concurrency-groups'
+import {
+  MultiKeyConcurrencyGroups,
+  type ConcurrencyGroupChange,
+} from './multi-key-concurrency-groups'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -294,14 +297,19 @@ export function MultiKeyManageDialog({
   const [savedGroups, setSavedGroups] = useState<KeyConcurrencyGroup[]>([])
   const [groupsReceivedAt, setGroupsReceivedAt] = useState(0)
   const [, setGroupFreshnessTick] = useState(0)
-  const [statusRefreshTick, setStatusRefreshTick] = useState(0)
   const pageVisible = usePageVisible()
   const groupsQuery = useQuery({
     // Operate is the actual route permission of every multi-key action,
     // including these reads. Putting it in the key makes a revocation discard
     // the privileged payload instead of refetching into the same cache entry
     // under a still-mounted dialog.
-    queryKey: ['channel-key-concurrency-groups', currentRow?.id, revision, currentUser?.id, canOperate],
+    queryKey: [
+      'channel-key-concurrency-groups',
+      currentRow?.id,
+      revision,
+      currentUser?.id,
+      canOperate,
+    ],
     queryFn: ({ signal }) => {
       if (!currentRow) throw new Error('Channel does not exist')
       return getKeyConcurrencyGroups(currentRow.id, signal)
@@ -317,9 +325,10 @@ export function MultiKeyManageDialog({
     refetchIntervalInBackground: false,
     meta: { errorToast: false },
   })
-  const groups = groupsQuery.data && groupsQuery.data.revision === revision
-    ? groupsQuery.data.concurrency_groups
-    : savedGroups
+  const groups =
+    groupsQuery.data && groupsQuery.data.revision === revision
+      ? groupsQuery.data.concurrency_groups
+      : savedGroups
   // A17: another node can commit a newer revision while this dialog is open.
   // A successful read of a newer revision is an authoritative reconcile, not
   // a reason to keep showing the older snapshot forever. The ref guard makes
@@ -332,27 +341,33 @@ export function MultiKeyManageDialog({
     reconciledRevision.current = observed
     // Re-run the authoritative status load for this new revision instead of
     // continuing to render the older snapshot until a manual refresh.
-    setStatusRefreshTick((tick) => tick + 1)
+    void loadKeyStatus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, canOperate, groupsQuery.data?.revision, revision])
   // Without operate rights the payload must not be rendered at all. A cached
   // success survives React Query failures, so staleness alone is not a gate.
   const visibleGroups = canOperate ? groups : []
-  const groupsSampleTime = groupsQuery.data?.revision === revision
-    ? groupsQuery.dataUpdatedAt
-    : groupsReceivedAt
+  const groupsSampleTime =
+    groupsQuery.data?.revision === revision
+      ? groupsQuery.dataUpdatedAt
+      : groupsReceivedAt
   const groupsStale =
     canOperate &&
     (groupsQuery.isError ||
-      (groupsQuery.data !== undefined && groupsQuery.data.revision !== revision) ||
+      (groupsQuery.data !== undefined &&
+        groupsQuery.data.revision !== revision) ||
       (groups.length > 0 &&
         groupsSampleTime > 0 &&
         Date.now() - groupsSampleTime >= CHANNEL_CONCURRENCY_STALE_AFTER_MS))
   useEffect(() => {
     if (!open || groupsSampleTime <= 0) return
-    const remaining = CHANNEL_CONCURRENCY_STALE_AFTER_MS - (Date.now() - groupsSampleTime)
+    const remaining =
+      CHANNEL_CONCURRENCY_STALE_AFTER_MS - (Date.now() - groupsSampleTime)
     if (remaining <= 0) return
-    const timer = window.setTimeout(() => setGroupFreshnessTick((tick) => tick + 1), remaining)
+    const timer = window.setTimeout(
+      () => setGroupFreshnessTick((tick) => tick + 1),
+      remaining
+    )
     return () => window.clearTimeout(timer)
   }, [open, groupsSampleTime])
   const [nameEditor, setNameEditor] = useState<{
@@ -507,6 +522,7 @@ export function MultiKeyManageDialog({
     setIsSavingConcurrency(false)
     concurrencyWrite.current = false
     setGroupManagerOpen(false)
+    reconciledRevision.current = undefined
     setSavedGroups([])
     setNameEditor(null)
     setIsSavingName(false)
@@ -550,7 +566,15 @@ export function MultiKeyManageDialog({
       mappingRequest.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, currentRow?.id, singleKey, currentUser?.id, currentSessionId, canOperate, canEditSensitive, statusRefreshTick])
+  }, [
+    open,
+    currentRow?.id,
+    singleKey,
+    currentUser?.id,
+    currentSessionId,
+    canOperate,
+    canEditSensitive,
+  ])
 
   const loadKeyStatus = async (
     page: number = currentPage,
@@ -1080,9 +1104,27 @@ export function MultiKeyManageDialog({
   }
 
   const saveGroupChange = async (
-    change: ConcurrencyGroupChange | { action: 'set_key_concurrency_group'; concurrency_group_id: string; key_entry_id: string; expected_rev: number }
+    change:
+      | ConcurrencyGroupChange
+      | {
+          action: 'set_key_concurrency_group'
+          concurrency_group_id: string
+          key_entry_id: string
+          expected_rev: number
+        }
   ): Promise<boolean> => {
-    if (!open || !currentRow || !canEditSensitive || revision == null || concurrencyWrite.current || mutationInProgress || isLoading || statusError) return false
+    if (
+      !open ||
+      !currentRow ||
+      !canEditSensitive ||
+      revision == null ||
+      concurrencyWrite.current ||
+      mutationInProgress ||
+      isLoading ||
+      statusError
+    ) {
+      return false
+    }
     const session = editorSession.current
     // S1: a same-user re-login replaces the bundle without remounting this
     // dialog, and that transition does not bump editorSession. Bind the write
@@ -1092,16 +1134,32 @@ export function MultiKeyManageDialog({
     concurrencyWrite.current = true
     setIsSavingConcurrency(true)
     try {
-      const request: MultiKeyManageParams = { channel_id: currentRow.id, expected_revision: revision, ...change }
+      const request: MultiKeyManageParams = {
+        channel_id: currentRow.id,
+        expected_revision: revision,
+        ...change,
+      }
       requireServerSuccess(await manageMultiKeys(request))
-      if (session !== editorSession.current || sessionId !== currentSessionIdRef.current) return false
+      if (
+        session !== editorSession.current ||
+        sessionId !== currentSessionIdRef.current
+      ) {
+        return false
+      }
       setConcurrencyEditor(null)
       toast.success(t('Operation successful'))
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
       await loadKeyStatus()
       return session === editorSession.current
     } catch (error: unknown) {
-      if (session !== editorSession.current || sessionId !== currentSessionIdRef.current) return false
+      if (
+        session !== editorSession.current ||
+        sessionId !== currentSessionIdRef.current
+      ) {
+        return false
+      }
       if (isQuotaConflict(error)) await reloadAfterConflict()
       else handleServerError(error, t('Operation failed'))
       return false
@@ -2285,7 +2343,19 @@ export function MultiKeyManageDialog({
             </Select>
 
             <div className='flex flex-wrap items-center gap-2'>
-              <Button variant='outline' size='sm' disabled={isLoading || !!statusError || revision == null || mutationInProgress} onClick={() => setGroupManagerOpen(true)}>{t('Concurrency groups')}</Button>
+              <Button
+                variant='outline'
+                size='sm'
+                disabled={
+                  isLoading ||
+                  !!statusError ||
+                  revision == null ||
+                  mutationInProgress
+                }
+                onClick={() => setGroupManagerOpen(true)}
+              >
+                {t('Concurrency groups')}
+              </Button>
               {canAppend && (
                 <Button
                   variant='outline'
@@ -2894,8 +2964,29 @@ export function MultiKeyManageDialog({
                     header: t('Concurrency group'),
                     className: `${stickyHeadClassName} min-w-[180px]`,
                     cell: (key) => {
-                      const group = groups.find((item) => item.id === key.concurrency_group_id)
-                      return group ? <div className='max-w-56 min-w-0 space-y-1 text-sm'><span className='block truncate' title={group.name}>{group.name}</span><span className='text-muted-foreground font-mono tabular-nums'>{formatNumber(groupsStale ? null : group.current, locale)} / {formatNumber(group.max_concurrent_requests, locale)}</span></div> : <span className='text-muted-foreground'>-</span>
+                      const group = groups.find(
+                        (item) => item.id === key.concurrency_group_id
+                      )
+                      return group ? (
+                        <div className='max-w-56 min-w-0 space-y-1 text-sm'>
+                          <span className='block truncate' title={group.name}>
+                            {group.name}
+                          </span>
+                          <span className='text-muted-foreground font-mono tabular-nums'>
+                            {formatNumber(
+                              groupsStale ? null : group.current,
+                              locale
+                            )}{' '}
+                            /{' '}
+                            {formatNumber(
+                              group.max_concurrent_requests,
+                              locale
+                            )}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className='text-muted-foreground'>-</span>
+                      )
                     },
                   },
                   {

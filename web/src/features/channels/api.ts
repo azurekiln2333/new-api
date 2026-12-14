@@ -687,8 +687,14 @@ export async function manageMultiKeys(
   return res.data
 }
 
-export async function getKeyConcurrencyGroups(channelId: number, signal?: AbortSignal): Promise<{ revision: number; concurrency_groups: KeyConcurrencyGroup[] }> {
-  const response = await api.post<{ success: boolean; data: { revision: number; concurrency_groups: KeyConcurrencyGroup[] } }>(
+export async function getKeyConcurrencyGroups(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<{ revision: number; concurrency_groups: KeyConcurrencyGroup[] }> {
+  const response = await api.post<{
+    success: boolean
+    data: { revision: number; concurrency_groups: KeyConcurrencyGroup[] }
+  }>(
     '/api/channel/multi_key/manage',
     { channel_id: channelId, action: 'get_concurrency_groups' },
     channelActionConfig({ signal, disableDuplicate: true })

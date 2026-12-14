@@ -69,14 +69,38 @@ export function MultiKeyConcurrencyEditor(props: {
     <div className='space-y-4'>
       {props.onSaveGroup && (
         <div className='space-y-2'>
-          <Label htmlFor='key-concurrency-group'>{t('Concurrency group')}</Label>
-          <Select items={groupItems} value={groupId || 'none'} disabled={props.isSaving} onValueChange={(value) => setGroupId(value === 'none' || value === null ? '' : value)}>
-            <SelectTrigger id='key-concurrency-group' className='w-full min-w-0'><SelectValue /></SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}><SelectGroup>
-              {groupItems.map((item) => <SelectItem key={item.value} value={item.value}><span className='truncate'>{item.label}</span></SelectItem>)}
-            </SelectGroup></SelectContent>
+          <Label htmlFor='key-concurrency-group'>
+            {t('Concurrency group')}
+          </Label>
+          <Select
+            items={groupItems}
+            value={groupId || 'none'}
+            disabled={props.isSaving}
+            onValueChange={(value) =>
+              setGroupId(value === 'none' || value === null ? '' : value)
+            }
+          >
+            <SelectTrigger
+              id='key-concurrency-group'
+              className='w-full min-w-0'
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectGroup>
+                {groupItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    <span className='truncate'>{item.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
           </Select>
-          <p className='text-muted-foreground text-xs'>{t('Keys in the same group share its limit. Leaving restores the saved Key policy.')}</p>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Keys in the same group share its limit. Leaving restores the saved Key policy.'
+            )}
+          </p>
         </div>
       )}
       <div className='flex items-center justify-between gap-3'>
