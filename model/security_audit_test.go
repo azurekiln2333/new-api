@@ -173,6 +173,24 @@ func appendSecurityAuditRow(t *testing.T, entry AuditLog) *AuditLog {
 	return &entry
 }
 
+func TestSecurityAuditSegmentRollsBackOnEventFailure(t *testing.T) {
+	db := securityAuditFixture(t, "sqlite")
+	appendSecurityAuditRow(t, AuditLog{EventId: "segment-original", Content: "original evidence", Category: AuditCategorySecurity})
+	common.CryptoSecret = "synthetic-new-audit-key"
+	before := GetSecurityAuditChainState(t.Context())
+	require.Equal(t, AuditChainStatusSecretChanged, before.Reason)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:reject-segment-event", func(tx *gorm.DB) {
+		if entry, ok := tx.Statement.Dest.(*AuditLog); ok && entry.Action == SecurityAuditActionStartSegment {
+			tx.AddError(gorm.ErrInvalidData)
+		}
+	}))
+	actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator"}
+	result, err := StartSecurityAuditSegment(t.Context(), actor, before.Generation)
+	require.ErrorIs(t, err, gorm.ErrInvalidData)
+	assert.Empty(t, result)
+	assert.Equal(t, before, GetSecurityAuditChainState(t.Context()))
+}
+
 func TestSecurityAuditStartSegment(t *testing.T) {
 	db := securityAuditFixture(t, "sqlite")
 	actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator", RequestId: "segment-request"}

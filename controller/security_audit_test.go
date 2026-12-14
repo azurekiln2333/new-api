@@ -379,6 +379,11 @@ func TestSecurityAuditSegmentRequiresBoundProof(t *testing.T) {
 	const path = "/api/security-audit/chain/segment"
 	const body = `{"generation":1}`
 	operation := service.VerificationOperation{Scope: "audit.segment.start", Context: []byte(body)}
+	expired := securityAuditReportProof(t, router, browserJWT, operation)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	expiredResponse := securityAuditCall(router, http.MethodPost, path, browserJWT, expired, body)
+	require.Equal(t, http.StatusForbidden, expiredResponse.Code)
+	assert.EqualValues(t, 1, model.GetSecurityAuditChainState(t.Context()).Generation)
 	response := securityAuditCall(router, http.MethodPost, path, browserJWT, "", body)
 	require.Equal(t, http.StatusForbidden, response.Code)
 	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
