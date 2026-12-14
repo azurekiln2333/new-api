@@ -736,6 +736,10 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("channel cannot be empty")
 	}
 
+	if channel.SiteType != nil && !slices.Contains([]string{"none", "sub2api", "newapi"}, *channel.SiteType) {
+		return common.NewMessage("Invalid parameters")
+	}
+
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
@@ -1465,6 +1469,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// Unchanged sensitive values carry no edit intent: preserve a concurrent
 	// writer's locked values instead of restoring the pre-lock snapshot.
+	if equalStringPtr(channel.SiteType, originChannel.SiteType) {
+		channel.SiteType = nil
+	}
 	if equalStringPtr(channel.ParamOverride, originChannel.ParamOverride) {
 		channel.ParamOverride = nil
 	}
@@ -1746,6 +1753,9 @@ func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, models
 	if candidate.Type != 0 {
 		stored.Type = candidate.Type
 	}
+	if candidate.SiteType != nil {
+		stored.SiteType = candidate.SiteType
+	}
 	if candidate.BaseURL != nil {
 		stored.BaseURL = candidate.BaseURL
 	}
@@ -1801,6 +1811,9 @@ func updateAuditParams(stored, baseline *model.Channel) map[string]any {
 	}
 	if stored.Type != baseline.Type {
 		changedFields = append(changedFields, "type")
+	}
+	if !equalStringPtr(stored.SiteType, baseline.SiteType) {
+		changedFields = append(changedFields, "site_type")
 	}
 	if !equalStringPtr(stored.BaseURL, baseline.BaseURL) {
 		changedFields = append(changedFields, "base_url")
@@ -2312,6 +2325,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.SiteType = nil
 	clone.Hidden = false
 	clone.TestTime = 0
 	clone.ResponseTime = 0
