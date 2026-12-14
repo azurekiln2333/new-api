@@ -491,23 +491,20 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 		// A multi-key channel keeps its per-allocation state: the same handler the
 		// in-place path uses decides whether the channel status follows its keys,
 		// so no key status, reason or cursor is overwritten by this write.
-		updates := map[string]any{}
 		if stored.ChannelInfo.IsMultiKey {
 			handlerMultiKeyUpdate(stored, "", status, reason)
-			updates["status"] = stored.Status
-			updates["channel_info"] = stored.ChannelInfo
 		} else {
 			stored.Status = status
 			info["status_reason"] = reason
 			info["status_time"] = common.GetTimestamp()
 			stored.SetOtherInfo(info)
-			updates["status"] = stored.Status
-			updates["other_info"] = stored.OtherInfo
 		}
 		if err := stored.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
-		updates["channel_info"] = stored.ChannelInfo
+		// A manual tag disable replaces the key-exhaustion reason even if
+		// the status is unchanged. Persist it with the status and epoch.
+		updates := map[string]any{"status": stored.Status, "channel_info": stored.ChannelInfo, "other_info": stored.OtherInfo}
 		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 			return err
 		}
