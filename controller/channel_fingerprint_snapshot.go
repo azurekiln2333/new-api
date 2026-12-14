@@ -62,11 +62,12 @@ func GetChannelFingerprintSnapshots(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, errors.New("Invalid channel ID"))
 		return
 	}
-	if _, err := model.GetChannelById(channelID, false); err != nil {
+	channel, err := model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), channelID)
+	if err != nil {
 		common.ApiErrorStatus(c, http.StatusNotFound, errors.New("Channel does not exist"))
 		return
 	}
-	items, err := model.ListChannelModelFingerprints(c.Request.Context(), channelID, common.GetTimestamp())
+	items, err := model.ListChannelModelFingerprints(c.Request.Context(), channel, common.GetTimestamp())
 	if err != nil {
 		common.ApiError(c, err)
 		return

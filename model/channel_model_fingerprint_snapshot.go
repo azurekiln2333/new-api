@@ -50,18 +50,19 @@ func GetChannelModelFingerprintTx(tx *gorm.DB, channelID int, modelName string) 
 
 // ListChannelModelFingerprints returns every current snapshot of one channel,
 // with freshness resolved at read time. Untested models are absent.
-func ListChannelModelFingerprints(ctx context.Context, channelID int, now int64) ([]ChannelModelFingerprintFreshAt, error) {
+func ListChannelModelFingerprints(ctx context.Context, channel *Channel, now int64) ([]ChannelModelFingerprintFreshAt, error) {
 	items := []ChannelModelFingerprintFreshAt{}
-	if channelID <= 0 {
+	if channel == nil || channel.Id <= 0 {
 		return items, nil
 	}
 	var rows []ChannelModelFingerprint
-	if err := dbWithContext(ctx).Where("channel_id = ?", channelID).Order("model_name").Find(&rows).Error; err != nil {
+	if err := dbWithContext(ctx).Where("channel_id = ?", channel.Id).Order("model_name").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
 		items = append(items, ChannelModelFingerprintFreshAt{
-			ChannelModelFingerprint: row, Fresh: IsChannelModelFingerprintFresh(row.SampledAt, now), Revision: row.RunID,
+			ChannelModelFingerprint: row, Revision: row.RunID,
+			Fresh: IsChannelModelFingerprintFresh(row.SampledAt, now) && channel.CurrentSnapshotIsValid(&row),
 		})
 	}
 	return items, nil
