@@ -489,6 +489,50 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 	})
 }
 
+func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
+	useAdmissionOverload(t, &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"})
+	synctest.Test(t, func(t *testing.T) {
+		engine := newAdmissionTestEngine()
+		body := overloadBytes(int(admissionGiantRequestBytes))
+		connection, disconnect := context.WithCancel(t.Context())
+		defer disconnect()
+		firstCtx, first := WithAdmissionWait(connection)
+		secondCtx, second := WithAdmissionWait(connection)
+		before := GetAdmissionStats()
+		firstResponse, secondResponse := httptest.NewRecorder(), httptest.NewRecorder()
+		go engine.ServeHTTP(firstResponse, httptest.NewRequestWithContext(firstCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		synctest.Wait()
+		time.Sleep(750 * time.Millisecond) // virtual time since the first turn queued
+		go engine.ServeHTTP(secondResponse, httptest.NewRequestWithContext(secondCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		waiting := GetAdmissionStats()
+		assert.Equal(t, 2, waiting.Depth)
+		assert.EqualValues(t, 1250, waiting.OldestWaitMS)
+		assert.Equal(t, before.LastWaitMS, waiting.LastWaitMS)
+		first.Cancel()
+		synctest.Wait()
+		assert.True(t, first.Cancelled())
+		assert.Empty(t, firstResponse.Body.String())
+		remaining := GetAdmissionStats()
+		assert.Equal(t, 1, remaining.Depth)
+		assert.EqualValues(t, 500, remaining.OldestWaitMS)
+		assert.EqualValues(t, 1250, remaining.LastWaitMS)
+		assert.NoError(t, connection.Err())
+		systemOverload = func() *common.SystemOverload { return nil }
+		time.Sleep(time.Second)
+		synctest.Wait()
+		second.Cancel() // An already served turn stays under upstream control.
+		assert.False(t, second.Cancelled())
+		assert.Contains(t, secondResponse.Body.String(), `"received":`)
+		assert.Zero(t, GetAdmissionStats().OldestWaitMS)
+		assert.Equal(t, before.Rejections, GetAdmissionStats().Rejections)
+		next := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
+		assert.Equal(t, http.StatusOK, next.Code)
+	})
+}
+
 func TestAdmissionCPUQueueRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		busy := true

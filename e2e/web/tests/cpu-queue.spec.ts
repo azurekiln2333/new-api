@@ -25,6 +25,40 @@ test('CPU admission settings persist and the monitor reports gateway rejections'
     await expect(length).toHaveValue('23')
     await expect(page.getByText('Gateway rejections since startup')).toBeVisible()
     await expect(page.getByText('Queue depth', { exact: true })).toBeVisible()
+    await expect(
+      page.getByText('Last queue wait (ms)', { exact: true })
+    ).toBeVisible()
+    await expect(
+      page.getByText('Oldest queued wait (ms)', { exact: true })
+    ).toBeVisible()
+
+    const statsResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname === '/api/performance/stats' &&
+        response.request().method() === 'GET'
+      )
+    })
+    await page.getByRole('button', { name: 'Refresh Stats' }).click()
+    const stats = await (await statsResponse).json()
+    expect(stats.data.admission.oldest_wait_ms).toEqual(expect.any(Number))
+    expect(stats.data.admission.oldest_wait_ms).toBeGreaterThanOrEqual(0)
+    const lastWaitValue = page
+      .getByText('Last queue wait (ms)', { exact: true })
+      .locator('xpath=following-sibling::dd')
+    await expect(lastWaitValue).toHaveText(
+      new Intl.NumberFormat('en-US').format(
+        stats.data.admission.last_wait_ms
+      )
+    )
+    const oldestWaitValue = page
+      .getByText('Oldest queued wait (ms)', { exact: true })
+      .locator('xpath=following-sibling::dd')
+    await expect(oldestWaitValue).toHaveText(
+      new Intl.NumberFormat('en-US').format(
+        stats.data.admission.oldest_wait_ms
+      )
+    )
   } finally {
     await apiRequest(page, '/api/option/batch', { method: 'PUT', data: { options } })
   }
