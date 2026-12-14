@@ -162,6 +162,96 @@ func TestChannelUpdateCheckinSiteType(t *testing.T) {
 	}
 }
 
+func TestChannelUpdateCheckinBindingLifecycle(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	const site = "https://site.example/path"
+	var bindings []model.ChannelCheckinState
+	for i := range 2 {
+		channel := &model.Channel{
+			Name: fmt.Sprintf("checkin-%d", i), Type: constant.ChannelTypeOpenAI, Models: "checkin-test",
+			Key: "test-key", Group: "default", Status: common.ChannelStatusEnabled,
+			BaseURL: common.GetPointer(site), SiteType: common.GetPointer("newapi"),
+		}
+		require.NoError(t, channel.Insert())
+		state := model.ChannelCheckinState{ChannelID: channel.Id, AccountID: 17, SiteURL: site,
+			BindingID: common.GetUUID(), PendingAction: "checkin", NextRunAt: 1797200000}
+		require.NoError(t, db.Create(&state).Error)
+		bindings = append(bindings, state)
+	}
+	type reservation struct {
+		won bool
+		err error
+	}
+	results := make(chan reservation, len(bindings))
+	start := make(chan struct{})
+	for _, binding := range bindings {
+		go func() {
+			<-start
+			var won bool
+			err := db.Transaction(func(tx *gorm.DB) error {
+				var err error
+				won, err = binding.ReserveAttemptTx(tx, "2026-12-14", 1797200000)
+				return err
+			})
+			results <- reservation{won, err}
+		}()
+	}
+	close(start)
+	winners := 0
+	for range bindings {
+		result := <-results
+		assert.NoError(t, result.err)
+		if result.won {
+			winners++
+		}
+	}
+	require.Equal(t, 1, winners)
+	// Repeated migration must preserve both the queued work and the original intent.
+	require.NoError(t, db.AutoMigrate(&model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	for _, tc := range []struct {
+		patch    gin.H
+		retained bool
+	}{
+		{gin.H{"name": "renamed"}, true},
+		{gin.H{"base_url": "https://new.example"}, false},
+	} {
+		tc.patch["id"] = bindings[0].ChannelID
+		body, err := common.Marshal(tc.patch)
+		require.NoError(t, err)
+		response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+		var result struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		var state model.ChannelCheckinState
+		err = db.First(&state, bindings[0].ChannelID).Error
+		if tc.retained {
+			require.NoError(t, err)
+			assert.Equal(t, bindings[0], state)
+		} else {
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		}
+	}
+	for _, period := range []string{"2026-12-14", "2026-12-15"} {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			won, err := bindings[1].ReserveAttemptTx(tx, period, 1797200100)
+			assert.Equal(t, period == "2026-12-15", won)
+			return err
+		}))
+	}
+	deleted, err := model.BatchDeleteChannels([]int{bindings[0].ChannelID, bindings[1].ChannelID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+	var count int64
+	require.NoError(t, db.Model(&model.ChannelCheckinState{}).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, db.Model(&model.ChannelCheckinAttempt{}).Count(&count).Error)
+	assert.Equal(t, int64(2), count)
+}
+
 func TestChannelUpdate429AvoidSettingsAndDisabledStatePublication(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true
