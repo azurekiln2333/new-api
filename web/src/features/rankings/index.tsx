@@ -32,20 +32,18 @@ import {
 } from './components'
 import { ModelUsageDrawer } from './components/model-usage-drawer'
 import { useRankings } from './hooks/use-rankings'
-import type { ModelRanking, RankingPeriod } from './types'
-
-const VALID_PERIODS = new Set<RankingPeriod>(['today', 'week', 'month', 'year'])
+import {
+  normalizeRankingPeriod,
+  type CanonicalRankingPeriod,
+  type ModelRanking,
+} from './types'
 
 export function Rankings() {
   const { t } = useTranslation()
   const search = useSearch({ from: '/rankings/' })
   const navigate = useNavigate()
 
-  const period: RankingPeriod = VALID_PERIODS.has(
-    search.period as RankingPeriod
-  )
-    ? (search.period as RankingPeriod)
-    : 'week'
+  const period = normalizeRankingPeriod(search.period)
 
   const rankingsQuery = useRankings(period)
   const snapshot = rankingsQuery.data?.data
@@ -65,7 +63,7 @@ export function Rankings() {
     [snapshot]
   )
 
-  const handlePeriodChange = (next: RankingPeriod) => {
+  const handlePeriodChange = (next: CanonicalRankingPeriod) => {
     navigate({
       to: '/rankings',
       search: (prev) => ({ ...prev, period: next }),
@@ -111,11 +109,13 @@ export function Rankings() {
           rows={snapshot.vendors}
           period={period}
         />
-        <PulseSection
-          movers={snapshot.top_movers}
-          droppers={snapshot.top_droppers}
-          onOpenModel={handleOpenModel}
-        />
+        {period !== 'all' && (
+          <PulseSection
+            movers={snapshot.top_movers}
+            droppers={snapshot.top_droppers}
+            onOpenModel={handleOpenModel}
+          />
+        )}
       </>
     )
   }

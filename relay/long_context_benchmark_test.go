@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -169,6 +170,71 @@ func BenchmarkLongContextPrepareRequestBillingPrompt(b *testing.B) {
 	}
 }
 
+// Exercise the lazy fallback only. Ten distinct short tails share a conversation
+// or edit its middle while retaining the same model, actor and leading text.
+func BenchmarkLongContextMissingUsage(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
+	previous := constant.CountToken
+	constant.CountToken = true
+	b.Cleanup(func() { constant.CountToken = previous })
+	for _, tc := range []struct {
+		name    string
+		size    int
+		rewrite bool
+	}{
+		{"short", 256, false}, {"append", 2500000, false}, {"grow", 2500000, false}, {"interleaved", 2500000, false}, {"rewrite", 2500000, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var contexts [10]*gin.Context
+			var infos [10]*relaycommon.RelayInfo
+			var expected [10]int
+			for i := range contexts {
+				prefix := `{"model":"gpt-4o","messages":[{"role":"user","content":"`
+				suffix := `"},{"role":"assistant","content":"reply"},{"role":"user","content":"turn ` + string(rune('A'+i)) + `"}]}`
+				text := strings.Repeat(" abc", tc.size/4+1)
+				history := text[:tc.size-len(prefix)-len(suffix)]
+				if tc.name == "grow" {
+					suffix = strings.Repeat(`"},{"role":"assistant","content":"reply"},{"role":"user","content":"next`, i) + suffix
+				}
+				body := []byte(prefix + history + suffix)
+				if tc.rewrite {
+					body[len(body)/2] = byte('A' + i)
+				}
+				req := &dto.GeneralOpenAIRequest{}
+				require.NoError(b, common.Unmarshal(body, req))
+				c, info := promptBillingFixture(b, body, req)
+				info.UserId, info.TokenId = 7, 11
+				if tc.name == "interleaved" {
+					info.UserId += i % 2
+				}
+				contexts[i], infos[i] = c, info
+				n, err := service.CountRequestToken(c, req.GetTokenCountMeta(), info)
+				require.NoError(b, err)
+				expected[i] = n
+				if tc.size > 256 && (n < 600000 || n > 650000) {
+					b.Fatalf("long fixture tokens=%d, want 600000..650000", n)
+				}
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.size))
+			b.ResetTimer()
+			for i := range b.N {
+				index := i % len(contexts)
+				info := *infos[index]
+				if _, _, err := service.PrepareRequestTokenEstimate(contexts[index], &info); err != nil {
+					b.Fatal(err)
+				}
+				if n := info.GetEstimatePromptTokens(); n != expected[index] {
+					b.Fatalf("got %d tokens, want %d", n, expected[index])
+				}
+			}
+			b.ReportMetric(float64(expected[0]), "tokens/op")
+		})
+	}
+}
+
 func TestLongContextPromptReservationFixture(t *testing.T) {
 	for i := range 10 {
 		prefix := `{"model":"gpt-4o","messages":[{"role":"user","content":"` + string(rune('A'+i))
@@ -190,6 +256,9 @@ func TestLongContextPromptReservationFixture(t *testing.T) {
 // Body parsing and fixtures stay outside the timer; every operation represents
 // a fresh request selected from ten distinct histories.
 func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
 	previous := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	b.Cleanup(func() { model_setting.GetGlobalSettings().PassThroughRequestEnabled = previous })
@@ -253,5 +322,66 @@ func BenchmarkLongContextPassthroughPrepareResponses(b *testing.B) {
 			b.ReportMetric(float64(bodyBytes), "body-bytes/op")
 			b.ReportMetric(float64(tokens), "tokens/op")
 		})
+	}
+}
+
+// Stop at a deterministic model mapping cycle to measure request preparation
+// after validation without including output serialization, the network or billing.
+func BenchmarkLongContextGeminiEmbeddingPrepare(b *testing.B) {
+	previousMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	b.Cleanup(func() { gin.SetMode(previousMode) })
+	for _, size := range []int{256, 2500000} {
+		for _, batch := range []bool{false, true} {
+			action := "embedContent"
+			if batch {
+				action = "batchEmbedContents"
+			}
+			b.Run(fmt.Sprintf("%s/%d_bytes", action, size), func(b *testing.B) {
+				var contexts [10]*gin.Context
+				var infos [10]*relaycommon.RelayInfo
+				tokens := 0
+				for i := range contexts {
+					prefix := `{"content":{"parts":[{"text":"` + string(rune('A'+i))
+					suffix := `"}]}}`
+					if batch {
+						prefix = `{"requests":[` + prefix
+						suffix += `,{"content":{"parts":[{"text":"tail"}]}}]}`
+					}
+					text := strings.Repeat(" abc", size/4+1)
+					body := prefix + text[:size-len(prefix)-len(suffix)] + suffix
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/embedding-client:"+action, strings.NewReader(body))
+					c.Request.Header.Set("Content-Type", "application/json")
+					common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+					common.SetContextKey(c, constant.ContextKeyOriginalModel, "embedding-client")
+					c.Set("model_mapping", `{"embedding-client":"embedding-other","embedding-other":"embedding-client"}`)
+					b.Cleanup(func() { common.CleanupBodyStorage(c) })
+					req, err := helper.GetAndValidateRequest(c, types.RelayFormatGemini)
+					require.NoError(b, err)
+					contexts[i] = c
+					infos[i] = relaycommon.GenRelayInfoGemini(c, req)
+					if i == 0 {
+						tokens = tokenkit.Count("gpt-4o", req.GetTokenCountMeta().CombineText)
+						if size > 256 && (tokens < 600000 || tokens > 650000) {
+							b.Fatalf("long fixture tokens=%d, want 600000..650000", tokens)
+						}
+					}
+				}
+				b.ReportAllocs()
+				b.SetBytes(int64(size))
+				b.ResetTimer()
+				for i := range b.N {
+					index := i % len(contexts)
+					info := *infos[index]
+					apiErr := GeminiEmbeddingHandler(contexts[index], &info)
+					if apiErr == nil || apiErr.GetErrorCode() != types.ErrorCodeChannelModelMappedError {
+						b.Fatalf("expected mapping cycle, got %v", apiErr)
+					}
+				}
+				b.ReportMetric(float64(size), "body-bytes/op")
+				b.ReportMetric(float64(tokens), "tokens/op")
+			})
+		}
 	}
 }
