@@ -518,6 +518,36 @@ func TestOAuthProviderWritesBumpTheirTopicInTheSameTransaction(t *testing.T) {
 	assert.Zero(t, count, "a provider whose bump failed is not stored")
 }
 
+func TestNodeSyncReportsSecretBoxKeyDifferences(t *testing.T) {
+	useNodeSync(t)
+	common.NodeName = "node-current"
+	t.Setenv("CRYPTO_SECRET", "synthetic-node-current-key")
+	t.Setenv("CRYPTO_SECRET_PREVIOUS", "synthetic-node-previous-key")
+	keys, err := common.SecretBoxKeyFingerprints()
+	require.NoError(t, err)
+	require.NoError(t, ReportCurrentSystemInstance())
+	instances, err := model.ListSystemInstances()
+	require.NoError(t, err)
+	require.Len(t, instances, 1)
+	assert.Contains(t, instances[0].Info, keys.Current)
+	assert.NotContains(t, instances[0].Info, keys.Previous[0])
+	assert.NotContains(t, instances[0].Info, "synthetic-node-")
+
+	now := instances[0].LastSeenAt
+	old := map[string]string{"secret_box_fingerprint": keys.Previous[0]}
+	require.NoError(t, model.UpsertSystemInstance("node-different", old, now-200, now))
+	require.NoError(t, model.UpsertSystemInstance("node-offline", old, now-200, now-model.SystemInstanceStaleAfterSeconds-1))
+	require.NoError(t, model.UpsertSystemInstance("node-legacy", map[string]int{"schema_version": 1}, now-200, now))
+	status, err := GetSecretBoxNodeStatus(keys.Current, now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"node-different"}, status.Mismatched)
+	assert.Equal(t, []string{"node-legacy"}, status.Unreported)
+
+	status, err = GetSecretBoxNodeStatus(keys.Previous[0], now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"node-current"}, status.Mismatched)
+}
+
 func TestNodeSyncCapsWhatTheRegistryRowCarries(t *testing.T) {
 	useNodeSync(t)
 	common.NodeName = "node-caps"
