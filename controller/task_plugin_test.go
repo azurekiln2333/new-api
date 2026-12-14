@@ -2197,6 +2197,15 @@ func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
 	assert.Empty(t, saved.Data.Instances[0].Config["reviewApiKey"])
 	assert.NotContains(t, response.Body.String(), secret)
 	assert.NotContains(t, response.Body.String(), "_review_secret")
+	var added model.AuditEventOutbox
+	require.NoError(t, model.DB.Where("action = ?", "option.update").Last(&added).Error)
+	var audit struct {
+		Fields []string `json:"changed_fields"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(added.ParamsJson, &audit))
+	assert.Subset(t, audit.Fields, []string{"instance_added", "keywords", "reviewEnabled"})
+	assert.NotContains(t, added.ParamsJson, secret)
+	assert.NotContains(t, added.ParamsJson, "malware")
 	var stored model.Option
 	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
 	assert.NotContains(t, stored.Value, secret)
