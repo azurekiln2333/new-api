@@ -125,6 +125,72 @@ func TestChannelModelFingerprintCompletionFencesBaseURL(t *testing.T) {
 	require.NoError(t, DB.Where("pair_key = ?", begin.PairKey).First(&stored).Error)
 	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
 	assert.Empty(t, stored.TopMatchedModel)
+
+	t.Run("cross-node run claim", func(t *testing.T) {
+		assertChannelModelFingerprintRunClaims(t)
+	})
+}
+
+func assertChannelModelFingerprintRunClaims(t *testing.T) {
+	t.Helper()
+	channel := fingerprintTestChannel(t, t.Name()+" run claim", "claim-model", "")
+	allocation, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+
+	// Sequential calls with distinct job IDs simulate the state seen by two
+	// gateway processes: only the persistent claim is shared between them.
+	first, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-first")
+	require.NoError(t, err)
+	second, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-second")
+	require.Error(t, err, "a second node request in the active window must not acquire another paid run")
+	assert.Nil(t, second)
+
+	var stored ChannelModelFingerprint
+	require.NoError(t, DB.Where("pair_key = ?", first.PairKey).First(&stored).Error)
+	assert.Equal(t, first.RunID, stored.RunID, "a duplicate caller must not replace the active run fence")
+	assert.Equal(t, first.JobID, stored.JobID)
+	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
+
+	// A live claim rejects serial duplicates. An expired claim permits recovery,
+	// and the previous owner remains fenced from publishing a late result.
+	_, err = BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-live-duplicate")
+	require.Error(t, err)
+	expiredAt := common.GetTimestamp() - ChannelModelFingerprintRunLeaseSeconds - 1
+	require.NoError(t, DB.Model(&ChannelModelFingerprint{}).Where("pair_key = ?", first.PairKey).
+		UpdateColumn("sampled_at", expiredAt).Error)
+	recovered, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-after-expiry")
+	require.NoError(t, err)
+	assert.NotEqual(t, first.RunID, recovered.RunID)
+	updated, err := CompleteChannelModelFingerprintRun(t.Context(), first.PairKey, first.RunID, first.ConfigurationDigest, ChannelModelFingerprint{
+		PairKey: first.PairKey, ChannelID: channel.Id, RunID: first.RunID,
+		Status: ChannelModelFingerprintCompleted, TopMatchedModel: "claim-model",
+	})
+	require.NoError(t, err)
+	assert.False(t, updated)
+	require.NoError(t, DB.Where("pair_key = ?", recovered.PairKey).First(&stored).Error)
+	assert.Equal(t, recovered.RunID, stored.RunID)
+	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
+
+	// Failed, cancelled and completed terminal transitions all release the pair
+	// immediately for an explicit retry.
+	current := recovered
+	for _, terminal := range []struct {
+		status    string
+		errorCode string
+	}{
+		{status: ChannelModelFingerprintFailed, errorCode: ChannelModelFingerprintErrProbeFailed},
+		{status: ChannelModelFingerprintCancelled, errorCode: ChannelModelFingerprintErrCancelled},
+		{status: ChannelModelFingerprintCompleted},
+	} {
+		updated, err = CompleteChannelModelFingerprintRun(t.Context(), current.PairKey, current.RunID, current.ConfigurationDigest, ChannelModelFingerprint{
+			PairKey: current.PairKey, ChannelID: channel.Id, RunID: current.RunID,
+			Status: terminal.status, ErrorCode: terminal.errorCode, TopMatchedModel: "claim-model",
+		})
+		require.NoError(t, err)
+		require.True(t, updated, terminal.status)
+		current, err = BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "retry-after-"+terminal.status)
+		require.NoError(t, err, terminal.status)
+	}
 }
 
 // TestChannelModelFingerprintPrunedWhenModelRemoved pins the remove/re-add ABA

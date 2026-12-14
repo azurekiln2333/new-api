@@ -16,7 +16,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrChannelModelFingerprintStale = errors.New("channel model fingerprint changed; recheck this model")
+var (
+	ErrChannelModelFingerprintStale          = errors.New("channel model fingerprint changed; recheck this model")
+	ErrChannelModelFingerprintRunInProgress = errors.New("a channel model fingerprint run is already in progress")
+)
 
 const (
 	ChannelModelFingerprintRunning      = "running"
@@ -39,6 +42,10 @@ const (
 	ChannelModelFingerprintErrConfigurationChanged = "configuration_changed"
 
 	ChannelModelFingerprintFreshSeconds = 24 * 60 * 60
+	// A paid run is bounded to three probes of at most ten minutes each. The
+	// extra minute lets its terminal snapshot commit before an abandoned claim
+	// is eligible for recovery.
+	ChannelModelFingerprintRunLeaseSeconds = 31 * 60
 )
 
 // ChannelModelFingerprint is one current measurement identity per exact
@@ -198,7 +205,16 @@ func BeginChannelModelFingerprintRun(ctx context.Context, channelID int, modelNa
 		if err != nil {
 			return err
 		}
+		var existing ChannelModelFingerprint
+		lookupErr := lockForUpdate(tx).Where("pair_key = ?", pairKey).First(&existing).Error
+		if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+			return lookupErr
+		}
 		now := common.GetTimestamp()
+		if lookupErr == nil && existing.Status == ChannelModelFingerprintRunning && existing.SampledAt > 0 &&
+			(existing.SampledAt > now || now-existing.SampledAt < ChannelModelFingerprintRunLeaseSeconds) {
+			return ErrChannelModelFingerprintRunInProgress
+		}
 		snapshot = &ChannelModelFingerprint{
 			PairKey: pairKey, ChannelID: channelID, ModelName: modelName,
 			RunID: common.GetUUID(), JobID: jobID, ConfigurationDigest: configurationDigest,
