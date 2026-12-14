@@ -212,6 +212,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		{name: "image cache stream settles usage and refunds unused reservation", expression: imageExpression, estimate: 10000, usage: imageUsage, stream: true, want: 4113, unit: billingexpr.BillingUnitToken},
 		{name: "audio settlement records image cache billing inputs", expression: imageExpression, estimate: 10000, usage: imageUsage, audio: true, want: 4113, unit: billingexpr.BillingUnitToken},
 		{name: "realtime records actual expression inputs", expression: imageExpression, estimate: 10000, usage: imageUsage, realtime: true, want: 4000, unit: billingexpr.BillingUnitToken},
+		{name: "realtime holds cumulative usage once", expression: imageExpression, usage: imageUsage, realtime: true, want: 4000, unit: billingexpr.BillingUnitToken},
 		{name: "image cache insufficient wallet never reserves tokens", expression: imageExpression, estimate: 10000, insufficient: true},
 		{name: "image quantity refunds missing images", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, actualImages: 2, want: 40000, unit: billingexpr.BillingUnitRequest},
 		{name: "image quantity keeps request when actual missing", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, want: 60000, unit: billingexpr.BillingUnitRequest},
@@ -261,7 +262,12 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			info.SetEstimatePromptTokens(tc.estimate)
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
-			if tc.expression == imageExpression {
+			if tc.realtime {
+				ctx.Request.URL.Path = "/v1/realtime"
+				info.RelayMode = relayconstant.RelayModeRealtime
+				info.RelayFormat = types.RelayFormatOpenAIRealtime
+				info.UpstreamModelName = info.OriginModelName
+			} else if tc.expression == imageExpression {
 				ctx.Request.URL.Path = "/v1/images/generations"
 				info.RelayMode = relayconstant.RelayModeImagesGenerations
 			}
@@ -321,9 +327,23 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 						info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"fixed_billing_tool": {CallCount: 1}}}
 					}
 					if tc.realtime {
-						PostWssConsumeQuota(ctx, info, info.OriginModelName, &dto.RealtimeUsage{
-							InputTokens: tc.usage.PromptTokens, OutputTokens: tc.usage.CompletionTokens, TotalTokens: tc.usage.TotalTokens,
-						}, nil)
+						part := &dto.RealtimeUsage{InputTokens: tc.usage.PromptTokens / 2, OutputTokens: tc.usage.CompletionTokens / 2}
+						part.TotalTokens = part.InputTokens + part.OutputTokens
+						part.InputTokenDetails.TextTokens = part.InputTokens
+						part.OutputTokenDetails.TextTokens = part.OutputTokens
+						total := &dto.RealtimeUsage{}
+						for i := 1; i <= 2; i++ {
+							total.InputTokens += part.InputTokens
+							total.OutputTokens += part.OutputTokens
+							total.TotalTokens += part.TotalTokens
+							total.InputTokenDetails.TextTokens = total.InputTokens
+							total.OutputTokenDetails.TextTokens = total.OutputTokens
+							eventQuota, err := PreWssConsumeQuota(ctx, info, part)
+							require.NoError(t, err)
+							assert.Equal(t, tc.want/2, eventQuota)
+							assert.Equal(t, max(reservation, tc.want*i/2), info.Billing.GetPreConsumedQuota())
+						}
+						PostWssConsumeQuota(ctx, info, info.OriginModelName, total, nil)
 					} else if tc.audio {
 						PostAudioConsumeQuota(ctx, info, tc.usage, nil)
 					} else {
