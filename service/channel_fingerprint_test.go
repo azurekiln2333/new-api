@@ -12,11 +12,44 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestFingerprintTerminalRecoversTransientWrite(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	previous := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() { common.SetMainDatabaseType(previous) })
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
+	require.NoError(t, db.AutoMigrate(&model.ChannelModelFingerprint{}, &model.SystemTask{}))
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: t.Name(), Models: "m", Group: "default", Key: "fixture", Status: common.ChannelStatusEnabled}
+	require.NoError(t, channel.Insert())
+	channel, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+	require.NoError(t, err)
+	allocation, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	begin, err := model.BeginChannelModelFingerprintRun(t.Context(), channel.Id, "m", allocation, model.ChannelModelFingerprintSourceUpstream, "job")
+	require.NoError(t, err)
+	interrupted := false
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:interrupt_snapshot", func(tx *gorm.DB) {
+		if !interrupted && tx.Statement.Table == begin.TableName() {
+			interrupted = true
+			tx.AddError(errors.New("transient write failure"))
+		}
+	}))
+	persistFingerprintTerminal(t.Context(), begin, fingerprintTerminal{State: "cancelled"})
+	require.True(t, interrupted)
+	stored, err := model.GetChannelModelFingerprint(t.Context(), channel.Id, "m")
+	require.NoError(t, err)
+	assert.Equal(t, begin.RunID, stored.RunID)
+	assert.Equal(t, model.ChannelModelFingerprintCancelled, stored.Status)
+	assert.Equal(t, model.ChannelModelFingerprintErrCancelled, stored.ErrorCode)
+}
 
 func TestFingerprintDetectorConfigurationErrorIsSafe(t *testing.T) {
 	dataDir := t.TempDir()
