@@ -16,13 +16,18 @@ type Instance = {
 }
 
 // A trace includes HTTP bodies even when PasswordInput masks its value.
-// This whole file, including login and step-up, emits no credential artifacts.
+// This whole file, including login and saves, emits no credential artifacts.
 test.use({ trace: 'off', video: 'off', screenshot: 'off' })
 
 for (const width of [1440, 375]) {
   test(`site-model review key saves write-only, survives blank editing and clears explicitly at ${width}px`, async ({ page }) => {
+    test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
+    const verificationRequests: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.startsWith('/api/verify')) verificationRequests.push(request.url())
+    })
     const initial = await apiRequest<{ instances: Instance[] }>(page, '/api/request_plugin/instances')
     const name = `Site review fixture ${width}`
     let created = false
@@ -44,11 +49,6 @@ for (const width of [1440, 375]) {
       await expect(key).toHaveAttribute('type', 'password')
       await key.fill('sk-SyntheticBrowserReviewFixtureOnly1234567890')
       await editor.getByRole('button', { name: 'Save', exact: true }).click()
-      const verification = page.getByRole('dialog', { name: 'Security verification', exact: true })
-      const password = verification.getByLabel('Password', { exact: true }).and(verification.locator('input'))
-      await expect(verification).toBeVisible()
-      await password.fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
       created = true
       await expect(page.getByRole('button', { name: `Edit ${name}`, exact: true })).toBeVisible()
@@ -80,9 +80,6 @@ for (const width of [1440, 375]) {
       await reopened.getByRole('button', { name: 'Clear review key', exact: true }).click()
       await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
       await reopened.getByRole('button', { name: 'Save', exact: true }).click()
-      await expect(verification).toBeVisible()
-      await password.fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
       await page.reload()
       await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
@@ -91,27 +88,28 @@ for (const width of [1440, 375]) {
       await expect(reopened.getByLabel('Review API key', { exact: true })).toHaveValue('')
       await expect.poll(() => reopened.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
       await reopened.getByRole('button', { name: 'Cancel', exact: true }).click()
+      if (width === 1440) {
+        for (let index = 0; index < 30; index++) {
+          await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+          await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
+          if (await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).isChecked()) {
+            await reopened.getByLabel('Review API key', { exact: true }).fill('sk-SyntheticBrowserReviewFixtureOnly1234567890')
+          }
+          const saved = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/request_plugin/instances' && response.request().method() === 'PUT')
+          await reopened.getByRole('button', { name: 'Save', exact: true }).click()
+          const response = await saved
+          expect(response.status()).toBe(200)
+          expect((await response.json()).success).toBe(true)
+          await expect(page.getByRole('dialog')).toHaveCount(0)
+        }
+      }
+      expect(verificationRequests).toEqual([])
     } finally {
-      // Re-authenticate cleanup against the exact saved instance ID, using
-      // the same public verification endpoint as the browser dialog.
       const current = await apiRequest<{ instances: Instance[] }>(page, '/api/request_plugin/instances')
       const fixture = current.data?.instances.find((item) => item.name === name)
-      let proof: string | undefined
-      if (fixture?.review_key_configured) {
-        const authorization = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
-          method: 'POST',
-          data: {
-            method: 'password', scope: 'request_plugin.review.update', context: { instance_ids: [fixture.id] },
-            password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
-          },
-        })
-        proof = authorization.data?.proof_token
-        if (!proof) throw new Error('Cleanup requires an authorized review-key removal')
-      }
       if (created || fixture) {
         await apiRequest(page, '/api/request_plugin/instances', {
           method: 'PUT', data: { instances: initial.data?.instances ?? [] },
-          headers: proof ? { 'X-Security-Proof': proof } : undefined,
         })
       }
     }

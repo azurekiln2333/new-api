@@ -673,3 +673,115 @@ test('a failed CPA probe still allows saving the source', async () => {
     '/api/cpa/sources',
   ])
 })
+
+test.each(['replace', 'clear'] as const)(
+  'CPA management key %s requires verification and cancellation preserves the draft',
+  async (action) => {
+    const user = userEvent.setup()
+    const originalGet = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation(async (url, options) => {
+      if (url === '/api/verify/methods') {
+        return {
+          data: {
+            success: true,
+            data: {
+              scope: 'cpa.settings.update',
+              methods: [{ method: 'password', available: true }],
+              oauth_providers: [],
+              password_encryption_enabled: false,
+            },
+          },
+        }
+      }
+      return originalGet(url, options)
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          proof_token: 'synthetic-cpa-proof',
+          scope: 'cpa.settings.update',
+          method: 'password',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        },
+      },
+    })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: {
+        success: true,
+        data: { ...sourceOne, revision: 'rev-key-changed' },
+      },
+    })
+    await mountAccounts()
+    await user.click(
+      await screen.findByRole('button', { name: 'CPA sources (2)' })
+    )
+    await user.click(
+      within(screen.getByRole('dialog')).getAllByRole('button', {
+        name: 'Edit',
+      })[0]
+    )
+    let form = within(screen.getByRole('dialog', { name: 'Edit CPA source' }))
+    if (action === 'replace') {
+      await user.type(form.getByLabelText('Management key'), 'synthetic-new-key')
+    } else {
+      await user.click(
+        form.getByRole('checkbox', { name: 'Clear saved management key' })
+      )
+    }
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    let verification = within(
+      await screen.findByRole('dialog', { name: 'Security verification' })
+    )
+    expect(put).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+    await user.click(verification.getByRole('button', { name: 'Cancel' }))
+    form = within(
+      await screen.findByRole('dialog', { name: 'Edit CPA source' })
+    )
+    if (action === 'replace') {
+      expect(form.getByLabelText('Management key')).toHaveValue(
+        'synthetic-new-key'
+      )
+    } else {
+      expect(
+        form.getByRole('checkbox', { name: 'Clear saved management key' })
+      ).toBeChecked()
+    }
+    expect(put).not.toHaveBeenCalled()
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    verification = within(
+      await screen.findByRole('dialog', { name: 'Security verification' })
+    )
+    await user.type(
+      verification.getByLabelText('Password', { selector: 'input' }),
+      'synthetic-password'
+    )
+    await user.click(verification.getByRole('button', { name: 'Verify' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        scope: 'cpa.settings.update',
+        context: {
+          base_url: sourceOne.base_url,
+          revision: `source:${sourceOne.id}:${sourceOne.revision}`,
+          key_action: action,
+        },
+      }),
+      expect.any(Object)
+    )
+    expect(put).toHaveBeenCalledWith(
+      '/api/cpa/sources/1',
+      expect.objectContaining(
+        action === 'clear'
+          ? { clear_key: true }
+          : { management_key: 'synthetic-new-key' }
+      ),
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
+        signal: expect.any(AbortSignal),
+      })
+    )
+  }
+)
