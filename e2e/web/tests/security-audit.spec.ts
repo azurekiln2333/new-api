@@ -475,19 +475,68 @@ test.describe('security audit console', () => {
     }
   })
 
-  test('opens the center from the legacy audit entry', async ({ page }) => {
+  test('admins lose the old sidebar entry and its URL redirects to audit logs', async ({ page }) => {
     await loginAsRoot(page)
     await page.setViewportSize({ width: 1440, height: 1000 })
+    const sidebar = page.locator('[data-slot="sidebar"]')
+    await sidebar.getByRole('button', { name: 'Logs' }).click()
+    await expect(sidebar.locator('a[href="/usage-logs/audit"]')).toHaveCount(0)
+
     await page.goto('/usage-logs/audit')
-    await expect(
-      page.getByRole('heading', { name: 'Audit Logs', exact: true })
-    ).toBeVisible()
-    await expect(page.getByRole('table')).toHaveCount(0)
-    await page.getByRole('link', { name: 'Open security audit' }).click()
-    await expect(page).toHaveURL(/\/security-audit$/)
+    await expect(page).toHaveURL(/\/security-audit\?tab=logs$/)
     await expect(
       page.getByRole('heading', { name: 'Security audit', exact: true })
     ).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Audit log', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('heading', { name: 'Audit Logs', exact: true })).toHaveCount(0)
+    await expect(page.getByText('Audit logs moved to the security audit center')).toHaveCount(0)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/dashboard\/overview$/)
+  })
+
+  test('ordinary users retain the self audit entry, placement, route, and page', async ({ page, browser }) => {
+    await loginAsRoot(page)
+    const username = `audit-entry-${randomUUID().slice(0, 8)}`
+    const password = 'E2e-Audit-Entry-Passw0rd!'
+    await apiRequest(page, '/api/user/', { method: 'POST', data: { username, password, role: 1 } })
+    const users = await apiRequest<{ items: { id: number; username: string }[] }>(page, '/api/user/search', { params: { keyword: username } })
+    const user = users.data?.items.find((item) => item.username === username)
+    if (!user) throw new Error('The audit-entry fixture user must exist')
+    const context = await browser.newContext({ locale: 'en-US', baseURL: new URL(page.url()).origin })
+    try {
+      const userPage = await context.newPage()
+      await loginAs(userPage, username, password)
+      await userPage.setViewportSize({ width: 1440, height: 1000 })
+      const sidebar = userPage.locator('[data-slot="sidebar"]')
+      await sidebar.getByRole('button', { name: 'Logs' }).click()
+      const logLinks = sidebar.locator('a[href^="/usage-logs/"]')
+      await expect(logLinks).toHaveCount(4)
+      expect(await logLinks.evaluateAll((links) => links.map((link) => link.textContent?.trim()))).toEqual([
+        'Usage Logs',
+        'Audit Logs',
+        'Drawing Logs',
+        'Task Logs',
+      ])
+      await expect(sidebar.locator('a[href="/security-audit"]')).toHaveCount(0)
+
+      const selfAudit = userPage.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/audit/self' && response.request().method() === 'GET'
+      )
+      await sidebar.locator('a[href="/usage-logs/audit"]').click()
+      await expect(userPage).toHaveURL(/\/usage-logs\/audit$/)
+      await expect(userPage.getByRole('heading', { name: 'Audit Logs', exact: true })).toBeVisible()
+      await expect(userPage.getByRole('table')).toBeVisible()
+      expect((await selfAudit).ok()).toBeTruthy()
+      await expect(userPage.getByRole('heading', { name: 'Security audit', exact: true })).toHaveCount(0)
+    } finally {
+      await context.close()
+      const proof = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
+        method: 'POST',
+        data: { scope: 'admin.user.delete', context: { user_id: user.id }, method: 'password', password: rootPassword },
+      })
+      expect(proof.data?.proof_token).toBeTruthy()
+      await apiRequest(page, `/api/user/${user.id}`, { method: 'DELETE', headers: { 'X-Security-Proof': proof.data!.proof_token } })
+    }
   })
 
   test('views a retained 2.5 MB request in both themes at desktop and phone widths', async ({ page }, testInfo) => {
