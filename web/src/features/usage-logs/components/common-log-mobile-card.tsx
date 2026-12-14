@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Cell } from '@tanstack/react-table'
 import { ChevronRight, KeyRound } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -35,6 +35,8 @@ import {
   formatTimestampToDate,
   formatNumber,
 } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../data/schema'
 import {
@@ -43,6 +45,7 @@ import {
   logTokenName,
   parseLogOther,
 } from '../lib/format'
+import { countObservedHits } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -60,6 +63,7 @@ type FieldName =
   | 'token'
   | 'group'
   | 'node'
+  | 'ip'
   | 'time'
 type LogField = {
   label: string
@@ -77,6 +81,8 @@ export function CommonLogMobileCard<TData>(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const context = useUsageLogsContext()
+  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
+  const isAdmin = role >= ROLE.ADMIN
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)
@@ -145,13 +151,39 @@ export function CommonLogMobileCard<TData>(props: {
       visible: props.cells.has('node_name'),
       sensitive: true,
     },
+    ip: {
+      label: t('IP'),
+      value: log.ip || t('Not recorded'),
+      visible: props.cells.has('ip'),
+    },
   }
+  // The relay writes hit_action only under admin_info, so this marker is
+  // admin-only; a regular user's payload never carries the field. Gate on the
+  // authenticated role, which is the same scope the server uses to decide
+  // whether admin_info is included at all.
+  const observedHits = isAdmin
+    ? countObservedHits(other?.admin_info?.request_plugins ?? [])
+    : 0
   const selected = selectedField ? fields[selectedField] : undefined
   const activeField =
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
       ? selected
       : undefined
-  const metadata: FieldName[] = ['user', 'channel', 'token', 'group', 'node']
+  const inspectionOpen = !!activeField
+  const setDetailDialogCount = context.setDetailDialogCount
+  useEffect(() => {
+    if (!inspectionOpen) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [inspectionOpen, setDetailDialogCount])
+  const metadata: FieldName[] = [
+    'user',
+    'channel',
+    'token',
+    'group',
+    'node',
+    'ip',
+  ]
   const visibleMetadata = metadata.filter((id) => fields[id].visible)
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
@@ -180,6 +212,14 @@ export function CommonLogMobileCard<TData>(props: {
       className='min-w-0 space-y-2.5 text-sm leading-5'
       data-slot='mobile-log-card'
     >
+      {observedHits > 0 && (
+        <StatusBadge
+          label={t('Suspect hit')}
+          variant='warning'
+          size='sm'
+          copyable={false}
+        />
+      )}
       <div
         className='flex min-w-0 flex-col gap-1.5'
         data-slot='mobile-log-primary'

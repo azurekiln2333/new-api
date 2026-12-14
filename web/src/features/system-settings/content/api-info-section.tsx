@@ -18,8 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Trash2, Save, ChevronUp, ChevronDown } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import {
+  Eye,
+  EyeOff,
+  Plus,
+  Trash2,
+  Save,
+  ChevronUp,
+  ChevronDown,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -47,7 +55,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -120,31 +127,37 @@ const colorOptions = [
   { value: 'slate', label: 'Slate' },
 ]
 
+function nextApiInfoId(reserved: Set<number>, highWater: number) {
+  let id = highWater < Number.MAX_SAFE_INTEGER ? highWater + 1 : 1
+  while (reserved.has(id)) {
+    id = id < Number.MAX_SAFE_INTEGER ? id + 1 : 1
+  }
+  return id
+}
+
 function parseApiInfoList(data: string): ApiInfo[] {
   try {
     const parsed = JSON.parse(data || '[]')
     if (!Array.isArray(parsed)) return []
 
-    // Ids are the stable identity every consumer relies on: editing, deleting,
-    // reordering and the card-to-instance mapping all address a row by id.
-    // Existing positive ids are preserved exactly. A legacy entry saved before
-    // ids existed gets a distinct draft id above the current maximum, so two
-    // legacy rows can never share one identity (which would make one edit or
-    // delete hit several rows). These draft ids are persisted on save.
-    let maxId = 0
+    // Reserve even later rows before assigning legacy IDs after wraparound.
+    const reserved = new Set<number>()
+    let highWater = 0
     for (const item of parsed) {
-      if (typeof item.id === 'number' && item.id > maxId) {
-        maxId = item.id
+      if (Number.isSafeInteger(item.id) && item.id > 0) {
+        reserved.add(item.id)
+        highWater = Math.max(highWater, item.id)
       }
     }
-
-    let nextId = maxId
+    const seen = new Set<number>()
     return parsed.map((item) => {
-      if (typeof item.id === 'number' && item.id > 0) {
-        return { ...item, id: item.id }
+      if (reserved.has(item.id) && !seen.has(item.id)) {
+        seen.add(item.id)
+        return item
       }
-      nextId += 1
-      return { ...item, id: nextId }
+      highWater = nextApiInfoId(reserved, highWater)
+      reserved.add(highWater)
+      return { ...item, id: highWater }
     })
   } catch {
     return []
@@ -158,6 +171,8 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   const updateOption = useUpdateOption()
   const apiInfoSchema = createApiInfoSchema(t)
   const parsedApiInfoList = useMemo(() => parseApiInfoList(data), [data])
+  const visibilitySavePending = useRef(false)
+  const allocatedIds = useRef(new Set<number>())
   const [draftApiInfoList, setDraftApiInfoList] = useState<ApiInfo[] | null>(
     null
   )
@@ -170,6 +185,11 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   const apiInfoList = draftApiInfoList ?? parsedApiInfoList
   const isEnabled = isEnabledDraft ?? enabled
   const hasChanges = draftApiInfoList !== null
+
+  useEffect(() => {
+    setIsEnabledDraft(null)
+  }, [enabled])
+
   const instancesQuery = useQuery({
     queryKey: [
       'system-info',
@@ -255,6 +275,35 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       toast.success(t('Setting saved'))
     } catch (error) {
       handleServerError(error, t('Failed to update setting'))
+    }
+  }
+
+  const handleToggleVisibility = async (apiInfo: ApiInfo) => {
+    if (visibilitySavePending.current || updateOption.isPending) return
+    if (!parsedApiInfoList.some((entry) => entry.id === apiInfo.id)) return
+
+    const hidden = !apiInfo.hidden
+    // Only visibility is an immediate save. Unsubmitted edits, new rows,
+    // deletions and display ordering remain in the existing explicit draft.
+    const submitted = parsedApiInfoList.map((entry) =>
+      entry.id === apiInfo.id ? { ...entry, hidden } : entry
+    )
+    visibilitySavePending.current = true
+    try {
+      await updateOption.mutateAsync({
+        key: 'console_setting.api_info',
+        value: JSON.stringify(submitted),
+      })
+      setDraftApiInfoList(
+        (current) =>
+          current?.map((entry) =>
+            entry.id === apiInfo.id ? { ...entry, hidden } : entry
+          ) ?? null
+      )
+    } catch (error) {
+      handleServerError(error, t('Failed to save API info'))
+    } finally {
+      visibilitySavePending.current = false
     }
   }
 
@@ -346,7 +395,14 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       )
       toast.success(t('API info updated. Click "Save Settings" to apply.'))
     } else {
-      const newId = Math.max(...apiInfoList.map((item) => item.id), 0) + 1
+      // A pending save can still persist a row removed from the draft.
+      const reserved = new Set([
+        ...allocatedIds.current,
+        ...parsedApiInfoList.map((item) => item.id),
+        ...apiInfoList.map((item) => item.id),
+      ])
+      const newId = nextApiInfoId(reserved, Math.max(0, ...reserved))
+      allocatedIds.current.add(newId)
       setDraftApiInfoList([...apiInfoList, { id: newId, ...next }])
       toast.success(t('API info added. Click "Save Settings" to apply.'))
     }
@@ -354,16 +410,20 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   }
 
   const handleSaveAll = async () => {
+    if (visibilitySavePending.current || updateOption.isPending) return
+    const submitted = apiInfoList
     try {
       // parseApiInfoList already gives every row a distinct positive id, so the
       // list is persisted as-is and legacy rows stop depending on array
       // position from this save on.
       const result = await updateOption.mutateAsync({
         key: 'console_setting.api_info',
-        value: JSON.stringify(apiInfoList),
+        value: JSON.stringify(submitted),
       })
       if (result.success) {
-        setDraftApiInfoList(null)
+        setDraftApiInfoList((current) =>
+          current === submitted ? null : current
+        )
       }
     } catch (error) {
       handleServerError(error, t('Failed to save API info'))
@@ -412,8 +472,10 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
             </Button>
           </div>
           <SettingsSwitchField
+            controlId={`${API_INFO_FORM_ID}-enabled`}
             checked={isEnabled}
             onCheckedChange={handleToggleEnabled}
+            disabled={updateOption.isPending}
             label={t('Enabled')}
             className='py-0'
           />
@@ -551,13 +613,37 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
               id: 'actions',
               header: t('Actions'),
               cell: (apiInfo) => (
-                <StaticRowActions
-                  editLabel={t('Edit')}
-                  deleteLabel={t('Delete')}
-                  menuLabel={t('Open menu')}
-                  onEdit={() => handleEdit(apiInfo)}
-                  onDelete={() => handleDelete(apiInfo)}
-                />
+                <div className='flex items-center justify-end gap-1'>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon-sm'
+                    aria-label={t(apiInfo.hidden ? 'Show' : 'Hide')}
+                    title={t(apiInfo.hidden ? 'Show' : 'Hide')}
+                    disabled={
+                      updateOption.isPending ||
+                      !parsedApiInfoList.some(
+                        (entry) => entry.id === apiInfo.id
+                      )
+                    }
+                    onClick={() => void handleToggleVisibility(apiInfo)}
+                  >
+                    {apiInfo.hidden ? (
+                      <Eye aria-hidden='true' />
+                    ) : (
+                      <EyeOff aria-hidden='true' />
+                    )}
+                  </Button>
+                  <StaticRowActions
+                    editLabel={t('Edit')}
+                    deleteLabel={t('Delete')}
+                    menuLabel={t('Open menu')}
+                    onEdit={() => handleEdit(apiInfo)}
+                    onDelete={() => handleDelete(apiInfo)}
+                    editDisabled={updateOption.isPending}
+                    deleteDisabled={updateOption.isPending}
+                  />
+                </div>
               ),
             },
           ]}
@@ -592,6 +678,21 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
             onSubmit={form.handleSubmit(handleSubmitForm)}
             className='space-y-4'
           >
+            <FormField
+              control={form.control}
+              name='hidden'
+              render={({ field }) => (
+                <FormItem>
+                  <SettingsSwitchField
+                    controlId={`${API_INFO_FORM_ID}-hidden`}
+                    label={`${t('Show')} / ${t('Hide')}`}
+                    checked={!field.value}
+                    onCheckedChange={(show) => field.onChange(!show)}
+                  />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <FormField
               control={form.control}
               name='url'
@@ -641,21 +742,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
             />
             <FormField
               control={form.control}
-              name='hidden'
-              render={({ field }) => (
-                <FormItem>
-                  <SettingsSwitchField
-                    controlId={`${API_INFO_FORM_ID}-hidden`}
-                    label={t('Hidden')}
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
               name='node_name'
               render={({ field }) => (
                 <FormItem>
@@ -688,11 +774,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FormDescription>
-                    {t(
-                      'Bind this API domain to a system instance. One instance can serve multiple domains.'
-                    )}
-                  </FormDescription>
                   {canReadInstances && instancesQuery.isLoading && (
                     <LoadingState inline size='sm' message={t('Loading...')} />
                   )}
@@ -748,9 +829,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FormDescription>
-                    {t('Visual indicator color for the API card')}
-                  </FormDescription>
                   <FormMessage />
                 </FormItem>
               )}

@@ -77,7 +77,7 @@ func TestMigrateSensitiveWords(t *testing.T) {
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"name":"`+tc.name+`","plugin":"request-filter","enabled":`+map[bool]string{true: "true", false: "false"}[tc.enabled]+`,
 				"global":true,"groups":[],"models":[],
-				"config":{"rules":[],"keywords":"Bad\nworse","keywordsCaseSensitive":false,"message":"","replies":false}}`, withoutID)
+				"config":{"rules":[],"keywords":"Bad\nworse","keywordsCaseSensitive":false,"message":"","replies":false,"scope":"all"}}`, withoutID)
 			revision := optionsRevision(t)
 			assert.NotZero(t, revision, "the other nodes reload the options")
 
@@ -163,7 +163,7 @@ func TestMigrateBlockedWordsPreset(t *testing.T) {
 			}
 			withoutKeywords, err := sjson.Delete(seeded.Get("config").Raw, "keywords")
 			require.NoError(t, err)
-			assert.JSONEq(t, `{"rules":[],"keywordsCaseSensitive":false,"message":"","replies":false}`, withoutKeywords)
+			assert.JSONEq(t, `{"rules":[],"keywordsCaseSensitive":false,"message":"","replies":false,"scope":"all"}`, withoutKeywords)
 			assert.Equal(t, "1", requireOptionValue(t, db, blockedWordsPresetMigrationKey))
 			revision := optionsRevision(t)
 			assert.Positive(t, revision, "installing the preset schedules option synchronization")

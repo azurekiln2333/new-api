@@ -12,9 +12,9 @@ import (
 
 // GetRequestMessageScan returns the exact message spans of this request's body.
 //
-// R9 (relay conversion) and R10 (raw request log) both need these spans, so the
-// scan is computed at most once per request body and shared, instead of each
-// layer scanning the same bytes again.
+// R9 (request filtering) and R10 (raw request log) both need these spans. They
+// share the scan of the current immutable body instead of scanning it separately.
+// Callers must not mutate body or the returned Segments; replace the body instead.
 //
 // body is optional. Pass nil to scan the request body storage directly: a memory
 // body is scanned in place and a disk body through a bounded ReaderAt window, so
@@ -39,13 +39,38 @@ func GetRequestMessageScan(c *gin.Context, body []byte) (msgscan.Scan, error) {
 	return state.scan, state.err
 }
 
+// BindRequestMessageScan transfers an already-scanned immutable body to the
+// storage just created from those same bytes. It is called after SetBodyStorage;
+// the installed snapshot and size must match before its spans can be reused.
+func BindRequestMessageScan(c *gin.Context, storage BodyStorage, body []byte) {
+	if c == nil || storage == nil || body == nil || storage.Size() != int64(len(body)) {
+		return
+	}
+	storageID := snapshotID(storage)
+	if storageID == 0 || snapshotID(requestBodyStorage(c)) != storageID {
+		return
+	}
+	state := requestMessageScanState(c)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.valid && state.storage && state.snapshotID == storageID {
+		return
+	}
+	if !state.pendingBinding || len(state.body) != len(body) || unsafe.SliceData(state.body) != unsafe.SliceData(body) {
+		return
+	}
+	state.storage, state.snapshotID = true, storageID
+	state.pendingBinding, state.valid = false, true
+	state.body = nil
+}
+
 // BodySnapshotIdentity is implemented by body storages that can name the
 // immutable buffer they hold. Callers do not read or hash the bytes to prove two
 // references describe the same body.
 //
-// The contract is: equal SnapshotID values describe the same immutable bytes. A
-// store whose contents are replaced is a different storage, so it reports a
-// different id, which is exactly what invalidates a cached scan.
+// The contract is: equal nonzero SnapshotID values describe the same immutable
+// bytes across storages. Zero means no identity is available. A store whose
+// contents are replaced must report a different id, invalidating a cached scan.
 type BodySnapshotIdentity interface {
 	SnapshotID() uint64
 }
@@ -82,17 +107,29 @@ const requestMessageScanContextKey = "request_message_scan"
 // freed and reused by a different buffer while the cached entry still names it.
 // The cache lives in the gin context, so it is dropped with the request.
 type requestMessageScanCache struct {
-	mu         sync.Mutex
-	storage    bool
-	snapshotID uint64
-	body       []byte
-	size       int64
-	scan       msgscan.Scan
-	err        error
-	valid      bool
+	mu             sync.Mutex
+	storage        bool
+	snapshotID     uint64
+	body           []byte
+	scan           msgscan.Scan
+	err            error
+	valid          bool
+	pendingBinding bool
 }
 
+var requestMessageScanInitMu sync.Mutex
+
 func requestMessageScanState(c *gin.Context) *requestMessageScanCache {
+	if value, exists := c.Get(requestMessageScanContextKey); exists {
+		if state, ok := value.(*requestMessageScanCache); ok {
+			return state
+		}
+	}
+	// Gin protects individual key accesses, but not a get-then-set sequence.
+	// Serialize only the first initialization so concurrent consumers of one
+	// request cannot create two independent caches and scan the same body twice.
+	requestMessageScanInitMu.Lock()
+	defer requestMessageScanInitMu.Unlock()
 	if value, exists := c.Get(requestMessageScanContextKey); exists {
 		if state, ok := value.(*requestMessageScanCache); ok {
 			return state
@@ -113,7 +150,14 @@ func dropRequestMessageScan(c *gin.Context) {
 	if value, exists := c.Get(requestMessageScanContextKey); exists {
 		if state, ok := value.(*requestMessageScanCache); ok {
 			state.mu.Lock()
-			state.valid, state.body, state.scan, state.err = false, nil, msgscan.Scan{}, nil
+			if requestBodyStorage(c) != nil && state.valid && !state.storage && state.body != nil {
+				state.valid, state.pendingBinding = false, true
+				state.mu.Unlock()
+				return
+			}
+			state.valid, state.storage, state.snapshotID = false, false, 0
+			state.pendingBinding = false
+			state.body, state.scan, state.err = nil, msgscan.Scan{}, nil
 			state.mu.Unlock()
 		}
 	}
@@ -145,14 +189,15 @@ func (s *requestMessageScanCache) matches(body []byte, storage BodyStorage) bool
 // fill scans and stores the result. It runs under the cache lock.
 func (s *requestMessageScanCache) fill(body []byte, storage BodyStorage) {
 	s.valid = false
+	s.pendingBinding = false
 	s.body, s.scan, s.err = nil, msgscan.Scan{}, nil
-	s.storage, s.snapshotID, s.size = false, 0, 0
+	s.storage, s.snapshotID = false, 0
 	switch {
 	case storage != nil && (body == nil || ownsBody(storage, body)):
-		s.storage, s.snapshotID, s.size = true, snapshotID(storage), storage.Size()
+		s.storage, s.snapshotID = true, snapshotID(storage)
 		s.scan, s.err = scanBodyStorage(storage)
-	case len(body) > 0:
-		s.body, s.size = body, int64(len(body))
+	case body != nil:
+		s.body = body
 		s.scan, s.err = msgscan.ScanMessages(body)
 	default:
 		// No storage and no bytes: nothing to cache, and a zero Scan is the
@@ -162,10 +207,9 @@ func (s *requestMessageScanCache) fill(body []byte, storage BodyStorage) {
 	s.valid = true
 }
 
-// primeRequestMessageScan scans the request body while capture already has it
-// open, and stores the result for relay conversion and raw logging. It never
-// overwrites a scan of different bytes, and a failure leaves the cache empty so a
-// later caller retries with the bytes it actually needs.
+// primeRequestMessageScan scans a storage for raw capture and leaves its result
+// available to request filtering. An identical immutable snapshot reuses the
+// existing scan; a different snapshot replaces the previous cache entry.
 func primeRequestMessageScan(c *gin.Context, storage BodyStorage) {
 	if c == nil || storage == nil {
 		return
@@ -203,7 +247,11 @@ var errMessageScanSource = errors.New("message scan requires a random-access bod
 // ReaderAt reader.
 func scanBodyStorage(storage BodyStorage) (msgscan.Scan, error) {
 	if memory, ok := storage.(*memoryStorage); ok {
-		return msgscan.ScanMessages(memory.data)
+		body, err := memory.Bytes()
+		if err != nil {
+			return msgscan.Scan{}, err
+		}
+		return msgscan.ScanMessages(body)
 	}
 	reader, err := storage.NewReader()
 	if err != nil {

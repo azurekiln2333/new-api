@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { Zap } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts'
 
@@ -352,7 +352,7 @@ export function CommonLogsStats() {
   const { isAdminView: isAdmin, userScope, viewAccess } = useLogsViewScope()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const searchParams = route.useSearch()
-  const { sensitiveVisible } = useUsageLogsContext()
+  const { sensitiveVisible, setDetailDialogCount } = useUsageLogsContext()
   const statsParams = useMemo(
     () =>
       buildLogStatsParams({
@@ -406,6 +406,12 @@ export function CommonLogsStats() {
     ].some((value) => value !== 0)
   )
   const hasNoVerifiedUsage = coverage?.complete !== true && !hasObservedUsage
+  const historyVisible = historyOpen && !isError && !isLoading
+  useEffect(() => {
+    if (!historyVisible) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [historyVisible, setDetailDialogCount])
 
   const rowClassName =
     'flex max-w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto sm:flex-wrap sm:gap-2 sm:overflow-visible'

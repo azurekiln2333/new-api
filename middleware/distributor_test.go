@@ -193,6 +193,43 @@ func TestPlaygroundChannelRewritePreservesTokenlessRawCapture(t *testing.T) {
 	assert.NotEmpty(t, digest)
 }
 
+// After routing, a second reader for a spilled conversation may no longer be
+// available. A complete top-level scan must still decide the turn from the body.
+type routedBodyWithoutReader struct{ common.BodyStorage }
+
+func (routedBodyWithoutReader) NewReader() (io.ReadCloser, error) {
+	return nil, errors.New("cannot reopen request body")
+}
+
+func TestGoalTurnAfterRoutingWithoutReopeningBody(t *testing.T) {
+	previous := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous) })
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+	for _, key := range []string{"client_metadata", `\u0063lient_metadata`, "Client_Metadata"} {
+		t.Run(key, func(t *testing.T) {
+			body := `{"model":"m","` + strings.Repeat("x", 128) + `":0,"` + key + `":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`
+			storage, err := common.CreateBodyStorage([]byte(body))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, storage.Close()) })
+			require.True(t, storage.IsDisk())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("x-codex-turn-metadata", `{"turn_trigger":"user"}`)
+			c.Set(common.KeyBodyStorage, streamedBodyStorage{storage})
+			routed, err := getModelFromJSONBody(c)
+			require.NoError(t, err)
+			require.Equal(t, "m", routed.Model)
+			c.Set(common.KeyBodyStorage, routedBodyWithoutReader{storage})
+			service.ApplyGoalTurnConstraintFromRequest(c)
+			assert.True(t, goalTurnFilterPresent(c), "body descriptor takes precedence over the header")
+			replayed, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			assert.Equal(t, body, string(replayed))
+		})
+	}
+}
+
 // TestGoalTurnMetadataScanDecision covers the routing scan's own decision: when
 // the descriptor it located may stand in for the full decode channel selection
 // used to perform, and when the body must still be decoded. The oracle is the

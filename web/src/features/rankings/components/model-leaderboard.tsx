@@ -34,6 +34,8 @@ type ModelLeaderboardProps = {
   variant?: 'default' | 'compact'
   /** Optional cap (rows beyond this are dropped). */
   limit?: number
+  /** All-time totals have no previous period to compare against. */
+  showGrowth?: boolean
   /** Opens the model usage drawer. When omitted rows link to pricing. */
   onOpenModel?: (modelName: string) => void
 }
@@ -63,12 +65,14 @@ export function ModelLeaderboard(props: ModelLeaderboardProps) {
       <ModelList
         rows={left}
         variant={variant}
+        showGrowth={props.showGrowth !== false}
         onOpenModel={props.onOpenModel}
       />
       {right.length > 0 && (
         <ModelList
           rows={right}
           variant={variant}
+          showGrowth={props.showGrowth !== false}
           onOpenModel={props.onOpenModel}
         />
       )}
@@ -79,6 +83,7 @@ export function ModelLeaderboard(props: ModelLeaderboardProps) {
 function ModelList(props: {
   rows: ModelRanking[]
   variant: 'default' | 'compact'
+  showGrowth: boolean
   onOpenModel?: (modelName: string) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -107,8 +112,8 @@ function ModelList(props: {
               onOpenModel={props.onOpenModel}
               className={
                 compact
-                  ? 'text-foreground block truncate font-mono text-xs font-medium'
-                  : 'text-foreground block truncate font-mono text-sm font-medium'
+                  ? 'text-foreground block max-w-full truncate font-mono text-xs font-medium'
+                  : 'text-foreground block max-w-full truncate font-mono text-sm font-medium'
               }
             >
               {row.model_name}
@@ -144,10 +149,12 @@ function ModelList(props: {
                 </>
               )}
             </div>
-            <GrowthText
-              value={row.growth_pct}
-              className={compact ? 'text-[10px]' : 'text-[11px]'}
-            />
+            {props.showGrowth && (
+              <GrowthText
+                value={row.growth_pct}
+                className={compact ? 'text-[10px]' : 'text-[11px]'}
+              />
+            )}
             <CacheTokenDetails
               cache_read_tokens={row.cache_read_tokens}
               cache_creation_tokens={row.cache_creation_tokens}
