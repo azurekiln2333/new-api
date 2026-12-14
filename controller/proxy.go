@@ -726,43 +726,70 @@ func GetManagedProxyNodes(c *gin.Context) {
 		node := &rows[i]
 		configuration, openErr := node.OpenConfig()
 		if openErr != nil {
-			proxyWriteError(c, model.ErrProxyStorage)
-			return
+			// Keep pagination stable when one stored envelope is unreadable. No
+			// database-derived node fields are safe to display without its secrets.
+			items = append(items, unavailableManagedProxyNodeView(node.Id))
+			continue
 		}
-		view := managedProxyNodeView(node)
-		// Node names and servers can embed source-YAML credentials. Scrub them
-		// with the decrypted config values without exposing the config itself.
-		if secrets := proxyConfigSecrets(configuration); len(secrets) > 0 {
-			view["name"] = redactProxySecrets(node.Name, secrets)
-			view["server"] = redactProxySecrets(node.Server, secrets)
-			view["unsupported_reason"] = redactProxySecrets(node.UnsupportedReason, secrets)
-		}
+		view := managedProxyNodeView(node, configuration)
 		clear(configuration)
 		items = append(items, view)
 	}
 	common.ApiSuccess(c, managedProxyPage{Items: items, Total: total, Page: page, PageSize: size})
 }
 
-func proxyConfigSecrets(configuration []byte) []string {
+func proxyConfigSecrets(configuration []byte) ([]string, bool) {
+	if common.GetJsonType(common.RawMessage(configuration)) != "object" {
+		return nil, false
+	}
 	var mapping map[string]any
-	if common.Unmarshal(configuration, &mapping) != nil {
-		return nil
+	if common.Unmarshal(configuration, &mapping) != nil || mapping == nil {
+		return nil, false
 	}
-	secrets := make([]string, 0, 4)
+	type configValue struct {
+		value     any
+		sensitive bool
+		key       string
+	}
+	pending := make([]configValue, 0, len(mapping))
 	for key, value := range mapping {
-		if !sensitiveProxyConfigKey(key) {
-			continue
-		}
-		if secret, ok := value.(string); ok && secret != "" {
-			secrets = append(secrets, secret)
+		pending = append(pending, configValue{value: value, sensitive: sensitiveProxyConfigKey(key), key: key})
+	}
+	secrets := make([]string, 0, 8)
+	for len(pending) > 0 {
+		last := len(pending) - 1
+		entry := pending[last]
+		pending = pending[:last]
+		switch value := entry.value.(type) {
+		case map[string]any:
+			for key, nested := range value {
+				pending = append(pending, configValue{value: nested, sensitive: entry.sensitive || sensitiveProxyConfigKey(key), key: key})
+			}
+		case []any:
+			for _, nested := range value {
+				pending = append(pending, configValue{value: nested, sensitive: entry.sensitive, key: entry.key})
+			}
+		case string:
+			if !entry.sensitive || value == "" {
+				continue
+			}
+			secrets = append(secrets, value)
+			key := strings.ToLower(entry.key)
+			if strings.Contains(key, "auth") || strings.Contains(key, "header") || strings.Contains(key, "apikey") {
+				parts := strings.Fields(value)
+				if len(parts) > 1 && slices.Contains([]string{"bearer", "basic", "token"}, strings.ToLower(parts[0])) {
+					secrets = append(secrets, parts[1:]...)
+				}
+			}
 		}
 	}
-	return secrets
+	return secrets, true
 }
 
 func sensitiveProxyConfigKey(key string) bool {
 	key = strings.ToLower(key)
-	for _, fragment := range []string{"password", "username", "uuid", "token", "secret", "credential", "private-key", "private_key"} {
+	key = strings.NewReplacer("-", "", "_", "", " ", "").Replace(key)
+	for _, fragment := range []string{"password", "passwd", "pwd", "username", "uuid", "token", "secret", "credential", "auth", "private", "key", "headers", "header", "apikey", "accesskey", "clientkey", "url", "uri", "cookie"} {
 		if strings.Contains(key, fragment) {
 			return true
 		}
@@ -844,7 +871,25 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 	if _, ok := requireProxyProof(c, "node_enable", []int{id}); !ok {
 		return
 	}
-	node, err := model.SetProxyNodeEnabled(c.Request.Context(), id, *request.Enabled)
+	node, err := model.GetProxyNode(c.Request.Context(), id)
+	if err != nil {
+		proxyWriteError(c, err)
+		return
+	}
+	if *request.Enabled {
+		configuration, openErr := node.OpenConfig()
+		if openErr != nil {
+			proxyRequestFailure(c, http.StatusConflict, "Stored proxy configuration is unavailable")
+			return
+		}
+		_, valid := proxyConfigSecrets(configuration)
+		clear(configuration)
+		if !valid {
+			proxyRequestFailure(c, http.StatusConflict, "Stored proxy configuration is unavailable")
+			return
+		}
+	}
+	node, err = model.SetProxyNodeEnabled(c.Request.Context(), id, *request.Enabled)
 	if err != nil {
 		proxyWriteError(c, err)
 		return
@@ -853,15 +898,32 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 		proxyWriteError(c, err)
 		return
 	}
+	configuration, openErr := node.OpenConfig()
+	view := unavailableManagedProxyNodeView(node.Id)
+	if openErr == nil {
+		view = managedProxyNodeView(node, configuration)
+		clear(configuration)
+	}
 	markAuditLogged(c)
-	common.ApiSuccess(c, managedProxyNodeView(node))
+	common.ApiSuccess(c, view)
 }
 
-// managedProxyNodeView never carries the sealed node config.
-func managedProxyNodeView(node *model.ProxyNode) gin.H {
-	return gin.H{"id": node.Id, "name": node.Name, "type": node.Type, "server": node.Server, "port": node.Port,
-		"supported": node.Supported, "unsupported_reason": node.UnsupportedReason, "enabled": node.Enabled,
-		"sync_status": node.SyncStatus, "sync_error": node.SyncError, "listener_port": node.ListenerPort}
+// managedProxyNodeView returns a scrubbed summary, never the sealed node config.
+func managedProxyNodeView(node *model.ProxyNode, configuration []byte) gin.H {
+	secrets, ok := proxyConfigSecrets(configuration)
+	if !ok {
+		return unavailableManagedProxyNodeView(node.Id)
+	}
+	return gin.H{"id": node.Id, "name": redactProxySecrets(node.Name, secrets),
+		"type": redactProxySecrets(node.Type, secrets), "server": redactProxySecrets(node.Server, secrets), "port": node.Port,
+		"supported": node.Supported, "unsupported_reason": redactProxySecrets(node.UnsupportedReason, secrets), "enabled": node.Enabled,
+		"sync_status": redactProxySecrets(node.SyncStatus, secrets), "sync_error": redactProxySecrets(node.SyncError, secrets), "listener_port": node.ListenerPort}
+}
+
+func unavailableManagedProxyNodeView(id int) gin.H {
+	return gin.H{"id": id, "name": "Unavailable", "type": "", "server": "", "port": 0,
+		"supported": false, "unsupported_reason": "Configuration unavailable", "enabled": false,
+		"sync_status": "failed", "sync_error": "unavailable", "listener_port": nil}
 }
 
 func SyncManagedMihomo(c *gin.Context) {
