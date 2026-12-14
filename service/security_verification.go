@@ -45,9 +45,10 @@ const (
 	// Security audit operations are root-only and always need a fresh proof.
 	// clear and export bind to the action and session only; retention binds to
 	// the exact day value it will write.
-	VerificationScopeAuditClear     = "audit.clear"
-	VerificationScopeAuditExport    = "audit.export"
-	VerificationScopeAuditRetention = "audit.retention"
+	VerificationScopeAuditClear        = "audit.clear"
+	VerificationScopeAuditSegmentStart = "audit.segment.start"
+	VerificationScopeAuditExport       = "audit.export"
+	VerificationScopeAuditRetention    = "audit.retention"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -355,6 +356,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeAuditSegmentStart:
+		var generation int64
+		if len(fields) != 1 || common.Unmarshal(fields["generation"], &generation) != nil || generation <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct {
+			Generation int64 `json:"generation"`
+		}{generation}
 	case VerificationScopeAuditRetention:
 		if len(fields) != 1 || fields["retention_days"] == nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -451,7 +460,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
+	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditSegmentStart:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -539,7 +548,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
+				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditSegmentStart:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

@@ -158,6 +158,36 @@ func GetSecurityAuditSummaryState(c *gin.Context) {
 	common.ApiSuccess(c, summary)
 }
 
+func StartSecurityAuditSegment(c *gin.Context) {
+	var request struct {
+		Generation int64 `json:"generation"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	operation := service.VerificationOperation{Scope: service.VerificationScopeAuditSegmentStart, Context: body}
+	if err != nil || common.Unmarshal(body, &request) != nil || request.Generation <= 0 {
+		securityAuditQueryError(c)
+		return
+	}
+	if _, err := service.BindVerificationOperation(operation); err != nil {
+		securityAuditQueryError(c)
+		return
+	}
+	if middleware.RequireSecurityProof(c, operation) == nil {
+		return
+	}
+	result, err := model.StartSecurityAuditSegment(c.Request.Context(), securityAuditActorFromContext(c), request.Generation)
+	if errors.Is(err, model.ErrAuditSegmentUnavailable) {
+		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Please try again later."), gin.H{"code": "AUDIT_SEGMENT_UNAVAILABLE"})
+		return
+	}
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Please try again later."))
+		return
+	}
+	markAuditLogged(c)
+	common.ApiSuccess(c, result)
+}
+
 func ClearSecurityAuditLogsHandler(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAuditClear}) == nil {
 		return

@@ -428,6 +428,7 @@ func SetApiRouter(router *gin.Engine) {
 		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/summary", authz.AuditRead, controller.GetSecurityAuditSummaryState)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditRead, controller.ExportSecurityAuditLogs)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditRead, controller.ClearSecurityAuditLogsHandler)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/chain/segment", authz.AuditRead, controller.StartSecurityAuditSegment)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditRead, controller.UpdateSecurityAuditRetention)
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/errors", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.LogRead), controller.GetRequestErrorMonitorGroups)
