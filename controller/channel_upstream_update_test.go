@@ -516,7 +516,16 @@ func TestChannelManagementModelDiscoveryPersistence(t *testing.T) {
 			require.NotZero(t, stored.ChannelInfo.AuthorizationEpoch)
 			preChange, err := model.GetChannelById(channel.Id, true)
 			require.NoError(t, err)
-			_, _, _, _, changedAgain, err := applyChannelUpstreamModelUpdates(ctx, &source, []string{"old"}, nil, []string{"new"})
+			// A second discovery must propose the reverse change before it can be applied.
+			settings := source.GetOtherSettings()
+			settings.UpstreamModelUpdateLastDetectedModels = []string{"old"}
+			settings.UpstreamModelUpdateLastRemovedModels = []string{"new"}
+			_, err = persistChannelUpstreamModelUpdate(ctx, &source, settings, source.Models, false)
+			require.NoError(t, err)
+			pending, err := reloadManagementChannel(ctx, source.Id)
+			require.NoError(t, err)
+			assert.Equal(t, preChange.ChannelInfo.AuthorizationEpoch, pending.ChannelInfo.AuthorizationEpoch)
+			_, _, _, _, changedAgain, err := applyChannelUpstreamModelUpdates(ctx, pending, []string{"old"}, nil, []string{"new"})
 			require.NoError(t, err)
 			require.True(t, changedAgain, "restoring the catalog is a real authorization change")
 			restored, err := model.GetChannelById(channel.Id, true)

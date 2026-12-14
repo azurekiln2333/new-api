@@ -577,7 +577,11 @@ func TestChannelUpdateOptionalModelsPersistsAndPublishesRouting(t *testing.T) {
 			assert.Equal(t, initial.Group, stored.Group)
 			assert.Equal(t, initial.ModelMapping, stored.ModelMapping)
 			assert.Equal(t, initial.OtherSettings, stored.OtherSettings)
-			assert.Equal(t, initial.ChannelInfo, stored.ChannelInfo, "clearing the catalog preserves Key scopes, bindings and mapping")
+			expectedInfo := initial.ChannelInfo
+			if tc.changed || tc.concurrent {
+				expectedInfo.AuthorizationEpoch++
+			}
+			assert.Equal(t, expectedInfo, stored.ChannelInfo, "catalog changes invalidate pins but preserve Key scopes, bindings and mapping")
 			var entriesAfter []model.ChannelKeyEntry
 			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesAfter).Error)
 			assert.Equal(t, entriesBefore, entriesAfter)
