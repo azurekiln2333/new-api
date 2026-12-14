@@ -82,12 +82,14 @@ func TestSecurityAuditInterceptionsKindValidation(t *testing.T) {
 	seedSecurityAuditInterceptionLogs(t, fixture)
 	const path = "/api/security-audit/interceptions"
 
-	invalid := fixture.request(http.MethodGet, path+"?kind=blocked", fixture.adminSession, "")
-	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
-	assert.Contains(t, invalid.Body.String(), `"success":false`)
-	assert.NotContains(t, invalid.Body.String(), "req-intercept-blocked")
+	for _, query := range []string{"kind=blocked", "judgment=unknown", "released=maybe", "released=true&released=false"} {
+		invalid := fixture.request(http.MethodGet, path+"?"+query, fixture.adminSession, "")
+		require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
+		assert.Contains(t, invalid.Body.String(), `"success":false`)
+		assert.NotContains(t, invalid.Body.String(), "req-intercept-blocked")
 
-	valid := fixture.request(http.MethodGet, path+"?kind=keyword_blocked", fixture.adminSession, "")
+	}
+	valid := fixture.request(http.MethodGet, path+"?kind=keyword_blocked&judgment=unreviewed&released=false", fixture.adminSession, "")
 	require.Equal(t, http.StatusOK, valid.Code, valid.Body.String())
 	assert.Contains(t, valid.Body.String(), "req-intercept-blocked")
 }
@@ -128,4 +130,43 @@ func seedSecurityAuditInterceptionLogs(t *testing.T, fixture *adminChannelSurfac
 	require.NoError(t, model.MigrateInterceptionStore())
 	require.NoError(t, fixture.database.AutoMigrate(&model.AuditEventOutbox{}))
 	require.NoError(t, model.BackfillInterceptions(t.Context()))
+}
+
+func TestSecurityAuditEvidenceAccessAndSingleUseDeletion(t *testing.T) {
+	fixture := newCPAFixture(t)
+	require.NoError(t, model.MigrateInterceptionStore())
+	const url = "/api/security-audit/evidence/"
+	for _, id := range []string{"req-access", "req-other"} {
+		row := model.Log{RequestId: id, CreatedAt: common.GetTimestamp(), UserId: fixture.root.Id}
+		require.NoError(t, model.SaveInterceptions(t.Context(), &row, []model.InterceptionEntry{{Kind: model.InterceptionKindKeywordObserved, Judgment: "unreviewed", Released: true}}, model.AuditEvidence{Body: []byte("proof"), BodyAvailable: true}))
+	}
+	read := fixture.request(t, http.MethodGet, url+"req-access", fixture.browser, "", nil)
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	assert.Contains(t, read.Header().Get("Cache-Control"), "no-store")
+	assert.Contains(t, read.Body.String(), `"body_base64":"cHJvb2Y="`)
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		rule, ok := middleware.AccessTokenRouteRule(method + " " + url + ":request_id")
+		require.True(t, ok)
+		assert.Equal(t, "session", rule.Kind())
+	}
+	op := service.VerificationOperation{Scope: "audit.evidence.delete", Context: []byte(`{"request_id":"req-access"}`)}
+	missing := fixture.request(t, http.MethodDelete, url+"req-access", fixture.browser, "", nil)
+	assert.NotEqual(t, http.StatusOK, missing.Code)
+	wrong := fixture.request(t, http.MethodDelete, url+"req-other", fixture.browser, fixture.proof(t, op), nil)
+	assert.NotEqual(t, http.StatusOK, wrong.Code)
+	proof := fixture.proof(t, op)
+	deleted := fixture.request(t, http.MethodDelete, url+"req-access", fixture.browser, proof, nil)
+	require.Equal(t, http.StatusOK, deleted.Code, deleted.Body.String())
+	assert.Contains(t, deleted.Body.String(), `"deleted":true`)
+	replay := fixture.request(t, http.MethodDelete, url+"req-access", fixture.browser, proof, nil)
+	assert.NotEqual(t, http.StatusOK, replay.Code)
+	read = fixture.request(t, http.MethodGet, url+"req-access", fixture.browser, "", nil)
+	assert.NotContains(t, read.Body.String(), "cHJvb2Y=")
+	other, err := model.GetAuditEvidence(t.Context(), "req-other", common.RoleRootUser)
+	require.NoError(t, err)
+	require.NotNil(t, other)
+	var event model.AuditEventOutbox
+	require.NoError(t, fixture.database.Where("action = ? AND success = ?", "audit.evidence.delete", true).Take(&event).Error)
+	assert.Contains(t, event.ParamsJson, "req-access")
+	assert.NotContains(t, event.ParamsJson, "cHJvb2Y=")
 }
