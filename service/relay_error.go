@@ -356,10 +356,6 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if upstreamStatus, ok := err.GetUpstreamStatusCode(); ok {
 		other.SetPublic("upstream_status", upstreamStatus)
 	}
-	// Protocol refusals can have a captured body without a public HTTP status.
-	if detail, ok := c.Get(string(constant.ContextKeyUpstreamErrorDetail)); ok && detail != nil {
-		other.SetAdmin("upstream_error", detail)
-	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	if call := common.SiteReviewFrom(c); call != nil {
 		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": "failed"})

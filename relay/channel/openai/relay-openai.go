@@ -30,23 +30,31 @@ func observeUpstreamServiceTier(info *relaycommon.RelayInfo, payload []byte, pat
 	}
 }
 
+type chatStreamEnvelope struct {
+	Type  common.RawMessage `json:"type"`
+	Error any               `json:"error"`
+}
+
+func (event chatStreamEnvelope) isRefusal() bool {
+	// An unrelated type extension must not hide a populated error.
+	if openAIResponseError(event.Error) != nil {
+		return true
+	}
+	var eventType string
+	return len(event.Type) != 0 && common.Unmarshal(event.Type, &eventType) == nil &&
+		(eventType == "error" || eventType == "response.error" || eventType == "response.failed")
+}
+
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
 	if data == "" {
 		return nil
 	}
 
-	var envelope struct {
-		Type  common.RawMessage `json:"type"`
-		Error any               `json:"error"`
-	}
+	var envelope chatStreamEnvelope
 	if err := common.UnmarshalJsonStr(data, &envelope); err != nil {
 		return err
 	}
-	// A provider's unrelated type extension must not hide a populated error.
-	var eventType string
-	_ = common.Unmarshal(envelope.Type, &eventType)
-	if openAIResponseError(envelope.Error) != nil ||
-		eventType == "error" || eventType == "response.error" || eventType == "response.failed" {
+	if envelope.isRefusal() {
 		// The scanner has already observed the original usage and choices.
 		// Keep an error envelope intact even when normal chunks are reformatted.
 		clientData, err := service.SanitizeUpstreamErrorEvent(c, []byte(data), http.StatusOK)
@@ -166,7 +174,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+			if observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames) {
+				service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
+			}
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 				sr.Error(err)
@@ -229,11 +239,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 }
 
 // observeStreamChoices collects billable function call names and records the
-// finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
-	var streamResponse dto.ChatCompletionsStreamResponse
+// finish reason facts and provider refusal from one parsed chunk.
+func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) bool {
+	var streamResponse struct {
+		dto.ChatCompletionsStreamResponse
+		chatStreamEnvelope
+	}
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
+		return false
 	}
 	observeUpstreamServiceTier(info, common.StringToByteSlice(data), "service_tier")
 	for _, choice := range streamResponse.Choices {
@@ -279,6 +292,7 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 			*names = append(*names, name)
 		}
 	}
+	return streamResponse.isRefusal()
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

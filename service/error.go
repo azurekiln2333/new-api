@@ -456,11 +456,12 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
+	CloseResponseBodyGracefully(resp)
+	// A reset can leave a useful diagnostic prefix even when decoding must stop.
+	CaptureUpstreamError(ctx, resp, responseBody)
 	if err != nil {
 		return
 	}
-	CloseResponseBodyGracefully(resp)
-	CaptureUpstreamError(ctx, resp, responseBody)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
