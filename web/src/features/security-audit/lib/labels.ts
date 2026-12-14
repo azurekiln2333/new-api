@@ -78,10 +78,19 @@ export const SEVERITY_VARIANTS: Record<
 const CHAIN_REASON_KEYS: Record<string, string> = {
   unstable_secret:
     'No persistent signing key is configured. The audit chain cannot be verified.',
-  secret_changed: 'The signing key changed. The audit chain cannot be verified.',
+  secret_changed:
+    'The signing key changed. The audit chain cannot be verified.',
   partial: 'The verification scan stopped before the full retained range',
+  anchor_behind: 'The audit chain checkpoint is behind retained rows',
   broken: 'The audit chain is broken',
+  checkpoint_invalid: 'The audit chain checkpoint is invalid',
+  hash_mismatch: 'An audit row failed its integrity check',
   legacy: 'Rows written before the chain existed were not verified',
+  link_mismatch: 'An audit row does not link to the preceding row',
+  missing_anchor: 'The audit chain checkpoint is missing',
+  missing_row: 'An audit chain row is missing',
+  missing_tail: 'The audit chain tail is missing',
+  sequence_gap: 'The audit chain has a sequence gap',
   unavailable: 'Audit chain verification is unavailable',
 }
 
