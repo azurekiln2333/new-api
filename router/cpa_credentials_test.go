@@ -28,8 +28,10 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	sqlmysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -310,6 +312,101 @@ func saveCPASettings(t *testing.T, fixture *cpaFixture, baseURL, managementKey s
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	return result.Data
+}
+
+func TestR90RoutineWritesDoNotSpendCriticalBuckets(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			previousRDB := common.RDB
+			previousNum, previousDuration := common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+			t.Cleanup(func() {
+				common.RDB = previousRDB
+				common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousNum, previousDuration
+			})
+			common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 71
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				common.RDB = client
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			}
+			fixture.engine = gin.New()
+			require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+			SetApiRouter(fixture.engine)
+			ip := fmt.Sprintf("198.19.6.%d", panelRateLimitTestIPs.Add(1))
+			// Spend the entire panel allowance first. Routine requests must still
+			// reach their existing validation instead of an unrelated 429.
+			panelRateLimitRequest(fixture.engine, http.MethodGet, "/api/ratio_config", ip, "")
+			require.Equal(t, http.StatusTooManyRequests, panelRateLimitRequest(fixture.engine, http.MethodGet, "/api/ratio_config", ip, "").Code)
+			created := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/", ip, fixture.browser,
+				`{"name":"R90 account","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-r90-account-token"}}`)
+			require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+			var account struct {
+				Data struct {
+					ID int `json:"id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(created.Body.Bytes(), &account))
+			require.Positive(t, account.Data.ID, created.Body.String())
+			for attempt := range 30 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPut, fmt.Sprintf("/api/account/%d", account.Data.ID), ip, fixture.browser, fmt.Sprintf(`{"notes":"save %d"}`, attempt))
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`)
+			}
+			for _, route := range []struct{ method, path string }{
+				{http.MethodPost, "/api/account/"}, {http.MethodPut, "/api/account/1"},
+				{http.MethodPost, "/api/account/import"}, {http.MethodPost, "/api/account/import/credentials"},
+				{http.MethodPost, "/api/account/batch/clear-error"}, {http.MethodPost, "/api/account/batch/update-credentials"},
+				{http.MethodPost, "/api/account/batch/refresh-usage"}, {http.MethodPost, "/api/account/1/usage"}, {http.MethodPost, "/api/account/1/test"},
+				{http.MethodPut, "/api/cpa/settings"}, {http.MethodPost, "/api/cpa/test"},
+				{http.MethodPost, "/api/cpa/credentials/import"}, {http.MethodPost, "/api/cpa/credentials/row/usage"},
+				{http.MethodPost, "/api/cpa/sources"}, {http.MethodPut, "/api/cpa/sources/1"},
+				{http.MethodPost, "/api/cpa/sources/test"}, {http.MethodPost, "/api/cpa/sources/1/credentials/row/usage"},
+				{http.MethodPost, "/api/verify"},
+			} {
+				for range 3 {
+					response := accountOAuthRateLimitRequest(fixture.engine, route.method, route.path, ip, fixture.browser, `{`)
+					require.NotEqual(t, http.StatusTooManyRequests, response.Code, route.path+": "+response.Body.String())
+					require.Contains(t, []int{http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable}, response.Code, route.path+": "+response.Body.String())
+				}
+			}
+			for _, route := range []struct{ method, path string }{
+				{http.MethodDelete, "/api/account/1"}, {http.MethodPost, "/api/account/batch/delete"},
+				{http.MethodGet, "/api/account/export"}, {http.MethodGet, "/api/account/export/credentials"},
+				{http.MethodDelete, "/api/cpa/sources/1"},
+			} {
+				assert.Equal(t, http.StatusTooManyRequests, accountOAuthRateLimitRequest(fixture.engine, route.method, route.path, ip, fixture.browser, `{}`).Code, route.path)
+			}
+		})
+	}
+}
+
+func TestR90VerifySuccessAndFactorRejectionThroughRouter(t *testing.T) {
+	fixture := newCPAFixture(t)
+	previousNum, previousDuration := common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	t.Cleanup(func() { common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousNum, previousDuration })
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 71
+	fixture.engine = gin.New()
+	require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+	SetApiRouter(fixture.engine)
+	ip := fmt.Sprintf("198.19.7.%d", panelRateLimitTestIPs.Add(1))
+	const valid = `{"method":"password","scope":"audit.clear","password":"synthetic-cpa-root-password!"}`
+	const rejected = `{"method":"password","scope":"audit.clear","password":"wrong-password"}`
+	for range 30 {
+		response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, valid)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), `"success":true`)
+	}
+	for range 2 {
+		response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, rejected)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), "SECURITY_VERIFICATION_FAILED")
+	}
+	response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, valid)
+	assert.Equal(t, http.StatusTooManyRequests, response.Code)
+	assert.Equal(t, "71", response.Header().Get("Retry-After"))
 }
 
 func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {

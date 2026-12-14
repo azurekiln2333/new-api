@@ -229,6 +229,183 @@ func TestRedisFailurePolicies(t *testing.T) {
 }
 
 var criticalRateLimitTestIPs atomic.Uint32
+var verificationRateLimitTestUsers atomic.Int64
+
+func newVerificationRateLimitTestEngine(t *testing.T, redisEnabled bool, maximum int, handler gin.HandlerFunc) *gin.Engine {
+	t.Helper()
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = true, maximum, 37, redisEnabled
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+	})
+	if redisEnabled {
+		useRateLimitMiniRedis(t)
+	}
+	engine := gin.New()
+	require.NoError(t, engine.SetTrustedProxies(nil))
+	userID := int(verificationRateLimitTestUsers.Add(1)) + 7000000
+	engine.POST("/api/verify", func(c *gin.Context) {
+		id := userID
+		if c.GetHeader("Test-Other-User") != "" {
+			id += 1000000
+		}
+		c.Set("id", id)
+	}, SecurityVerificationRateLimit(), handler)
+	return engine
+}
+
+func verificationRateLimitRequest(engine http.Handler, ip, outcome string, otherUser bool) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/api/verify", nil)
+	request.RemoteAddr = ip + ":12345"
+	request.Header.Set("Test-Outcome", outcome)
+	if otherUser {
+		request.Header.Set("Test-Other-User", "true")
+	}
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	return response
+}
+
+func TestSecurityVerificationRateLimitCountsOnlyFactorFailures(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			engine := newVerificationRateLimitTestEngine(t, redisEnabled, 2, func(c *gin.Context) {
+				switch c.GetHeader("Test-Outcome") {
+				case "failed":
+					c.Set("security_verification_failed", true)
+					c.Status(http.StatusOK) // Business failures use the existing 200 envelope.
+				case "invalid-context":
+					c.Status(http.StatusBadRequest)
+				case "storage-error":
+					c.Status(http.StatusInternalServerError)
+				default:
+					c.Status(http.StatusNoContent)
+				}
+			})
+			ip := fmt.Sprintf("198.18.4.%d", criticalRateLimitTestIPs.Add(1))
+			for range 30 {
+				require.Equal(t, http.StatusNoContent, verificationRateLimitRequest(engine, ip, "success", false).Code)
+			}
+			for _, outcome := range []struct {
+				name   string
+				status int
+			}{{"failed", http.StatusOK}, {"invalid-context", http.StatusBadRequest}, {"storage-error", http.StatusInternalServerError}, {"success", http.StatusNoContent}, {"failed", http.StatusOK}} {
+				assert.Equal(t, outcome.status, verificationRateLimitRequest(engine, ip, outcome.name, false).Code)
+			}
+			limited := verificationRateLimitRequest(engine, ip, "success", false)
+			assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+			assert.Equal(t, "37", limited.Header().Get("Retry-After"))
+			assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, limited.Body.String())
+			// Neither a new IP for the same account nor another account at the
+			// same IP bypasses the failed-factor ceiling.
+			otherIP := fmt.Sprintf("198.18.4.%d", criticalRateLimitTestIPs.Add(1))
+			assert.Equal(t, http.StatusTooManyRequests, verificationRateLimitRequest(engine, otherIP, "success", false).Code)
+			assert.Equal(t, http.StatusTooManyRequests, verificationRateLimitRequest(engine, ip, "success", true).Code)
+			assert.Equal(t, http.StatusNoContent, verificationRateLimitRequest(engine, otherIP, "success", true).Code, "a rejected user reservation must release its IP reservation")
+		})
+	}
+}
+
+func TestSecurityVerificationRateLimitReservesParallelAttempts(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		for _, failed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("redis=%t/failed=%t", redisEnabled, failed), func(t *testing.T) {
+				entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+				var first atomic.Bool
+				engine := newVerificationRateLimitTestEngine(t, redisEnabled, 1, func(c *gin.Context) {
+					if first.CompareAndSwap(false, true) {
+						close(entered)
+						<-release
+					}
+					c.Set("security_verification_failed", failed)
+					c.Status(http.StatusNoContent)
+				})
+				ip := fmt.Sprintf("198.18.5.%d", criticalRateLimitTestIPs.Add(1))
+				go func() { finished <- verificationRateLimitRequest(engine, ip, "", false) }()
+				select {
+				case <-entered:
+				case <-time.After(5 * time.Second):
+					close(release)
+					t.Fatal("factor handler did not start")
+				}
+				assert.Equal(t, http.StatusTooManyRequests, verificationRateLimitRequest(engine, ip, "", false).Code)
+				otherIP := fmt.Sprintf("198.18.5.%d", criticalRateLimitTestIPs.Add(1))
+				assert.Equal(t, http.StatusTooManyRequests, verificationRateLimitRequest(engine, otherIP, "", false).Code)
+				close(release)
+				require.Equal(t, http.StatusNoContent, (<-finished).Code)
+				want := http.StatusNoContent
+				if failed {
+					want = http.StatusTooManyRequests
+				}
+				assert.Equal(t, want, verificationRateLimitRequest(engine, ip, "", false).Code)
+			})
+		}
+	}
+}
+
+func TestSecurityVerificationRateLimitRedisExpiryAndOldCompletion(t *testing.T) {
+	server, client := useRateLimitMiniRedis(t)
+	key := redisIPRateLimitKey("security-verification-failures", "192.0.2.221")
+	old := &securityVerificationReservation{redis: client, key: key, token: "old", duration: 37}
+	current := &securityVerificationReservation{redis: client, key: key, token: "current", duration: 37}
+	result, err := client.Eval(t.Context(), securityVerificationReserveScript, []string{key}, 1, 37, old.token).Int64()
+	require.NoError(t, err)
+	require.Zero(t, result)
+	server.FastForward(37 * time.Second)
+	result, err = client.Eval(t.Context(), securityVerificationReserveScript, []string{key}, 1, 37, current.token).Int64()
+	require.NoError(t, err)
+	require.Zero(t, result)
+	old.complete(t.Context(), false)
+	result, err = client.Eval(t.Context(), securityVerificationReserveScript, []string{key}, 1, 37, "third").Int64()
+	require.NoError(t, err)
+	assert.Positive(t, result, "old success cannot refund a current reservation")
+	current.complete(t.Context(), false)
+	assert.Zero(t, client.Exists(t.Context(), key).Val())
+	late := &securityVerificationReservation{redis: client, key: key, token: "expired-failure", duration: 37}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	late.complete(cancelled, true)
+	late.complete(cancelled, true)
+	assert.Equal(t, "1", client.HGet(t.Context(), key, "count").Val(), "late/cancelled failure is retained exactly once")
+	assert.Equal(t, 37*time.Second, server.TTL(key))
+	server.FastForward(37 * time.Second)
+	result, err = client.Eval(t.Context(), securityVerificationReserveScript, []string{key}, 1, 37, "after-expiry").Int64()
+	require.NoError(t, err)
+	assert.Zero(t, result, "expired failures release the allowance")
+}
+
+func TestSecurityVerificationRateLimitRetainsGlobalSafety(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			engine := newVerificationRateLimitTestEngine(t, redisEnabled, 1, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			previousEnabled, previousNum, previousDuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+			t.Cleanup(func() {
+				common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = previousEnabled, previousNum, previousDuration
+			})
+			common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 2, 43
+			// Wrap the verification engine as the real router wraps every API.
+			outer := gin.New()
+			require.NoError(t, outer.SetTrustedProxies(nil))
+			outer.Use(GlobalAPIRateLimit())
+			outer.POST("/api/verify", func(c *gin.Context) { engine.ServeHTTP(c.Writer, c.Request) })
+			ip := fmt.Sprintf("198.18.6.%d", criticalRateLimitTestIPs.Add(1))
+			for range 2 {
+				require.Equal(t, http.StatusNoContent, verificationRateLimitRequest(outer, ip, "", false).Code)
+			}
+			response := verificationRateLimitRequest(outer, ip, "", false)
+			assert.Equal(t, http.StatusTooManyRequests, response.Code)
+			assert.Equal(t, "43", response.Header().Get("Retry-After"))
+		})
+	}
+}
+
+func TestSecurityVerificationRateLimitRedisUnavailableFailsClosed(t *testing.T) {
+	var called bool
+	engine := newVerificationRateLimitTestEngine(t, true, 1, func(c *gin.Context) { called = true })
+	require.NoError(t, common.RDB.Close())
+	assert.Equal(t, http.StatusInternalServerError, verificationRateLimitRequest(engine, "192.0.2.222", "", false).Code)
+	assert.False(t, called)
+}
 
 func TestCriticalRateLimitScopesIsolateBusinessFlows(t *testing.T) {
 	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
