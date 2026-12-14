@@ -458,6 +458,48 @@ func TestPromptReservationExcludesInlineImageBytes(t *testing.T) {
 	}
 }
 
+func TestPromptReservationBoundsTextAndMedia(t *testing.T) {
+	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, false
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
+	for _, tc := range []struct {
+		name    string
+		body    string
+		request dto.Request
+		format  types.RelayFormat
+		text    bool
+	}{
+		{"chat text", `{"messages":[{"role":"user","content":"data:image/png;base64,%s"}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, true},
+		{"responses text", `{"input":"%s"}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses, true},
+		{"responses image", `{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,%s"}]}]}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses, false},
+		{"chat audio", `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"%s","format":"wav"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, false},
+		{"claude image", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"%s"}}]}]}`, &dto.ClaudeRequest{}, types.RelayFormatClaude, false},
+		{"gemini image", `{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"%s"}}]}]}`, &dto.GeminiChatRequest{}, types.RelayFormatGemini, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := strings.Repeat("a1B2", 16384)
+			body := []byte(fmt.Sprintf(tc.body, payload))
+			require.NoError(t, common.Unmarshal(body, tc.request))
+			c, info := promptBillingFixture(t, body, tc.request)
+			info.RelayFormat = tc.format
+			reserved, meta, err := service.PrepareRequestTokenEstimate(c, info)
+			require.NoError(t, err)
+			assert.Empty(t, meta.CombineText)
+			exact, err := service.CountRequestToken(c, tc.request.GetTokenCountMeta(), info)
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, reserved, exact)
+			assert.Equal(t, exact, info.GetEstimatePromptTokens())
+			if tc.text {
+				assert.GreaterOrEqual(t, reserved, len(payload))
+				assert.LessOrEqual(t, reserved, len(payload)+4*len(tc.body)+3)
+			} else {
+				require.Len(t, meta.Files, 1)
+				assert.LessOrEqual(t, reserved, exact+4*len(tc.body)+3)
+			}
+		})
+	}
+}
+
 func TestPrepareRequestBillingProtocolFallbackPreservesExactUsage(t *testing.T) {
 	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
 	constant.CountToken, constant.GetMediaToken = true, false
