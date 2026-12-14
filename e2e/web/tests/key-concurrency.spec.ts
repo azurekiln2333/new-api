@@ -144,13 +144,13 @@ test('Key concurrency saves independent limits and restores inherited capacity a
   const keyRow = manager.getByRole('row').filter({
     has: page.getByRole('cell', { name: selected.id, exact: true }),
   })
-  const editor = page.getByRole('dialog', { name: 'Key concurrency limit', exact: true })
+  const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
   const inherit = editor.getByRole('switch', { name: 'Inherit channel concurrency', exact: true })
   const input = editor.getByRole('textbox', { name: 'Concurrency limit', exact: true })
   await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Key concurrency limit', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   await expect(inherit).toBeChecked()
   await inherit.click()
   await input.fill('3')
@@ -159,7 +159,7 @@ test('Key concurrency saves independent limits and restores inherited capacity a
 
   for (const limit of [3, 0, null]) {
     await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Key concurrency limit', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     if (limit === 3) await expect(inherit).toBeChecked()
     if (limit === 3 || limit === null) await inherit.click()
     if (limit !== null) {
@@ -167,13 +167,13 @@ test('Key concurrency saves independent limits and restores inherited capacity a
     }
     const saveResponse = page.waitForResponse((response) => {
       if (new URL(response.url()).pathname !== '/api/channel/multi_key/manage' || response.request().method() !== 'POST') return false
-      return response.request().postDataJSON().action === 'set_key_concurrency'
+      return response.request().postDataJSON().action === 'set_key_configuration'
     })
     await editor.getByRole('button', { name: 'Save', exact: true }).click()
     const saved = await saveResponse
     expect(saved.ok()).toBe(true)
-    expect(saved.request().postDataJSON()).toEqual({
-      channel_id: channelId, action: 'set_key_concurrency',
+    expect(saved.request().postDataJSON()).toMatchObject({
+      channel_id: channelId, action: 'set_key_configuration',
       key_entry_id: selected.id, expected_rev: selected.rev, max_concurrent_requests: limit,
     })
     expect((await saved.json() as { success: boolean }).success).toBe(true)
@@ -183,7 +183,7 @@ test('Key concurrency saves independent limits and restores inherited capacity a
     await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
     await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Key concurrency limit', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     await expect(inherit).toHaveAttribute('aria-checked', String(limit === null))
     if (limit !== null) await expect(input).toHaveValue(String(limit))
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click()

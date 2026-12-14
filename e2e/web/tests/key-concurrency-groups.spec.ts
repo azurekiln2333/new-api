@@ -57,8 +57,8 @@ for (const width of [1440, 375]) {
         if (index === 5) break
         const row = manager.getByRole('row').filter({ has: page.getByRole('cell', { name: key.id, exact: true }) })
         await row.getByRole('button', { name: 'Open menu', exact: true }).click()
-        await page.getByRole('menuitem', { name: 'Key concurrency limit', exact: true }).click()
-        const editor = page.getByRole('dialog', { name: 'Key concurrency limit', exact: true })
+        await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
         await editor.getByRole('combobox', { name: 'Concurrency group', exact: true }).click()
         await page.getByRole('option', { name: index < 2 ? 'A' : 'B', exact: true }).click()
         await editor.getByRole('button', { name: 'Save', exact: true }).click()
