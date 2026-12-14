@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
 	"errors"
@@ -1016,6 +1017,44 @@ func TestSecurityAuditExportRejectsUnsupportedFormat(t *testing.T) {
 	response = securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, "", `{"format":"csv"}`)
 	require.Equal(t, http.StatusForbidden, response.Code, "the export needs its own proof")
 	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+}
+
+func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	jwt, _ := setupSecurityAuditController(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}))
+	router := newSecurityAuditRouter()
+	const path = "/api/system-info/cloudflare"
+	router.GET(path, middleware.RootAuth(), middleware.DisableCache(), GetInstanceDNS)
+	router.PUT(path, middleware.RootAuth(), middleware.DisableCache(), UpdateInstanceDNS)
+	const body = `{"enabled":false,"zone_id":"0123456789abcdef0123456789abcdef","record_name":"api.example.org","token":"test-only-token"}`
+	operation := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSUpdate, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(body))))}
+	response := securityAuditCall(router, http.MethodPut, path, jwt, "", body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	wrong := securityAuditReportProof(t, router, jwt, operation)
+	response = securityAuditCall(router, http.MethodPut, path, jwt, wrong, strings.Replace(body, "api.example.org", "other.example.org", 1))
+	require.Equal(t, http.StatusForbidden, response.Code)
+	proof := securityAuditReportProof(t, router, jwt, operation)
+	response = securityAuditCall(router, http.MethodPut, path, jwt, proof, body)
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success, response.Body.String())
+	require.NotEmpty(t, envelope.Data["revision"])
+	assert.Equal(t, true, envelope.Data["token_configured"])
+	assert.NotContains(t, response.Body.String(), "test-only-token")
+	stored, err := model.ReadInstanceDNS(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, stored.SealedToken)
+	assert.NotContains(t, stored.SealedToken, "test-only-token")
+	response = securityAuditCall(router, http.MethodGet, path, jwt, "", "")
+	assert.Equal(t, envelope.Data, decodeSecurityAuditEnvelope(t, response).Data)
+	assert.NotContains(t, response.Body.String(), stored.SealedToken)
+	assert.NotContains(t, response.Body.String(), "test-only-token")
+	response = securityAuditCall(router, http.MethodPut, path, jwt, proof, body)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	var events []model.AuditEventOutbox
+	require.NoError(t, model.DB.Where("action = ?", operation.Scope).Find(&events).Error)
+	require.Len(t, events, 1)
+	assert.NotContains(t, events[0].ParamsJson, "test-only-token")
 }
 
 func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
