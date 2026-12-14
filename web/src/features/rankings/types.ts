@@ -22,9 +22,107 @@ For commercial licensing, please contact support@quantumnous.com
 //
 // Shape of the real data shown on the /rankings page.
 
+import type { TFunction } from 'i18next'
+
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
-export type RankingPeriod = 'today' | 'week' | 'month' | 'year'
+export const CANONICAL_RANKING_PERIODS = [
+  'calendar_today',
+  'calendar_week',
+  'calendar_month',
+  'calendar_year',
+  'rolling_24h',
+  'rolling_7d',
+  'rolling_30d',
+  'rolling_365d',
+  'all',
+] as const
+
+export type CanonicalRankingPeriod = (typeof CANONICAL_RANKING_PERIODS)[number]
+
+export const LEGACY_RANKING_PERIODS = [
+  'today',
+  'week',
+  'month',
+  'year',
+] as const
+
+export type LegacyRankingPeriod = (typeof LEGACY_RANKING_PERIODS)[number]
+export type RankingPeriod = CanonicalRankingPeriod | LegacyRankingPeriod
+
+export const RANKING_PERIOD_OPTIONS: Array<{
+  id: CanonicalRankingPeriod
+  group: 'calendar' | 'rolling' | 'all'
+}> = [
+  { id: 'calendar_today', group: 'calendar' },
+  { id: 'calendar_week', group: 'calendar' },
+  { id: 'calendar_month', group: 'calendar' },
+  { id: 'calendar_year', group: 'calendar' },
+  { id: 'rolling_24h', group: 'rolling' },
+  { id: 'rolling_7d', group: 'rolling' },
+  { id: 'rolling_30d', group: 'rolling' },
+  { id: 'rolling_365d', group: 'rolling' },
+  { id: 'all', group: 'all' },
+]
+
+export const RANKING_PERIOD_VALUES = [
+  ...CANONICAL_RANKING_PERIODS,
+  ...LEGACY_RANKING_PERIODS,
+] as const
+
+/** Old URLs retain their original rolling windows, never calendar semantics. */
+export function normalizeRankingPeriod(
+  period?: string | null
+): CanonicalRankingPeriod {
+  if (isCanonicalRankingPeriod(period)) return period
+  switch (period) {
+    case 'today':
+      return 'rolling_24h'
+    case 'week':
+      return 'rolling_7d'
+    case 'month':
+      return 'rolling_30d'
+    case 'year':
+      return 'rolling_365d'
+    default:
+      return 'rolling_7d'
+  }
+}
+
+export function isCanonicalRankingPeriod(
+  period: string | null | undefined
+): period is CanonicalRankingPeriod {
+  return (CANONICAL_RANKING_PERIODS as readonly string[]).includes(period ?? '')
+}
+
+/** Shared labels keep the selector and both chart captions on one contract. */
+export function getRankingPeriodLabel(
+  period: RankingPeriod,
+  t: TFunction
+): string {
+  switch (normalizeRankingPeriod(period)) {
+    case 'calendar_today':
+      return t('Rankings period: Today')
+    case 'calendar_week':
+      return t('Rankings period: This week')
+    case 'calendar_month':
+      return t('Rankings period: This month')
+    case 'calendar_year':
+      return t('Rankings period: This year')
+    case 'rolling_24h':
+      return t('Rankings period: Last 24 hours')
+    case 'rolling_7d':
+      return t('Rankings period: Last 7 days')
+    case 'rolling_30d':
+      return t('Rankings period: Last 30 days')
+    case 'rolling_365d':
+      return t('Rankings period: Last 365 days')
+    case 'all':
+      return t('Rankings period: All time')
+    default:
+      return t('Rankings period: Last 7 days')
+  }
+}
 
 export type RankingCategoryId =
   | 'all'

@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Migration and cross-database locking"}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Sensitive account binding and operation verification"}
+{"file":".trellis/spec/frontend/channel-card-interactions.md","reason":"Keep channel details and existing actions accessible"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Channel, account, scheduler and UI boundaries"}

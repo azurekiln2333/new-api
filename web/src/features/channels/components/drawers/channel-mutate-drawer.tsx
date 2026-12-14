@@ -2432,10 +2432,17 @@ export function ChannelMutateDrawer({
                   <SelectValue />
                 </SelectTrigger>
               </FormControl>
-              <SelectContent alignItemWithTrigger={false}>
+              <SelectContent
+                alignItemWithTrigger={false}
+                className='w-max max-w-(--available-width) min-w-(--anchor-width)'
+              >
                 <SelectGroup>
                   {capabilityOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
+                    <SelectItem
+                      key={option.value}
+                      value={option.value}
+                      className='*:data-[slot=select-item-text]:min-w-0 *:data-[slot=select-item-text]:wrap-anywhere *:data-[slot=select-item-text]:whitespace-normal'
+                    >
                       {t(option.label)}
                     </SelectItem>
                   ))}
