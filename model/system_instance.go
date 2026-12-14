@@ -31,12 +31,13 @@ type SystemInstance struct {
 }
 
 type SystemInstanceResponse struct {
-	NodeName          string `json:"node_name"`
-	Status            string `json:"status"`
-	StaleAfterSeconds int64  `json:"stale_after_seconds"`
-	StartedAt         int64  `json:"started_at"`
-	LastSeenAt        int64  `json:"last_seen_at"`
-	Info              any    `json:"info"`
+	Rotation          *InstanceRotation `json:"rotation,omitempty"`
+	NodeName          string            `json:"node_name"`
+	Status            string            `json:"status"`
+	StaleAfterSeconds int64             `json:"stale_after_seconds"`
+	StartedAt         int64             `json:"started_at"`
+	LastSeenAt        int64             `json:"last_seen_at"`
+	Info              any               `json:"info"`
 }
 
 func (instance *SystemInstance) BeforeCreate(_ *gorm.DB) error {

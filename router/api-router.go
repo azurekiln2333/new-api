@@ -463,6 +463,10 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute.Use(middleware.RootAuth())
 		{
 			systemInfoRoute.GET("/instances", controller.ListSystemInstances)
+			systemInfoRoute.GET("/cloudflare", middleware.DisableCache(), controller.GetInstanceDNS)
+			systemInfoRoute.PUT("/cloudflare", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.UpdateInstanceDNS)
+			systemInfoRoute.POST("/cloudflare/test", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TestInstanceDNSConnection)
+			systemInfoRoute.POST("/instances/:node_name/rotation", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetInstanceRotation)
 			systemInfoRoute.GET("/sync", controller.GetNodeSync)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)
 			systemInfoRoute.DELETE("/instances/:node_name", controller.DeleteStaleSystemInstance)

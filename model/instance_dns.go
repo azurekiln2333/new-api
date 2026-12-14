@@ -89,3 +89,111 @@ func InstanceDNSChange(ctx context.Context, revision string, auth *AuthFlowAutho
 		return err
 	})
 }
+
+type InstanceRotation struct {
+	InstanceDNSState
+	Enabled   bool   `json:"enabled"`
+	ProbeMode string `json:"probe_mode"`
+	Port      int    `json:"port"`
+	Revision  string `json:"revision"`
+}
+
+func (s InstanceDNSSettings) Rotation(node string, state InstanceDNSState) *InstanceRotation {
+	if state.BindingID != s.BindingID || state.NodeName == "" {
+		state = InstanceDNSState{NodeName: node, Health: "unknown", DNS: "pending"}
+	}
+	if !s.Enabled {
+		state.DNS = "disabled"
+		state.Health = "unknown"
+	}
+	return &InstanceRotation{InstanceDNSState: state, Enabled: s.Enabled, ProbeMode: s.ProbeMode, Port: s.Port, Revision: s.Revision}
+}
+
+func InstanceDNSOverview(ctx context.Context) (InstanceDNSSettings, map[string]InstanceDNSState, error) {
+	settings, err := ReadInstanceDNS(ctx)
+	if err != nil || settings.BindingID == "" {
+		return settings, nil, err
+	}
+	var rows []InstanceDNSState
+	if err := DB.WithContext(ctx).Where("binding_id = ?", settings.BindingID).Find(&rows).Error; err != nil {
+		return settings, nil, err
+	}
+	states := make(map[string]InstanceDNSState, len(rows))
+	for _, row := range rows {
+		states[row.NodeName] = row
+	}
+	return settings, states, nil
+}
+
+func SaveInstanceDNS(ctx context.Context, next InstanceDNSSettings, unbind bool, auth *AuthFlowAuthorization, draft AuditEventDraft) (InstanceDNSSettings, error) {
+	err := InstanceDNSChange(ctx, next.Revision, auth, draft, func(tx *gorm.DB, current *InstanceDNSSettings) error {
+		changed := current.ZoneID != next.ZoneID || current.RecordName != next.RecordName
+		if current.BindingID != "" && (changed || unbind) {
+			if current.Enabled || !unbind {
+				return ErrDNSConflict
+			}
+			var pending int64
+			if err := tx.Model(&InstanceDNSState{}).Where("binding_id = ? AND pending_id <> ?", current.BindingID, "").Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending != 0 {
+				return ErrDNSConflict
+			}
+			if err := tx.Where("binding_id = ?", current.BindingID).Delete(&InstanceDNSState{}).Error; err != nil {
+				return err
+			}
+		}
+		if unbind {
+			next = InstanceDNSSettings{ProbeMode: "origin_ca", Port: 443, TraceURL: DefaultTraceURL}
+		} else {
+			next.BindingID = current.BindingID
+			if next.BindingID == "" {
+				next.BindingID = common.NewRequestId()
+			}
+			if next.SealedToken == "" {
+				next.SealedToken = current.SealedToken
+			}
+			if next.SealedToken == "" {
+				return ErrDNSConflict
+			}
+		}
+		next.ID = 1
+		next.Revision = common.NewRequestId()
+		next.TokenConfigured = next.SealedToken != ""
+		return tx.Select("*").Updates(&next).Error
+	})
+	return next, err
+}
+
+func SetInstanceManualOut(ctx context.Context, node, revision string, version int64, out bool, auth *AuthFlowAuthorization, draft AuditEventDraft) (*InstanceRotation, error) {
+	var result *InstanceRotation
+	err := InstanceDNSChange(ctx, revision, auth, draft, func(tx *gorm.DB, s *InstanceDNSSettings) error {
+		if !s.Enabled {
+			return ErrDNSConflict
+		}
+		var instance SystemInstance
+		if err := tx.Select("node_name").Where("node_name = ?", node).Take(&instance).Error; err != nil || instance.NodeName != node {
+			return ErrDNSConflict
+		}
+		var row InstanceDNSState
+		err := lockForUpdate(tx).Where("node_name = ?", node).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			row = InstanceDNSState{NodeName: node, BindingID: s.BindingID, Health: "unknown"}
+		} else if err != nil {
+			return err
+		}
+		if row.BindingID != s.BindingID || row.Version != version || row.NodeName != node {
+			return ErrDNSConflict
+		}
+		row.ManualOut = out
+		row.Version++
+		row.Successes, row.Failures = 0, 0
+		row.DNS = "pending"
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		result = s.Rotation(node, row)
+		return nil
+	})
+	return result, err
+}
