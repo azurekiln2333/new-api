@@ -96,6 +96,8 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, &backup.Id, changed.BackupProxyId)
 				assert.Equal(t, "proxy", changed.FallbackMode)
 				assert.Zero(t, changed.ExpiryWarnDays)
+				_, err = UpdateProxy(t.Context(), backup.Id, ProxyInput{FallbackMode: common.GetPointer("proxy"), BackupProxyId: &primary.Id})
+				require.ErrorIs(t, err, ErrProxyInvalid, "a backup cannot point back to its primary")
 				_, err = UpdateProxy(t.Context(), backup.Id, ProxyInput{Password: common.GetPointer("")})
 				require.NoError(t, err)
 				saved, err := GetProxy(t.Context(), backup.Id)
