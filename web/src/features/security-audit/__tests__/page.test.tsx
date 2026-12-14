@@ -497,7 +497,7 @@ describe('security audit center', () => {
     mockApi({
       '/api/security-audit/summary': {
         ...(payloads['/api/security-audit/summary'] as Record<string, unknown>),
-        chain: { ...chainVerified, verifiable: false, first_broken_seq: 7 },
+        chain: chainVerified,
       },
       '/api/security-audit/overview': {
         ...(payloads['/api/security-audit/overview'] as Record<
@@ -505,7 +505,8 @@ describe('security audit center', () => {
           unknown
         >),
         chain_ok: false,
-        chain_status: 'broken',
+        chain_status: 'hash_mismatch',
+        previous_key_rows: 8,
         recent_high_risk: [],
         categories: [],
         top_ips: [],
@@ -513,7 +514,15 @@ describe('security audit center', () => {
     })
     renderPage()
     await userEvent.click(screen.getByRole('tab', { name: 'Overview' }))
-    expect((await screen.findAllByText('Broken')).length).toBeGreaterThan(0)
+    expect(
+      await screen.findByText('An audit row failed its integrity check')
+    ).toBeVisible()
+    expect(
+      await screen.findByText(
+        '8 earlier rows signed with the previous key remain stored but cannot be verified without that key.'
+      )
+    ).toBeVisible()
+    expect(screen.getByText('1 records', { exact: true })).toBeVisible()
     expect(screen.queryByText('Verified')).not.toBeInTheDocument()
     expect(screen.getByText(/Totals start from/)).toBeVisible()
     expect(screen.getByText('No audit records in this period')).toBeVisible()
