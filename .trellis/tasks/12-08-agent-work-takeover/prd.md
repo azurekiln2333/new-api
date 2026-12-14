@@ -383,6 +383,10 @@ R64 still is not in main (`service/upstream_error_capture.go` absent, no `Upstre
 - 账号支持隐藏，和渠道一致：筛选标签为「全部 / 已启用 / 已禁用 / 已隐藏」。「全部」「已启用」「已禁用」都不包含已隐藏的账号，隐藏的账号只在「已隐藏」里出现。
 - Grok 支持查询用量。
 - 详情里不要列出 `_token_version`、`access_token`、`id_token` 这类「已配置」字段清单。改为展示有用的信息：邮箱、套餐、组织、到期时间、令牌剩余有效期、最近刷新时间。
+- 服务器没有配置 CRYPTO_SECRET 或 SESSION_SECRET 时，添加 CPA 现在只弹一个「验证失败」，用户看不懂。改为：
+  - 打开页面时就显示横幅：「服务器未配置 CRYPTO_SECRET 或 SESSION_SECRET，无法加密保存凭证。请在部署环境变量里设置，然后用 docker compose up -d 重建容器（docker restart 不会读取新的环境变量）。」
+  - 保存失败时也给出同样的明确原因。后端返回专用错误码，前端按错误码显示，不许笼统地报「验证失败」。
+  - 所有依赖这两个密钥的保存入口统一用这个错误码和文案：CPA 管理密钥、账号凭证、代理、审查插件等。
 - 验证：Playwright 在桌面宽度和 390px 下截图，无重叠；补 vitest。
 
 ## R79 对齐 sub2api 的账号管理功能（2026-12-14，owner p1A，在 R77 之后）
