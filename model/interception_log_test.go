@@ -403,3 +403,52 @@ func TestInterceptionRejectsUnknownKind(t *testing.T) {
 		assert.False(t, ValidInterceptionKind(kind), kind)
 	}
 }
+
+func TestModelReviewFiltersAgreeAcrossUsageAndInterceptions(t *testing.T) {
+	db := interceptionLogStore(t)
+	now := time.Now().Unix()
+	for i, tc := range []struct{ id, action, verdict, failure string }{
+		{"passed", "continue", "allowed", ""},
+		{"flagged", "reject", "violates", ""},
+		{"closed", "reject", "", "timeout"},
+		{"open", "continue", "", "timeout"},
+	} {
+		createC5Log(t, db, tc.id, []relaycommon.RequestPluginStep{
+			{Plugin: "request-filter", Action: tc.action, Review: &relaycommon.RequestPluginReview{Model: "reviewer", Verdict: tc.verdict, Failure: tc.failure}},
+			{Plugin: "request-filter", Action: "reject", RuleID: "keywords"},
+		}, now-int64(i))
+	}
+	public := Log{RequestId: "public", CreatedAt: now, Other: `{"request_plugins":[{"review":{"verdict":"violates"}}]}`}
+	require.NoError(t, db.Create(&public).Error)
+	for _, tc := range []struct {
+		filter string
+		ids    []string
+	}{
+		{"reviewed", []string{"passed", "flagged", "closed", "open"}},
+		{"flagged", []string{"flagged", "closed"}},
+	} {
+		t.Run(tc.filter, func(t *testing.T) {
+			filter := LogFilter{Review: tc.filter}
+			logs, total, err := GetAllLogs(filter, 1, 1)
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			assert.Equal(t, int64(len(tc.ids)), total)
+			assert.Equal(t, tc.ids[1], logs[0].RequestId)
+			var exported []string
+			require.NoError(t, StreamAllLogs(t.Context(), filter, common.RoleAdminUser, func(row *Log) error { exported = append(exported, row.RequestId); return nil }))
+			assert.Equal(t, tc.ids, exported)
+			query := InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now, Review: tc.filter}
+			page, err := QueryInterceptionLog(t.Context(), query)
+			require.NoError(t, err)
+			require.Len(t, page.Items, len(tc.ids))
+			for i, id := range tc.ids {
+				assert.Equal(t, id, page.Items[i].RequestID)
+				assert.NotEmpty(t, page.Items[i].ReviewStatus)
+			}
+			query.ViewerRole = common.RoleCommonUser
+			page, err = QueryInterceptionLog(t.Context(), query)
+			require.NoError(t, err)
+			assert.Empty(t, page.Items)
+		})
+	}
+}
