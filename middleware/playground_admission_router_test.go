@@ -4,14 +4,19 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -117,6 +122,79 @@ func TestMidjourneyImageRoutesIgnoreBodyAndPreserveResourceProtection(t *testing
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestAdmissionQueuedWebSocketControl(t *testing.T) {
+	middleware.UseAdmissionOverloadForTest(t, &common.SystemOverload{Code: "system_cpu_overloaded", Resource: "cpu"})
+	previous := common.GetPerformanceMonitorConfig()
+	t.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
+	config := previous
+	config.CPUQueueEnabled = true
+	config.CPUQueueMaxWaitSeconds = 5
+	common.SetPerformanceMonitorConfig(config)
+	for _, full := range []bool{false, true} {
+		name := "accepted"
+		if full {
+			name = "already_pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			admission := gin.New()
+			admission.GET("/v1/responses", middleware.SystemPerformanceCheck(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			done := make(chan struct{})
+			engine := gin.New()
+			engine.GET("/v1/responses", func(c *gin.Context) {
+				defer close(done)
+				var upgrader websocket.Upgrader
+				conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+				if !assert.NoError(t, err) {
+					return
+				}
+				relay.ResponsesWebSocketHelper(c, conn, func(r *http.Request, _ string, _ func(*gin.Context) *types.NewAPIError) *types.NewAPIError {
+					w := httptest.NewRecorder()
+					admission.ServeHTTP(w, r)
+					if w.Code >= 400 {
+						return types.NewErrorWithStatusCode(errors.New("admission denied"), types.ErrorCodeInvalidRequest, w.Code)
+					}
+					return nil
+				})
+			})
+			server := httptest.NewServer(engine)
+			defer server.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", nil)
+			require.NoError(t, err)
+			defer func() { conn.Close(); <-done }()
+			require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","stream_id":"s","event_id":"create","model":"test","input":"`+strings.Repeat("x", 256<<10)+`"}`)))
+			require.Eventually(t, func() bool { return middleware.GetAdmissionStats().Depth == 1 }, 3*time.Second, 5*time.Millisecond)
+			if full {
+				require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","response_id":"other"}`)))
+			}
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.cancel","event_id":"cancel","stream_id":"s"}`)))
+			read := func() map[string]any {
+				_, body, err := conn.ReadMessage()
+				require.NoError(t, err)
+				var event map[string]any
+				require.NoError(t, common.Unmarshal(body, &event))
+				return event
+			}
+			event := read()
+			require.Equal(t, "cancel", event["event_id"])
+			assert.Equal(t, "s", event["stream_id"])
+			if !full {
+				assert.Equal(t, "response.cancelled", event["type"])
+				assert.Zero(t, middleware.GetAdmissionStats().Depth)
+				return
+			}
+			require.Equal(t, "error", event["type"])
+			// Switch to immediate rejection to resolve the still-queued create.
+			config.CPUQueueEnabled = false
+			common.SetPerformanceMonitorConfig(config)
+			terminal := read()
+			assert.Equal(t, "error", terminal["type"])
+			assert.Equal(t, "create", terminal["event_id"])
+			assert.EqualValues(t, http.StatusServiceUnavailable, terminal["status"])
 		})
 	}
 }
