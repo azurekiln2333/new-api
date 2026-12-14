@@ -717,8 +717,11 @@ func TestResponsesWSChannelCapacityShutdownInterruptsBusyWriter(t *testing.T) {
 		assert.True(t, websocket.IsCloseError(err, websocket.CloseInternalServerErr), "want a 1011 close frame, got %v", err)
 	}
 	assert.Nil(t, s.getTarget())
+	_, capacityErr = service.AcquireChannelCapacity(context.Background(), 72001, settings)
+	require.NotNil(t, capacityErr, "shutdown must retain the slot until the session joins its workers")
+	s.finish()
 	replacement, capacityErr := service.AcquireChannelCapacity(context.Background(), 72001, settings)
-	require.Nil(t, capacityErr, "closing the socket releases its slot")
+	require.Nil(t, capacityErr, "finishing the session releases its slot")
 	defer replacement.Release()
 
 	// An upstream dial that completes after shutdown is closed with a frame too.

@@ -155,6 +155,25 @@ type responsesWSSession struct {
 	goalHeaderUsed           bool
 }
 
+func (s *responsesWSSession) finish() {
+	// Unless an earlier shutdown ended the read, the client closed or left.
+	// Gorilla already answered a client close frame, so this tells the upstream.
+	s.shutdown(websocket.CloseNormalClosure, "")
+	s.workers.Wait()
+	// Only this outer owner joins: shutdown also runs inside workers and
+	// lease callbacks, so joining or releasing there would self-deadlock
+	// or expose free capacity while settlement/preprocessing still runs.
+	s.connectionMu.Lock()
+	lease := s.targetLease
+	releaseTargetLease := s.releaseTargetLease
+	s.targetLease, s.releaseTargetLease = nil, nil
+	s.connectionMu.Unlock()
+	lease.Release()
+	if releaseTargetLease != nil {
+		releaseTargetLease()
+	}
+}
+
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner) *types.NewAPIError {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	s := &responsesWSSession{ctx: ctx, cancel: cancel, client: client, runner: runner,
@@ -167,24 +186,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 		maxMB = 128
 	}
 	client.SetReadLimit(int64(maxMB) << 20)
-	defer func() {
-		// Unless an earlier shutdown ended the read, the client closed or left.
-		// Gorilla already answered a client close frame, so this tells the upstream.
-		s.shutdown(websocket.CloseNormalClosure, "")
-		s.workers.Wait()
-		// Only this outer owner joins: shutdown also runs inside workers and
-		// lease callbacks, so joining or releasing there would self-deadlock
-		// or expose free capacity while settlement/preprocessing still runs.
-		s.connectionMu.Lock()
-		lease := s.targetLease
-		releaseTargetLease := s.releaseTargetLease
-		s.targetLease, s.releaseTargetLease = nil, nil
-		s.connectionMu.Unlock()
-		lease.Release()
-		if releaseTargetLease != nil {
-			releaseTargetLease()
-		}
-	}()
+	defer s.finish()
 
 	for {
 		_, message, err := client.ReadMessage()
