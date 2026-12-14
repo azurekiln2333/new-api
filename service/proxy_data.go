@@ -30,9 +30,17 @@ type ProxyDataPayload struct {
 	Accounts   []AccountDataAccount `json:"accounts"`
 }
 
-// proxyDataKey is the credential identity of a proxy: protocol, host, port,
-// username and password, trimmed exactly like the account importer builds it.
+// Preserve sub2api's original wire key for unambiguous rows. A separate
+// namespace keeps separators and significant credential whitespace lossless.
 func proxyDataKey(proxy AccountDataProxy) string {
+	if strings.Contains(proxy.Host, "|") || strings.Contains(proxy.Username, "|") || strings.Contains(proxy.Password, "|") ||
+		proxy.Username != strings.TrimSpace(proxy.Username) || proxy.Password != strings.TrimSpace(proxy.Password) {
+		return fmt.Sprintf("v2:%s|%q|%d|%q|%q", proxy.Protocol, proxy.Host, proxy.Port, proxy.Username, proxy.Password)
+	}
+	return legacyProxyDataKey(proxy)
+}
+
+func legacyProxyDataKey(proxy AccountDataProxy) string {
 	return fmt.Sprintf("%s|%s|%d|%s|%s", strings.TrimSpace(proxy.Protocol), strings.TrimSpace(proxy.Host), proxy.Port,
 		strings.TrimSpace(proxy.Username), strings.TrimSpace(proxy.Password))
 }
@@ -52,8 +60,8 @@ func storedProxyDataKey(proxy *model.Proxy) (string, error) {
 		return "", common.ErrSecretBoxInvalid
 	}
 	defer clear(password)
-	return fmt.Sprintf("%s|%s|%d|%s|%s", proxy.Protocol, proxy.Host, proxy.Port,
-		strings.TrimSpace(proxy.Username), strings.TrimSpace(string(password))), nil
+	return proxyDataKey(AccountDataProxy{Protocol: proxy.Protocol, Host: proxy.Host, Port: proxy.Port,
+		Username: proxy.Username, Password: string(password)}), nil
 }
 
 // ImportManagedProxyData imports only proxy rows from the sub2api DataPayload.
@@ -73,15 +81,20 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 		item.Host = strings.TrimSpace(item.Host)
 		item.Name = strings.TrimSpace(item.Name)
 		item.ProxyKey = strings.TrimSpace(item.ProxyKey)
-		if item.ProxyKey == "" {
-			item.ProxyKey = proxyDataKey(item)
+		key := proxyDataKey(item)
+		if item.ProxyKey != "" && item.ProxyKey != key && item.ProxyKey != legacyProxyDataKey(item) {
+			return result, model.ErrProxyInvalid
 		}
-		if item.ProxyKey != proxyDataKey(item) || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, item.Protocol) ||
+		item.ProxyKey = key
+		if item.ExpiryWarnDays == nil {
+			item.ExpiryWarnDays = common.GetPointer(7)
+		}
+		if !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, item.Protocol) ||
 			item.Host == "" || len(item.Host) > 255 || item.Port < 1 || item.Port > 65535 ||
 			len(item.Username) > 255 || len(item.Password) > 8192 ||
 			item.ExpiresAt != nil && (*item.ExpiresAt < 0 || *item.ExpiresAt > 253402300799) ||
 			!slices.Contains([]string{"", "active", "inactive", "disabled", "expired"}, item.Status) ||
-			!slices.Contains([]string{"", "none", "direct", "proxy"}, item.FallbackMode) || item.ExpiryWarnDays < 0 || item.ExpiryWarnDays > 36500 {
+			!slices.Contains([]string{"", "none", "direct", "proxy"}, item.FallbackMode) || *item.ExpiryWarnDays < 0 || *item.ExpiryWarnDays > 36500 {
 			return result, model.ErrProxyInvalid
 		}
 		if item.Name == "" {
@@ -97,9 +110,6 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 		}
 		if item.Status == "" {
 			item.Status = "active"
-		}
-		if item.ExpiryWarnDays == 0 {
-			item.ExpiryWarnDays = 7
 		}
 		if item.FallbackMode == "" {
 			item.FallbackMode = "none"
@@ -160,7 +170,6 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 		if tx.Find(&stored).Error != nil {
 			return model.ErrProxyStorage
 		}
-		byID := make(map[int]model.Proxy, len(stored)+len(uniqueIncoming))
 		byNameID := make(map[string]int, len(stored)+len(uniqueIncoming))
 		byKeyID := make(map[string]int, len(stored)+len(uniqueIncoming))
 		backupGraph := make(map[int]int, len(stored)+len(uniqueIncoming))
@@ -170,7 +179,7 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 			if err != nil {
 				return err
 			}
-			byID[row.Id], byKeyID[key] = row, row.Id
+			byKeyID[key] = row.Id
 			if previous, exists := byNameID[row.Name]; exists && previous != row.Id {
 				return model.ErrProxyConflict
 			}
@@ -184,10 +193,11 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 				return err
 			}
 			if id, exists := byKeyID[item.ProxyKey]; exists {
-				row := byID[id]
-				if row.Name != item.Name {
+				if existing, collision := byNameID[item.Name]; collision && existing != id {
 					return model.ErrProxyConflict
 				}
+				// Resolve backup references by the file's alias without renaming the stored row.
+				byNameID[item.Name] = id
 				incomingByNameID[item.Name] = id
 				result.ProxyReused++
 				continue
@@ -208,12 +218,12 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 			row, err := model.CreateProxyTx(tx, model.ProxyInput{
 				Name: common.GetPointer(item.Name), Protocol: common.GetPointer(item.Protocol), Host: common.GetPointer(item.Host), Port: common.GetPointer(item.Port),
 				Username: common.GetPointer(item.Username), Password: common.GetPointer(item.Password), Status: common.GetPointer(item.Status),
-				ExpiresAt: common.GetPointer(expires), FallbackMode: common.GetPointer(fallback), ExpiryWarnDays: common.GetPointer(item.ExpiryWarnDays),
+				ExpiresAt: common.GetPointer(expires), FallbackMode: common.GetPointer(fallback), ExpiryWarnDays: item.ExpiryWarnDays,
 			})
 			if err != nil {
 				return err
 			}
-			byID[row.Id], byNameID[item.Name], byKeyID[item.ProxyKey] = *row, row.Id, row.Id
+			byNameID[item.Name], byKeyID[item.ProxyKey] = row.Id, row.Id
 			incomingByNameID[item.Name] = row.Id
 			result.ProxyCreated++
 		}
@@ -221,13 +231,14 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 			id := incomingByNameID[item.Name]
 			input := model.ProxyInput{
 				Status: common.GetPointer(item.Status), ExpiresAt: common.GetPointer(int64(0)),
-				FallbackMode: common.GetPointer(item.FallbackMode), ExpiryWarnDays: common.GetPointer(item.ExpiryWarnDays),
+				FallbackMode: common.GetPointer(item.FallbackMode), ExpiryWarnDays: item.ExpiryWarnDays,
 			}
 			if item.ExpiresAt != nil {
 				input.ExpiresAt = item.ExpiresAt
 			}
 			if item.BackupProxyName == "" {
 				input.BackupProxyId = common.GetPointer(0)
+				delete(backupGraph, id)
 			} else {
 				backupID, exists := byNameID[item.BackupProxyName]
 				if !exists {
@@ -236,11 +247,9 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 				input.BackupProxyId = common.GetPointer(backupID)
 				backupGraph[id] = backupID
 			}
-			updated, err := model.UpdateManagedProxyTx(tx, id, input)
-			if err != nil {
+			if _, err := model.UpdateManagedProxyTx(tx, id, input); err != nil {
 				return err
 			}
-			byID[id] = *updated
 		}
 		// A cycle would make the expiry fallback walk forever; reject the whole
 		// file rather than leaving a closed loop in the backup graph.
@@ -339,11 +348,11 @@ func ExportManagedProxyData(ctx context.Context, ids []int) (*ProxyDataPayload, 
 			return nil, common.ErrSecretBoxInvalid
 		}
 		item := AccountDataProxy{
-			ProxyKey: fmt.Sprintf("%s|%s|%d|%s|%s", row.Protocol, row.Host, row.Port, strings.TrimSpace(row.Username), strings.TrimSpace(string(password))),
-			Name:     row.Name, Protocol: row.Protocol, Host: row.Host, Port: row.Port,
+			Name: row.Name, Protocol: row.Protocol, Host: row.Host, Port: row.Port,
 			Username: row.Username, Password: string(password), Status: row.Status,
-			FallbackMode: row.FallbackMode, ExpiryWarnDays: row.ExpiryWarnDays,
+			FallbackMode: row.FallbackMode, ExpiryWarnDays: common.GetPointer(row.ExpiryWarnDays),
 		}
+		item.ProxyKey = proxyDataKey(item)
 		clear(password)
 		if row.ExpiresAt > 0 {
 			value := row.ExpiresAt

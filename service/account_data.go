@@ -36,7 +36,7 @@ type AccountDataProxy struct {
 	ExpiresAt       *int64 `json:"expires_at,omitempty"`
 	FallbackMode    string `json:"fallback_mode,omitempty"`
 	BackupProxyName string `json:"backup_proxy_name,omitempty"`
-	ExpiryWarnDays  int    `json:"expiry_warn_days,omitempty"`
+	ExpiryWarnDays  *int   `json:"expiry_warn_days,omitempty"`
 }
 
 type AccountDataAccount struct {
