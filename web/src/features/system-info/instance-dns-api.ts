@@ -170,8 +170,9 @@ export async function testCloudflareConnection(
     request.proofToken,
     'Connection failed'
   )
-  if (response.data !== true)
+  if (response.data !== true) {
     throw createServerError(response, 'Connection failed')
+  }
   return true
 }
 

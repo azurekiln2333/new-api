@@ -238,8 +238,9 @@ test('failed settings reads show the shared settings error and allow retry', asy
   let failed = true
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/system-info/cloudflare') {
-      if (failed)
+      if (failed) {
         return { data: { success: false, message: 'Failed to load settings' } }
+      }
       return { data: { success: true, message: '', data: settings } }
     }
     throw new Error(`Unexpected GET ${url}`)

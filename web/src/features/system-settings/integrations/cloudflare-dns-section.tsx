@@ -151,8 +151,9 @@ export function CloudflareDNSSection() {
             trace.username ||
             trace.password ||
             trace.hash
-          )
+          ) {
             throw new Error()
+          }
         } catch {
           context.addIssue({
             code: 'custom',

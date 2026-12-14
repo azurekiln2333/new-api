@@ -319,11 +319,12 @@ test('mobile cards keep instance actions and show the probe reason', async () =>
   const original = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
     const media = original(query)
-    if (query.includes('639px'))
+    if (query.includes('639px')) {
       Object.defineProperty(media, 'matches', {
         value: true,
         configurable: true,
       })
+    }
     return media
   })
   const worker = instance('mobile-worker', 'stale')
