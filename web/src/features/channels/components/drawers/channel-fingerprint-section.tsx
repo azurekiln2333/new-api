@@ -49,7 +49,10 @@ import {
   recheckChannelModelFingerprint,
 } from '../../api'
 import { channelsQueryKeys } from '../../lib/query-keys'
-import type { ChannelModelFingerprintSnapshot } from '../../types'
+import type {
+  ChannelFingerprintMappingPreview,
+  ChannelModelFingerprintSnapshot,
+} from '../../types'
 
 /** Terminal or in-flight state of one stored measurement. */
 const FINGERPRINT_STATUS: Record<
@@ -268,6 +271,7 @@ export function ChannelFingerprintSection(props: {
   channelId: number
   /** The channel's enabled models; one without a snapshot was never tested. */
   models: readonly string[]
+  onMappingApplied: (saved: ChannelFingerprintMappingPreview) => void
 }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
@@ -651,12 +655,15 @@ export function ChannelFingerprintSection(props: {
         isLoading={apply.isPending}
         handleConfirm={() => {
           if (mappingModel === null || previewData === undefined) return
-          apply.mutate({
-            model: mappingModel,
-            revision: previewData.revision,
-            remove: removeRequested,
-            overwrite: needsOverwrite ? confirmOverwrite : false,
-          })
+          apply.mutate(
+            {
+              model: mappingModel,
+              revision: previewData.revision,
+              remove: removeRequested,
+              overwrite: needsOverwrite ? confirmOverwrite : false,
+            },
+            { onSuccess: props.onMappingApplied }
+          )
         }}
       >
         {mappingModel === null ? null : (

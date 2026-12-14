@@ -101,7 +101,7 @@ function ChannelIdentity(props: { channel: Channel }) {
 
 export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
   const { t } = useTranslation()
-  const { sensitiveVisible } = useChannels()
+  const { sensitiveVisible, setCurrentRow } = useChannels()
   // A closed drawer must not fetch, so the channel id only reaches the hook
   // while the details are actually visible.
   const channelId = props.open ? (props.channel?.id ?? null) : null
@@ -215,6 +215,14 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                   key={`fingerprint-${props.channel.id}`}
                   channelId={props.channel.id}
                   models={parseModelsList(props.channel.models ?? '')}
+                  onMappingApplied={(saved) => {
+                    if (!props.channel) return
+                    setCurrentRow({
+                      ...props.channel,
+                      models: saved.models.join(','),
+                      model_mapping: JSON.stringify(saved.model_mapping),
+                    })
+                  }}
                 />
               ) : null}
               {body}
