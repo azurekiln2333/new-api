@@ -312,6 +312,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	if oaiError := openAIResponseError(simpleResponse.Error); oaiError != nil {
+		service.CaptureUpstreamError(c.Request.Context(), resp, responseBody)
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 

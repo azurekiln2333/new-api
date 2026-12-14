@@ -786,7 +786,7 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 	defer func() {
 		outcome.upstreamStatus = upstreamStatus
 		// Oversized or unreadable refusals can exit before the error decoder runs.
-		if upstreamError == nil && upstreamStatus != nil && *upstreamStatus >= http.StatusBadRequest {
+		if upstreamError == nil && upstreamStatus != nil && *upstreamStatus != http.StatusOK {
 			upstreamError = &upstreamErrorDetail{Status: *upstreamStatus, Body: truncateUpstreamText(diagnosticResponse, upstreamErrorBodyLimit)}
 		}
 		outcome.upstreamError = upstreamError
@@ -1227,6 +1227,12 @@ func upstreamErrorFromResponse(status int, body []byte, headers http.Header, cha
 	prefix := body[:min(len(body), channelTestDiagnosticBodyLimit)]
 	sanitized, _ := sanitizeChannelTestResponseBody(prefix, len(prefix) < len(body), headers, channel, info)
 	detail := upstreamErrorDetail{Status: status, Body: truncateUpstreamText(sanitized, upstreamErrorBodyLimit)}
+	for _, path := range []string{"response.error", "response.status_details.error"} {
+		if nested := ojson.GetBytes(body, path); nested.IsObject() {
+			body = []byte(nested.Raw)
+			break
+		}
+	}
 	field := func(key string, size int) string {
 		value := ojson.GetBytes(body, "error."+key)
 		if !value.Exists() {

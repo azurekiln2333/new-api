@@ -429,6 +429,17 @@ func WithUpstreamErrorCapture(ctx context.Context, capture func(int, http.Header
 	return context.WithValue(ctx, upstreamErrorCaptureKey{}, capture)
 }
 
+// CaptureUpstreamError is called only after a handler identifies a refusal.
+// A protocol error can arrive in a successful HTTP response or an SSE frame.
+func CaptureUpstreamError(ctx context.Context, resp *http.Response, body []byte) {
+	if ctx == nil || resp == nil || common.IsSiteReview(ctx) {
+		return
+	}
+	if capture, ok := ctx.Value(upstreamErrorCaptureKey{}).(func(int, http.Header, []byte)); ok && capture != nil {
+		capture(resp.StatusCode, resp.Header, body)
+	}
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	if common.IsSiteReview(ctx) {
 		if resp.Body != nil {
@@ -449,11 +460,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return
 	}
 	CloseResponseBodyGracefully(resp)
-	if ctx != nil && resp.StatusCode >= http.StatusBadRequest {
-		if capture, ok := ctx.Value(upstreamErrorCaptureKey{}).(func(int, http.Header, []byte)); ok {
-			capture(resp.StatusCode, resp.Header, responseBody)
-		}
-	}
+	CaptureUpstreamError(ctx, resp, responseBody)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
