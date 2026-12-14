@@ -180,7 +180,8 @@ const siteReviewPlugin: TaskPluginOption = {
 test('an unavailable review key prompts reselection from paginated API keys', async () => {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
     expect(url).toBe('/api/request_plugin/review_tokens')
-    const page = (options?.params as { p: number }).p
+    const page = get.mock.calls.length
+    expect(options?.params).toMatchObject({ p: page })
     return {
       data: {
         success: true,
