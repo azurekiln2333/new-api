@@ -205,7 +205,9 @@ test('a successful formatted JSON response shows its contents on one line and ke
   await user.click(
     screen.getByRole('button', { name: 'Response details: model-a' })
   )
-  const details = await screen.findByRole('dialog', { name: 'Response details' })
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
   expect(
     within(details).getByTestId('channel-test-response-body').textContent
   ).toBe(body)
