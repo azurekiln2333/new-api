@@ -56,6 +56,9 @@ func channelFingerprintAdmission(ctx context.Context, channelID int, modelName s
 }
 
 func fingerprintSnapshotAllocation(channel *model.Channel, modelName string) (model.ChannelAllocation, bool) {
+	// Only public Keys qualify for the plaza. Preserve the first bound Key
+	// for admin diagnostics when no public Key can serve this model.
+	var fallback model.ChannelAllocation
 	for position := range channel.GetKeys() {
 		if channel.ChannelInfo.IsMultiKey {
 			if status, recorded := channel.ChannelInfo.MultiKeyStatusList[position]; recorded && status != common.ChannelStatusEnabled {
@@ -69,9 +72,14 @@ func fingerprintSnapshotAllocation(channel *model.Channel, modelName string) (mo
 		if !channel.KeyServesModel(position, modelName) {
 			continue
 		}
-		return allocation, true
+		if !channel.ChannelInfo.IsMultiKey || allocation.UserID == 0 {
+			return allocation, true
+		}
+		if fallback.Revision == 0 {
+			fallback = allocation
+		}
 	}
-	return model.ChannelAllocation{}, false
+	return fallback, fallback.Revision > 0
 }
 
 // channelFingerprintProbeAdmission re-runs the fixed gate before every paid
