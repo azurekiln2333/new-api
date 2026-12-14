@@ -54,20 +54,26 @@ func observeInstance(state *model.InstanceDNSState, ip, boot, health string, now
 		state.Successes, state.Failures = 0, 0
 	}
 	state.Health = health
-	if state.LastCheck > 0 && now-state.LastCheck < 60 {
-		return
-	}
-	state.LastCheck = now
+	// An immediate retry must break the opposite streak without counting a
+	// second observation of the same outcome inside the one-minute window.
+	recent := now-state.LastCheck < 60
 	switch health {
 	case "healthy":
 		state.Failures = 0
+		if recent && state.Successes > 0 {
+			return
+		}
 		state.Successes = min(state.Successes+1, 2)
 	case "stale", "unreachable", "unhealthy", "tls_failed":
 		state.Successes = 0
+		if recent && state.Failures > 0 {
+			return
+		}
 		state.Failures = min(state.Failures+1, 3)
 	default:
 		state.Successes, state.Failures = 0, 0
 	}
+	state.LastCheck = now
 }
 
 func (cycle *instanceDNSCycle) checkNodes(ctx context.Context, now int64, probe instanceProbe) error {
