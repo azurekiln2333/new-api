@@ -105,28 +105,31 @@ func requestPluginChanges(before, after []request_plugin_setting.Instance) []str
 	}
 	for i, instance := range after {
 		index, exists := previous[instance.ID]
+		var old request_plugin_setting.Instance
 		if !exists {
 			changes = append(changes, "instance_added")
-			continue
-		}
-		delete(previous, instance.ID)
-		old := before[index]
-		if i != index {
-			changes = append(changes, "order")
-		}
-		if old.Enabled != instance.Enabled {
-			changes = append(changes, "enabled")
-		}
-		if old.Plugin != instance.Plugin || old.Name != instance.Name {
-			changes = append(changes, "instance")
-		}
-		if old.Global != instance.Global || !slices.Equal(old.Groups, instance.Groups) || !slices.Equal(old.Models, instance.Models) || !reflect.DeepEqual(old.PluginScope, instance.PluginScope) {
-			changes = append(changes, "scope")
+		} else {
+			delete(previous, instance.ID)
+			old = before[index]
+			if i != index {
+				changes = append(changes, "order")
+			}
+			if old.Enabled != instance.Enabled {
+				changes = append(changes, "enabled")
+			}
+			if old.Plugin != instance.Plugin || old.Name != instance.Name {
+				changes = append(changes, "instance")
+			}
+			if old.Global != instance.Global || !slices.Equal(old.Groups, instance.Groups) || !slices.Equal(old.Models, instance.Models) || !reflect.DeepEqual(old.PluginScope, instance.PluginScope) {
+				changes = append(changes, "scope")
+			}
 		}
 		if !slices.Equal(old.Config, instance.Config) {
 			changes = append(changes, "config")
 			var left, right map[string]json.RawMessage
-			_ = common.Unmarshal(old.Config, &left)
+			if len(old.Config) > 0 {
+				_ = common.Unmarshal(old.Config, &left)
+			}
 			_ = common.Unmarshal(instance.Config, &right)
 			for _, field := range []string{"keywords", "reviewEnabled", "reviewModel", "reviewPrompt", "reviewPolicy", request_plugin_setting.ReviewSecretField} {
 				if !slices.Equal(left[field], right[field]) {
