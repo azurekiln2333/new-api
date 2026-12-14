@@ -790,10 +790,34 @@ func TestInstanceDNSRotation(t *testing.T) {
 	_, states, err = model.InstanceDNSOverview(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "last_healthy", states["one"].DNS)
+	// The audit must remain intelligible after instance cleanup and unbinding.
+	for _, source := range []any{&model.SystemInstance{}, &model.InstanceDNSState{}, &model.InstanceDNSSettings{}} {
+		require.NoError(t, db.Where("1 = 1").Delete(source).Error)
+	}
+	t.Setenv("CRYPTO_SECRET", "changed")
 	var audits []model.AuditEventOutbox
-	require.NoError(t, db.Find(&audits).Error)
+	require.NoError(t, db.Order("id").Find(&audits).Error)
 	require.Len(t, audits, 6)
-	for _, audit := range audits {
+	for i, audit := range audits {
 		assert.NotContains(t, audit.ParamsJson, "test-token")
+		assert.NotContains(t, audit.ParamsJson, secret)
+		var params map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(audit.ParamsJson, &params))
+		assert.Equal(t, settings.ZoneID, params["zone_id"])
+		assert.Equal(t, settings.RecordName, params["record_name"])
+		assert.Equal(t, audit.RequestId, params["operation_id"])
+		assert.NotEmpty(t, params["node_name"])
+		assert.NotEmpty(t, params["target_ip"])
+		if i == 0 {
+			assert.Equal(t, "uncertain", params["outcome"])
+			assert.Equal(t, audits[1].RequestId, audit.RequestId)
+		} else {
+			assert.Equal(t, "applied", params["outcome"])
+			assert.NotEmpty(t, params["record_id"])
+		}
+		if i == 3 {
+			assert.Equal(t, "8.8.8.8", params["target_ip"])
+			assert.Equal(t, "8.8.4.4", params["remaining_ip"])
+		}
 	}
 }

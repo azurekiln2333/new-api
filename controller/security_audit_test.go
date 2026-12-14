@@ -1051,10 +1051,15 @@ func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "test-only-token")
 	response = securityAuditCall(router, http.MethodPut, path, jwt, proof, body)
 	assert.Equal(t, http.StatusForbidden, response.Code)
+	require.NoError(t, model.DB.Delete(&stored).Error)
 	var events []model.AuditEventOutbox
 	require.NoError(t, model.DB.Where("action = ?", operation.Scope).Find(&events).Error)
 	require.Len(t, events, 1)
 	assert.NotContains(t, events[0].ParamsJson, "test-only-token")
+	assert.NotContains(t, events[0].ParamsJson, stored.SealedToken)
+	assert.Contains(t, events[0].ParamsJson, stored.ZoneID)
+	assert.Contains(t, events[0].ParamsJson, stored.RecordName)
+	assert.Contains(t, events[0].ParamsJson, stored.ProbeMode)
 }
 
 func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
