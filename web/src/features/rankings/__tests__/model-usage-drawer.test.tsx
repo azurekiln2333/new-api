@@ -244,7 +244,7 @@ describe('ModelUsageDrawer', () => {
       expect(drawer.getByText('s***n')).toBeVisible()
       expect(request).toHaveBeenCalledWith(
         '/api/rankings/model-usage',
-        expect.objectContaining({ params: { model, period: 'week' } })
+        expect.objectContaining({ params: { model, period: 'rolling_7d' } })
       )
       expect(router.state.location.pathname).toBe('/rankings')
       expect(router.state.location.search).toEqual({ period: 'week' })
@@ -427,7 +427,7 @@ describe('ModelUsageDrawer', () => {
             'rankings',
             'model-usage',
             'gpt-fixture',
-            'week',
+            'rolling_7d',
             11,
             ROLE.USER,
           ],
@@ -456,7 +456,7 @@ describe('ModelUsageDrawer', () => {
             'rankings',
             'model-usage',
             'gpt-fixture',
-            'week',
+            'rolling_7d',
             22,
             ROLE.USER,
           ],

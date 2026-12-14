@@ -9211,6 +9211,19 @@
     "Manage source": "管理節點",
     "Management key is required.": "請填寫管理金鑰。",
     "No CPA sources configured yet.": "尚未設定任何 CPA 節點。",
-    "Optional, defaults to domain": "選填，留空預設使用網域"
+    "Optional, defaults to domain": "選填，留空預設使用網域",
+    "Calendar periods": "自然時間範圍",
+    "Rankings period: All time": "全部時間",
+    "Rankings period: Last 24 hours": "24 小時內",
+    "Rankings period: Last 30 days": "30 天內",
+    "Rankings period: Last 365 days": "365 天內",
+    "Rankings period: Last 7 days": "7 天內",
+    "Rankings period: This month": "本月",
+    "Rankings period: This week": "本週",
+    "Rankings period: This year": "本年",
+    "Rankings period: Today": "今天",
+    "Rolling periods": "滾動時間範圍",
+    "Token share by model author · {{period}}": "各模型廠商 Token 佔比 · {{period}}",
+    "Token usage by model · {{period}}": "各模型 Token 用量 · {{period}}"
   }
 }

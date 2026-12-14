@@ -372,6 +372,7 @@ jobs:
           LOG_FILE="$OUTPUT_DIR/migration.log"
           RELEASED_DIR="$RUNNER_TEMP/released-baseline"
           mkdir -p "$OUTPUT_DIR/logs"
+          R53_STORES=()
 
           echo "Current source: $(git rev-parse HEAD)" | tee -a "$LOG_FILE"
           gh api repos/azurekiln2333/new-api/releases/latest > "$OUTPUT_DIR/latest-release.json"
@@ -470,6 +471,12 @@ jobs:
               fi
               run_probe "$GITHUB_WORKSPACE" "$installation-first" "$scenario" "$primary_dsn" "$sqlite_path" "$log_dsn" "$log_dialect" "$shared"
               run_probe "$GITHUB_WORKSPACE" "$installation-second" "$scenario" "$primary_dsn" "$sqlite_path" "$log_dsn" "$log_dialect" "$shared"
+              if [ "$installation" = upgrade ] && [ "$log_dialect" != clickhouse ]; then
+                # Preserve the exact upgraded DSNs without publishing credentials.
+                R53_STORES+=("$(jq -cn --arg scenario "$scenario" --arg dsn "$primary_dsn" --arg sqlite "$sqlite_path" \
+                  --arg log_dsn "$log_dsn" --arg log_dialect "$log_dialect" --arg shared "$shared" \
+                  '{scenario:$scenario,dsn:$dsn,sqlite:$sqlite,log_dsn:$log_dsn,log_dialect:$log_dialect,shared:$shared}')")
+              fi
             done
           done
           python3 - "$OUTPUT_DIR" "$(git rev-parse HEAD)" "$RELEASED_BASELINE_SHA" <<'PY'
@@ -493,6 +500,47 @@ jobs:
           report = {"scope": "usage physical schema across all topologies, additive subscription codes and redeem-only policy with legacy quota/default preservation, and stable allocation/mapping/ledger/audit preservation on shared relational stores; behavioral gates remain separate", "current_sha": current_sha, "released_sha": released_sha, "completed": sorted(actual)}
           (output / "matrix-report.json").write_text(json.dumps(report, indent=2) + "\n")
           print(f"Verified {len(actual)} startup invocations, including both current startups in every fresh/upgrade topology")
+          PY
+          # Behavior runs only after all 35 exact-source startup invocations pass.
+          # DSNs stay in process memory and never enter the uploaded artifact.
+          while IFS= read -r store; do
+            scenario=$(jq -er '.scenario' <<< "$store")
+            set +e
+            SQL_DSN=$(jq -er '.dsn' <<< "$store") \
+            LOG_SQL_DSN=$(jq -r '.log_dsn' <<< "$store") \
+            SQLITE_PATH=$(jq -er '.sqlite' <<< "$store") \
+            MIGRATION_LOG_DIALECT=$(jq -er '.log_dialect' <<< "$store") \
+            MIGRATION_SHARED_LOG=$(jq -er '.shared' <<< "$store") \
+            R53_RELEASED_MANIFEST="$OUTPUT_DIR/$scenario.legacy.json" \
+            R53_RELEASED_SCENARIO="$scenario" \
+            R53_MIGRATION_COMPLETED="$OUTPUT_DIR/completed.tsv" \
+            R53_RELEASED_SHA="$RELEASED_BASELINE_SHA" \
+            R53_CURRENT_SHA="$(git rev-parse HEAD)" \
+            go test -json -p 1 -count=1 ./model -run '^TestReleasedModelRemovalAndLogCleanup$' \
+              > "$OUTPUT_DIR/$scenario.r53-behavior.jsonl" 2>&1
+            behavior_status=$?
+            set -e
+            if [ "$behavior_status" -ne 0 ]; then
+              cat "$OUTPUT_DIR/$scenario.r53-behavior.jsonl"
+              exit "$behavior_status"
+            fi
+          done < <(printf '%s\n' "${R53_STORES[@]}")
+          python3 - "$OUTPUT_DIR" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          output = pathlib.Path(sys.argv[1])
+          stages = ("historical_ids_verified", "one_channel_removed", "all_channels_and_metadata_removed", "verified_logs_cleared", "replayed")
+          scenarios = tuple(f"{topology}-upgrade" for topology in ("sqlite-shared", "mysql-shared", "postgres-shared", "mysql-sqlite", "mysql-mysql", "postgres-postgres"))
+          for scenario in scenarios:
+              events = [json.loads(line) for line in (output / f"{scenario}.r53-behavior.jsonl").read_text().splitlines() if line.startswith("{")]
+              expected = {"TestReleasedModelRemovalAndLogCleanup"} | {f"TestReleasedModelRemovalAndLogCleanup/{stage}" for stage in stages}
+              passes = [event["Test"] for event in events if event.get("Action") == "pass" and "Test" in event]
+              rejected = [event for event in events if event.get("Action") in ("skip", "fail")]
+              if rejected or set(passes) != expected or len(passes) != len(expected):
+                  raise SystemExit(f"R53 same-store evidence incomplete for {scenario}: passes={passes}, rejected={rejected}")
+          print("Verified R53 historical IDs through model removal, guarded cleanup and replay on all six relational topologies")
           PY
 
       - name: Upload released migration logs
@@ -1384,6 +1432,21 @@ jobs:
         run: |
           go test -p 1 -count=1 -v ./model -run '^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix|TestModelKeyRouteDatabaseMatrix)$'
           go test -p 1 -count=1 -v ./controller -run '^TestModelManagementDatabaseMatrix$'
+
+      - name: Verify model removal keeps usage history and financial rows
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required model removal MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required model removal PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./controller -run '^TestModelDeletionDatabaseMatrix$'
+
+      - name: Verify ranking periods and the shared calendar window
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './service'))) }}
+        run: |
+          : "${TEST_MYSQL_DSN:?Required ranking periods MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required ranking periods PostgreSQL fixture DSN is missing}"
+          go test -p 1 -count=1 -v ./service -run '^(TestRankingPeriodsResolveCalendarAndRollingWindows|TestRankingLegacyPeriodsAndDefaultsRemainRolling|TestRankingCacheTokensDatabaseMatrix)$'
+          go test -p 1 -count=1 -v ./controller -run '^TestRankingAndModelUsageEndpointsShareCalendarWindow$'
 
       - name: Verify raw request session and review race matrix with required branch evidence
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
@@ -2383,6 +2446,8 @@ jobs:
     env:
       CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       E2E_BASE_URL: http://127.0.0.1:3000
+      # Exercise site-local midnight at a non-hour UTC offset in rankings.
+      TZ: Asia/Kathmandu
       E2E_ROOT_PASSWORD: E2e-Root-Passw0rd!
       CGO_ENABLED: '1'
       GOWORK: 'off'

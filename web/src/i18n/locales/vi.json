@@ -9211,6 +9211,19 @@
     "Manage source": "Quản lý nguồn",
     "Management key is required.": "Cần có khóa quản lý.",
     "No CPA sources configured yet.": "Chưa có nguồn CPA nào được cấu hình.",
-    "Optional, defaults to domain": "Tùy chọn, mặc định dùng tên miền"
+    "Optional, defaults to domain": "Tùy chọn, mặc định dùng tên miền",
+    "Calendar periods": "Khoảng thời gian theo lịch",
+    "Rankings period: All time": "Mọi thời điểm",
+    "Rankings period: Last 24 hours": "24 giờ qua",
+    "Rankings period: Last 30 days": "30 ngày qua",
+    "Rankings period: Last 365 days": "365 ngày qua",
+    "Rankings period: Last 7 days": "7 ngày qua",
+    "Rankings period: This month": "Tháng này",
+    "Rankings period: This week": "Tuần này",
+    "Rankings period: This year": "Năm nay",
+    "Rankings period: Today": "Hôm nay",
+    "Rolling periods": "Khoảng thời gian trượt",
+    "Token share by model author · {{period}}": "Tỷ lệ token theo nhà phát triển mô hình · {{period}}",
+    "Token usage by model · {{period}}": "Mức sử dụng token theo mô hình · {{period}}"
   }
 }

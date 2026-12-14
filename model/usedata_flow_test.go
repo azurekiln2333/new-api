@@ -2,9 +2,15 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +23,337 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// This mode opens the exact stores left by the released migration probe. It
+// never creates a database, migrates a schema, or recreates financial fixtures.
+func TestReleasedModelRemovalAndLogCleanup(t *testing.T) {
+	manifestPath := os.Getenv("R53_RELEASED_MANIFEST")
+	if manifestPath == "" {
+		t.Skip("R53_RELEASED_MANIFEST selects the hosted same-store verification")
+	}
+	scenario := os.Getenv("R53_RELEASED_SCENARIO")
+	require.NotEmpty(t, scenario)
+	require.True(t, strings.HasSuffix(scenario, "-upgrade"))
+	completed, err := os.ReadFile(os.Getenv("R53_MIGRATION_COMPLETED"))
+	require.NoError(t, err)
+	for _, phase := range []struct{ name, sha string }{
+		{"seed", os.Getenv("R53_RELEASED_SHA")},
+		{"upgrade-first", os.Getenv("R53_CURRENT_SHA")},
+		{"upgrade-second", os.Getenv("R53_CURRENT_SHA")},
+	} {
+		require.NotEmpty(t, phase.sha)
+		require.Equal(t, 1, strings.Count(string(completed), scenario+"\t"+phase.name+"\t"+phase.sha+"\n"), "same-store behavior requires the completed exact-source startup chain")
+	}
+	var manifest struct {
+		Financial struct {
+			Version    int                              `json:"version"`
+			Database   string                           `json:"database"`
+			Stage      string                           `json:"stage"`
+			Released   []releasedFinancialBehaviorTable `json:"released"`
+			AfterFirst []releasedFinancialBehaviorTable `json:"after_first"`
+		} `json:"r53_financial"`
+	}
+	encoded, err := os.ReadFile(manifestPath)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(encoded, &manifest))
+	require.Equal(t, 1, manifest.Financial.Version)
+	require.Equal(t, "first_verified", manifest.Financial.Stage)
+	require.Len(t, manifest.Financial.Released, 6)
+	require.Len(t, manifest.Financial.AfterFirst, 6)
+	primary, logs := openReleasedFinancialBehaviorStores(t, manifest.Financial.Database)
+	beforeCounts := make(map[string]int64, 6)
+	ids := make(map[string]int, 6)
+	for i, table := range []string{"users", "tokens", "top_ups", "user_subscriptions", "subscription_orders", "subscription_pre_consume_records"} {
+		released, current := manifest.Financial.Released[i].Table, manifest.Financial.AfterFirst[i].Table
+		require.Equal(t, table, released.Name)
+		require.Equal(t, table, current.Name)
+		require.Len(t, released.Rows, 1)
+		require.Len(t, current.Rows, 1)
+		require.NotNil(t, released.Rows[0]["id"])
+		require.Equal(t, released.Rows[0]["id"], current.Rows[0]["id"])
+		id, err := strconv.Atoi(*released.Rows[0]["id"])
+		require.NoError(t, err)
+		require.Positive(t, id)
+		ids[table] = id
+		var count int64
+		require.NoError(t, primary.Table(table).Count(&count).Error)
+		beforeCounts[table] = count
+		stored := readReleasedFinancialBehaviorRow(t, primary, table, id)
+		require.Equal(t, current.Rows[0], stored)
+		for column, expected := range released.Rows[0] {
+			require.Equal(t, expected, stored[column], "released field %s.%s must survive before behavior starts", table, column)
+		}
+	}
+	var user User
+	var token Token
+	require.NoError(t, primary.First(&user, ids["users"]).Error)
+	require.NoError(t, primary.First(&token, ids["tokens"]).Error)
+	require.Equal(t, "r53-history", user.Username)
+	require.Equal(t, user.Id, token.UserId)
+	require.Equal(t, 9000, user.Quota)
+	require.Equal(t, 123, user.UsedQuota)
+	require.Equal(t, 2, user.RequestCount)
+	require.Equal(t, 700, token.RemainQuota)
+	require.Equal(t, 30, token.UsedQuota)
+	var subscription UserSubscription
+	var charge SubscriptionPreConsumeRecord
+	require.NoError(t, primary.First(&subscription, ids["user_subscriptions"]).Error)
+	require.NoError(t, primary.First(&charge, ids["subscription_pre_consume_records"]).Error)
+	require.Equal(t, user.Id, subscription.UserId)
+	require.Equal(t, user.Id, charge.UserId)
+	require.Equal(t, subscription.Id, charge.UserSubscriptionId)
+	require.EqualValues(t, 1000, subscription.AmountTotal)
+	require.EqualValues(t, 25, subscription.AmountUsed)
+	require.EqualValues(t, 25, charge.PreConsumed)
+	require.Equal(t, "consumed", charge.Status)
+	var order SubscriptionOrder
+	var topup TopUp
+	require.NoError(t, primary.First(&order, ids["subscription_orders"]).Error)
+	require.NoError(t, primary.First(&topup, ids["top_ups"]).Error)
+	require.Equal(t, user.Id, order.UserId)
+	require.Equal(t, user.Id, topup.UserId)
+	require.Equal(t, "charged_quota=25", order.ProviderPayload)
+	require.EqualValues(t, 50, topup.Amount)
+	require.Equal(t, 1.0, topup.Money)
+	installed, err := UsageReadLineageInstalled(t.Context())
+	require.NoError(t, err)
+	require.False(t, installed, "the migration probe's physical schema rows must not impersonate an operational lineage")
+
+	const name, keep = "r53-released-history-model", "r53-released-history-keep"
+	const start, end int64 = 1_700_006_400, 1_700_009_999
+	metadata := Model{ModelName: name, NameRule: NameRuleExact, Status: 1}
+	require.NoError(t, metadata.Insert())
+	channels := []Channel{
+		{Name: "R53 released first", Type: 1, Key: "r53-released-first", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
+		{Name: "R53 released second", Type: 1, Key: "r53-released-second", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
+	}
+	for i := range channels {
+		require.NoError(t, primary.Create(&channels[i]).Error)
+		require.NoError(t, channels[i].UpdateAbilities(primary))
+	}
+	require.NoError(t, primary.Create(&QuotaData{UserID: user.Id, Username: user.Username, ModelName: name,
+		CreatedAt: start, Count: 1, TokenUsed: 40, Quota: 3, CacheReadTokens: 10, CacheCreationTokens: 2}).Error)
+	report, err := NewUsageSourceReport(t.Context(), UsageEventSourceRelay, UsageEventKindConsume, UsageEventInput{
+		OccurredAt: start + 100, UserID: int64(user.Id), Username: user.Username, TokenID: int64(token.Id), TokenName: token.Name,
+		ChannelID: int64(channels[0].Id), ModelName: name, GroupName: "default", WriterNode: common.NodeName, ExportNode: common.NodeName,
+		RequestID: "r53-released-history-usage", PromptTokens: 100, CompletionTokens: 20, QuotaMagnitude: 7,
+		CacheReadTokens: 30, CacheWriteTokens: 5, UsageSemantic: UsageSemanticOpenAI,
+		KnownMask: UsageEventKnownUserID | UsageEventKnownUsername | UsageEventKnownTokenID | UsageEventKnownTokenName |
+			UsageEventKnownChannelID | UsageEventKnownModelName | UsageEventKnownGroupName | UsageEventKnownWriterNode |
+			UsageEventKnownExportNode | UsageEventKnownRequestID | UsageEventKnownUpstreamRequestID | UsageEventKnownPromptTokens |
+			UsageEventKnownCompletionTokens | UsageEventKnownQuota | UsageEventKnownCacheReadTokens | UsageEventKnownCacheWriteTokens | UsageEventKnownUsageSemantic,
+	})
+	require.NoError(t, err)
+	require.NoError(t, PrepareUsageSourceReport(t.Context(), report))
+	require.NoError(t, ConfirmUsageSourceReport(t.Context(), report, UsageEventSourceReady, "r53-released-finalized"))
+	logContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	logContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	logContext.Set("username", user.Username)
+	logContext.Set(common.RequestIdKey, report.Input.RequestID)
+	other := NewLogOther()
+	other.SetPublic("cache_tokens", 30)
+	other.SetPublic("cache_write_tokens", 5)
+	other.SetPublic("usage_semantic", "openai")
+	other.SetAdmin("submit_node_name", common.NodeName)
+	RecordConsumeLog(logContext, user.Id, RecordConsumeLogParams{UsageReport: report, ChannelId: channels[0].Id,
+		TokenId: token.Id, TokenName: token.Name, ModelName: name, Group: "default", PromptTokens: 100, CompletionTokens: 20, Quota: 7, Other: other})
+	var acknowledgement UsageLegacyAcknowledgement
+	require.NoError(t, primary.Where("event_key = ?", report.Input.EventKey).Take(&acknowledgement).Error)
+	require.Positive(t, acknowledgement.QuotaDataID)
+	baseline, err := InspectUsageLegacyQuotaData(t.Context())
+	require.NoError(t, err)
+	lineage := transitionTestLineage(baseline)
+	lineage.LegacySourceNamespace, lineage.LegacyCollectionEpoch = strings.Repeat("9", 32), strings.Repeat("8", 32)
+	importTransitionTestLogs(t, logs, lineage, 1, end)
+	var checkpoints int64
+	require.NoError(t, primary.Model(&UsageEventBackfill{}).Where("source_namespace = ? AND verified_at > 0", lineage.LegacySourceNamespace).Count(&checkpoints).Error)
+	require.EqualValues(t, 1, checkpoints)
+	require.NoError(t, ActivateUsageStatisticsLineage(t.Context(), lineage, baseline))
+	var refundCount int64
+	require.NoError(t, primary.Model(&UsageEvent{}).Where("user_id = ? AND kind = ?", user.Id, UsageEventKindRefund).Count(&refundCount).Error)
+	for _, stage := range []string{"historical_ids_verified", "one_channel_removed", "all_channels_and_metadata_removed", "verified_logs_cleared", "replayed"} {
+		t.Run(stage, func(t *testing.T) {
+			switch stage {
+			case "one_channel_removed":
+				channels[0].Models = keep
+				require.NoError(t, channels[0].Update())
+				var sibling Channel
+				require.NoError(t, primary.First(&sibling, channels[1].Id).Error)
+				assert.Equal(t, name+","+keep, sibling.Models)
+			case "all_channels_and_metadata_removed":
+				result, err := DeleteModelMetadata([]int{metadata.Id}, true, false)
+				require.NoError(t, err)
+				assert.Equal(t, ModelDeleteResult{DeletedCount: 1, UpdatedChannels: 1}, result)
+				for _, channel := range channels {
+					var stored Channel
+					require.NoError(t, primary.First(&stored, channel.Id).Error)
+					assert.Equal(t, keep, stored.Models)
+				}
+			case "verified_logs_cleared":
+				// Other migration fixtures share the store. Check both target logs
+				// explicitly and account for the entire eligible batch.
+				for _, requestID := range []string{"released-migration-usage", report.Input.RequestID} {
+					var count int64
+					require.NoError(t, logs.Model(&Log{}).Where("request_id = ? AND created_at <= ?", requestID, end).Count(&count).Error)
+					require.EqualValues(t, 1, count, requestID)
+				}
+				eligible, err := CountOldLog(t.Context(), end+1)
+				require.NoError(t, err)
+				deleted, err := DeleteOldLogBatch(t.Context(), end+1, 100)
+				require.NoError(t, err)
+				assert.Equal(t, eligible, deleted)
+				remaining, err := CountOldLog(t.Context(), end+1)
+				require.NoError(t, err)
+				assert.Zero(t, remaining)
+			case "replayed":
+				require.NoError(t, ConfirmUsageSourceReport(t.Context(), report, UsageEventSourceReady, "r53-released-finalized"))
+			}
+			for i, table := range manifest.Financial.AfterFirst {
+				assert.Equal(t, table.Table.Rows[0], readReleasedFinancialBehaviorRow(t, primary, table.Table.Name, ids[table.Table.Name]), "released ID at stage %s table %d", stage, i)
+				var count int64
+				require.NoError(t, primary.Table(table.Table.Name).Count(&count).Error)
+				assert.Equal(t, beforeCounts[table.Table.Name], count, "no added or removed financial rows")
+			}
+			usage, err := GetModelUsageTotals(t.Context(), name, start, end)
+			require.NoError(t, err)
+			assert.Equal(t, ModelUsageTotals{Requests: 2, Tokens: 160, Quota: 10}, usage)
+			rankings, err := GetRankingQuotaTotals(start, end)
+			require.NoError(t, err)
+			var modelTotals []RankingQuotaTotal
+			for _, total := range rankings {
+				if total.ModelName == name {
+					modelTotals = append(modelTotals, total)
+				}
+			}
+			assert.Equal(t, []RankingQuotaTotal{{ModelName: name, TotalTokens: 160, CacheReadTokens: 40, CacheCreationTokens: 7}}, modelTotals)
+			users, err := GetModelUserUsageRanking(t.Context(), name, start, end, 20)
+			require.NoError(t, err)
+			assert.Equal(t, []UserRankingRow{{UserID: user.Id, Requests: 2, Tokens: 160, Quota: 10}}, users)
+			var retainedEvent UsageEvent
+			require.NoError(t, primary.Where("event_key = ?", report.Input.EventKey).Take(&retainedEvent).Error)
+			assert.Equal(t, UsageEventSourceReady, retainedEvent.SourceState)
+			assert.Equal(t, UsageEventProjectionVersion, retainedEvent.AppliedVersion)
+			var acknowledgements int64
+			require.NoError(t, primary.Model(&UsageLegacyAcknowledgement{}).Where("event_key = ?", report.Input.EventKey).Count(&acknowledgements).Error)
+			assert.EqualValues(t, 1, acknowledgements)
+			charges, malformed, err := GetSubscriptionBalanceUsedQuota(t.Context(), []int{user.Id})
+			require.NoError(t, err)
+			assert.Zero(t, malformed)
+			assert.Equal(t, map[int]int64{user.Id: 25}, charges)
+			var refunds int64
+			require.NoError(t, primary.Model(&UsageEvent{}).Where("user_id = ? AND kind = ?", user.Id, UsageEventKindRefund).Count(&refunds).Error)
+			assert.Equal(t, refundCount, refunds, "cleanup and replay must not create a refund fact")
+			var retained int64
+			require.NoError(t, logs.Model(&Log{}).Where("request_id = ?", report.Input.RequestID).Count(&retained).Error)
+			if stage == "verified_logs_cleared" || stage == "replayed" {
+				assert.Zero(t, retained)
+			} else {
+				assert.EqualValues(t, 1, retained)
+			}
+		})
+	}
+}
+
+type releasedFinancialBehaviorTable struct {
+	Table struct {
+		Name string               `json:"table"`
+		Rows []map[string]*string `json:"rows"`
+	} `json:"table"`
+}
+
+func openReleasedFinancialBehaviorStores(t *testing.T, database string) (*gorm.DB, *gorm.DB) {
+	t.Helper()
+	previousDB, previousLogDB := DB, LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousSQLite, previousRedis, previousMemory := common.SQLitePath, common.RedisEnabled, common.MemoryCacheEnabled
+	previousConsume, previousExport := common.LogConsumeEnabled, common.DataExportEnabled
+	common.SQLitePath = os.Getenv("SQLITE_PATH")
+	require.NotEmpty(t, os.Getenv("SQL_DSN"))
+	if strings.HasPrefix(os.Getenv("SQL_DSN"), "local") || strings.HasPrefix(os.Getenv("LOG_SQL_DSN"), "local") {
+		_, err := os.Stat(common.SQLitePath)
+		require.NoError(t, err, "the existing probe SQLite file must exist before opening")
+		require.Equal(t, os.Getenv("R53_RELEASED_SCENARIO")+".sqlite", filepath.Base(common.SQLitePath))
+	}
+	primary, mainType, err := chooseDB("SQL_DSN", false)
+	require.NoError(t, err)
+	require.Equal(t, database, string(mainType))
+	scenario := os.Getenv("R53_RELEASED_SCENARIO")
+	if mainType != common.DatabaseTypeSQLite {
+		require.Equal(t, "migration_"+strings.ReplaceAll(scenario, "-", "_")+"_primary", primary.Migrator().CurrentDatabase())
+	}
+	logs, logType := primary, mainType
+	if os.Getenv("LOG_SQL_DSN") != "" {
+		logs, logType, err = chooseDB("LOG_SQL_DSN", true)
+		require.NoError(t, err)
+	}
+	require.NotEqual(t, common.DatabaseTypeClickHouse, logType, "ClickHouse cleanup remains fail-closed and outside this relational behavior mode")
+	require.Equal(t, os.Getenv("MIGRATION_LOG_DIALECT"), string(logType))
+	require.Equal(t, os.Getenv("MIGRATION_SHARED_LOG") == "true", logs == primary)
+	if logs != primary && logType != common.DatabaseTypeSQLite {
+		require.Equal(t, "migration_"+strings.ReplaceAll(scenario, "-", "_")+"_log", logs.Migrator().CurrentDatabase())
+	}
+	DB, LOG_DB = primary, logs
+	common.SetDatabaseTypes(mainType, logType)
+	common.RedisEnabled, common.MemoryCacheEnabled = false, false
+	common.LogConsumeEnabled, common.DataExportEnabled = true, true
+	initCol()
+	for _, db := range []*gorm.DB{primary, logs} {
+		var version string
+		query := "SELECT version()"
+		if db.Dialector.Name() == "sqlite" {
+			query = "SELECT sqlite_version()"
+		}
+		require.NoError(t, db.Raw(query).Scan(&version).Error)
+		t.Logf("same-store scenario=%s database=%s version=%s released=%s current=%s", scenario, db.Dialector.Name(), version, os.Getenv("R53_RELEASED_SHA"), os.Getenv("R53_CURRENT_SHA"))
+	}
+	t.Cleanup(func() {
+		DB, LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.SQLitePath, common.RedisEnabled, common.MemoryCacheEnabled = previousSQLite, previousRedis, previousMemory
+		common.LogConsumeEnabled, common.DataExportEnabled = previousConsume, previousExport
+		initCol()
+		if logs != primary {
+			connection, err := logs.DB()
+			require.NoError(t, err)
+			assert.NoError(t, connection.Close())
+		}
+		connection, err := primary.DB()
+		require.NoError(t, err)
+		assert.NoError(t, connection.Close())
+	})
+	return primary, logs
+}
+
+func readReleasedFinancialBehaviorRow(t *testing.T, database *gorm.DB, table string, id int) map[string]*string {
+	t.Helper()
+	rows, err := database.Table(table).Where("id = ?", id).Rows()
+	require.NoError(t, err)
+	defer rows.Close()
+	columns, err := rows.Columns()
+	require.NoError(t, err)
+	require.True(t, rows.Next(), "released ID must remain present in %s", table)
+	values := make([]sql.NullString, len(columns))
+	targets := make([]any, len(columns))
+	for i := range values {
+		targets[i] = &values[i]
+	}
+	require.NoError(t, rows.Scan(targets...))
+	result := make(map[string]*string, len(columns))
+	for i, column := range columns {
+		if !values[i].Valid {
+			result[column] = nil
+			continue
+		}
+		value := values[i].String
+		if column == "password" || column == "access_token" || column == "key" || column == "verification_code" {
+			value = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
+		}
+		result[column] = &value
+	}
+	require.False(t, rows.Next(), "released ID must remain unique")
+	require.NoError(t, rows.Err())
+	return result
+}
 
 func seedFlowQuotaData(t *testing.T, quotaData QuotaData) {
 	t.Helper()
