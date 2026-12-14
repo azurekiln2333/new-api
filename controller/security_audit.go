@@ -172,10 +172,15 @@ func StartSecurityAuditSegment(c *gin.Context) {
 		securityAuditQueryError(c)
 		return
 	}
-	if middleware.RequireSecurityProof(c, operation) == nil {
+	proof := middleware.RequireSecurityProof(c, operation)
+	if proof == nil {
 		return
 	}
-	result, err := model.StartSecurityAuditSegment(c.Request.Context(), securityAuditActorFromContext(c), request.Generation)
+	result, err := model.StartSecurityAuditSegment(c.Request.Context(), securityAuditActorFromContext(c), request.Generation, proof.AuthSessionIdentity)
+	if errors.Is(err, model.ErrUserSessionInactive) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
 	if errors.Is(err, model.ErrAuditSegmentUnavailable) {
 		common.ApiErrorStatus(c, http.StatusConflict, common.NewMessage("Please try again later."), gin.H{"code": "AUDIT_SEGMENT_UNAVAILABLE"})
 		return

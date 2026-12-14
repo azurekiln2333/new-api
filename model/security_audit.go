@@ -836,13 +836,46 @@ type SecurityAuditSegmentResult struct {
 
 // StartSecurityAuditSegment retains all old rows and the delivery fence. The
 // operator event is the first signed row or the entire transition rolls back.
-func StartSecurityAuditSegment(ctx context.Context, actor SecurityAuditActor, generation int64) (SecurityAuditSegmentResult, error) {
+func StartSecurityAuditSegment(ctx context.Context, actor SecurityAuditActor, generation int64, identity AuthSessionIdentity) (SecurityAuditSegmentResult, error) {
+	var result SecurityAuditSegmentResult
+	if actor.UserId != identity.UserID || strings.HasPrefix(identity.SessionID, AccessTokenSessionPrefix) {
+		return result, ErrUserSessionInactive
+	}
+	// Hold the authoritative user and session locks until the log transaction
+	// finishes. When both stores share a database, reuse the same transaction.
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+			return err
+		}
+		var current User
+		if err := tx.Select("id", "role", "username").First(&current, identity.UserID).Error; err != nil {
+			return err
+		}
+		if current.Role != common.RoleRootUser {
+			return ErrUserSessionInactive
+		}
+		actor.Username = current.Username
+		logDB := LOG_DB
+		if logDB == DB {
+			logDB = tx
+		}
+		var err error
+		result, err = startSecurityAuditSegment(ctx, logDB, actor, generation)
+		return err
+	})
+	if err != nil {
+		return SecurityAuditSegmentResult{}, err
+	}
+	return result, nil
+}
+
+func startSecurityAuditSegment(ctx context.Context, logDB *gorm.DB, actor SecurityAuditActor, generation int64) (SecurityAuditSegmentResult, error) {
 	var result SecurityAuditSegmentResult
 	if actor.Role != common.RoleRootUser || actor.UserId <= 0 || generation <= 0 || !common.CryptoSecretStable || common.CryptoSecret == "" ||
-		LOG_DB == nil || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		logDB == nil || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return result, ErrAuditSegmentUnavailable
 	}
-	err := LOG_DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := logDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		head, err := loadAuditChainHead(tx, true)
 		if err != nil {
 			return err
