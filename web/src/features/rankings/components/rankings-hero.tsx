@@ -18,32 +18,42 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { cn } from '@/lib/utils'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
-import type { RankingPeriod } from '../types'
-
-const PERIODS: { id: RankingPeriod; labelKey: string }[] = [
-  { id: 'today', labelKey: 'Today' },
-  { id: 'week', labelKey: 'Week' },
-  { id: 'month', labelKey: 'Month' },
-  { id: 'year', labelKey: 'Year' },
-]
+import {
+  getRankingPeriodLabel,
+  isCanonicalRankingPeriod,
+  normalizeRankingPeriod,
+  RANKING_PERIOD_OPTIONS,
+  type CanonicalRankingPeriod,
+  type RankingPeriod,
+} from '../types'
 
 type RankingsHeroProps = {
   period: RankingPeriod
-  onPeriodChange: (period: RankingPeriod) => void
+  onPeriodChange: (period: CanonicalRankingPeriod) => void
 }
 
 /**
- * Hero strip for the rankings page. Intentionally minimal — title +
- * subtitle + period tabs only.
+ * Rankings title and the single shared period selector. The backend owns the
+ * clock and window boundaries; this control only selects a canonical key.
  */
 export function RankingsHero(props: RankingsHeroProps) {
   const { t } = useTranslation()
+  const selectedPeriod = normalizeRankingPeriod(props.period)
 
   return (
-    <section className='space-y-5'>
-      <div className='space-y-2'>
+    <section className='flex flex-col gap-5'>
+      <div className='flex flex-col gap-2'>
         <h1 className='text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.15] font-bold tracking-tight'>
           {t('Rankings')}
         </h1>
@@ -54,39 +64,48 @@ export function RankingsHero(props: RankingsHeroProps) {
         </p>
       </div>
 
-      {/* Underline tabs for period — clean and unobtrusive. */}
-      <div
-        role='tablist'
-        aria-label={t('Period')}
-        className='border-border/60 flex items-center border-b'
-      >
-        {PERIODS.map((p) => {
-          const isActive = props.period === p.id
-          return (
-            <button
-              key={p.id}
-              role='tab'
-              type='button'
-              aria-selected={isActive}
-              onClick={() => props.onPeriodChange(p.id)}
-              className={cn(
-                'focus-visible:ring-ring/40 relative -mb-px rounded-sm px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
-                isActive
-                  ? 'text-foreground'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              {t(p.labelKey)}
-              <span
-                aria-hidden
-                className={cn(
-                  'bg-foreground absolute inset-x-3 -bottom-px h-[2px] rounded-full transition-opacity',
-                  isActive ? 'opacity-100' : 'opacity-0'
+      <div className='flex max-w-full items-center gap-3'>
+        <Label
+          htmlFor='rankings-period'
+          className='text-muted-foreground shrink-0 text-sm font-medium'
+        >
+          {t('Period')}
+        </Label>
+        <Select
+          value={selectedPeriod}
+          onValueChange={(value) => {
+            if (isCanonicalRankingPeriod(value)) props.onPeriodChange(value)
+          }}
+        >
+          <SelectTrigger
+            id='rankings-period'
+            aria-label={t('Period')}
+            className='max-w-full min-w-0 flex-1 sm:w-52 sm:flex-none'
+          >
+            <SelectValue className='min-w-0 truncate'>
+              {getRankingPeriodLabel(selectedPeriod, t)}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false}>
+            {(['calendar', 'rolling', 'all'] as const).map((group) => (
+              <SelectGroup key={group}>
+                {group === 'calendar' && (
+                  <SelectLabel>{t('Calendar periods')}</SelectLabel>
                 )}
-              />
-            </button>
-          )
-        })}
+                {group === 'rolling' && (
+                  <SelectLabel>{t('Rolling periods')}</SelectLabel>
+                )}
+                {RANKING_PERIOD_OPTIONS.filter(
+                  (option) => option.group === group
+                ).map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {getRankingPeriodLabel(option.id, t)}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
     </section>
   )

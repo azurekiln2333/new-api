@@ -23,6 +23,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
@@ -84,6 +85,45 @@ test('model rows show separate cache reads and writes without adding them to tot
   expect(within(model).getByText('Cache Write')).toBeInTheDocument()
   expect(within(model).getByText('50')).toBeInTheDocument()
 })
+
+test.each(['default', 'compact'] as const)(
+  'keeps the full model action inside the %s name column beside cache totals',
+  async (variant) => {
+    const user = userEvent.setup()
+    const onOpenModel = vi.fn()
+    const row = {
+      rank: 1,
+      model_name: 'gpt-4o-mini-2024-07-18',
+      vendor: 'OpenAI',
+      category: 'all' as const,
+      total_tokens: 17,
+      cache_read_tokens: 4,
+      cache_creation_tokens: 0,
+      share: 1,
+      growth_pct: 0,
+    }
+    await renderRankings(
+      <ModelLeaderboard
+        rows={[row]}
+        variant={variant}
+        onOpenModel={onOpenModel}
+      />
+    )
+    const item = within(await screen.findByRole('listitem'))
+    const action = item.getByRole('button', { name: row.model_name })
+    // jsdom has no layout. The browser spec checks the actual hit target.
+    expect(action).toHaveClass('max-w-full', 'truncate')
+    expect(item.getByText('17')).toBeVisible()
+    expect(item.getByText('Cache Read')).toBeVisible()
+    expect(item.getByTitle('4')).toHaveTextContent('4')
+    expect(item.getByText('Cache Write')).toBeVisible()
+    expect(item.getByTitle('0')).toHaveTextContent('0')
+    await user.tab()
+    expect(action).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onOpenModel).toHaveBeenCalledWith(row.model_name)
+  }
+)
 
 test('cache quantities use the same compact unit as the token total', async () => {
   await renderRankings(

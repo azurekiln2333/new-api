@@ -169,6 +169,10 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
   }
 
   const saveMutation = useMutation({
+    onMutate: () => {
+      setTestFeedback(null)
+      setFormError('')
+    },
     mutationFn: async (values: CpaSourceFormValues) => {
       const owner = scope.begin()
       try {
@@ -190,18 +194,32 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
         owner.finish()
       }
     },
-    onSuccess: ({ owner }) => {
+    onSuccess: ({ saved, owner }) => {
       if (!owner.isCurrent()) return
-      setFormError('')
-      setTestFeedback(null)
+      client.setQueryData<CpaSource[]>(
+        [...scope.queryKey, 'cpa-sources'],
+        (sources = []) =>
+          sources.some((source) => source.id === saved.id)
+            ? sources.map((source) => (source.id === saved.id ? saved : source))
+            : [...sources, saved]
+      )
+      setTestFeedback({ kind: 'success', message: t('Saved successfully') })
       form.setValue('management_key', '')
       invalidateCpa()
       setEditing(null)
       setMode('list')
     },
     onError: (failure) => {
-      const parsed = AuthOperationError.from(failure)
-      setFormError(t(cpaErrorMessageKey(parsed.code)))
+      const code = AuthOperationError.from(failure).code
+      if (code === 'CPA_SETTINGS_INVALID') {
+        setFormError(t('Invalid parameters'))
+      } else if (code === 'SECURITY_PROOF_INVALID') {
+        setFormError(
+          t('Security verification is no longer valid. Please verify again.')
+        )
+      } else {
+        setFormError(t('Failed to save configuration'))
+      }
     },
     retry: false,
     meta: { errorToast: false },
