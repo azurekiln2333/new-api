@@ -84,6 +84,7 @@ func TestCodexChannelManagementReloadsAndClosesBeforeRetry(t *testing.T) {
 	previousClient := httpClient
 	t.Cleanup(func() { httpClient = previousClient })
 	db := useProviderPluginDatabase(t)
+	setupCapacityRedis(t)
 	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.SystemTask{})) })
 	const sourceKey = `{"access_token":"current-token","account_id":"current-account","refresh_token":"current-refresh"}`
@@ -323,6 +324,7 @@ func TestCodexChannelManagementPreviewKeepsExplicitFieldsAndCurrentPolicy(t *tes
 	previousClient := httpClient
 	t.Cleanup(func() { httpClient = previousClient })
 	db := useProviderPluginDatabase(t)
+	setupCapacityRedis(t)
 	cache := &latestCodexClientVersion
 	cache.Lock()
 	previousVersion, previousExpiry := cache.version, cache.expiresAt

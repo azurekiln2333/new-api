@@ -126,7 +126,7 @@ func TestSiteReviewTransportCapsActualSDKDispatchAndResponse(t *testing.T) {
 }
 
 func TestChannelManagementRequestReacquiresCapacityAndKeepsItUntilBodyClose(t *testing.T) {
-	coordinator := setupChannelWaitLocal(t)
+	setupCapacityRedis(t)
 	previousClient := httpClient
 	t.Cleanup(func() { httpClient = previousClient })
 
@@ -156,27 +156,26 @@ func TestChannelManagementRequestReacquiresCapacityAndKeepsItUntilBodyClose(t *t
 		require.NoError(t, err)
 		request.Header.Set("Authorization", "Bearer previous-key")
 
-		var resp *http.Response
-		var callErr error
-		go func() {
-			resp, callErr = DoChannelManagementRequest(ChannelManagementCall{
-				Request: request, Admission: admission, ChannelID: channelID, Timeout: time.Minute,
-				Reload: func() (*http.Request, dto.ChannelSettings, error) {
-					fresh, err := http.NewRequest(http.MethodGet, "https://after.example/metrics", nil)
-					if err == nil {
-						fresh.Header.Set("Authorization", "Bearer current-key")
-						fresh.Header.Set("Host", "inference.internal")
-					}
-					return fresh, limited, err
-				},
-			})
-		}()
-		synctest.Wait()
+		call := ChannelManagementCall{
+			Request: request, Admission: admission, ChannelID: channelID, Timeout: time.Minute,
+			Reload: func() (*http.Request, dto.ChannelSettings, error) {
+				fresh, err := http.NewRequest(http.MethodGet, "https://after.example/metrics", nil)
+				if err == nil {
+					fresh.Header.Set("Authorization", "Bearer current-key")
+					fresh.Header.Set("Host", "inference.internal")
+				}
+				return fresh, limited, err
+			},
+		}
+		resp, callErr := DoChannelManagementRequest(call)
+		var refusal *types.NewAPIError
+		require.ErrorAs(t, callErr, &refusal)
+		require.Equal(t, types.ErrorCodeChannelCapacitySaturated, refusal.GetErrorCode())
+		require.Nil(t, resp)
 		require.Nil(t, outbound, "a lowered cap must be acquired again before sending")
 		assert.Equal(t, 1, *ReadChannelConcurrency(ctx, []int{channelID})[channelID].Current)
 		existing.Release()
-		dispatchChannelWaitTest(coordinator)
-		synctest.Wait()
+		resp, callErr = DoChannelManagementRequest(call)
 		require.NoError(t, callErr)
 		require.NotNil(t, resp)
 		defer resp.Body.Close()
@@ -192,11 +191,11 @@ func TestChannelManagementRequestReacquiresCapacityAndKeepsItUntilBodyClose(t *t
 		cancel()
 		_, err = io.ReadAll(resp.Body)
 		require.ErrorIs(t, err, context.Canceled)
-		assert.Equal(t, 1, *ReadChannelConcurrency(ctx, []int{channelID})[channelID].Current, "the caller still owns body cleanup")
+		assert.Equal(t, 1, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current, "the caller still owns body cleanup")
 		require.NoError(t, resp.Body.Close())
 		require.NoError(t, resp.Body.Close())
 		assert.True(t, upstreamBody.closed)
-		assert.Zero(t, *ReadChannelConcurrency(ctx, []int{channelID})[channelID].Current)
+		assert.Zero(t, *ReadChannelConcurrency(t.Context(), []int{channelID})[channelID].Current)
 	})
 }
 
@@ -246,9 +245,9 @@ func TestChannelManagementRequestRedirectsPreserveHostAndOrigin(t *testing.T) {
 }
 
 func TestChannelManagementRequestDeadlineCleansUpOnSendFailure(t *testing.T) {
-	previousRedis, previousClient := common.RedisEnabled, httpClient
-	common.RedisEnabled = false
-	t.Cleanup(func() { common.RedisEnabled, httpClient = previousRedis, previousClient })
+	setupCapacityRedis(t)
+	previousClient := httpClient
+	t.Cleanup(func() { httpClient = previousClient })
 
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
