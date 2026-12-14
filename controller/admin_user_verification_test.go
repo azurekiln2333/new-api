@@ -70,21 +70,24 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 			},
 		},
 		{
-			name: "manage disable", method: http.MethodPost, path: "/api/user/manage", handler: ManageUser,
-			body: func(target *model.User) string { return fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id) },
-			unchanged: func(t *testing.T, target *model.User) {
-				stored, err := model.GetUserById(target.Id, false)
-				require.NoError(t, err)
-				assert.Equal(t, common.UserStatusEnabled, stored.Status)
-			},
-		},
-		{
 			name: "manage promote", method: http.MethodPost, path: "/api/user/manage", handler: ManageUser,
 			body: func(target *model.User) string { return fmt.Sprintf(`{"id":%d,"action":"promote"}`, target.Id) },
 			unchanged: func(t *testing.T, target *model.User) {
 				stored, err := model.GetUserById(target.Id, false)
 				require.NoError(t, err)
 				assert.Equal(t, common.RoleCommonUser, stored.Role)
+			},
+		},
+		{
+			name: "manage demote", method: http.MethodPost, path: "/api/user/manage", handler: ManageUser,
+			body: func(target *model.User) string {
+				require.NoError(t, model.DB.Model(target).Update("role", common.RoleAdminUser).Error)
+				return fmt.Sprintf(`{"id":%d,"action":"demote"}`, target.Id)
+			},
+			unchanged: func(t *testing.T, target *model.User) {
+				stored, err := model.GetUserById(target.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, common.RoleAdminUser, stored.Role)
 			},
 		},
 		{
@@ -196,13 +199,14 @@ func TestAdminUserRiskOperationsRequireProofBeforeMutation(t *testing.T) {
 // Casbin policy store, which the security fixture does not provision.
 func TestAdminUserRoutineEditsDoNotRequireProof(t *testing.T) {
 	_, identity, target := setupAdminUserTest(t)
-	response := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"default"}`, target.Id), "", identity, common.RoleAdminUser, nil, UpdateUser)
+	response := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"Renamed","group":"default","remark":"Routine edit"}`, target.Id), "", identity, common.RoleAdminUser, nil, UpdateUser)
 	var result securityEnrollmentResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	stored, err := model.GetUserById(target.Id, true)
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed", stored.DisplayName)
+	assert.Equal(t, "Routine edit", stored.Remark)
 	assert.True(t, common.ValidatePasswordAndHash("managed-password", stored.Password))
 
 	response = adminUserRequest(http.MethodPost, "/api/user/", `{"username":"new-member","password":"member-password-1","role":1}`, "", identity, common.RoleAdminUser, nil, CreateUser)
@@ -211,6 +215,104 @@ func TestAdminUserRoutineEditsDoNotRequireProof(t *testing.T) {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "new-member").Count(&count).Error)
 	assert.EqualValues(t, 1, count)
+	drainControllerAuditOutbox(t)
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action IN ?", []string{"user.update", "user.create"}).Order("id").Find(&audits).Error)
+	require.Len(t, audits, 2)
+	for _, audit := range audits {
+		assert.True(t, audit.Success)
+		assert.Equal(t, identity.UserID, audit.UserId)
+		encoded, err := common.Marshal(audit)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "member-password-1")
+		assert.NotContains(t, string(encoded), "managed-password")
+		assert.NotContains(t, string(encoded), "verification_method")
+	}
+}
+
+func TestAdminUserRoutineStatusChangesKeepAuthenticationAndAudit(t *testing.T) {
+	for _, role := range []int{common.RoleAdminUser, common.RoleRootUser} {
+		t.Run(fmt.Sprint(role), func(t *testing.T) {
+			operator, _, target := setupAdminUserTest(t)
+			require.NoError(t, model.DB.Model(operator).Update("role", role).Error)
+			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+			bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "admin-status-test")
+			require.NoError(t, err)
+			targetBundle, err := service.CreateLoginSession(target.Id, "password", "127.0.0.1", "managed-status-test")
+			require.NoError(t, err)
+			targetIdentity, err := service.ParseAccessToken(targetBundle.AccessToken)
+			require.NoError(t, err)
+			router := newAdminUserRestoreTestRouter()
+			for _, action := range []string{"disable", "enable"} {
+				response := accessTokenRequest(router, http.MethodPost, "/api/user/manage", bundle.AccessToken, "", fmt.Sprintf(`{"id":%d,"action":%q}`, target.Id, action))
+				result := decodeSecurityEnrollmentResponse(t, response)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.True(t, result.Success, response.Body.String())
+				stored, err := model.GetUserById(target.Id, false)
+				require.NoError(t, err)
+				wantStatus := common.UserStatusDisabled
+				if action == "enable" {
+					wantStatus = common.UserStatusEnabled
+				}
+				assert.Equal(t, wantStatus, stored.Status)
+				assert.Equal(t, common.RoleCommonUser, stored.Role)
+				assert.Greater(t, stored.AuthVersion, target.AuthVersion)
+				_, _, err = service.ValidateLoginSession(targetIdentity)
+				assert.Error(t, err, "enabling an account must not revive its revoked session")
+
+				drainControllerAuditOutbox(t)
+				var audit model.AuditLog
+				require.NoError(t, model.LOG_DB.Where("action = ?", "user.manage").Last(&audit).Error)
+				assert.Equal(t, operator.Id, audit.UserId)
+				assert.True(t, audit.Success)
+				require.NotNil(t, audit.Other.Op)
+				params, err := common.Marshal(audit.Other.Op.Params)
+				require.NoError(t, err)
+				assert.Contains(t, string(params), fmt.Sprintf(`"action":%q`, action))
+				assert.Contains(t, string(params), fmt.Sprintf(`"target_user_id":%d`, target.Id))
+				assert.NotContains(t, string(params), "verification_method")
+			}
+			var flows int64
+			require.NoError(t, model.DB.Model(&model.AuthFlow{}).Count(&flows).Error)
+			assert.Zero(t, flows, "routine writes must not create verification challenges")
+		})
+	}
+}
+
+func TestAdminUserRoutineStatusChangesRejectUnauthorizedRequests(t *testing.T) {
+	for _, scenario := range []string{"anonymous", "common user", "revoked session", "equal role", "root target"} {
+		t.Run(scenario, func(t *testing.T) {
+			operator, _, target := setupAdminUserTest(t)
+			role := common.RoleAdminUser
+			if scenario == "common user" {
+				role = common.RoleCommonUser
+			}
+			require.NoError(t, model.DB.Model(operator).Update("role", role).Error)
+			require.NoError(t, model.PublishUserAuthCache(operator.Id))
+			bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "admin-status-denied")
+			require.NoError(t, err)
+			credential := bundle.AccessToken
+			switch scenario {
+			case "anonymous":
+				credential = ""
+			case "revoked session":
+				_, err := model.RevokeAllUserSessions(operator.Id, "test_revocation")
+				require.NoError(t, err)
+			case "equal role":
+				require.NoError(t, model.DB.Model(target).Update("role", common.RoleAdminUser).Error)
+			case "root target":
+				require.NoError(t, model.DB.Model(target).Update("role", common.RoleRootUser).Error)
+			}
+			response := accessTokenRequest(newAdminUserRestoreTestRouter(), http.MethodPost, "/api/user/manage", credential, "", fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id))
+			result := decodeSecurityEnrollmentResponse(t, response)
+			assert.False(t, result.Success, response.Body.String())
+			assert.NotEqual(t, "SECURITY_PROOF_REQUIRED", result.Code, "authorization must reject independently of step-up")
+			stored, err := model.GetUserById(target.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, common.UserStatusEnabled, stored.Status)
+			assert.Equal(t, target.AuthVersion, stored.AuthVersion)
+		})
+	}
 }
 
 func TestCreateUserRejectsNonStandardRole(t *testing.T) {
@@ -244,19 +346,23 @@ func TestAdminUserProofIsBoundToTargetAndActionAndConsumedOnce(t *testing.T) {
 	_, identity, target := setupAdminUserTest(t)
 	other := &model.User{Username: "other-user", Password: target.Password, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "other-aff"}
 	require.NoError(t, model.DB.Create(other).Error)
-	disableTarget := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"disable"}`, target.Id))}
-	proof := issueSecurityEnrollmentProof(t, identity, disableTarget, service.VerificationMethodPassword)
+	promoteTarget := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"promote"}`, target.Id))}
+	proof := issueSecurityEnrollmentProof(t, identity, promoteTarget, service.VerificationMethodPassword)
 
 	for _, test := range []struct {
 		name, body, code string
 		params           gin.Params
 		handler          gin.HandlerFunc
 	}{
-		{"different action", fmt.Sprintf(`{"id":%d,"action":"enable"}`, target.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
-		{"different user", fmt.Sprintf(`{"id":%d,"action":"disable"}`, other.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
+		{"different action", fmt.Sprintf(`{"id":%d,"action":"demote"}`, target.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
+		{"different user", fmt.Sprintf(`{"id":%d,"action":"promote"}`, other.Id), "SECURITY_PROOF_CONTEXT_MISMATCH", nil, ManageUser},
 		{"different scope", "", "SECURITY_PROOF_SCOPE_MISMATCH", gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}, DeleteUser},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.name == "different action" {
+				require.NoError(t, model.DB.Model(target).Update("role", common.RoleAdminUser).Error)
+				t.Cleanup(func() { require.NoError(t, model.DB.Model(target).Update("role", common.RoleCommonUser).Error) })
+			}
 			response := adminUserRequest(http.MethodPost, "/api/user/manage", test.body, proof, identity, common.RoleRootUser, test.params, test.handler)
 			var result securityEnrollmentResponse
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -270,13 +376,13 @@ func TestAdminUserProofIsBoundToTargetAndActionAndConsumedOnce(t *testing.T) {
 		assert.Equal(t, common.UserStatusEnabled, stored.Status)
 	}
 
-	response := adminUserRequest(http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id), proof, identity, common.RoleRootUser, nil, ManageUser)
+	response := adminUserRequest(http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"promote"}`, target.Id), proof, identity, common.RoleRootUser, nil, ManageUser)
 	var result securityEnrollmentResponse
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	stored, err := model.GetUserById(target.Id, false)
 	require.NoError(t, err)
-	assert.Equal(t, common.UserStatusDisabled, stored.Status)
+	assert.Equal(t, common.RoleAdminUser, stored.Role)
 	drainControllerAuditOutbox(t)
 	var audit model.AuditLog
 	require.NoError(t, model.LOG_DB.Where("action = ?", "user.manage").Last(&audit).Error)
@@ -291,7 +397,8 @@ func TestAdminUserProofIsBoundToTargetAndActionAndConsumedOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(auditJSON), proof)
 
-	response = adminUserRequest(http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id), proof, identity, common.RoleRootUser, nil, ManageUser)
+	require.NoError(t, model.DB.Model(target).Update("role", common.RoleCommonUser).Error)
+	response = adminUserRequest(http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"promote"}`, target.Id), proof, identity, common.RoleRootUser, nil, ManageUser)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Equal(t, "SECURITY_PROOF_CONSUMED", result.Code)
@@ -357,7 +464,7 @@ func TestAdminUserVerificationAuditIsDurableBeforeReturningProof(t *testing.T) {
 			}))
 			t.Cleanup(func() { require.NoError(t, logDB.Callback().Create().Remove(callback)) })
 
-			payload := fmt.Sprintf(`{"scope":"admin.user.manage","method":"password","password":"enrollment-password","context":{"user_id":%d,"action":"disable"}}`, target.Id)
+			payload := fmt.Sprintf(`{"scope":"admin.user.manage","method":"password","password":"enrollment-password","context":{"user_id":%d,"action":"promote"}}`, target.Id)
 			response := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(response)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -420,7 +527,7 @@ func TestAdminUserVerificationAuditIsDurableBeforeReturningProof(t *testing.T) {
 			assert.JSONEq(t, `{"method":"password","scope":"admin.user.manage"}`, string(params))
 			stored, err := model.GetUserById(target.Id, false)
 			require.NoError(t, err)
-			assert.Equal(t, common.UserStatusEnabled, stored.Status, "verification alone never disables the target")
+			assert.Equal(t, common.RoleCommonUser, stored.Role, "verification alone never promotes the target")
 		})
 	}
 }
