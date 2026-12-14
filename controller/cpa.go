@@ -166,17 +166,8 @@ func ImportCPACredentials(c *gin.Context) {
 		writeCPAError(c, model.ErrCPASettingsInvalid)
 		return
 	}
-	operation, err := service.CPAImportOperation(input)
-	if err != nil {
-		writeCPAError(c, model.ErrCPASettingsInvalid)
-		return
-	}
-	authorization := middleware.RequireSecurityProof(c, operation)
-	if authorization == nil {
-		return
-	}
 	ctx := c.Request.Context()
-	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+	if ctx.Err() != nil {
 		writeCPAError(c, model.ErrUserSessionInactive)
 		return
 	}
@@ -193,13 +184,13 @@ func ImportCPACredentials(c *gin.Context) {
 	// Durable authorization precedes remote secret disclosure as well as local
 	// writes. It records counts/method only, not filenames or credential IDs.
 	draft := buildAuditDraft(actor, "cpa.credentials.import.authorization", map[string]any{
-		"count": len(input.AuthIndexes), "verification_method": authorization.Method,
+		"count": len(input.AuthIndexes), "verification_method": "session",
 	})
-	if err := model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(*gorm.DB) error { return nil }); err != nil {
+	if err := model.WithCPAImportAuthorization(ctx, input.Revision, identity, draft, func(*gorm.DB) error { return nil }); err != nil {
 		writeCPAError(c, err)
 		return
 	}
-	files, err := service.DefaultCPAClient.DownloadCredentialFiles(ctx, input, authorization)
+	files, err := service.DefaultCPAClient.DownloadCredentialFiles(ctx, input, identity)
 	defer func() {
 		for _, file := range files {
 			clear(file.Data)
@@ -209,15 +200,15 @@ func ImportCPACredentials(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
-	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+	if ctx.Err() != nil {
 		writeCPAError(c, model.ErrUserSessionInactive)
 		return
 	}
 	draft = buildAuditDraft(actor, "cpa.credentials.import", map[string]any{
-		"count": len(files), "verification_method": authorization.Method,
+		"count": len(files), "verification_method": "session",
 	})
 	var result service.AccountCredentialImportResult
-	err = model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(tx *gorm.DB) error {
+	err = model.WithCPAImportAuthorization(ctx, input.Revision, identity, draft, func(tx *gorm.DB) error {
 		var importErr error
 		result, importErr = service.ImportAccountCredentialFiles(ctx, "cliproxy-auth-files", files, tx)
 		return importErr
