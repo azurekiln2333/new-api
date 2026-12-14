@@ -154,44 +154,50 @@ func applyGeminiSystemPrompt(c *gin.Context, info *relaycommon.RelayInfo, reques
 }
 
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
-	info.InitChannelMeta(c)
-
 	isBatch := strings.HasSuffix(c.Request.URL.Path, "batchEmbedContents")
 	info.IsGeminiBatchEmbedding = isBatch
 
+	// Model mapping is attempt-local. Copy the objects whose Model changes,
+	// keeping the validated content and its parts shared across retries.
 	var req dto.Request
-	var err error
-	var inputTexts []string
-
-	if isBatch {
-		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
-		err = common.UnmarshalBodyReusable(c, batchRequest)
-		if err != nil {
-			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
-		}
-		req = batchRequest
-		for _, r := range batchRequest.Requests {
-			for _, part := range r.Content.Parts {
-				if part.Text != "" {
-					inputTexts = append(inputTexts, part.Text)
+	if batch, ok := info.Request.(*dto.GeminiBatchEmbeddingRequest); isBatch && ok && batch != nil {
+		copyBatch := *batch
+		if batch.Requests != nil {
+			copyBatch.Requests = make([]*dto.GeminiEmbeddingRequest, len(batch.Requests))
+			for i, item := range batch.Requests {
+				if item == nil {
+					return types.NewError(fmt.Errorf("empty embedding request"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 				}
+				copyItem := *item
+				copyBatch.Requests[i] = &copyItem
 			}
 		}
+		req = &copyBatch
+	} else if single, ok := info.Request.(*dto.GeminiEmbeddingRequest); !isBatch && ok && single != nil {
+		copySingle := *single
+		req = &copySingle
 	} else {
-		singleRequest := &dto.GeminiEmbeddingRequest{}
-		err = common.UnmarshalBodyReusable(c, singleRequest)
-		if err != nil {
-			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		// Legacy embedding routes can reach this handler without a typed request.
+		req = &dto.GeminiEmbeddingRequest{}
+		if isBatch {
+			req = &dto.GeminiBatchEmbeddingRequest{}
 		}
-		req = singleRequest
-		for _, part := range singleRequest.Content.Parts {
-			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
-			}
+		if err := common.UnmarshalBodyReusable(c, req); err != nil {
+			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 	}
 
-	err = helper.ModelMappedHelper(c, info, req)
+	// InitChannelMeta and reasoning controls also update info.Request. Keep
+	// these writes and the runtime overrides from this attempt out of retries.
+	original := info.Request
+	headers, useHeaders := info.RuntimeHeadersOverride, info.UseRuntimeHeadersOverride
+	defer func() {
+		info.Request = original
+		info.RuntimeHeadersOverride, info.UseRuntimeHeadersOverride = headers, useHeaders
+	}()
+	info.Request = req
+	info.InitChannelMeta(c)
+	err := helper.ModelMappedHelper(c, info, req)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}

@@ -1,10 +1,16 @@
 # Take over Kiro and Claude Code work
 
+## Rate-limit recovery — user, 2026-12-13
+
+- When a Pi hits upstream rate limiting/concurrency limits, preserve its retry count. After three failed redispatches, start `/new`, switch that pane to `newapi/deepseek-v4.1-flash`, and continue the same assigned work; restore `newapi/gpt-6.1-sol` with max thinking for new tasks after limits clear. Use PowerShell or `MSYS_NO_PATHCONV=1` for slash commands in Git Bash. Do not leave rate-limited Pi idle. Pane control belongs to the available Herdr coordinator; pR's `HERDR_ENV` is false, so pY coordinates the pane operations and reports actual model/activity.
+- pT's next three consecutive tasks are frozen in `E:/MyNewProjects/Temp/new-api-reset-20261212/pT-rate-recovery-20261213.md`: complete the existing Gemini adapter and five regressions without overwriting native model/controller bridge files; freeze exact source/test evidence; then complete the approved Antigravity provider contract. pY owns pane recovery/model selection; pJ owns local wrapper scheduling.
+
 ## Unified credential priority — user, 2026-12-13
 
 - PR144 is the immediate delivery priority: one local/CPA credential table, multiple CPA nodes, domain-only CPA address input, and no step-up for routine account/CPA writes. Keep step-up for plaintext export and account deletion. Claude now owns the unified source work previously held by agy; pR owns CI, merge and release.
 - Read any failed PR144 job immediately and assign its concrete failure to a Pi. After every applicable check succeeds, run exactly one fresh-session review limited to bugs, resolve its findings, merge and follow release. This is the user-requested review for PR144, not another review gate for older account PRs.
 - After PR144 merges, integrate its unified source contract into PR134 CPA-to-local import, PR137 OAuth, and the multi-2API interface while retaining each existing feature.
+- PR134 CPA import patch decision - 2026-12-13: pW's three wrapper rounds are source-bound to `9c518f765`, while PR144 is at `85d1461a2`; the implementation diff fails `git apply --check` on the current head, and five newer `cpa-source.test.tsx` cases were not covered. Therefore the patch must be rebased/adapted to `85d1461a2` and the added cases revalidated before it can be integrated; the prior green result is not evidence for the current head. Keep original diffs and trees unchanged.
 
 ## Release preservation and audit continuation — user, 2026-12-13
 
@@ -277,6 +283,7 @@ The docker-fork.yml publish of a normally running release with no failed step MU
 - R61 (user: "渠道详情 那个模型状态 除了显示 输入token 输出token 总Token 请求数 最后使用 这些信息 能不能把模型广场那个模型状态5个小条也给搬过去"). In the channel details drawer, each model's status block also shows the five model-square status bars (24h/12h/6h/1h/10min success rate) with the same tooltip. Reuse the model-square component and data source; do not add a second computation. The bars are scoped to this channel's requests for that model. Owner wAC:pJ.
 - R62 (user: "为什么我现在主页打开加载 他那个进度条过完还会有白屏的情况排查一下原因 为什么主页加载总是会慢 以10000倍给我下去优化"). Measure first, then fix. Record the homepage load waterfall on production (HTML, JS/CSS chunks, fonts, `/api/status` and other startup calls, glaze shader init) at desktop and 375px. Find what renders white after the progress bar ends (route chunk still loading, data fetch blocking first paint, font or canvas init), and remove it. The page paints immediately with the inline loader, the route chunk is preloaded, and startup API calls are not on the critical path. Hashed assets get long-cache plus compression. Acceptance: before/after timings for first contentful paint and full interactivity in the PR, and no white frame between the loader and the page (Playwright screenshot sequence). Owner wAC:p1A (frontend load performance; coordinates with wAC:pY, which owns the home components).
 - R62 measurement clarification — user, 2026-12-13: p1A owns isolated loader/route preload/build/cache work; pY retains homepage component and shader ownership. Hosted desktop/375 Chromium/WebKit captures must record FCP, first actionable link, request waterfall, screenshot sequence, and first `canvas[data-ready=true]` after initial resize/draw; record WebGL context-loss state, viewport/DPR, and the renderer pixel cap (160,000 mobile / 260,000 desktop) separately from measured timings. The existing shader targets 24fps; source configuration is not a production timing result.
+- R62 release request — user, 2026-12-13: PR #148 at `ad3ac1a55952af81743308fe3869d48444c3d653` reports all checks passing. Run one fresh-session, bug-only review of the complete PR diff; resolve any findings, then merge and follow the `docker-fork.yml` release to its actual result. Preserve other owners' WIP.
 - R63 (user, 2026-12-13: "多key管理 从上游同步模型 每个key就不能有一个全选取消全选的按钮吗 所有key就不能再有一个全选和取消全选的按钮吗"). In the multi-Key manager's sync-from-upstream model selection (added by #106), each Key's model list gets Select all / Clear buttons. A global Select all / Clear above all Keys applies to every Key's fetched models. Both buttons respect the current search filter, so only visible models change. Nothing is saved until Save, and the existing per-Key results and saved scopes are unchanged. Owner wAC:pJ (channels area). Vitest plus a Playwright case.
 - R63b (user, same session: "我拉取下来我选择完我点击完成保存了 为什么这个弹窗不会自动消失"). After the per-Key model sync selection is saved successfully, the dialog closes by itself and shows a success toast; the manager list refreshes. On a save error, the dialog stays open with the error. Regression test for both paths.
 
@@ -284,3 +291,191 @@ The docker-fork.yml publish of a normally running release with no failed step MU
 
 - R64 (user: "网关拦截了错误响应消息返回给客户端 网关的通用日志还看不到上游给的错误响应消息 … 甚至在测试渠道链接也是一样"). Clients keep receiving the sanitised error with the original status code (`service.PrepareSafeClientError`, unchanged). Admins also see the upstream's original error response: status, the upstream error code/type/message and a bounded body excerpt (e.g. 4 KiB, secrets redacted). It is stored in the usage/error log under `other.admin_info.upstream_error`, so ordinary users never get it (`LogOther.SetAdmin`). It is shown in the usage-log detail and the error monitor for admins, and in the channel test result detail. One capture path is reused by relay and channel test, with no second store. Owner wAC:p14 (usage-logs area) for capture and log display; wAC:pJ for the channel test display.
 - R65 (user: "测试渠道链接 直接把响应结果放在那 把详情按钮去掉 直接点击响应结果就能弹窗详情框"). In the channel test dialog table, the result column shows the response result text directly (a truncated single line, with upstream error text for failures per R64). The separate Details button is removed. Clicking the result cell (keyboard accessible) opens the existing detail dialog. Owner wAC:pJ.
+
+## pJ release and CPA follow-up (2026-12-14)
+- #155: Keep CPA node saving independent of credential listing and report save outcomes accurately, preserving form input on failure.
+- #153 and R58: pJ owns release latest handling and Electron distribution license preparation. Require verified downloads and exact image SHA, preserve license assertions and running releases. Track fresh releases against the #118, #134 and #149 failure cases without rerunning those releases.
+
+## R66 (user, 2026-12-14)
+
+- R66 (user: "为什么保存审计密钥要依赖这个？？不是有站内API密钥列表吗？？？不能改成直接选？？？" / "我要是轮换密钥还得重新配不成？？" / "直接调用选择我创建的key不就行了吗"). The site-model review plugin (request plugin `review`, `setting/request_plugin_setting/review.go`) stops asking for a pasted API key. The admin picks one of their own site API keys (tokens) from a dropdown, and the plugin stores only that token's ID. At review time the server loads the token by ID and calls the site relay with it. Consequences: saving no longer needs CRYPTO_SECRET/SESSION_SECRET; rotating or regenerating the selected key needs no plugin change, because the plugin reads the current key by ID each time; a deleted, disabled, expired or exhausted token makes review fail closed with a clear admin-visible reason and a prompt to pick another key. Only tokens owned by the saving admin are selectable; the token key itself never reaches the plugin config or the browser. No compatibility path for the old pasted/sealed review key (user: "不要做什么兼容旧密钥加载啥的东西 站内有的东西就引用啊"): remove the pasted-key field, its sealing code and its stored envelope; a config without a selected token simply has review unconfigured. When done, tell the user exactly which settings to change. Tests: save without CRYPTO_SECRET succeeds; key rotation takes effect without re-saving; deleted/disabled token fails closed; another user's token ID is rejected; frontend dropdown in 7 locales. Owner wAC:pY.
+
+## R60 merge blockers found on main 2bf7978bf (p2, 2026-12-14)
+
+R60 (channel card concurrency display) still is not in main: on `2bf7978bf` every one of its 11 paths is clean versus `e4eafd949`, `channel-concurrency-number.tsx` does not exist, and neither `numericOnly` nor `lastKnownById` appear. R60 cannot be merged as delivered; two gates are red and both are fixed by `p2-r60-source-fixes.patch` in `E:/MyNewProjects/Temp/new-api-reset-20261212/`:
+
+- Typecheck: `channel-concurrency-context.tsx(125,9): error TS2322: Type 'string | undefined' is not assignable to type 'string'` — `toIntlLocale` returns `string | undefined` but `ChannelConcurrencyNumber` declares `locale: string`. Only reachable through R60's own `numericOnly` branch, so neither tree exposed it alone.
+- Frontend format gate: `channel-concurrency-context.tsx` and `channel-concurrency-number.tsx` both fail `bun run format:check` (import order and line breaking). The other seven R60 files pass.
+
+Add `p2-r60-newtests.patch`: a new standalone `channel-concurrency-reading.test.tsx` (8 cases) covering the interface locale reaching the number formatter (`de` grouping, `zhCN` not throwing), a stale live sample keeping its own cap instead of the retained one, no invented cap for unlimited or retained zero, and scope staying in the tooltip. The delivered `use-channel-concurrency.test.tsx` is unchanged. On a clean `origin/main` worktree with R60 plus both patches: 35/35 vitest across the two files, typecheck 1,735 files clean, format clean on the 11 changed files, lint clean. Mutating `if (props.numericOnly)` to `false` fails all 8 new cases, so they really exercise the card branch.
+
+`review-r60.md` findings F1, F3 and F4 are stale or intended: F1 is already implemented with a test, F3 already has a `numericOnly: false` badge case at `use-channel-concurrency.test.tsx:746`, and F2's first paint matches the "keep the last number" requirement. Remaining out of scope: Playwright (`key-concurrency.spec.ts` needs `E2E_APP_BINARY`), and the pre-existing `channel-details-entry.test.tsx` "places only the type icon" timeout, which also fails on pure `origin/main`.
+
+R64 still is not in main (`service/upstream_error_capture.go` absent, no `UpstreamErrorFromContext`, `channelTestDiagnosticFields` still returns only the three old keys), so R64+R65 keep shipping as one group.- R67 (user: "经过模型审查的日志要标记 并且支持直接筛选审查模型的日志条目 同时支持筛选审查模型跳出来的异常日志条目"). Usage logs show a "Model reviewed" mark on every entry the site-model review plugin checked, with the verdict (passed / flagged / review failed). The usage-log filters gain "Model reviewed" (all entries the review model checked) and "Review flagged" (entries the review model marked abnormal, plus review errors when fail-closed). Admin-only; ordinary users never see review marks or filters, same rule as the existing "Suspect hit" badge. The filter is served by the log API with an indexed column or existing admin_info field, not by client-side filtering of one page. Reuse the request-plugin result already recorded in admin_info.request_plugins and the #114 log viewer; do not add a second review record. The security audit center must show the same thing (user: "安全审计中心必须确保这些"): its event list marks model-reviewed requests with the verdict, and offers the same "Model reviewed" and "Review flagged" filters, each entry linking to the shared raw-request viewer. Both pages read one source (admin_info.request_plugins), so a mark or filter never disagrees between them. Builds on #114; start from main after #114 merges. Owner wAC:pY (same group as R66).
+
+## R68–R70 (user, 2026-12-14)
+
+- R68 (user: "CPU负载的问题 限流器有没有办法 就算CPU负载满了也不要返回给客户端503 保持一直连接 等负载慢慢下来再慢慢放行？？做成动态的？？"). When the gateway is CPU-overloaded, admission control queues new requests instead of answering 503: the client connection stays open, requests wait in a bounded FIFO queue, and they are released as load falls, with a dynamic concurrency limit driven by measured CPU/latency (AIMD-style: raise the limit slowly while healthy, cut it quickly under overload). Waiting requests keep the connection alive (streaming clients get the normal stream once admitted; no fake bytes that break the protocol). Bounds: a maximum queue length and a maximum wait (both configurable); only when a bound is exceeded may the gateway reject, and then with 429 + Retry-After, never a bare 503. Queue depth, wait time and current limit are visible to admins. Tests: overload makes requests wait then succeed instead of 503; limit adapts up and down; queue bound and max wait enforced; client disconnect while waiting frees the slot. Must not reintroduce a second concurrency source (R42/R45). Keep the old behaviour behind a setting (user: "这个保留旧逻辑 支持在设置开关吧 默认打开"): an admin setting "Queue requests under CPU overload" switches between the new queueing admission (default ON) and the existing immediate-reject path; switching takes effect without restart, and tests cover both modes. Owner wAC:p1A.
+- R69 (user: "明明模型定价没问题 一个请求预扣款能给我干到400刀"). A single request pre-deducted about $400 although the model price is correct. Billing task: read `.agents/rules/billing.md` first. Find the request in production logs, reproduce the pre-consume estimate (input tokens estimate, max_tokens / max_output_tokens defaulting, group ratio, model ratio, completion ratio, per-request price, tiered/cache pricing), identify which factor blew up, and fix it so pre-consume never exceeds a sane cap derived from the request. Red test first with the real request shape. Read-only investigation first; no production data changes. Owner wAC:p1S.
+- R70 (user: pasted an error log with request ID 202612132009597173062368268d9d6SD1DXMHb, path /v1/responses, model 未知, "上游返回 status_code=503, Service Unavailable", raw request "未读取请求正文", "啥信息都没有 调用的模型也没有"; "为什么总是能看到很多错误条目"). Error log entries that the gateway produces before reading the body (overload shedding, early rejects) must say so: they are labelled as gateway rejections with the reason, not as "上游返回", and they record the model when it can be read cheaply (or say "rejected before reading the request"). Find why many such entries appear (likely the CPU-overload 503 path, see R68) and report counts by cause. User decision ("这种无效的空日志我感觉没必要筛选显示出来"): such empty early-rejection entries are not written to the general usage logs at all and get no filter; the gateway keeps per-cause counters (shown on the admin status/monitor page) instead, and requests that did reach an upstream keep their normal log entry with the real upstream error (R64). Owner wAC:p1A (same area as R68).
+
+## R71 (user, 2026-12-14)
+
+- R71 (user: "现在还不支持轮换密钥……新旧密钥并存、一键重新加密 …… 做"; concern: "我要是轮换或者机器数据异常丢失只备份了一些没备份这两把钥匙我岂不是一辈子解不开"). Support rotating the secret-box key without losing stored credentials. (1) Old and new keys coexist: `CRYPTO_SECRET` is the current key; `CRYPTO_SECRET_PREVIOUS` (one or more, comma-separated) are read-only fallbacks. Every sealed value records which key sealed it (a short key fingerprint in the envelope), so opening uses the right key directly instead of trial decryption. (2) One-click re-encrypt: an admin action (step-up proof, audited) re-seals every stored secret (account credentials, CPA management keys, proxy store secrets and any other secret-box user) with the current key in batches, resumable and idempotent, and reports progress and failures. (3) Status: the admin page shows the current key fingerprint, how many stored secrets are still on each old key, and warns when nodes report different current-key fingerprints (all nodes must share one key). After re-encryption reaches zero old-key rows, the admin may remove `CRYPTO_SECRET_PREVIOUS`. (4) Never log or return key material; fingerprints are one-way. Tests: data sealed under the old key stays readable during rotation; re-encrypt moves every row to the new key; interrupted re-encrypt resumes; unknown key fails closed with a clear message; node fingerprint mismatch is reported. Document the rotation and backup procedure for the user. Owner wAC:pR (same domain as the encrypted proxy stores in #102).
+
+## R72 (user, 2026-12-14)
+
+- R72 (user: "渠道编辑 支持的上游端点 下拉菜单显示不全 没有自适应宽度"). In the channel edit drawer, the "supported upstream endpoints" dropdown cuts off its options. The menu must size to its content (at least the trigger width, growing to fit the longest option up to the viewport edge, wrapping or truncating with a full-text tooltip only beyond that), on desktop and on mobile, in light and dark themes and all 7 locales. Playwright screenshot evidence before and after. Owner wAC:pY.
+
+## R73 (user, 2026-12-14)
+
+- R73 (user: "将gatewaycheckin的签到逻辑给我搬过来 …… 这个应该和渠道绑定的 渠道支持设置站点类型 然后签到支持在渠道详情侧边弹窗看 并且侧边弹窗要有签到检查和签到按钮 定好计划 做好耦合"). Port the check-in logic of `E:\MyNewProjects\WebProjects\azurekiln-gateway-checkin` (Node: `server/engine.js`, `server/gateways/*`, `server/scheduler.js`; site types Sub2API and New API; status query, manual check-in, renew/re-login, daily scheduled check-in with random delay) into new-api as a channel feature, not a separate system. Coupling rules: (1) the channel gets a "site type" setting (none / Sub2API / New API) stored on the channel record; the check-in site address defaults to the channel base URL; (2) check-in credentials reuse the existing secret box and accounts/credential store (R71 rotation applies), no new encryption scheme; (3) the channel details side drawer shows the check-in state (last check-in, result, next scheduled time, balance/quota if the site reports it) with "Check status" and "Check in" buttons; (4) scheduled check-in runs in the existing new-api background task framework, multi-node safe (one node runs each job via the existing lock), logged in the existing logs/audit, never a second scheduler; (5) results feed the existing channel balance display where applicable. Deliverables first: design.md and implement.md under a new child task, written after reading the whole checkin repo and the new-api channel, accounts, secret box and task code, listing every coupling point with file:line; root pN reviews the design before code. Owner wAC:p14 (after R64).
+
+## R74 (user, 2026-12-14)
+
+- R74 (user: "不依赖wireguard部署多节点的话有没有其他办法 并且有没有办法能够做到一个域名打进来然后分流器进行分流负载均衡" / "我可以一台2C2G的主服务器负责记录日志计费等信息 其他都可有可无 就是我可能今天加这个 下个月加另一台 一直换 部署也简单的" / "也不用老是去换域名一个域名就可以随机打到我多个节点"). Multi-node deployment without WireGuard, behind one domain. Shape: one main 2C2G server holds the database, Redis, logs and billing; worker nodes are disposable and can be added or removed any month with one compose file and an env file. Workers reach the main database and Redis directly over the public network with TLS, strong passwords and a firewall allowlist of node IPs (no VPN). One domain spreads traffic across all live nodes (Cloudflare Load Balancing with health checks, or the free option of several proxied DNS records), and a node that goes down drops out without a domain change. Deliverables: a design note comparing the options (cost, health checks, failover, streaming/long requests, what crosses the network per request and the latency it adds), a worker `docker-compose.worker.yml` + `.env.worker.example` (same SESSION_SECRET and CRYPTO_SECRET as main, NODE_NAME, TLS DSNs), a health endpoint suitable for the load balancer, and a step-by-step "add a node / remove a node" guide in Chinese. Cross-region follow-up (user: "我us2台 hk2台 …… 数据库直接暴露在公网不好吧"): the database and Redis are never exposed to the public internet. The design compares (a) a zero-config mesh (Tailscale, or self-hosted Headscale) where DB/Redis listen only on the private mesh address and a new node joins with one auth-key command, (b) Cloudflare Tunnel/Access TCP with no open port, and (c) TLS with client certificates plus an IP allowlist; it recommends one for 2 US + 2 HK workers. It also measures and minimises the per-request cross-region round trips (worker-side caches for token/user/channel, batched quota updates, asynchronous log writes; only the R42 Redis lease stays on the request path) and states the expected first-token delay for US and HK workers against the main server. One domain uses Cloudflare load balancing with health checks and, where available, geo/proximity steering so US users hit US workers and HK users hit HK workers. Cost (user: "我不想花钱"): the recommended setup must cost nothing beyond the servers: Cloudflare free plan only (no paid Load Balancing), no paid tunnel or mesh tier. Free option detail (user asked about several proxied A records): document that Cloudflare spreads requests across the records roughly at random, not evenly, not per user and not by region; build the health check into new-api itself (user: "这个所谓的小脚本能不能继承进newapi"), not a separate script, on top of the existing instances page (user: "newapi不是有那个实例吗 / 那个实例页 / 实例页改一下添加每个实例的ip / 然后在有一个设置页面绑定cloudflare的api信息 不就好了吗"): reuse `controller/system_info.go` (`ListSystemInstances`, stale-instance cleanup), `/api/system-info/instances` and `web/src/features/system-info`, no new "Nodes" page. Phase 1 ships before the edge-node work and also serves today's nodes: (a) every instance reports its public IP (detected at start, overridable by env) and the instances page shows it; (b) a settings page binds the Cloudflare API token, zone and record name (token stored with the secret box, never returned to the browser, with a "test connection" button); (c) the main server checks each instance every minute and removes or restores that instance's proxied A record. Details: the main server keeps the instance list (each worker reports its public IP), checks each worker health endpoint every minute in the existing background task framework (runs on the main server only), and removes or restores that worker's proxied A record through the Cloudflare API, so a dead node stops receiving traffic without manual edits. The Cloudflare API token and zone/record name are set in the admin console and stored with the secret box (R71). The instances page shows each worker's health, DNS record state, last check and link/queue state, with manual "take out of rotation" and "put back" buttons; every DNS change is written to the audit log. Flapping is damped (N consecutive failures to remove, M successes to restore), and the last healthy record is never removed. Link outages and no private network (user: "问题是hk us跨区总是断所以我才想着不考虑组网问题"): the HK–US link drops often, and the user does not want any mesh/VPN. Primary design: worker nodes hold no database or Redis connection at all. A worker talks to the main server only over HTTPS through Cloudflare (the same public domain path the users take, which survives the HK–US link problems), authenticated with a per-node credential issued and revocable in the admin console. The node credential is bound to one entry in the existing instances list (user: "这个接口必须和实例所绑定吧。。不能说不在实例列表的也给写数据吧"): the admin creates or approves the instance first, the credential is issued for that instance only, and every node API call is checked against it. A caller that is not an approved instance, an instance that was deleted or disabled, or a credential used from a different instance gets 401/403 and can neither read snapshots nor write logs, billing or leases; every record it writes is stamped with its instance ID; deleting or disabling an instance revokes its credential at once. Tests cover each of these refusals. Enrollment (user: "不要加入码这种东西。。。不是多节点必须配SESSION_SECRET吗"): no join code. A worker is configured with the main URL, the edge-node mode flag, its NODE_NAME and the same SESSION_SECRET as every other node, as multi-node deployments already require. The user's rule ("多节点让 SESSION_SECRET和主节点保持一致就行了 …… 连上主节点了就不验证SESSION_SECRET了 …… 尽可能灵活又保证安全"): SESSION_SECRET is checked once per connection, not on every call. On connect the worker answers a challenge with an HMAC keyed by a SESSION_SECRET-derived node key (the raw secret never crosses the network); the main server then issues a short-lived node session token bound to that instance name, which the worker renews automatically before expiry. Later calls carry only that token over HTTPS. Disabling the instance revokes its tokens at once; a worker whose token expired or was revoked simply repeats the handshake. The first valid call from a new node name creates its entry in the instances list, the same way nodes appear there today. Binding to the list: the admin can disable a listed instance, after which every call under that name is refused (a disabled entry stays in the list as a block, so a running worker cannot re-register itself by heartbeat); deleting is only allowed for an instance that is disabled or offline. Channel upstream keys in the snapshot are encrypted with a key derived from SESSION_SECRET in addition to HTTPS. Workers serve only the relay API (/v1 and the other model endpoints); the admin console, login and settings stay on the main server. The main server exposes a small node API: fetch token/user/channel snapshots (with change cursors), acquire/renew/release concurrency leases, and ingest batched usage logs and billing records idempotently by request ID. Mesh, Cloudflare Tunnel and DB exposure become non-goals. The design also compares the user's alternative ("把所有请求打进来然后直接在newapi层负载均衡到挂载的节点"): the main server stays the only entry and forwards each upstream call through a mounted worker (worker as a thin relay/egress, reusing the #102 proxy management where possible). State for each option: main-server CPU and bandwidth per request (the 2C2G limit), extra hops and first-token delay, what breaks when the HK–US link drops mid-stream, and egress IP diversity. It also answers whether k0s/Kubernetes is needed (user: "这个跟k0s有什么关系"): expected answer no, since a cluster across unstable HK–US links needs an overlay network and does not remove the shared-state problem. (1) Transport (user: "跨区动不动就udp断 hk也封udp 然后tcp连接也不稳定"): no UDP anywhere; worker to main is HTTPS over TCP 443 to the nearest Cloudflare edge only, so the long HK–US leg runs on Cloudflare's network. Every worker call is short and safe to retry (idempotency key per call, bounded timeouts, jittered backoff), nothing depends on a long-lived connection staying up, and a TCP reset mid-call never loses or duplicates a charge, a log or a lease. Tests inject connection resets and timeouts on every node API call. (2) A worker keeps serving through a link outage of at least several minutes: token, user and channel data from a local cache; usage logs and billing written to a durable local queue and replayed exactly once when the link returns (idempotent by request ID, no double charge, no lost charge); quota checked against the cached balance with a small bounded overdraft the admin sets. (2b) Concurrency for edge workers (user: "并发的问题怎么解决 多节点的有解决方案了吗"): workers have no Redis, so the main server stays the single lease source. Evaluate slot allotments: the main server leases a worker a small batch of slots per pool for a short TTL (sized by that worker's recent demand), the worker admits locally up to its allotment, renews it in the background and returns unused slots; the main server never allots more than the pool limit in total, and slots of a worker that stops renewing come back only after its allotment TTL, so a link drop can delay reuse but can never over-admit. Compare with one lease call per request (simpler, one round trip per request). User decision ("我要求绝对精确也绝对灵活 无限制并发的key 无限制并发的渠道就不要跨区往返了"): limited pools use one lease call per request to the main server (exact and flexible: any worker can take any free slot at once; no allotments); release is sent immediately when the request ends, off the client's path; long streams renew in the background. Unlimited Keys, channels and groups make no lease call at all, so they add no cross-region round trip; the worker decides this from its synced snapshot, and a pool switched from unlimited to limited takes effect on the next snapshot change (seconds). The design states the one remaining edge case honestly: if the link drops mid-stream and renewal fails past the lease TTL, the main server must choose between freeing the slot (possible over-admission) and holding it until the worker reports back (possible under-use); default is to hold it, and the admin page shows such held leases. (3) Concurrency during an outage: each pool may be split into fixed per-region shares, each enforced by that region's Redis, so every share still has exactly one lease source; with no split configured the worker fails closed for that pool. (4) The admin page shows each worker's link state, queue backlog and last replay. Tests simulate the link dropping mid-request and mid-stream. Must keep R42 multi-node rules (one Redis lease source per pool, no per-node admission state). Design first; root pN reviews before code. Owner wAC:p1N (after #114 and #124).
+
+## R75 审计链换密钥后的处理（2026-12-14，owner pR，并入 R71）
+
+用户看到审计中心显示「未验证 / Audit chain secret changed」。原因：审计链用 CRYPTO_SECRET（未设时用 SESSION_SECRET）签名；密钥一变，旧链段无法用新密钥验证。这不是篡改。
+
+验收：
+- 提示要区分两种情况：没有配置持久密钥（unstable_secret），以及密钥已更换（secret_changed）。分支 fix/audit-chain-reasons-20261214 已在做文案拆分。
+- R71 新旧密钥并存期间，验证器用旧密钥验证旧链段，用新密钥验证新链段，状态显示正常。
+- 旧密钥已丢失时，管理员可以执行「开启新链段」：需要 step-up 验证，写入一条审计事件；旧链段标记为「由旧密钥签名，无法验证」，之后的新行正常验证。
+- 页面上的说明文字讲清楚：这是密钥变化，不是数据被篡改。
+
+## R76 违规证据完整保留（2026-12-14，owner pY，与 R67 一起做）
+
+用户原话：「我这两张表清掉被审计记录的疑似违规请求不能被清空」「必须完整保留证据，完整保留用户的请求原始日志」。
+
+现状：审计行（audit_logs：谁、何时、IP、路由、原因）独立存在；审计详情里的原始请求只是按 request_id 链接到 log_request_details。用户执行 `TRUNCATE log_request_details, log_request_content_protections` 后，原始请求就没了。
+
+验收：
+- 疑似违规请求（模型审查拒绝/标记、带 request_id 的安全审计事件）在判定时，把完整原始请求（未截断、未脱敏的原文，以及请求头摘要、模型、令牌、用户、IP、时间）复制到审计自有的证据表。证据表在主库，不在 LOG_DB。
+- 证据的哈希写入审计链。证据不受日志保留策略、日志清理、清空 log_request_* 表的影响。
+- 证据只能在安全审计中心删除：需要 step-up 验证，删除动作本身写一条审计事件。
+- 不引入新的密钥依赖：不用 CRYPTO_SECRET 加密证据，换密钥不会让证据打不开。证据只有 root 可见。
+- 安全审计中心详情直接展示证据原文，可以导出。
+- 测试：清空 log_request_details 和 log_request_content_protections 之后，证据仍然完整可查。三库 CI。
+
+## R77 每个账号的调用用量统计（2026-12-14，owner p1A）
+
+用户原话：「每个账号也要有自己的调用用量统计」。
+
+验收：
+- 经过账号池渠道的每个请求，都在日志里记录所用的账号 ID。
+- 账号页按账号展示：调用次数、成功和失败次数、输入/输出 token、费用、最近使用时间，支持按时间范围查看。
+- 使用日志可以按账号筛选。
+- 动计费相关代码前，先完整读 billing.md。
+
+## R78 凭证管理页 UI 整改（2026-12-14，owner pJ）
+
+用户原话：「全部都是 UI 层的问题」。验收标准是对齐渠道管理页。
+- 和渠道管理页一样支持列表和卡片两种视图，并记住所选视图。
+- 行操作做成图标按钮；更多操作放进二级菜单，样式对齐渠道管理。「刷新用量」改成图标按钮，不许把行撑高。
+- 标题是账号（邮箱或名称），副标题是凭证文件名。CPA 现在是反的，要倒过来。
+- OpenAI/Codex 显示 5 小时和 7 天两个用量窗口，不能只有一条「主要用量窗口」。详情里的用量条放在最顶部。
+- 刷新后的用量要保存。网页刷新后显示上次结果和获取时间，有快照就不能再显示「尚未获取用量」。按间隔自动刷新。
+- 上游错误（如 rate_limit_error）标红，长文本截断，悬停或展开看全文，任何宽度下都不能重叠。
+- 状态要细化：生效、已禁用、错误、限流冷却（显示到期时间）、令牌过期/需要重新授权、额度用尽、刷新中，各配颜色。
+- 在凭证管理页直接启用/禁用 CPA 凭证。
+- 账号支持隐藏，和渠道一致：筛选标签为「全部 / 已启用 / 已禁用 / 已隐藏」。「全部」「已启用」「已禁用」都不包含已隐藏的账号，隐藏的账号只在「已隐藏」里出现。
+- Grok 支持查询用量。
+- 详情里不要列出 `_token_version`、`access_token`、`id_token` 这类「已配置」字段清单。改为展示有用的信息：邮箱、套餐、组织、到期时间、令牌剩余有效期、最近刷新时间。
+- 服务器没有配置 CRYPTO_SECRET 或 SESSION_SECRET 时，添加 CPA 现在只弹一个「验证失败」，用户看不懂。改为：
+  - 打开页面时就显示横幅：「服务器未配置 CRYPTO_SECRET 或 SESSION_SECRET，无法加密保存凭证。请在部署环境变量里设置，然后用 docker compose up -d 重建容器（docker restart 不会读取新的环境变量）。」
+  - 保存失败时也给出同样的明确原因。后端返回专用错误码，前端按错误码显示，不许笼统地报「验证失败」。
+  - 所有依赖这两个密钥的保存入口统一用这个错误码和文案：CPA 管理密钥、账号凭证、代理、审查插件等。
+- 验证：Playwright 在桌面宽度和 390px 下截图，无重叠；补 vitest。
+
+## R79 对齐 sub2api 的账号管理功能（2026-12-14，owner p1A，在 R77 之后）
+
+用户原话：「测试连接、查看统计、定时测试、重新授权、刷新令牌、创建 Spark 影子账号、设置隐私等等的功能」，以及「sub2api 的那些账号登录都移植好了吗」。
+- 先对照 sub2api 列出差距清单交给 pN，再动手。参考 `E:/MyNewProjects/Temp/azurekiln-gateway-checkin-sub2api-research-20261206` 和任务 12-12-sub2api-pool-platforms-and-antiban。
+- 逐项实现：测试连接、统计、定时测试、重新授权、刷新令牌、Spark 影子账号、隐私设置，以及差距清单里的其他项。
+
+## R69 补充：不靠日志，直接在代码层排查（2026-12-14，owner p1S）
+
+用户原话：「我日志表都清空了，就不能排查代码层问题吗」。不等日志。
+- 列出所有预扣额度的计算路径：没有 max_tokens 时的默认输出估算、长上下文和 1M 档位、阶梯计价、按次计价、n 和多候选、图片/音频/视频、分组倍率、缓存倍率、渠道和模型倍率叠加、Responses/Claude/Gemini 各格式的估算差异、重试和多次预扣。
+- 对每条路径算出最坏情况的预扣金额，找出在定价正常的情况下仍能算到几百美元的输入组合，先写复现测试（红）。
+- 修复：预扣用合理上限估算，按实际用量结算后退差。保证一次请求的预扣不会离谱，同时不让用户透支。
+- 动手前完整读 .agents/rules/billing.md。
+
+## R80 多密钥管理：每个 Key 只有一个「编辑」弹窗（2026-12-14，owner p14）
+
+用户原话：「直接有一个编辑，编辑名称、密钥、备注、上游协议……还有 key 并发上限、key 模型列表，一个弹窗不就好了吗，搞那么多弹窗干嘛」。
+- 每个 Key 一个「编辑」入口，在同一个弹窗里编辑：名称、密钥、备注、上游协议、并发上限（含所属并发池：继承渠道 / 独立上限 / 命名分组 / 不限）、模型列表。一次保存。
+- 去掉现在各字段各自的小弹窗。
+- 上游协议不在列表里显示，只在编辑弹窗里切换。
+- 密钥字段默认不回显明文，留空表示不改；填了才替换。
+- 保存是原子操作：任何一项校验失败，整体都不生效，并指出是哪一项。
+- 补 vitest 和 Playwright，桌面和 390px 都要覆盖。
+
+## R81 模型路由页显示已从所有渠道移除的模型（2026-12-14，owner p14）
+
+用户原话：「我在所有渠道移除了模型，模型路由页还是能看到，点击显示没有可用密钥」。
+- 找出模型路由页的模型列表来源（abilities 残留、模型元数据、价格表或缓存），以及渠道移除模型时哪一步没清理干净。
+- 修复：没有任何启用渠道提供的模型不在模型路由页出现。如果出于管理需要必须保留，只能放进单独的筛选里并标明「无渠道」，不能混在正常列表里。
+- 先写复现测试：在所有渠道移除某个模型，断言它从列表消失。三库 CI。
+
+## R82 拦截日志独立入审计库（2026-12-14，owner pY，与 R76 合成一个交付）
+
+用户原话：「拦截日志页加载那么慢，我都说了，单独记录特殊的拦截日志到审计库，要求保留完整的原始请求日志」。
+
+现状（origin/main model/interception_log.go）：拦截日志页查的是 LOG_DB 的使用日志表，条件是 `other LIKE '%request_plugins%'`，最近 7 天，有扫描上限，然后在 Go 里逐行解析 JSON。所以页面慢，而且日志一清，拦截记录也跟着没了。
+
+验收：
+- 每次拦截（请求插件、审查模型、风控规则等）发生时，写一行到主库自有的拦截表。字段有：时间、request_id、用户、令牌、IP、模型、渠道、拦截类型、规则或审查结论、原因，以及完整原始请求。证据规则同 R76。
+- 拦截日志页只查这张表。按时间、用户、模型、类型建索引，服务端分页，不再 LIKE 扫日志表。
+- 清空或过期使用日志不影响拦截记录。用测试证明。
+- 页面首屏加载目标：10 万条拦截记录时 < 300ms（本地基准，写进测试或基准脚本）。
+- 旧数据：上线时把现有日志里的拦截记录一次性迁移进新表（幂等），迁移完不再回查日志表。
+
+## R83 审查失败或结论无效被放行时，要醒目标记并入审计（2026-12-14，owner pY，并入 R67/R76/R82）
+
+用户原话：「审查失败策略、无效结论策略默认放行，有没有记录到审计日志中心？」「怎么就不能有个醒目的放行并标记记录的字样」。
+
+现状（origin/main plugins/tasks/request-filter/plugin.js:629-632）：审查失败（传输错误、超时、限流）或结论无效，且策略为放行时，代码直接 `return { action: "continue", findings }`。失败类型被丢掉，日志里只剩关键词命中，分不出是「模型判定放行」还是「审查失败被放行」。审计中心看不到。
+
+验收：
+- 每个触发了审查的请求都记录审查结果，分为以下几种：
+  - 模型判定放行
+  - 模型判定违规并拒绝
+  - 审查失败（transport/timeout/rate_limit 等具体原因）后按策略放行或拒绝
+  - 结论无效后按策略放行或拒绝
+  - 仅关键词观察（observe）
+- 「审查失败·已放行（已标记）」和「结论无效·已放行（已标记）」在以下位置用醒目的琥珀色或红色徽标显示：使用日志、审计中心拦截页、请求详情、审计总览计数。
+- 这两种情况都有独立筛选。
+- 这两种放行，以及 observe 放行，都写入 R82 的拦截表，带完整原始请求（证据规则同 R76），并产生审计事件。
+- 测试覆盖每种结果的记录和徽标。审查超时时断言请求被放行，并且拦截表里有一行带完整原文的「审查失败·已放行」记录。
+
+## R84 审查默认结合完整上下文（2026-12-14，owner pY，与 R66/#161 一起）
+
+用户原话：「审查要结合上下文才能判断清楚，默认不得全部检查文本吗，怎么全部都选局部的」。
+
+现状（origin/main plugins/tasks/request-filter/plugin.js:164-171）：审查触发范围默认 `user_text`，发送审查的文本默认 `last_user`。
+
+验收：
+- `reviewTrigger` 和 `reviewText` 的默认值都改为 `all_checked`（全部检查文本），带来源标签（system/user/assistant/tool）发给审查模型。
+- 已安装但没有显式保存过这两项的实例，跟随新默认值；用户显式保存过的值保持不变。
+- 上下文超过审查模型的输入上限时，按以下优先级保留：命中段落及其前后各一段、最近的消息、system 提示，其余截掉。截断这件事记进审查结果，在日志里可见（与 R83 的标记一起）。
+- 测试：多轮对话里只有前面一轮含违规，最后一条用户消息无害，断言审查模型收到了完整上下文。
+
+### R83 修订（用户 2026-12-14，以此为准）
+
+用户原话：「关键词命中了就得标记该日志，并且同时保存进审计日志库。关键词命中了就是疑似违规；审查出来确定是了就是确定；审查不出来放行依旧是疑似违规。」
+
+- **只要关键词命中，就是疑似违规。** 不管后续审查结果如何、请求是否放行，都要标记该条日志，并把完整原始请求写入审计库（R82 拦截表，证据规则同 R76）。
+- 审计库里每条记录有一个判定状态：
+  - 确认违规：审查模型判定违规
+  - 疑似违规·审查失败（附具体原因）
+  - 疑似违规·结论无效
+  - 疑似违规·审查判定放行
+  - 疑似违规·未审查（没开审查或 observe 模式）
+- 是否放行是单独的一个字段，不改变判定状态。被放行的疑似违规，在日志、拦截页、详情、总览里都用醒目徽标标出「已放行·疑似违规」。
+- 审计中心可以按判定状态和是否放行筛选，总览分别计数。
+- 测试：
+  - 关键词命中 + 审查超时 + 策略放行：断言请求放行，同时审计库有一条带完整原文的「疑似违规·审查失败（timeout）·已放行」记录。
+  - 关键词命中 + 模型判定违规：断言为「确认违规」。
