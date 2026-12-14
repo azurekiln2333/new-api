@@ -146,9 +146,22 @@ func fetchInferenceStatus(ctx context.Context, channel *model.Channel) (*inferen
 		body []byte
 		at   int64
 	}, len(paths))
+	// Bound this panel's fan-out so its own probes do not saturate a small
+	// pool. Each exchange still needs an independent Redis admission.
+	parallel := len(paths)
+	for position := range channel.KeyEntryIDs {
+		if allocation, ok := channel.ChannelAllocationByPosition(position); ok {
+			if limit := allocation.CapacityLimit(settings.MaxConcurrentRequests); limit != nil && *limit > 0 {
+				parallel = min(parallel, *limit)
+			}
+		}
+	}
+	probes := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, path := range paths {
+		probes <- struct{}{}
 		wg.Go(func() {
+			defer func() { <-probes }()
 			result := &results[i]
 			selected := channel
 			if channel.Id > 0 {
