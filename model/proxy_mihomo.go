@@ -447,7 +447,9 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 	}
 	conflict := false
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
-		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+		// Expiry permits a takeover; the locked lease and generation identify
+		// whether one actually happened while the listener checks ran.
+		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation {
 			return ErrProxyConflict
 		}
 		state.Lease, state.LeaseUntil = "", 0
