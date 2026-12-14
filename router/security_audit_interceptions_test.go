@@ -125,4 +125,7 @@ func seedSecurityAuditInterceptionLogs(t *testing.T, fixture *adminChannelSurfac
 	} {
 		require.NoError(t, fixture.database.Create(&row).Error, "seed row %d", i)
 	}
+	require.NoError(t, model.MigrateInterceptionStore())
+	require.NoError(t, fixture.database.AutoMigrate(&model.AuditEventOutbox{}))
+	require.NoError(t, model.BackfillInterceptions(t.Context()))
 }

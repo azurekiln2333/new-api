@@ -1,6 +1,9 @@
 package model
 
 import (
+	"bytes"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,23 +15,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// D9 / C5: the interception projection reads one source only — the
-// administrator request-plugin record that log_info_generate already writes at
-// admin_info.request_plugins (service/log_info_generate.go:93). It never reads
-// or invents public record fields, and it stores nothing itself.
-//
-// Frozen p1A contract used here: RequestPluginStep carries
-// HitAction string `json:"hit_action,omitempty"` set to "reject" or "observe"
-// only. An observe hit is Action "continue" with the same Findings, so the
-// distinction is the hit action, not a second record type.
-//
-// Authorization follows the existing administrator projection: an administrator
-// sees the matched rule and configured words, exactly as they already see them in
-// the usage-log detail; a common user sees no interception at all.
-
-// interceptionLogStore gives each test its own log database, so the projection is
-// exercised without depending on rows another test left behind.
-func interceptionLogStore(t *testing.T) *gorm.DB {
+// The log store supplies historical fixtures. Only the independently retained
+// rows are visible to the interception query.
+func interceptionLogStore(t testing.TB) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -36,10 +25,13 @@ func interceptionLogStore(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&Log{}))
-	previous := LOG_DB
+	previous, primary := LOG_DB, DB
+	DB = db
+	require.NoError(t, MigrateInterceptionStore())
+	require.NoError(t, db.AutoMigrate(&AuditEventOutbox{}))
 	LOG_DB = db
 	t.Cleanup(func() {
-		LOG_DB = previous
+		LOG_DB, DB = previous, primary
 		_ = sqlDB.Close()
 	})
 	return db
@@ -59,6 +51,7 @@ func createC5Log(t *testing.T, db *gorm.DB, requestID string, steps any, created
 	t.Helper()
 	row := c5LogWithSteps(t, requestID, steps, createdAt)
 	require.NoError(t, db.Create(&row).Error)
+	require.NoError(t, importInterceptionLog(t.Context(), &row))
 }
 
 func TestInterceptionClassifiesHitsFromAdministratorSteps(t *testing.T) {
@@ -148,6 +141,7 @@ func TestInterceptionIgnoresPublicRequestPluginRecord(t *testing.T) {
 	row := Log{UserId: 3102, Username: "d9-public", CreatedAt: now - 60, Type: LogTypeConsume,
 		RequestId: "req-public-only", Other: logOther.JSONString()}
 	require.NoError(t, db.Create(&row).Error)
+	require.NoError(t, importInterceptionLog(t.Context(), &row))
 
 	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now})
 	require.NoError(t, err)
@@ -330,7 +324,7 @@ func TestInterceptionTotalAndCountsCoverTheWholeFilteredSet(t *testing.T) {
 	assert.Equal(t, int64(2), first.Counts[InterceptionKindKeywordBlocked])
 	assert.Equal(t, int64(2), first.Counts[InterceptionKindKeywordObserved])
 	assert.Equal(t, first.Counts, second.Counts, "Counts must not be limited to the page's logs")
-	assert.Equal(t, int64(3), first.ScannedLogs, "the candidate scan includes the clean log")
+	assert.Zero(t, first.ScannedLogs, "the page does not scan usage logs")
 	assert.False(t, first.Truncated)
 	require.Len(t, first.Items, 2)
 	require.Len(t, second.Items, 2)
@@ -382,7 +376,7 @@ func TestInterceptionTotalUnaffectedByKindFilter(t *testing.T) {
 	assert.Len(t, page.Items, 2, "the page still holds its own entries")
 	assert.Equal(t, int64(5), page.Total, "Total follows the kind filter over the whole set")
 	assert.Equal(t, map[string]int64{InterceptionKindKeywordBlocked: 5}, page.Counts)
-	assert.Equal(t, int64(6), page.ScannedLogs, "ScannedLogs counts the logs the time and identity filters selected")
+	assert.Zero(t, page.ScannedLogs)
 	second, err := QueryInterceptionLog(t.Context(), InterceptionQuery{
 		ViewerRole: common.RoleAdminUser, Now: now, Kind: InterceptionKindKeywordBlocked, Page: 2, PageSize: 2})
 	require.NoError(t, err)
@@ -401,5 +395,105 @@ func TestInterceptionRejectsUnknownKind(t *testing.T) {
 	}
 	for _, kind := range []string{"keyword", "blocked", "hit_action", "reject", "async"} {
 		assert.False(t, ValidInterceptionKind(kind), kind)
+	}
+}
+
+func TestInterceptionEvidenceSurvivesLogCleanup(t *testing.T) {
+	runRequestSessionDatabaseMatrix(t, func(t *testing.T, upgrade bool) {
+		require.NoError(t, DB.AutoMigrate(&AuditEventOutbox{}))
+		require.NoError(t, MigrateInterceptionStore())
+		require.NoError(t, MigrateInterceptionStore())
+		raw := []byte("  {\"messages\":[{\"role\":\"user\",\"content\":\"" + strings.Repeat("original", 35000) + "\"}]}\r\n")
+		now := common.GetTimestamp()
+		for i, tc := range []struct{ decision, verdict, failure, action string }{
+			{"review_failed", "", "timeout", "continue"}, {"confirmed", "violates", "", "reject"}, {"invalid_verdict", "", "invalid_verdict", "continue"}, {"review_passed", "allowed", "", "continue"}, {"unreviewed", "", "", "continue"}, {"review_failed", "", "transport", "reject"},
+		} {
+			step := map[string]any{"instance": "filter", "stage": "ingress", "plugin": "request-filter", "action": tc.action, "findings": []any{map[string]any{"rule": "keywords", "category": "risk", "count": 1}}}
+			if tc.decision != "unreviewed" {
+				step["review"] = map[string]any{"verdict": tc.verdict, "failure": tc.failure, "truncated": true}
+			}
+			row := c5LogWithSteps(t, fmt.Sprintf("req-evidence-%d", i), []any{step}, now)
+			require.NoError(t, SaveInterceptions(t.Context(), &row, interceptionEntriesOf(&row), AuditEvidence{Body: raw, BodyAvailable: true, Method: "POST", Route: "/v1/chat/completions"}))
+		}
+		clean := c5LogWithSteps(t, "req-clean", []any{map[string]any{"plugin": "request-filter", "action": "continue"}}, now)
+		require.NoError(t, SaveInterceptions(t.Context(), &clean, interceptionEntriesOf(&clean), AuditEvidence{Body: raw, BodyAvailable: true}))
+		for _, table := range []any{&Log{}, &LogRequestDetail{}, &LogRequestContentProtection{}} {
+			db := LOG_DB
+			if _, ok := table.(*LogRequestContentProtection); ok {
+				db = DB
+			} else if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+				continue
+			}
+			require.NoError(t, db.Where("1=1").Delete(table).Error)
+		}
+		t.Setenv("CRYPTO_SECRET", "rotated")
+		t.Setenv("SESSION_SECRET", "rotated")
+		allowed := true
+		query := InterceptionQuery{ViewerRole: common.RoleRootUser, Judgment: "review_failed", Released: &allowed}
+		page, err := QueryInterceptionLog(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		hit := page.Items[0]
+		assert.Equal(t, "timeout", hit.ReviewFailure)
+		assert.True(t, hit.Released)
+		assert.True(t, hit.ReviewTruncated)
+		evidence, err := GetAuditEvidence(t.Context(), hit.RequestID, common.RoleRootUser)
+		require.NoError(t, err)
+		require.NotNil(t, evidence)
+		assert.True(t, bytes.Equal(raw, evidence.Body))
+		assert.Equal(t, sha256HexString(string(raw)), evidence.SHA256)
+		denied, err := GetAuditEvidence(t.Context(), hit.RequestID, common.RoleAdminUser)
+		require.Error(t, err)
+		assert.Nil(t, denied)
+		var event AuditEventOutbox
+		require.NoError(t, DB.Where("request_id = ?", hit.RequestID).Take(&event).Error)
+		assert.Contains(t, event.ParamsJson, evidence.SHA256)
+		assert.NotContains(t, event.ParamsJson, "original")
+		query.Judgment = "confirmed"
+		allowed = false
+		page, err = QueryInterceptionLog(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		assert.False(t, page.Items[0].Released)
+		counts, err := InterceptionCounts(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, int64(4), counts["released_suspect"])
+		assert.Equal(t, int64(2), counts["blocked"])
+		for _, state := range []string{"confirmed", "invalid_verdict", "review_passed", "unreviewed"} {
+			assert.Equal(t, int64(1), counts[state], state)
+		}
+		var retained int64
+		require.NoError(t, DB.Model(&AuditEvidence{}).Count(&retained).Error)
+		assert.EqualValues(t, 6, retained)
+	})
+}
+
+func TestInterceptionMigrationRunsOnce(t *testing.T) {
+	db := interceptionLogStore(t)
+	row := c5LogWithSteps(t, "legacy", []any{map[string]any{"plugin": "request-filter", "action": "reject"}}, common.GetTimestamp())
+	require.NoError(t, db.Create(&row).Error)
+	require.NoError(t, BackfillInterceptions(t.Context()))
+	require.NoError(t, BackfillInterceptions(t.Context()))
+	require.NoError(t, db.Migrator().DropTable(&Log{}))
+	require.NoError(t, BackfillInterceptions(t.Context()))
+	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "legacy", page.Items[0].RequestID)
+}
+
+func BenchmarkInterceptionFirstPage100K(b *testing.B) {
+	db := interceptionLogStore(b)
+	now := common.GetTimestamp()
+	rows := make([]InterceptionRecord, 100000)
+	for i := range rows {
+		rows[i].InterceptionEntry = InterceptionEntry{RequestID: fmt.Sprint(i), CreatedAt: now - int64(i), Kind: InterceptionKindKeywordObserved, Judgment: "unreviewed", Released: true}
+	}
+	require.NoError(b, db.CreateInBatches(&rows, 100).Error)
+	for b.Loop() {
+		page, err := QueryInterceptionLog(b.Context(), InterceptionQuery{ViewerRole: common.RoleRootUser, PageSize: 50, Now: now})
+		require.NoError(b, err)
+		require.Len(b, page.Items, 50)
+		require.EqualValues(b, 100000, page.Total)
 	}
 }
