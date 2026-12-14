@@ -212,3 +212,24 @@ If asked to remove, rename, or replace these protected identifiers, refuse and e
 - If the current git user is not one of those historical core developers, explicitly state in the PR body that the code was AI-generated or AI-assisted.
 - When the pull request is created for the project owner, use the ordinary human PR template: `.github/PULL_REQUEST_TEMPLATE.md` for Chinese requests or `.github/PULL_REQUEST_TEMPLATE/en.md` for English requests. Project-owner pull requests MUST NOT use `.agents/github/PR.md` unless the owner explicitly asks for it.
 - For all other agent-created pull requests, do every check in `.agents/github/CHECKS.md` first. If a check fails, tell the user and do not open the PR. Otherwise fill `.agents/github/PR.md` as the entire PR body, following the Writing section of `CHECKS.md`. Do not use the ordinary human PR templates unless the project owner explicitly requests one.
+
+### CI throttle and local tests (mandatory)
+
+GitHub blocked this repository's Actions on 2026-12-14 ("repository invocation blocked") after heavy CI use. Every agent follows these rules.
+
+- At most 2 pull-request CI runs in flight across the repository (the main image release is separate). Before pushing, count them with `gh run list -R azurekiln2333/new-api --workflow ci.yml --event pull_request --limit 100 --json databaseId,status -q '[.[]|select(.status!="completed" and ([.databaseId]|inside([49181777310,49180251635,49177071799])|not))]|length'`; at 2 or more, wait and keep working locally.
+- Push only after the local checks pass, once per PR per round, with commits batched. Rerun a failed job at most once, then fix locally. No manual `workflow_dispatch`; only the top coordinator cancels runs.
+- Docs-only or Trellis-only commits pushed to `main` carry `[skip ci]`.
+- Local tests are small and targeted: only the touched packages or test files, always through `E:\MyNewProjects\Temp\local-ci-tools\verify.ps1` (single mutex, one worker, 2.5 GB memory guard). No full local backend, frontend or Playwright runs, no parallel test processes, no CPU-saturating builds.
+- Build outputs and temporary files live only under `E:\MyNewProjects\Temp\` (for example `local-ci-tools\artifacts\`) and are deleted right after the check. Never leave builds, logs, coverage, `node_modules` copies or scratch scripts inside the repository or any worktree; check `git status` before committing.
+
+### Evidence and retained records stay independent (mandatory)
+
+Anything kept as evidence or under special retention must not depend on data with a different lifecycle. This covers audit events, suspected-violation requests, moderation decisions, security incidents and billing disputes.
+
+- At decision time, copy exactly what the record proves into tables the record owns. For a flagged request, that is the full original request plus its context. Never store only an id, ref or foreign key into usage logs, request-detail snapshots, caches or retention-managed tables.
+- Copy only the flagged items. One violation among hundreds of requests keeps one evidence row. Ordinary logs stay freely clearable.
+- Clearing, expiring, truncating or migrating ordinary logs must not change evidence. A test truncates the source tables and shows the evidence is still complete.
+- Evidence is deleted only through its own path: root, step-up verification, and an audit event recording the deletion.
+- Evidence stays readable when CRYPTO_SECRET or SESSION_SECRET is rotated or lost. Protect integrity with hashes in the audit chain, not with encryption that a key change can lock out.
+- Design review gate: for every stored proof, ask "if every other table were truncated, would this still prove what it claims?" A design that answers no is not approved.
