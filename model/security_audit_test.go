@@ -654,6 +654,44 @@ func TestSecurityAuditRetentionCutoff(t *testing.T) {
 		"a value above the maximum is clamped, never extended indefinitely")
 }
 
+func TestSecurityAuditRetentionAfterSegmentRecovery(t *testing.T) {
+	for _, dialect := range securityAuditDialects() {
+		t.Run(dialect, func(t *testing.T) {
+			db := securityAuditFixture(t, dialect)
+			actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator"}
+			now := common.GetTimestamp()
+			appendSecurityAuditRow(t, AuditLog{CreatedAt: now - 30*86400, Category: AuditCategorySecurity})
+			kept := appendSecurityAuditRow(t, AuditLog{CreatedAt: now - 5*86400, Category: AuditCategorySecurity, Content: "retained history"})
+			common.CryptoSecret = "synthetic-audit-second"
+			_, err := StartSecurityAuditSegment(t.Context(), actor, 1)
+			require.NoError(t, err)
+
+			deleted, err := TrimSecurityAuditRetention(t.Context(), 10, actor)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, deleted)
+			state := GetSecurityAuditChainState(t.Context())
+			require.True(t, state.Verifiable, state.Reason)
+			assert.EqualValues(t, 1, state.PreviousKeyRows)
+			assert.EqualValues(t, 2, state.VerifiedRows)
+			var retained AuditLog
+			require.NoError(t, db.Where("event_id = ?", kept.EventId).Take(&retained).Error)
+			assert.Equal(t, kept.ChainHash, retained.ChainHash)
+
+			deleted, err = TrimSecurityAuditRetention(t.Context(), 1, actor)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, deleted)
+			state = GetSecurityAuditChainState(t.Context())
+			require.True(t, state.Verifiable, state.Reason)
+			assert.Zero(t, state.PreviousKeyRows)
+			assert.EqualValues(t, 3, state.VerifiedRows)
+			assert.Equal(t, state.VerifiedRows, state.TotalRows)
+			deleted, err = TrimSecurityAuditRetention(t.Context(), 1, actor)
+			require.NoError(t, err)
+			assert.Zero(t, deleted)
+		})
+	}
+}
+
 func TestSecurityAuditRetentionTrimsPrefixOnly(t *testing.T) {
 	for _, dialect := range securityAuditDialects() {
 		t.Run(dialect, func(t *testing.T) {
