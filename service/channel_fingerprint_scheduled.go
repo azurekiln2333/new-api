@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -262,5 +263,24 @@ func StartChannelFingerprintSnapshotRun(
 // leaves the run unpublished.
 func persistFingerprintTerminal(ctx context.Context, begin *model.ChannelModelFingerprint, terminal fingerprintTerminal) {
 	result := terminalFingerprintSnapshot(terminal, *begin)
-	_, _ = model.CompleteChannelModelFingerprintRun(ctx, begin.PairKey, begin.RunID, begin.ConfigurationDigest, result)
+	// Retry only the fenced write, never a paid probe. A nil error with no
+	// update means the run was superseded or its configuration changed.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for attempt := range 3 {
+		_, err := model.CompleteChannelModelFingerprintRun(ctx, begin.PairKey, begin.RunID, begin.ConfigurationDigest, result)
+		if err == nil {
+			return
+		}
+		if attempt == 2 || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+			continue
+		}
+		break
+	}
+	common.SysError(common.LogText("failed to persist fingerprint result for channel %d run %s", begin.ChannelID, begin.RunID))
 }
