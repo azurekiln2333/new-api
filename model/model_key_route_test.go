@@ -86,7 +86,7 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 			common.MemoryCacheEnabled, common.RedisEnabled = false, false
 			t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
 			initCol()
-			tables := []any{&ModelKeyRoute{}, &ModelChannelPriority{}, &ChannelKeyEntry{}, &Ability{}, &Channel{}, &Option{}, &SystemTask{}}
+			tables := []any{&ModelKeyRoute{}, &ModelChannelPriority{}, &ChannelKeyEntry{}, &Ability{}, &Channel{}, &Option{}, &SystemTask{}, &Model{}}
 			t.Cleanup(func() {
 				assert.NoError(t, db.Migrator().DropTable(tables...))
 				DB = previousDB
@@ -116,6 +116,45 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database=%s version=%s", dialect, version)
+
+			t.Run("catalog requires a live public model source", func(t *testing.T) {
+				const target = "removed-model"
+				a := newModelKeyRouteTestChannel(t, "source-a", target+",kept-model", "default", 100, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "source-b", target+",kept-model", "default", 90, 1, 1)
+				catalogCounts := func() map[string]int {
+					t.Helper()
+					catalog, err := GetModelChannelPriorityModels()
+					require.NoError(t, err)
+					counts := make(map[string]int)
+					for _, item := range catalog {
+						counts[item.Model] = item.ChannelCount
+					}
+					return counts
+				}
+				assert.Equal(t, 2, catalogCounts()[target])
+				updated, err := MutateChannelKeyEntries(t.Context(), a.Id, a.ChannelInfo.KeyEntryRevision,
+					func(_ *gorm.DB, _ *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
+						entries[0].Status = common.ChannelStatusManuallyDisabled
+						require.NoError(t, entries[1].SetKeyModels([]string{"kept-model"}))
+						return entries, nil, nil
+					})
+				require.NoError(t, err)
+				assert.Equal(t, 1, catalogCounts()[target], "a disabled Key cannot supply the model")
+				b.Status = common.ChannelStatusManuallyDisabled
+				require.NoError(t, b.UpdateConfig())
+				assert.NotContains(t, catalogCounts(), target, "no enabled source remains")
+				b.Status = common.ChannelStatusEnabled
+				b.Models = "kept-model"
+				require.NoError(t, b.UpdateConfig())
+				updated.Models = "kept-model"
+				require.NoError(t, updated.UpdateConfig())
+				assert.NotContains(t, catalogCounts(), target, "removed from all channels")
+				// A stale ability must not resurrect a name missing from the channel catalog.
+				require.NoError(t, db.Create(&Ability{ChannelId: b.Id, Model: target, Group: "default", Enabled: true}).Error)
+				counts := catalogCounts()
+				assert.NotContains(t, counts, target)
+				assert.Equal(t, 2, counts["kept-model"])
+			})
 
 			t.Run("default uses effective priorities weight channel identity and key position", func(t *testing.T) {
 				a := newModelKeyRouteTestChannel(t, "default-a", "default-model", "default,second", 100, 1, 2)
