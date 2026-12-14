@@ -303,7 +303,7 @@ func (cycle *instanceDNSCycle) mutate(ctx context.Context, row *model.InstanceDN
 		// Keep the operation marker until the next full read. A timeout can
 		// occur after the provider has already committed the requested change.
 		row.DNS = "error"
-		draft := dnsOperationAudit(*row, "uncertain")
+		draft := cycle.operationAudit(*row, *row, "uncertain")
 		if saveErr := cycle.lease.Commit(ctx, row, &draft, cycle.retryAfter); saveErr != nil {
 			return saveErr
 		}
@@ -312,13 +312,22 @@ func (cycle *instanceDNSCycle) mutate(ctx context.Context, row *model.InstanceDN
 	return cycle.reconcile(ctx, row)
 }
 
-func dnsOperationAudit(row model.InstanceDNSState, outcome string) model.AuditEventDraft {
+func (cycle *instanceDNSCycle) operationAudit(row, after model.InstanceDNSState, outcome string) model.AuditEventDraft {
 	success := outcome == "applied"
 	status := http.StatusOK
 	if !success {
 		status = http.StatusBadGateway
 	}
-	params, _ := common.Marshal(map[string]any{"operation_id": row.PendingID, "node_name": row.NodeName, "previous_ip": row.ManagedIP, "target_ip": row.PendingIP, "manual_out": row.ManualOut, "health": row.Health, "outcome": outcome})
+	recordID := row.PendingRecord
+	if row.PendingAction == "create" && success {
+		recordID = after.RecordID
+	}
+	params, _ := common.Marshal(map[string]any{
+		"operation_id": row.PendingID, "node_name": row.NodeName,
+		"zone_id": cycle.settings.ZoneID, "record_name": cycle.settings.RecordName, "record_id": recordID,
+		"previous_ip": row.ManagedIP, "target_ip": row.PendingIP, "remaining_ip": after.ManagedIP,
+		"manual_out": row.ManualOut, "health": row.Health, "outcome": outcome,
+	})
 	draft := model.AuditEventDraft{EventId: common.NewRequestId(), Category: model.AuditCategoryOperation, Action: "instance_dns." + row.PendingAction, AuthMethod: "system", RequestId: row.PendingID, ParamsJson: string(params), Success: success, Status: status, Content: "Cloudflare DNS " + row.PendingAction + " " + outcome}
 	if row.ManualOut {
 		draft.ActorUserId = row.ManualActor
@@ -365,7 +374,7 @@ func (cycle *instanceDNSCycle) reconcile(ctx context.Context, row *model.Instanc
 		row.DNS = "error"
 		outcome = "not_applied"
 	}
-	draft := dnsOperationAudit(before, outcome)
+	draft := cycle.operationAudit(before, *row, outcome)
 	row.PendingID, row.PendingAction, row.PendingIP, row.PendingRecord = "", "", "", ""
 	return cycle.lease.Commit(ctx, row, &draft, 0)
 }

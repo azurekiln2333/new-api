@@ -59,7 +59,11 @@ func UpdateInstanceDNS(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid request")
 		return
 	}
-	draft := buildAuditDraft(snapshotAuditActor(c), auth.Scope, map[string]any{"enabled": settings.Enabled, "record_name": settings.RecordName, "unbind": input.Unbind})
+	draft := buildAuditDraft(snapshotAuditActor(c), auth.Scope, map[string]any{
+		"enabled": settings.Enabled, "zone_id": settings.ZoneID, "record_name": settings.RecordName,
+		"probe_mode": settings.ProbeMode, "port": settings.Port, "unbind": input.Unbind,
+		"access_updated": input.Token != nil,
+	})
 	saved, err := model.SaveInstanceDNS(c.Request.Context(), settings, input.Unbind, auth, draft)
 	if err != nil {
 		common.ApiErrorT(c, "Operation failed")
