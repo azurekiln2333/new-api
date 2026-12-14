@@ -44,6 +44,7 @@ func newSecurityAuditRouter(extraMiddleware ...gin.HandlerFunc) *gin.Engine {
 	api.GET("/summary", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditSummaryState)
 	api.POST("/export", middleware.RequirePermission(authz.AuditRead), ExportSecurityAuditLogs)
 	api.POST("/clear", middleware.RequirePermission(authz.AuditRead), ClearSecurityAuditLogsHandler)
+	api.POST("/chain/segment", middleware.RequirePermission(authz.AuditRead), StartSecurityAuditSegment)
 	api.PUT("/settings/retention", middleware.RequirePermission(authz.AuditRead), UpdateSecurityAuditRetention)
 	return router
 }
@@ -368,6 +369,40 @@ func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope), response.Body.String())
 	return envelope.Code
+}
+
+func TestSecurityAuditSegmentRequiresBoundProof(t *testing.T) {
+	browserJWT, identity := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	common.CryptoSecret = "synthetic-controller-next-key"
+	router := newSecurityAuditRouter()
+	const path = "/api/security-audit/chain/segment"
+	const body = `{"generation":1}`
+	operation := service.VerificationOperation{Scope: "audit.segment.start", Context: []byte(body)}
+	response := securityAuditCall(router, http.MethodPost, path, browserJWT, "", body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+	wrong := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, wrong, `{"generation":2}`)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	proof := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, proof, body)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	result := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, result.Success)
+	assert.EqualValues(t, 2, result.Data["generation"])
+	var event model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("event_id = ?", result.Data["event_id"]).Take(&event).Error)
+	assert.Equal(t, identity.UserID, event.UserId)
+	assert.Equal(t, "audit.segment.start", event.Action)
+	assert.True(t, model.GetSecurityAuditChainState(t.Context()).Verifiable)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, proof, body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, response))
+	stale := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, stale, body)
+	require.Equal(t, http.StatusConflict, response.Code)
+	assert.Contains(t, response.Body.String(), "AUDIT_SEGMENT_UNAVAILABLE")
 }
 
 func TestSecurityAuditClearRequiresRootAndFreshProof(t *testing.T) {
