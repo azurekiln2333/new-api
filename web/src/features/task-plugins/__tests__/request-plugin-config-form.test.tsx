@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, assert, beforeEach, expect, test, vi } from 'vitest'
 
 import type { TaskPluginOption } from '@/features/channels/api'
+import { api } from '@/lib/api'
 
 import { RequestPluginInstanceEditor } from '../components/request-plugin-instance-editor'
 import type { RequestPluginInstance } from '../types'
@@ -161,10 +162,9 @@ const siteReviewPlugin: TaskPluginOption = {
         title: 'Review keyword hits with a site model',
         default: true,
       },
-      reviewApiKey: {
-        type: 'string',
+      reviewTokenId: {
+        type: 'integer',
         title: 'Review API key',
-        format: 'password',
         visibleWhen: { reviewEnabled: [true] },
       },
       reviewPrompt: {
@@ -177,7 +177,12 @@ const siteReviewPlugin: TaskPluginOption = {
   },
 }
 
-test('a saved review credential stays write-only on blank save and has a separate explicit clear action', async () => {
+test('an unavailable review key prompts reselection from paginated API keys', async () => {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    expect(url).toBe('/api/request_plugin/review_tokens')
+    const page = (options?.params as { p: number }).p
+    return { data: {success:true, data:{ page, page_size:1,total:2, items:[{ id:page, name:page===1?'First key':'Review key' }] } } }
+  })
   const user = userEvent.setup()
   const onSave = vi.fn<(instance: RequestPluginInstance) => void>()
   const instance = {
@@ -188,40 +193,8 @@ test('a saved review credential stays write-only on blank save and has a separat
     global: true,
     groups: [],
     models: [],
-    config: { reviewEnabled: true, reviewApiKey: '', reviewPrompt: 'Policy' },
-    review_key_configured: true,
+    config: { reviewEnabled: true, reviewTokenId: 17, reviewPrompt: 'Policy' },
   }
-  const view = render(
-    <QueryClientProvider client={new QueryClient()}>
-      <RequestPluginInstanceEditor
-        open
-        instance={instance}
-        plugins={[siteReviewPlugin]}
-        instanceCounts={{}}
-        groups={[]}
-        models={[]}
-        saving={false}
-        onOpenChange={() => {}}
-        onSave={onSave}
-      />
-    </QueryClientProvider>
-  )
-  const dialog = await screen.findByRole('dialog', { name: /Safety review/ })
-  const key = within(dialog).getByLabelText('Review API key')
-  expect(key).toHaveAttribute('type', 'password')
-  expect(key).toHaveValue('')
-  expect(within(dialog).getByText('Review key configured')).toBeVisible()
-  expect(
-    within(dialog).getByText(
-      'Selected request text is sent to the review model upstream provider.'
-    )
-  ).toBeVisible()
-  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-  expect(onSave).toHaveBeenCalledOnce()
-  expect(onSave.mock.calls[0][0]).not.toHaveProperty('clear_review_key', true)
-  view.unmount()
-
-  onSave.mockClear()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <RequestPluginInstanceEditor
@@ -237,17 +210,16 @@ test('a saved review credential stays write-only on blank save and has a separat
       />
     </QueryClientProvider>
   )
-  await user.click(screen.getByRole('button', { name: 'Clear review key' }))
-  expect(
-    screen.getByText('Review key will be cleared when saved')
-  ).toBeVisible()
-  await user.click(
-    screen.getByRole('switch', {
-      name: 'Review keyword hits with a site model',
-    })
-  )
-  await user.click(screen.getByRole('button', { name: 'Save' }))
-  expect(onSave.mock.calls[0][0]).toHaveProperty('clear_review_key', true)
+  const dialog = await screen.findByRole('dialog', { name: /Safety review/ })
+  expect(await within(dialog).findByText('Review API key unavailable. Select another API key.')).toBeVisible()
+  expect(get).toHaveBeenCalledTimes(2)
+  expect(within(dialog).getByText('Selected request text is sent to the review model upstream provider.')).toBeVisible()
+  await user.click(within(dialog).getByRole('combobox',{name:'Review API key'}))
+  await user.click(await screen.findByRole('option',{name:/Review key/}))
+  expect(screen.queryByText('Review API key unavailable. Select another API key.')).toBeNull()
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledOnce()
+  expect(onSave.mock.calls[0][0].config).toEqual({reviewEnabled:true,reviewTokenId:2,reviewPrompt:'Policy'})
 })
 
 beforeEach(() => {

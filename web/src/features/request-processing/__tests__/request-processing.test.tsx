@@ -744,10 +744,9 @@ const reviewPlugin: TaskPluginOption = {
         title: 'Review keyword hits with a site model',
         default: true,
       },
-      reviewApiKey: {
-        type: 'string',
+      reviewTokenId: {
+        type: 'integer',
         title: 'Review API key',
-        format: 'password',
       },
       reviewModel: {
         type: 'string',
@@ -763,6 +762,9 @@ test('review credential save uses the server-bound verification and keeps creden
   const get = vi.mocked(api.get)
   const previousGet = get.getMockImplementation()
   get.mockImplementation(async (url, options) => {
+    if (url === '/api/request_plugin/review_tokens') {
+      return { data: { success:true, data: { page:1, total:1, items: [{ id:42, name:'Review fixture' }] } } }
+    }
     if (url === '/api/verify/methods') {
       return {
         data: {
@@ -790,7 +792,7 @@ test('review credential save uses the server-bound verification and keeps creden
       },
     },
   })
-  const credential = 'sk-SyntheticReviewUIOnly1234567890'
+  const credential = 'reviewApiKey'
   const put = vi
     .spyOn(api, 'put')
     .mockImplementation(async (_url, body, options) => {
@@ -824,11 +826,7 @@ test('review credential save uses the server-bound verification and keeps creden
         data: {
           success: true,
           data: {
-            instances: next.map((item) => ({
-              ...item,
-              config: { ...item.config, reviewApiKey: '' },
-              review_key_configured: true,
-            })),
+            instances: next,
           },
         },
       }
@@ -839,12 +837,13 @@ test('review credential save uses the server-bound verification and keeps creden
     await screen.findByRole('button', { name: 'Edit Block secrets' })
   )
   const editor = screen.getByRole('dialog', { name: /Block secrets/ })
-  await user.type(within(editor).getByLabelText('Review API key'), credential)
+  await user.click(within(editor).getByRole('combobox', {name:'Review API key'}))
+  await user.click(await screen.findByRole('option',{name:/Review fixture/}))
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   const verify = await screen.findByRole('dialog', {
     name: 'Security verification',
   })
-  expect(within(editor).getByLabelText('Review API key')).toHaveValue('')
+  expect(put.mock.calls[0][1]).toMatchObject({ instances: expect.arrayContaining([expect.objectContaining({config:expect.objectContaining({reviewTokenId:42})})]) })
   expect(
     JSON.stringify(
       client
@@ -885,15 +884,17 @@ test('review credential save uses the server-bound verification and keeps creden
     )
   ).not.toContain(credential)
   await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
-  expect(screen.getByLabelText('Review API key')).toHaveValue('')
-  expect(screen.getByText('Review key configured')).toBeVisible()
+  await waitFor(() => expect(screen.getByLabelText('Review API key')).toHaveTextContent('Review fixture'))
 })
 
-test('cancelling review credential verification sends no authorized mutation and drops the entered key', async () => {
+test('cancelling review credential verification sends no authorized mutation and preserves the selected ID', async () => {
   plugins = [reviewPlugin]
   const get = vi.mocked(api.get)
   const previousGet = get.getMockImplementation()
   get.mockImplementation(async (url, options) => {
+    if (url === '/api/request_plugin/review_tokens') {
+      return { data: { success:true, data: { page:1, total:1, items: [{ id:42, name:'Review fixture' }] } } }
+    }
     if (url === '/api/verify/methods') {
       return {
         data: {
@@ -940,10 +941,8 @@ test('cancelling review credential verification sends no authorized mutation and
   await user.click(
     await screen.findByRole('button', { name: 'Edit Block secrets' })
   )
-  await user.type(
-    screen.getByLabelText('Review API key'),
-    'sk-CancelledReviewUIOnly1234567890'
-  )
+  await user.click(screen.getByRole('combobox', {name:'Review API key'}))
+  await user.click(await screen.findByRole('option',{name:/Review fixture/}))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   const verify = await screen.findByRole('dialog', {
     name: 'Security verification',
@@ -955,7 +954,7 @@ test('cancelling review credential verification sends no authorized mutation and
     ).toBeNull()
   )
   expect(put).toHaveBeenCalledOnce()
-  expect(screen.getByLabelText('Review API key')).toHaveValue('')
+  await waitFor(() => expect(screen.getByLabelText('Review API key')).toHaveTextContent('Review fixture'))
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
 })
 
