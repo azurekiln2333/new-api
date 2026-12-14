@@ -222,7 +222,7 @@ func RetireMissingProxyNodesTx(tx *gorm.DB, subscriptionId int, activeNames []st
 	for i := range stale {
 		node := &stale[i]
 		var managed Proxy
-		err := tx.Where("node_id = ?", node.Id).First(&managed).Error
+		err := lockForUpdate(tx).Where("node_id = ?", node.Id).First(&managed).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrProxyStorage
 		}
@@ -244,7 +244,12 @@ func RetireMissingProxyNodesTx(tx *gorm.DB, subscriptionId int, activeNames []st
 				return ErrProxyStorage
 			}
 		}
-		if tx.Model(node).Updates(map[string]any{"config": "", "name_key": proxyNodeNameKey("retired:" + strconv.Itoa(node.Id)), "listener_port": nil, "enabled": false, "sync_status": "disabled", "sync_error": ""}).Error != nil || tx.Delete(node).Error != nil {
+		// Live names use hex digests. Keep tombstones outside that namespace
+		// and reserve their listener ports for suspended clients.
+		if tx.Model(node).Updates(map[string]any{
+			"config": "", "name_key": "retired:" + strconv.Itoa(node.Id),
+			"enabled": false, "sync_status": "disabled", "sync_error": "",
+		}).Error != nil || tx.Delete(node).Error != nil {
 			return ErrProxyStorage
 		}
 	}
