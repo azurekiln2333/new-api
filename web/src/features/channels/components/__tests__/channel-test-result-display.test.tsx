@@ -205,6 +205,43 @@ test('a failed model keeps the Failed badge while the result prints the upstream
   )
 })
 
+test.each([true, false])(
+  'hovering a completed result keeps its overlay transparent and clickable (success: %s)',
+  async (success) => {
+    const user = userEvent.setup()
+    const response = success ? 'response body' : 'upstream failure'
+    testResponse = {
+      success,
+      message: success ? '' : 'Request failed',
+      time: 0.012,
+      upstream_status: success ? 200 : 400,
+      response_body: response,
+    }
+    render(<DialogHarness channel={channel()} />)
+
+    await probeDefaultModel(user)
+    const result = await screen.findByTestId('channel-test-result-model-a')
+    const openDetails = screen.getByRole('button', {
+      name: 'Response details: model-a',
+    })
+
+    await user.hover(openDetails)
+    // jsdom cannot paint Tailwind hover states; pin transparency in both themes.
+    expect(openDetails).toHaveClass(
+      'hover:bg-transparent',
+      'dark:hover:bg-transparent'
+    )
+    expect(result).toBeVisible()
+    expect(result).toHaveTextContent(response)
+
+    await user.click(openDetails)
+    const details = await screen.findByRole('dialog', {
+      name: 'Response details',
+    })
+    expect(within(details).getByText(response, { selector: 'code' })).toBeVisible()
+  }
+)
+
 test('the single-line result keeps the measured response time beside it', async () => {
   const user = userEvent.setup()
   testResponse = {
