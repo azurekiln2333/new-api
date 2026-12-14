@@ -566,3 +566,63 @@ func TestPrepareRequestBillingStreamUsageAvoidsPromptFallback(t *testing.T) {
 		})
 	}
 }
+
+type validatedEmbeddingBody struct{ common.BodyStorage }
+
+func (validatedEmbeddingBody) Bytes() ([]byte, error)            { return nil, common.ErrStorageClosed }
+func (validatedEmbeddingBody) NewReader() (io.ReadCloser, error) { return nil, common.ErrStorageClosed }
+
+func TestGeminiEmbeddingRetryWithoutReopeningBody(t *testing.T) {
+	service.InitHttpClient()
+	testutil.UseInactiveChannelBudget(t)
+	const item = `{"model":"embedding-client","content":{"parts":[{"text":"first"}]},"outputDimensionality":128}`
+	for _, tc := range []struct{ action, body string }{
+		{"embedContent", item},
+		{"batchEmbedContents", `{"requests":[` + item + `,{"model":"embedding-client","content":{"parts":[{"text":"second"}]}}]}`},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			type attempt struct{ path, header, body string }
+			received := make(chan attempt, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				received <- attempt{r.URL.Path, r.Header.Get("X-Fixture"), string(data)}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTeapot)
+				_, _ = io.WriteString(w, `{"error":{"message":"fixture failure"}}`)
+			}))
+			t.Cleanup(server.Close)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/embedding-client:"+tc.action, strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "embedding-client")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
+			request, err := helper.GetAndValidateRequest(c, types.RelayFormatGemini)
+			require.NoError(t, err)
+			info := relaycommon.GenRelayInfoGemini(c, request)
+			storage, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			c.Set(common.KeyBodyStorage, validatedEmbeddingBody{storage})
+			for _, model := range []string{"embedding-one", "embedding-two"} {
+				c.Set("model_mapping", `{"embedding-client":"`+model+`"}`)
+				common.SetContextKey(c, constant.ContextKeyChannelHeaderOverride, map[string]any{"X-Fixture": model})
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path": "fixture", "mode": "set", "value": model}}})
+				apiErr := GeminiEmbeddingHandler(c, info)
+				require.NotNil(t, apiErr)
+				require.Equal(t, http.StatusTeapot, apiErr.StatusCode, apiErr.Error())
+				require.Len(t, received, 1)
+				got := <-received
+				assert.True(t, strings.HasSuffix(got.path, "/models/"+model+":"+tc.action), got.path)
+				assert.Equal(t, model, got.header)
+				want := strings.ReplaceAll(tc.body, "embedding-client", "models/"+model)
+				assert.JSONEq(t, `{"fixture":"`+model+`",`+want[1:], got.body)
+				original, err := common.Marshal(request)
+				require.NoError(t, err)
+				assert.JSONEq(t, tc.body, string(original))
+			}
+		})
+	}
+}
