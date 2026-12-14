@@ -159,12 +159,12 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 			filter, found := pluginruntime.DefaultRegistry.GetIgnoringMasterSwitch("request-filter")
 			require.True(t, found)
 			require.NotNil(t, filter)
-			rawConfig, err := common.Marshal(map[string]any{"keywords": "malware", "reviewEnabled": true, "reviewApiKey": "sk-" + reviewToken.Key, "reviewModel": "site-review-model"})
+			rawConfig, err := common.Marshal(map[string]any{"keywords": "malware", "reviewEnabled": true, "reviewTokenId": reviewToken.Id, "reviewModel": "site-review-model"})
 			require.NoError(t, err)
 			instances, err := normalizeRequestPluginInstances([]request_plugin_setting.Instance{
 				{ID: fmt.Sprintf("rp_real_review_%d", user.Id), Name: "Review", Plugin: "request-filter", Enabled: true, Global: true, Config: rawConfig},
 				{ID: "review-guard", Name: "Guard", Plugin: guard.Meta.Key, Enabled: true, Global: true, Config: []byte(`{}`)},
-			})
+			}, reviewer.Id)
 			require.NoError(t, err, "the shipped filter accepts review configuration without a compile-only dependency")
 			encoded, err := common.Marshal(instances)
 			require.NoError(t, err)
