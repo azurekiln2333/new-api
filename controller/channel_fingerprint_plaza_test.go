@@ -632,3 +632,26 @@ func TestChannelFingerprintSchedulerGating(t *testing.T) {
 	assert.False(t, handler.Enabled())
 	assert.Equal(t, 24*time.Hour, handler.Interval())
 }
+
+func TestChannelFingerprintRecheckReturnsRemoteRun(t *testing.T) {
+	const name = "remote-model"
+	channel := fingerprintMismatchChannel(t, name, "")
+	allocation, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	// Only a database claim exists here, as on a gateway other than the owner.
+	first, err := model.BeginChannelModelFingerprintRun(t.Context(), channel.Id, name, allocation, model.ChannelModelFingerprintSourceUpstream, "remote-job")
+	require.NoError(t, err)
+	w := performFingerprintRequest(t, RecheckChannelModelFingerprint, http.MethodPost,
+		fmt.Sprintf("/api/channel/%d/fingerprint/recheck", channel.Id), gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}}, gin.H{"model": name}, 1)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var result struct {
+		Success bool              `json:"success"`
+		Data    map[string]string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	require.True(t, result.Success)
+	assert.Equal(t, map[string]string{"job_id": first.JobID, "model_name": name, "status": "running"}, result.Data)
+	current, err := model.GetChannelModelFingerprint(t.Context(), channel.Id, name)
+	require.NoError(t, err)
+	assert.Equal(t, first.RunID, current.RunID)
+}
