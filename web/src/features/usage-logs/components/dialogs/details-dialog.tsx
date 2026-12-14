@@ -258,6 +258,13 @@ function UpstreamErrorSection(props: {
 }) {
   const { t } = useTranslation()
   const upstreamError = props.upstreamError
+  // Retained logs are parsed without validation; only recorded strings can
+  // be rendered as provider text. Keep valid fields even if another is invalid.
+  const code = typeof upstreamError.code === 'string' ? upstreamError.code : ''
+  const type = typeof upstreamError.type === 'string' ? upstreamError.type : ''
+  const message =
+    typeof upstreamError.message === 'string' ? upstreamError.message : ''
+  const body = typeof upstreamError.body === 'string' ? upstreamError.body : ''
   const bodyLabelId = useId()
   const statusText = isGatewayStatus(upstreamError.status)
     ? `HTTP ${upstreamError.status}`
@@ -300,20 +307,18 @@ function UpstreamErrorSection(props: {
             while a missing row would be indistinguishable from a UI gap. */}
         <DetailRow
           label={t('Error code')}
-          value={upstreamError.code || t('Not recorded')}
+          value={code || t('Not recorded')}
           mono
-          muted={!upstreamError.code}
+          muted={!code}
         />
         <DetailRow
           label={t('Type')}
-          value={upstreamError.type || t('Not recorded')}
+          value={type || t('Not recorded')}
           mono
-          muted={!upstreamError.type}
+          muted={!type}
         />
-        {upstreamError.message && (
-          <DetailRow label={t('Error Message')} value={upstreamError.message} />
-        )}
-        {upstreamError.body && (
+        {message && <DetailRow label={t('Error Message')} value={message} />}
+        {body && (
           <div className='min-w-0 space-y-1'>
             <span id={bodyLabelId} className='text-muted-foreground text-xs'>
               {props.bodyLabel}
@@ -323,7 +328,7 @@ function UpstreamErrorSection(props: {
               tabIndex={0}
               className='bg-background/60 max-h-64 overflow-auto rounded border p-2 font-mono text-[11px] leading-relaxed wrap-break-word whitespace-pre-wrap'
             >
-              {upstreamError.body}
+              {body}
             </pre>
           </div>
         )}
@@ -1120,6 +1125,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             recorded this message keep it absent instead of inventing one. */}
         {props.isAdmin &&
           adminInfo?.gateway_error &&
+          typeof adminInfo.gateway_error.message === 'string' &&
           adminInfo.gateway_error.message.trim() !== '' && (
             <GatewayErrorSection
               gatewayError={adminInfo.gateway_error}
