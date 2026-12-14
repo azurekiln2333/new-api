@@ -283,6 +283,8 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 
 func isChannelKeyAllocationAction(action string) bool {
 	switch action {
+	case "set_key_configuration":
+		return true
 	case "append_keys":
 		return true
 	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
@@ -295,6 +297,10 @@ func isChannelKeyAllocationAction(action string) bool {
 func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, request MultiKeyManageRequest) bool {
 	if !isChannelKeyAllocationAction(request.Action) {
 		return false
+	}
+	if request.Action == "set_key_configuration" {
+		handleChannelKeyConfiguration(c, channel, request)
+		return true
 	}
 	if request.Action == "append_keys" {
 		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelWrite) {
