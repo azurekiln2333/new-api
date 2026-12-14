@@ -480,6 +480,7 @@ test.describe('security audit console', () => {
     await page.setViewportSize({ width: 1440, height: 1000 })
     const sidebar = page.locator('[data-slot="sidebar"]')
     await sidebar.getByRole('button', { name: 'Logs' }).click()
+    await expect(sidebar.getByRole('link', { name: 'Usage Logs', exact: true })).toBeVisible()
     await expect(sidebar.locator('a[href="/usage-logs/audit"]')).toHaveCount(0)
 
     await page.goto('/usage-logs/audit')
@@ -526,7 +527,9 @@ test.describe('security audit console', () => {
       await expect(userPage).toHaveURL(/\/usage-logs\/audit$/)
       await expect(userPage.getByRole('heading', { name: 'Audit Logs', exact: true })).toBeVisible()
       await expect(userPage.getByRole('table')).toBeVisible()
-      expect((await selfAudit).ok()).toBeTruthy()
+      const response = await selfAudit
+      expect(response.ok()).toBeTruthy()
+      expect(await response.json()).toMatchObject({ success: true })
       await expect(userPage.getByRole('heading', { name: 'Security audit', exact: true })).toHaveCount(0)
     } finally {
       await context.close()

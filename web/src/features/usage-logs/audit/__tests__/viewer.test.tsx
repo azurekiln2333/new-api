@@ -37,6 +37,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { SecurityAuditPage } from '@/features/security-audit'
 import en from '@/i18n/locales/en.json'
 import fr from '@/i18n/locales/fr.json'
 import ja from '@/i18n/locales/ja.json'
@@ -47,8 +48,6 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { Route as LegacyAuditRoute } from '@/routes/_authenticated/usage-logs/audit'
 import { useAuthStore } from '@/stores/auth-store'
-
-import { SecurityAuditPage } from '@/features/security-audit'
 
 import { AuditLogs } from '..'
 import { AuditLogViewer } from '../components/audit-log-viewer'
@@ -592,7 +591,7 @@ it('changing rows per page resets pagination and sends the selected page size', 
   )
 })
 
-async function renderLegacyEntry(showPermissionPage = false) {
+function renderLegacyEntry(showPermissionPage = false) {
   const root = createRootRoute()
   const legacy = createRoute({
     getParentRoute: () => root,
@@ -642,7 +641,7 @@ it.each([10, 100])(
       permissions: { admin_permissions: { audit: { read: true } } },
     })
     const get = vi.spyOn(api, 'get')
-    const router = await renderLegacyEntry()
+    const router = renderLegacyEntry()
 
     expect(await screen.findByText('Security center destination')).toBeVisible()
     expect(router.state.location.pathname).toBe('/security-audit')
@@ -663,15 +662,41 @@ it.each([10, 100])(
 it('ordinary users keep the self audit page without global access', async () => {
   useAuthStore.getState().auth.setUser({ id: 2, username: 'alice', role: 1 })
   const get = vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [], total: 0 } },
+    data: {
+      success: true,
+      data: {
+        total: 1,
+        items: [
+          {
+            event_id: 'own-audit',
+            created_at: 1788600600,
+            username: 'alice',
+            actor_role: 1,
+            category: 'security',
+            action: 'token.delete',
+            success: true,
+            status: 200,
+            other: {
+              op: {
+                action: 'token.delete',
+                params: { id: 11, name: 'staging' },
+              },
+            },
+          },
+        ],
+      },
+    },
   })
 
-  await renderLegacyEntry()
+  renderLegacyEntry()
 
   expect(
     await screen.findByRole('heading', { name: 'Audit Logs' })
   ).toBeVisible()
-  expect(screen.getByRole('table')).toBeVisible()
+  expect(
+    await screen.findByRole('cell', { name: /Delete API token “staging”/ })
+  ).toBeVisible()
+  expect(screen.queryByLabelText('Username')).not.toBeInTheDocument()
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith('/api/audit/self', expect.anything())
   )
@@ -686,7 +711,7 @@ it('redirects an admin without audit access to the center denial page', async ()
     .getState()
     .auth.setUser({ id: 4, username: 'operator', role: 10 })
   const get = vi.spyOn(api, 'get')
-  const router = await renderLegacyEntry(true)
+  const router = renderLegacyEntry(true)
 
   expect(await screen.findByText('Audit access required')).toBeVisible()
   expect(router.state.location.pathname).toBe('/security-audit')
