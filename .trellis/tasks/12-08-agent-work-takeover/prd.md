@@ -495,3 +495,14 @@ R64 still is not in main (`service/upstream_error_capture.go` absent, no `Upstre
 - 日志和请求详情记录本次实际使用的出口节点，敏感信息不出现在日志里。
 - 多节点（R74）：每个实例都从自己这里连代理节点；节点组配置随快照下发，凭证不以明文下发。这一点和 p1N 对齐。
 - 测试：节点组随机分布、坏节点跳过、全组不可用时报错和直连两种模式、未设置时直连与现有行为一致（回归）。三库 CI，渠道编辑 Playwright。
+
+## R86 账号池渠道真正接入转发（2026-12-14，owner p1A，R77 的前置）
+
+p1A 核实：#104 只合并了账号候选筛选，main 上账号池转发没有调用者。也就是说，把账号绑定进渠道之后，请求实际上不会经过绑定的账号转发。未提交的 WIP 在 `E:/MyNewProjects/Temp/new-api-account-pool-relay-integration-20261212`。
+
+验收（沿用 12-10-account-pool-channel 的 R2–R5 和 Acceptance）：
+- 账号池渠道的请求经过绑定账号转发：选择账号时遵守状态、过期时间、并发、优先级和冷却。
+- 401 时刷新令牌后重试；429、额度用尽、鉴权错误时让该账号进入冷却，并切换到其他账号。
+- 计费复用现有转发计费。日志记录实际使用的账号（R77 的基础）。
+- Mock 上游跑通 Claude 和 Codex 的端到端测试。没有绑定账号的渠道行为不变（回归测试）。三库 CI，Playwright。
+- 动手前完整读 .agents/rules/billing.md。
