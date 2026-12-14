@@ -194,6 +194,63 @@ func ListProxyNodes(ctx context.Context, subscriptionId, offset, limit int) ([]P
 	return rows, total, nil
 }
 
+// RetireMissingProxyNodesTx removes nodes that disappeared from a subscription
+// refresh. Managed listener proxies are removed with their node after the same
+// reference checks used by ordinary proxy deletion.
+func RetireMissingProxyNodesTx(tx *gorm.DB, subscriptionId int, activeNames []string) error {
+	if tx == nil || subscriptionId <= 0 {
+		return ErrProxyInvalid
+	}
+	activeKeys := make([]string, 0, len(activeNames))
+	seen := make(map[string]struct{}, len(activeNames))
+	for _, name := range activeNames {
+		key := proxyNodeNameKey(name)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		activeKeys = append(activeKeys, key)
+	}
+	query := lockForUpdate(tx).Where("subscription_id = ?", subscriptionId)
+	if len(activeKeys) > 0 {
+		query = query.Where("name_key NOT IN ?", activeKeys)
+	}
+	var stale []ProxyNode
+	if err := query.Find(&stale).Error; err != nil {
+		return ErrProxyStorage
+	}
+	for i := range stale {
+		node := &stale[i]
+		var managed Proxy
+		err := tx.Where("node_id = ?", node.Id).First(&managed).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProxyStorage
+		}
+		if err == nil {
+			var references int64
+			if tx.Model(&Proxy{}).Where("backup_proxy_id = ?", managed.Id).Count(&references).Error != nil {
+				return ErrProxyStorage
+			}
+			if references > 0 {
+				return ErrProxyInUse
+			}
+			if tx.Migrator().HasTable(&Account{}) && tx.Model(&Account{}).Where("proxy_id = ?", managed.Id).Count(&references).Error != nil {
+				return ErrProxyStorage
+			}
+			if references > 0 {
+				return ErrProxyInUse
+			}
+			if tx.Model(&managed).Updates(map[string]any{"password": "", "name_key": nil, "node_id": nil, "status": "disabled"}).Error != nil || tx.Delete(&managed).Error != nil {
+				return ErrProxyStorage
+			}
+		}
+		if tx.Model(node).Updates(map[string]any{"config": "", "name_key": proxyNodeNameKey("retired:" + strconv.Itoa(node.Id)), "listener_port": nil, "enabled": false, "sync_status": "disabled", "sync_error": ""}).Error != nil || tx.Delete(node).Error != nil {
+			return ErrProxyStorage
+		}
+	}
+	return refreshProxySubscriptionNodeCount(tx, subscriptionId)
+}
+
 func refreshProxySubscriptionNodeCount(tx *gorm.DB, subscriptionId int) error {
 	var count int64
 	if tx.Model(&ProxyNode{}).Where("subscription_id = ?", subscriptionId).Count(&count).Error != nil {

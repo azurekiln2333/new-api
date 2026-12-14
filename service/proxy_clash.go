@@ -348,11 +348,13 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 			return err
 		}
 		result.SubscriptionID = subscription.Id
+		activeNames := make([]string, 0, len(parsed.Nodes))
 		for _, node := range parsed.Nodes {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			node.SubscriptionId = subscription.Id
+			activeNames = append(activeNames, node.Name)
 			_, created, err := model.UpsertProxyNodeTx(tx, node)
 			if err != nil {
 				return err
@@ -365,6 +367,9 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 			if !node.Supported {
 				result.Unsupported = append(result.Unsupported, ClashUnsupportedNode{Name: node.Name, Type: node.Type})
 			}
+		}
+		if err := model.RetireMissingProxyNodesTx(tx, subscription.Id, activeNames); err != nil {
+			return err
 		}
 		if tx.Model(subscription).Update("last_fetched_at", time.Now().Unix()).Error != nil {
 			return model.ErrProxyStorage
