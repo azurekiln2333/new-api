@@ -24,7 +24,11 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import type { UsageLog } from '../../data/schema'
-import type { LogOtherData, UpstreamErrorInfo } from '../../types'
+import type {
+  GatewayErrorInfo,
+  LogOtherData,
+  UpstreamErrorInfo,
+} from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 
 const queryClients: QueryClient[] = []
@@ -494,6 +498,48 @@ describe('usage log upstream error', () => {
     expect(
       screen.queryByRole('button', { name: /Upstream response/ })
     ).toBeNull()
+  })
+
+  test('ignores malformed admin error fields while preserving valid recorded strings', async () => {
+    const user = userEvent.setup()
+    for (const field of ['code', 'type', 'message', 'body'] as const) {
+      const opened = renderDetails(true, {
+        admin_info: {
+          gateway_error: {
+            message: { legacy: 'invalid gateway message' },
+          } as unknown as GatewayErrorInfo,
+          upstream_error: {
+            ...upstreamError,
+            [field]: { legacy: 'invalid provider field' },
+          } as unknown as UpstreamErrorInfo,
+        },
+      })
+
+      expect(
+        screen.queryByRole('button', { name: /Gateway response/ })
+      ).toBeNull()
+      const toggle = await screen.findByRole('button', {
+        name: /Upstream response/,
+      })
+      expect(toggle).toHaveTextContent('HTTP 429')
+      await user.click(toggle)
+
+      for (const validField of ['code', 'type', 'message', 'body'] as const) {
+        if (validField !== field) {
+          expect(screen.getByText(upstreamError[validField])).toBeVisible()
+        }
+      }
+      if (field === 'code' || field === 'type') {
+        const label = field === 'code' ? 'Error code' : 'Type'
+        expect(screen.getByText(label).nextElementSibling?.textContent).toBe(
+          'Not recorded'
+        )
+      } else {
+        const label = field === 'message' ? 'Error Message' : 'Raw response'
+        expect(screen.queryByText(label)).toBeNull()
+      }
+      opened.unmount()
+    }
   })
 
   test('reports an unparseable status as unknown instead of a false HTTP code', async () => {
