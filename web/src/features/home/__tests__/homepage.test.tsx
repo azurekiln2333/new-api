@@ -170,7 +170,7 @@ describe('kiln homepage', () => {
     expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
   })
 
-  test.each(['true', 'false'])(
+  test.each(['true', 'false', '__CUSTOM_HOME_PAGE__'])(
     'never mounts an obsolete iframe while customHomePage is %s and content is pending',
     (configured) => {
       state.contentLoaded = false
@@ -181,7 +181,7 @@ describe('kiln homepage', () => {
       render(<Home />)
 
       expect(screen.queryByTitle('Custom Home Page')).not.toBeInTheDocument()
-      if (configured === 'true') {
+      if (configured !== 'false') {
         expect(screen.getByText('Loading...')).toBeVisible()
       } else {
         expect(screen.getByRole('heading', { level: 1 })).toBeVisible()
@@ -402,6 +402,8 @@ describe('kiln homepage', () => {
   })
 
   test('a pending custom-content request keeps the default homepage actionable and replaces it when resolved', async () => {
+    document.documentElement.dataset.customHomePage = 'false'
+    state.contentLoaded = false
     let resolveContent!: (content: string) => void
     state.contentRequest = new Promise((resolve) => {
       resolveContent = resolve

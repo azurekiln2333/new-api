@@ -800,3 +800,30 @@ test('a new visitor sees the configured homepage without flashing the default he
     await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: original } })
   }
 })
+
+test('an external frontend checks setup before painting a fresh installation', async ({ page }) => {
+  await page.route('**/', async (route) => {
+    const response = await route.fetch()
+    const html = await response.text()
+    await route.fulfill({
+      response,
+      body: html.replace(/data-custom-home-page="(?:true|false)"/, 'data-custom-home-page="__CUSTOM_HOME_PAGE__"'),
+    })
+  })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/setup*', async (route) => {
+    await gate
+    await route.fulfill({ json: { success: true, data: { status: false, root_init: false, database_type: 'sqlite' } } })
+  })
+  const request = page.waitForRequest('**/api/setup*')
+  try {
+    await page.goto('/', { waitUntil: 'commit' })
+    await request
+    await expect(page.locator('#boot')).toBeVisible()
+    await expect(page.locator('.kiln-public-home')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(page).toHaveURL(/\/setup(?:[?#]|$)/)
+})
