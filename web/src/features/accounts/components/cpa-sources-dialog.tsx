@@ -33,6 +33,7 @@ import {
 } from '../cpa-api'
 import type { CpaSource, CpaSourceTestInput } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
+import { useAccounts } from '../hooks/use-accounts'
 import {
   cpaErrorMessageKey,
   isValidCpaBaseUrl,
@@ -91,6 +92,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const scope = useAccountRequestScope()
+  const accounts = useAccounts()
   const formID = useId()
   const initialEditing = props.initialSourceId
     ? (props.sources.find((source) => source.id === props.initialSourceId) ??
@@ -186,15 +188,34 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
           ...(values.clear_key ? { clear_key: true } : {}),
           ...(editing ? { revision: editing.revision } : {}),
         }
+        let proof: string | undefined
+        if (editing && (values.management_key || values.clear_key)) {
+          const token = await accounts.authorizeOperation(
+            {
+              scope: 'cpa.settings.update',
+              context: {
+                base_url: payload.base_url,
+                revision: `source:${editing.id}:${editing.revision}`,
+                key_action: values.clear_key ? 'clear' : 'replace',
+              },
+            },
+            undefined,
+            owner.signal
+          )
+          if (!token || !owner.isCurrent()) return null
+          proof = token
+        }
         const saved = editing
-          ? await updateCpaSource(editing.id, payload, owner.signal)
+          ? await updateCpaSource(editing.id, payload, owner.signal, proof)
           : await createCpaSource(payload, owner.signal)
         return { saved, owner }
       } finally {
         owner.finish()
       }
     },
-    onSuccess: ({ saved, owner }) => {
+    onSuccess: (result) => {
+      if (!result) return
+      const { saved, owner } = result
       if (!owner.isCurrent()) return
       client.setQueryData<CpaSource[]>(
         [...scope.queryKey, 'cpa-sources'],
@@ -320,7 +341,7 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
   return (
     <>
       <Dialog
-        open
+        open={!accounts.verificationActive}
         onOpenChange={(open) => {
           if (!open && !busy) props.onClose()
         }}

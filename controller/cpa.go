@@ -68,8 +68,21 @@ func UpdateCPASettings(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
+	verificationMethod := "session"
+	if keyAction != "keep" {
+		operation, err := service.CPASettingsOperation(input)
+		if err != nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+		authorization := middleware.RequireSecurityProof(c, operation)
+		if authorization == nil {
+			return
+		}
+		verificationMethod = authorization.Method
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
-		"key": "cpa", "key_action": keyAction, "verification_method": "session",
+		"key": "cpa", "key_action": keyAction, "verification_method": verificationMethod,
 	})
 	settings, err := model.UpdateCPASettings(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
@@ -273,8 +286,38 @@ func UpdateCPASource(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
+	verificationMethod := "session"
+	if keyAction != "keep" {
+		if _, _, err := model.ValidateCPASourceInput(input, false); err != nil {
+			writeCPAError(c, err)
+			return
+		}
+		source, err := model.GetCPASource(c.Request.Context(), id)
+		if err != nil {
+			writeCPAError(c, err)
+			return
+		}
+		// Bind the existing settings proof to both the source and its current
+		// revision, keeping legacy settings and other sources distinct.
+		if input.Revision == "" || input.Revision != source.Revision {
+			writeCPAError(c, model.ErrCPASettingsChanged)
+			return
+		}
+		operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
+			BaseURL: input.BaseURL, Revision: "source:" + strconv.Itoa(id) + ":" + input.Revision, ManagementKey: input.ManagementKey, ClearKey: input.ClearKey,
+		})
+		if err != nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+		authorization := middleware.RequireSecurityProof(c, operation)
+		if authorization == nil {
+			return
+		}
+		verificationMethod = authorization.Method
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.update", map[string]any{
-		"source_id": id, "key_action": keyAction, "verification_method": "session",
+		"source_id": id, "key_action": keyAction, "verification_method": verificationMethod,
 	})
 	saved, err := model.UpdateCPASource(c.Request.Context(), id, input, identity, draft)
 	input.ManagementKey = ""
