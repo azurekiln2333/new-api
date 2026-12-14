@@ -267,12 +267,20 @@ func validateProxyBackupTx(tx *gorm.DB, proxy *Proxy) error {
 	if proxy.BackupProxyId == nil {
 		return nil
 	}
-	var backup Proxy
-	if err := lockForUpdate(tx).First(&backup, *proxy.BackupProxyId).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	seen := map[int]bool{proxy.Id: true}
+	for next := proxy.BackupProxyId; next != nil; {
+		if seen[*next] {
 			return ErrProxyInvalid
 		}
-		return ErrProxyStorage
+		seen[*next] = true
+		var backup Proxy
+		if err := lockForUpdate(tx).Select("id", "backup_proxy_id").First(&backup, *next).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProxyInvalid
+			}
+			return ErrProxyStorage
+		}
+		next = backup.BackupProxyId
 	}
 	return nil
 }
