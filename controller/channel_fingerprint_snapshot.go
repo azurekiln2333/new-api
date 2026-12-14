@@ -107,6 +107,15 @@ func RecheckChannelModelFingerprint(c *gin.Context) {
 				return runFingerprintProbe(ctx, &model.Channel{Id: channelID}, ownerID, modelName, "", challenge, maxOutputTokens, selection)
 			}
 		}, false)
+	// A second gateway has no local job to return. Check the shared claim
+	// after admission fails so this also covers two simultaneous starts.
+	if errors.Is(err, service.ErrChannelFingerprintBusy) || errors.Is(err, service.ErrFingerprintTooManyJobs) || errors.Is(err, service.ErrFingerprintPreviewUnavailable) {
+		active, lookupErr := model.GetChannelModelFingerprint(c.Request.Context(), channelID, modelName)
+		if lookupErr == nil && active.JobID != "" && active.RunActiveAt(common.GetTimestamp()) {
+			common.ApiSuccess(c, gin.H{"job_id": active.JobID, "model_name": modelName, "status": active.Status})
+			return
+		}
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		switch {

@@ -177,6 +177,12 @@ func IsChannelModelFingerprintFresh(sampledAt, now int64) bool {
 	return sampledAt > 0 && sampledAt <= now && now-sampledAt <= ChannelModelFingerprintFreshSeconds
 }
 
+// RunActiveAt uses the same lease for manual rechecks and database claims.
+func (snapshot *ChannelModelFingerprint) RunActiveAt(now int64) bool {
+	return snapshot.Status == ChannelModelFingerprintRunning && snapshot.SampledAt > 0 &&
+		(snapshot.SampledAt > now || now-snapshot.SampledAt < ChannelModelFingerprintRunLeaseSeconds)
+}
+
 // BeginChannelModelFingerprintRun locks the owner channel and replaces the
 // exact pair with a new run fence before any upstream I/O is issued.
 func BeginChannelModelFingerprintRun(ctx context.Context, channelID int, modelName string, allocation ChannelAllocation, source, jobID string) (*ChannelModelFingerprint, error) {
@@ -211,8 +217,7 @@ func BeginChannelModelFingerprintRun(ctx context.Context, channelID int, modelNa
 			return lookupErr
 		}
 		now := common.GetTimestamp()
-		if lookupErr == nil && existing.Status == ChannelModelFingerprintRunning && existing.SampledAt > 0 &&
-			(existing.SampledAt > now || now-existing.SampledAt < ChannelModelFingerprintRunLeaseSeconds) {
+		if lookupErr == nil && existing.RunActiveAt(now) {
 			return ErrChannelModelFingerprintRunInProgress
 		}
 		snapshot = &ChannelModelFingerprint{
