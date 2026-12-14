@@ -371,6 +371,24 @@ func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	return envelope.Code
 }
 
+func TestSecurityAuditSegmentRechecksRootAndSession(t *testing.T) {
+	_, identity := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	common.CryptoSecret = "synthetic-controller-next-key"
+	actor := model.SecurityAuditActor{UserId: identity.UserID, Role: common.RoleRootUser}
+	before := model.GetSecurityAuditChainState(t.Context())
+	require.Equal(t, model.AuditChainStatusSecretChanged, before.Reason)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleAdminUser).Error)
+	_, err := model.StartSecurityAuditSegment(t.Context(), actor, before.Generation, identity)
+	require.ErrorIs(t, err, model.ErrUserSessionInactive)
+	assert.Equal(t, before, model.GetSecurityAuditChainState(t.Context()))
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.DB.Model(&model.UserSession{}).Where("sid = ?", identity.SessionID).Update("revoked_at", time.Now().Unix()).Error)
+	_, err = model.StartSecurityAuditSegment(t.Context(), actor, before.Generation, identity)
+	require.ErrorIs(t, err, model.ErrUserSessionInactive)
+	assert.Equal(t, before, model.GetSecurityAuditChainState(t.Context()))
+}
+
 func TestSecurityAuditSegmentRequiresBoundProof(t *testing.T) {
 	browserJWT, identity := setupSecurityAuditController(t)
 	seedSecurityAuditRows(t)
