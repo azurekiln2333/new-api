@@ -1062,6 +1062,40 @@ func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
 	assert.Contains(t, events[0].ParamsJson, stored.ProbeMode)
 }
 
+func TestInstanceDNSRestoreRequiresHealthyProbe(t *testing.T) {
+	jwt, _ := setupSecurityAuditController(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.SystemInstance{}, &model.AuditEventOutbox{}, &model.SystemTask{}))
+	const node = "worker-1"
+	const path = "/api/system-info/instances/" + node + "/rotation"
+	router := newSecurityAuditRouter()
+	router.POST("/api/system-info/instances/:node_name/rotation", middleware.RootAuth(), middleware.DisableCache(), SetInstanceRotation)
+	now := common.GetTimestamp()
+	require.NoError(t, model.UpsertSystemInstance(node, nil, now-10, now))
+	require.NoError(t, db.Create(&model.InstanceDNSSettings{ID: 1, Enabled: true, BindingID: "binding", Revision: "revision"}).Error)
+	row := model.InstanceDNSState{NodeName: node, BindingID: "binding", Version: 1, ManualOut: true, Health: "unhealthy", LastCheck: now}
+	require.NoError(t, db.Create(&row).Error)
+	const body = `{"manual_out":false,"version":1,"revision":"revision"}`
+	op := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSRotation, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(node+"\n"+body))))}
+	restore := func() securityAuditEnvelope {
+		proof := securityAuditReportProof(t, router, jwt, op)
+		return decodeSecurityAuditEnvelope(t, securityAuditCall(router, http.MethodPost, path, jwt, proof, body))
+	}
+	require.False(t, restore().Success)
+	require.NoError(t, db.First(&row, "node_name = ?", node).Error)
+	assert.True(t, row.ManualOut)
+	assert.Equal(t, int64(1), row.Version)
+	require.NoError(t, db.Model(&row).Updates(map[string]any{"health": "healthy", "successes": 2, "last_check": now - model.SystemInstanceStaleAfterSeconds - 1}).Error)
+	require.False(t, restore().Success)
+	require.NoError(t, db.Model(&row).Update("last_check", now).Error)
+	result := restore()
+	require.True(t, result.Success, result.Message)
+	assert.Equal(t, false, result.Data["manual_out"])
+	assert.Equal(t, "pending", result.Data["dns"])
+	require.NoError(t, db.First(&row, "node_name = ?", node).Error)
+	assert.Zero(t, row.Successes)
+}
+
 func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {
 	browserJWT, _ := setupSecurityAuditController(t)
 	router := newSecurityAuditRouter()

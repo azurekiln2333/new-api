@@ -736,6 +736,11 @@ func TestInstanceDNSRotation(t *testing.T) {
 			changes = append(changes, "remove "+remote[id].Content)
 			delete(remote, id)
 			response["result"] = map[string]string{"id": id}
+			if len(changes) == 3 {
+				// A successful delete can lack an echoed record ID. Confirm the
+				// retirement from a new inventory before reporting the outcome.
+				response["result"] = nil
+			}
 		default:
 			t.Fatalf("unexpected method %s", req.Method)
 		}
@@ -767,6 +772,10 @@ func TestInstanceDNSRotation(t *testing.T) {
 	require.NoError(t, run())
 	require.NoError(t, run())
 	require.Equal(t, []string{"add 8.8.8.8", "add 8.8.4.4", "remove 8.8.8.8"}, changes)
+	_, moved, err := model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, moved["one"].RetiredID)
+	assert.Equal(t, "active", moved["one"].DNS)
 	addresses["two"] = "1.1.1.1"
 	require.NoError(t, run())
 	require.NoError(t, run())
