@@ -664,3 +664,113 @@ func TestInstanceDNSRecordPagination(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, 4, calls)
 }
+
+func TestInstanceDNSRotation(t *testing.T) {
+	db := useNodeSync(t)
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	ctx := t.Context()
+	tables := []any{&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	secret, err := common.SealSecret([]byte("test-token"), model.CloudflareTokenPurpose)
+	require.NoError(t, err)
+	settings := model.InstanceDNSSettings{ID: 1, Enabled: true, ZoneID: strings.Repeat("e", 32), RecordName: "api.example.org", Revision: "revision", BindingID: "binding", SealedToken: secret}
+	require.NoError(t, db.Create(&settings).Error)
+	require.NoError(t, db.AutoMigrate(tables...))
+	lease := model.InstanceDNSLease{TaskID: "task", RunnerID: "runner", Revision: settings.Revision}
+	require.NoError(t, db.Create(&model.SystemTaskLock{TaskID: lease.TaskID, Type: InstanceDNSTaskType, LockedBy: lease.RunnerID, LockedUntil: common.GetTimestamp() + 600}).Error)
+	remote := map[string]cloudflareRecord{}
+	var changes []string
+	client := newCloudflareDNS(settings)
+	client.client.Transport = officialStatusTransport(func(req *http.Request) (*http.Response, error) {
+		response := map[string]any{"success": true}
+		switch req.Method {
+		case http.MethodGet:
+			records := make([]cloudflareRecord, 0, len(remote))
+			for _, record := range remote {
+				records = append(records, record)
+			}
+			response["result"] = records
+			response["result_info"] = map[string]int{"count": len(records), "total_count": len(records), "page": 1, "total_pages": 1}
+		case http.MethodPost:
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.NotContains(t, string(body), `"tags"`)
+			var record cloudflareRecord
+			require.NoError(t, common.Unmarshal(body, &record))
+			require.True(t, record.Proxied)
+			require.NotEmpty(t, record.Comment)
+			assert.LessOrEqual(t, len(record.Comment), 100)
+			changes = append(changes, "add "+record.Content)
+			record.ID = fmt.Sprintf("%032x", len(changes))
+			remote[record.ID] = record
+			if len(changes) == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			response["result"] = record
+		case http.MethodDelete:
+			id := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+			require.Contains(t, remote, id)
+			changes = append(changes, "remove "+remote[id].Content)
+			delete(remote, id)
+			response["result"] = map[string]string{"id": id}
+		default:
+			t.Fatalf("unexpected method %s", req.Method)
+		}
+		data, err := common.Marshal(response)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})
+	now := int64(10000)
+	addresses := map[string]string{"one": "8.8.8.8"}
+	health := map[string]string{"one": "healthy", "two": "healthy"}
+	run := func() error {
+		now += 60
+		for node, ip := range addresses {
+			info := SystemInstanceInfo{BootID: "boot-" + node, Host: SystemInstanceHostInfo{instanceAddress: instanceAddress{IP: ip}}}
+			require.NoError(t, model.UpsertSystemInstance(node, info, 1, now))
+		}
+		s, states, err := model.InstanceDNSOverview(ctx)
+		require.NoError(t, err)
+		require.Equal(t, settings.SealedToken, s.SealedToken)
+		cycle := instanceDNSCycle{cloudflareDNS: client, lease: lease, states: states}
+		return cycle.run(ctx, now, func(_ context.Context, _ model.InstanceDNSSettings, node, _, _ string) string { return health[node] })
+	}
+	require.NoError(t, run())
+	assert.Empty(t, changes)
+	require.ErrorIs(t, run(), errCloudflare)
+	require.NoError(t, run())
+	require.Equal(t, []string{"add 8.8.8.8"}, changes)
+	addresses["one"] = "8.8.4.4"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Equal(t, []string{"add 8.8.8.8", "add 8.8.4.4", "remove 8.8.8.8"}, changes)
+	addresses["two"] = "1.1.1.1"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Len(t, remote, 2)
+	health["two"] = "unreachable"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Len(t, remote, 2)
+	require.NoError(t, run())
+	require.Len(t, remote, 1)
+	assert.Equal(t, "remove 1.1.1.1", changes[4])
+	_, states, err := model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	state := states["one"]
+	stale := state
+	state.ManualOut = true
+	require.NoError(t, lease.Commit(ctx, &state, nil, 0))
+	require.ErrorIs(t, lease.Commit(ctx, &stale, nil, 0), model.ErrDNSConflict)
+	require.NoError(t, run())
+	require.Len(t, remote, 1)
+	_, states, err = model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "last_healthy", states["one"].DNS)
+	var audits []model.AuditEventOutbox
+	require.NoError(t, db.Find(&audits).Error)
+	require.Len(t, audits, 6)
+	for _, audit := range audits {
+		assert.NotContains(t, audit.ParamsJson, "test-token")
+	}
+}
