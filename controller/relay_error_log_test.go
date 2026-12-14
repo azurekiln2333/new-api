@@ -343,10 +343,13 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, price, message string
 		status, code, calls        int
+		upstreamStatus             int
 		stored                     bool
 		swapFace                   bool
 	}{
 		{name: "parsed rate limit", status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "HTTP 200 business rate limit", upstreamStatus: http.StatusOK, status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
 			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
 		{name: "non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01",
 			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
@@ -365,6 +368,10 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+modelName+`":`+tc.price+`}`))
 			user := &model.User{Username: "mj-" + strings.ReplaceAll(tc.name, " ", "-"), AffCode: tc.name, Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
 			require.NoError(t, db.Create(user).Error)
+			upstreamStatus := tc.upstreamStatus
+			if upstreamStatus == 0 {
+				upstreamStatus = tc.status
+			}
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -372,7 +379,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 				var request taskdto.MidjourneyRequest
 				assert.NoError(t, common.DecodeJson(r.Body, &request))
 				assert.Equal(t, "a small test image", request.Prompt)
-				w.WriteHeader(tc.status)
+				w.WriteHeader(upstreamStatus)
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			t.Cleanup(upstream.Close)
@@ -413,7 +420,7 @@ func TestMidjourneySubmitErrorResponses(t *testing.T) {
 					}
 				}
 				require.NotNil(t, failure)
-				assert.Equal(t, tc.status, failure.Status)
+				assert.Equal(t, upstreamStatus, failure.Status)
 				assert.Equal(t, fmt.Sprint(tc.code), failure.ErrorCode, "policy keeps the original upstream failure")
 			}
 			var persisted model.User
