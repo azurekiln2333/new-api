@@ -24,6 +24,7 @@ type InstanceDNSSettings struct {
 	Port            int    `json:"port"`
 	Revision        string `gorm:"type:varchar(64)" json:"revision"`
 	BindingID       string `gorm:"type:varchar(64)" json:"-"`
+	RetryAfter      int64  `json:"-"`
 	SealedToken     string `gorm:"type:text" json:"-"`
 	TokenConfigured bool   `gorm:"-" json:"token_configured"`
 }
@@ -31,6 +32,11 @@ type InstanceDNSSettings struct {
 type InstanceDNSState struct {
 	NodeName      string `gorm:"type:varchar(128);primaryKey" json:"node_name"`
 	BindingID     string `gorm:"type:varchar(64)" json:"-"`
+	Marker        string `gorm:"type:varchar(100)" json:"-"`
+	RetiredID     string `gorm:"type:varchar(64)" json:"-"`
+	RetiredIP     string `gorm:"type:varchar(15)" json:"-"`
+	RetiredMarker string `gorm:"type:varchar(100)" json:"-"`
+	ManualActor   int    `json:"-"`
 	RecordID      string `gorm:"type:varchar(64)" json:"-"`
 	ManagedIP     string `gorm:"type:varchar(15)" json:"managed_ip"`
 	ObservedIP    string `gorm:"type:varchar(15)" json:"-"`
@@ -45,7 +51,7 @@ type InstanceDNSState struct {
 	PendingID     string `gorm:"type:varchar(64)" json:"-"`
 	PendingAction string `gorm:"type:varchar(16)" json:"-"`
 	PendingIP     string `gorm:"type:varchar(15)" json:"-"`
-	RetryAfter    int64  `json:"-"`
+	PendingRecord string `gorm:"type:varchar(64)" json:"-"`
 }
 
 func ReadInstanceDNS(ctx context.Context) (InstanceDNSSettings, error) {
@@ -61,7 +67,7 @@ func ReadInstanceDNS(ctx context.Context) (InstanceDNSSettings, error) {
 // InstanceDNSChange serializes management actions with the scheduler. Never
 // perform a network request while holding the settings row lock.
 func InstanceDNSChange(ctx context.Context, revision string, auth *AuthFlowAuthorization, draft AuditEventDraft, change func(*gorm.DB, *InstanceDNSSettings) error) error {
-	if auth == nil || auth.ProofID <= 0 || auth.UserID != draft.ActorUserId || draft.ActorRole != common.RoleRootUser || draft.AuthMethod != "session" || draft.EventId == "" || auth.Scope != draft.Action {
+	if auth == nil || auth.ContextHash == "" || auth.ProofID <= 0 || auth.UserID != draft.ActorUserId || draft.ActorRole != common.RoleRootUser || draft.AuthMethod != "session" || draft.EventId == "" || auth.Scope != draft.Action {
 		return ErrUserSessionInactive
 	}
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -147,6 +153,7 @@ func SaveInstanceDNS(ctx context.Context, next InstanceDNSSettings, unbind bool,
 			next = InstanceDNSSettings{ProbeMode: "origin_ca", Port: 443, TraceURL: DefaultTraceURL}
 		} else {
 			next.BindingID = current.BindingID
+			next.RetryAfter = current.RetryAfter
 			if next.BindingID == "" {
 				next.BindingID = common.NewRequestId()
 			}
@@ -186,6 +193,7 @@ func SetInstanceManualOut(ctx context.Context, node, revision string, version in
 			return ErrDNSConflict
 		}
 		row.ManualOut = out
+		row.ManualActor = auth.UserID
 		row.Version++
 		row.Successes, row.Failures = 0, 0
 		row.DNS = "pending"
@@ -196,4 +204,59 @@ func SetInstanceManualOut(ctx context.Context, node, revision string, version in
 		return nil
 	})
 	return result, err
+}
+
+// InstanceDNSLease guards short database transactions only. A remote write
+// always has a durable intent, so the next owner can reconcile a lost reply.
+type InstanceDNSLease struct{ TaskID, RunnerID, Revision string }
+
+func (l InstanceDNSLease) Commit(ctx context.Context, state *InstanceDNSState, draft *AuditEventDraft, retryAfter int64) error {
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var settings InstanceDNSSettings
+		if err := lockForUpdate(tx).First(&settings, 1).Error; err != nil {
+			return err
+		}
+		if !settings.Enabled || settings.Revision != l.Revision {
+			return ErrDNSConflict
+		}
+		var lease SystemTaskLock
+		if err := lockForUpdate(tx).Where("task_id = ? AND locked_by = ? AND locked_until > ?", l.TaskID, l.RunnerID, common.GetTimestamp()).Take(&lease).Error; err != nil {
+			return err
+		}
+		if retryAfter > settings.RetryAfter {
+			if err := tx.Model(&settings).Update("retry_after", retryAfter).Error; err != nil {
+				return err
+			}
+		}
+		if state != nil {
+			if state.BindingID != settings.BindingID {
+				return ErrDNSConflict
+			}
+			next := *state
+			next.Version++
+			if state.Version == 0 {
+				if err := tx.Create(&next).Error; err != nil {
+					return err
+				}
+			} else {
+				result := tx.Where("version = ? AND binding_id = ?", state.Version, state.BindingID).Select("*").Updates(&next)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return ErrDNSConflict
+				}
+			}
+		}
+		if draft != nil {
+			if _, err := EnqueueAuditEventTx(tx, *draft); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && state != nil {
+		state.Version++
+	}
+	return err
 }
