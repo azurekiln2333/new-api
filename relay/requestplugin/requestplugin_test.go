@@ -1066,7 +1066,7 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 	// The subset answers for one exact bundled program. Once a bundled program
 	// change lands without a fresh proof, every row must run JavaScript instead;
 	// the rows then assert that fallback against the same real-hook oracle.
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "7102978616f2a257838f527764b76212e900ca3970d647220598dc6a9742af69"
 	for _, tc := range []struct {
 		name, format, body, config string
 		reject                     bool
@@ -1445,7 +1445,7 @@ func TestRequestFilterUnsupportedProgramsKeepJavaScript(t *testing.T) {
 	require.NoError(t, err)
 	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: "request-filter"})
 	require.NoError(t, err)
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "7102978616f2a257838f527764b76212e900ca3970d647220598dc6a9742af69"
 	for _, configText := range []string{`{"scope":"all","rules":[{"pattern":"secret"}]}`, `{"rules":[{"type":"regex","pattern":"(?<=project )falcon"}]}`} {
 		config, err := plugin.ValidateConfig([]byte(configText))
 		require.NoError(t, err)
