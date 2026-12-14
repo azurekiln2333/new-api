@@ -106,6 +106,7 @@ type responsesWSCallState struct {
 	controls      chan responsesWSControl
 	done          chan struct{}
 	admissionWait *middleware.AdmissionWait
+	cancelEventID string
 	streamID      string
 	terminal      *responsesWSMessage
 	// A nonzero closeCode ends the connection after this request.
@@ -193,14 +194,14 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
 				continue
 			}
-			// A queued turn has no upstream response ID. Never cancel it on a
-			// control for another response or stream. Active turns still own
-			// their original control frame, including any upstream error.
-			if (streamID == "" || streamID == state.streamID) && !ojson.GetBytesNoCopy(message, "response_id").Exists() {
-				state.admissionWait.Cancel()
-			}
 			select {
 			case state.controls <- responsesWSControl{body: message, eventID: envelope.EventID, streamID: streamID}:
+				// Only an accepted control can cancel admission. While queued,
+				// the slot stays occupied and Cancel publishes its ID to the worker.
+				if (streamID == "" || streamID == state.streamID) && !ojson.GetBytesNoCopy(message, "response_id").Exists() {
+					state.cancelEventID = envelope.EventID
+					state.admissionWait.Cancel()
+				}
 			case <-state.done:
 			case <-s.ctx.Done():
 				return nil
@@ -294,8 +295,8 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 	})
 	if apiErr == nil && state.admissionWait.Cancelled() {
 		event := gin.H{"type": "response.cancelled", "response": gin.H{"status": "cancelled", "output": []any{}}}
-		if envelope.EventID != "" {
-			event["event_id"] = envelope.EventID
+		if state.cancelEventID != "" {
+			event["event_id"] = state.cancelEventID
 		}
 		if streamID != "" {
 			event["stream_id"] = streamID
