@@ -158,6 +158,7 @@ export function AuditSettingsTab() {
     chain.supported &&
     chain.reason === 'secret_changed' &&
     chain.generation > 0 &&
+    (chain.anchor_seq ?? 0) > 0 &&
     resolved.state === 'unverified' &&
     !chain.partial
   const maximum = settings.retention_max_days
