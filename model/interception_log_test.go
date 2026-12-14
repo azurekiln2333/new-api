@@ -487,6 +487,7 @@ func BenchmarkInterceptionFirstPage100K(b *testing.B) {
 	now := common.GetTimestamp()
 	rows := make([]InterceptionRecord, 100000)
 	for i := range rows {
+		rows[i].SourceKey = fmt.Sprint(i)
 		rows[i].InterceptionEntry = InterceptionEntry{RequestID: fmt.Sprint(i), CreatedAt: now - int64(i), Kind: InterceptionKindKeywordObserved, Judgment: "unreviewed", Released: true}
 	}
 	require.NoError(b, db.CreateInBatches(&rows, 100).Error)
