@@ -170,7 +170,26 @@ describe('kiln homepage', () => {
     expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
   })
 
-  test('cached custom content renders immediately and clears when the API returns empty', async () => {
+  test.each(['true', 'false'])(
+    'never mounts an obsolete iframe while customHomePage is %s and content is pending',
+    (configured) => {
+      state.contentLoaded = false
+      state.content = 'https://old.example.test/'
+      state.isUrl = true
+      document.documentElement.dataset.customHomePage = configured
+
+      render(<Home />)
+
+      expect(screen.queryByTitle('Custom Home Page')).not.toBeInTheDocument()
+      if (configured === 'true') {
+        expect(screen.getByText('Loading...')).toBeVisible()
+      } else {
+        expect(screen.getByRole('heading', { level: 1 })).toBeVisible()
+      }
+    }
+  )
+
+  test('the hook clears cached custom content when the API returns empty', async () => {
     let resolveResponse!: (response: {
       success: boolean
       data?: string

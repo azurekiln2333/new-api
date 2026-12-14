@@ -782,6 +782,18 @@ test('a new visitor sees the configured homepage without flashing the default he
     release()
     await expect(home.getByRole('heading', { name: 'Custom visitor homepage' })).toBeVisible()
     await expect(home.locator('[data-home-pending]')).toHaveCount(0)
+
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: '' } })
+    const refresh = new Promise<void>((resolve) => { release = resolve })
+    await home.route('**/api/home_page_content*', async (route) => {
+      await refresh
+      await route.continue()
+    })
+    const pending = home.waitForRequest('**/api/home_page_content*')
+    await home.reload({ waitUntil: 'commit' })
+    await pending
+    await expect(home.locator('.kiln-public-home')).toBeVisible()
+    await expect(home.getByRole('heading', { name: 'Custom visitor homepage' })).toHaveCount(0)
   } finally {
     release()
     await visitor.close()
