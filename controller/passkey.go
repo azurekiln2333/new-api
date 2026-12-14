@@ -602,12 +602,14 @@ func PasskeyVerifyFinish(c *gin.Context) {
 	}
 
 	if credential.RPID != nil && *credential.RPID != "" && *credential.RPID != sessionData.RelyingPartyID {
+		c.Set("security_verification_failed", true)
 		writeSecurityOperationError(c, service.ErrVerificationFailed)
 		return
 	}
 	waUser := passkeysvc.NewWebAuthnUser(user, credential)
 	validatedCredential, err := wa.ValidateLogin(waUser, *sessionData, parsedCredential)
 	if err != nil {
+		c.Set("security_verification_failed", true)
 		writeSecurityOperationError(c, err)
 		return
 	}
