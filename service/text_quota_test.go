@@ -331,19 +331,14 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 						part.TotalTokens = part.InputTokens + part.OutputTokens
 						part.InputTokenDetails.TextTokens = part.InputTokens
 						part.OutputTokenDetails.TextTokens = part.OutputTokens
-						total := &dto.RealtimeUsage{}
+						var session RealtimeBilling
 						for i := 1; i <= 2; i++ {
-							total.InputTokens += part.InputTokens
-							total.OutputTokens += part.OutputTokens
-							total.TotalTokens += part.TotalTokens
-							total.InputTokenDetails.TextTokens = total.InputTokens
-							total.OutputTokenDetails.TextTokens = total.OutputTokens
-							eventQuota, err := PreWssConsumeQuota(ctx, info, part)
+							eventQuota, err := session.AddResponse(ctx, info, part)
 							require.NoError(t, err)
 							assert.Equal(t, tc.want/2, eventQuota)
 							assert.Equal(t, max(reservation, tc.want*i/2), info.Billing.GetPreConsumedQuota())
 						}
-						PostWssConsumeQuota(ctx, info, info.OriginModelName, total, nil)
+						PostWssConsumeQuota(ctx, info, info.OriginModelName, &session.Usage, nil)
 					} else if tc.audio {
 						PostAudioConsumeQuota(ctx, info, tc.usage, nil)
 					} else {

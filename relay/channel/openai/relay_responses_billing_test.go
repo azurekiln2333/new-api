@@ -1264,3 +1264,54 @@ func TestChatToResponsesFailureProjectionPreservesAccounting(t *testing.T) {
 		assert.Equal(t, "Response rejected by a request plugin.", local.Error())
 	})
 }
+
+// Only reservation is allowed while the socket is open.
+type realtimeReservation struct {
+	relaycommon.BillingSettler
+	targets []int
+	err     error
+}
+
+func (r *realtimeReservation) ReserveBeforeSubmit(target int) error {
+	r.targets = append(r.targets, target)
+	return r.err
+}
+
+func TestRealtimeResponseReservationAndDisconnect(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	for _, fail := range []bool{false, true} {
+		hold := &realtimeReservation{}
+		info := &relaycommon.RelayInfo{Billing: hold, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "billing-test"}}
+		info.PriceData.GroupRatioInfo.GroupRatio = 1
+		info.PriceData.ModelRatio = 2
+		var state realtimeAccounting
+		part := &dto.RealtimeUsage{TotalTokens: 10, InputTokens: 10}
+		part.InputTokenDetails.TextTokens = 10
+		event := &dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone, Response: &dto.RealtimeResponse{Usage: part}}
+		quota, err := state.serverEvent(ctx, info, event)
+		require.NoError(t, err)
+		assert.Equal(t, 20, quota)
+		// A local estimate must be discarded when the upstream supplies usage,
+		// even when funding the second response fails.
+		state.pending = *part
+		if fail {
+			hold.err = errors.New("insufficient quota")
+		}
+		quota, err = state.serverEvent(ctx, info, event)
+		if fail {
+			require.ErrorIs(t, err, hold.err)
+			assert.Zero(t, quota)
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, 20, quota)
+		}
+		total := state.finish(ctx, info)
+		assert.Equal(t, 20, total.TotalTokens)
+		assert.Equal(t, 20, total.InputTokenDetails.TextTokens)
+		_, err = state.serverEvent(ctx, info, event)
+		require.Error(t, err)
+		assert.Equal(t, 20, total.TotalTokens)
+		assert.Equal(t, []int{20, 40}, hold.targets)
+	}
+}
