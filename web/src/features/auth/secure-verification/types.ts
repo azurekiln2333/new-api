@@ -50,6 +50,9 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
+  | 'audit.clear'
+  | 'audit.export'
+  | 'audit.retention'
   | 'admin.account.manage'
   | 'cpa.settings.update'
   | 'cpa.connection.test'
@@ -124,6 +127,9 @@ export type VerificationOperation =
       context: { token_id: number } | { legacy: true }
     }
   | { scope: 'token.key.rotate'; context: { token_id: number } }
+  | { scope: 'audit.clear'; context?: Record<string, never> }
+  | { scope: 'audit.export'; context?: Record<string, never> }
+  | { scope: 'audit.retention'; context: { retention_days: number } }
   | {
       scope: Exclude<
         SecurityProofScope,
@@ -135,6 +141,9 @@ export type VerificationOperation =
         | 'access_token.update'
         | 'access_token.revoke'
         | 'token.key.rotate'
+        | 'audit.clear'
+        | 'audit.export'
+        | 'audit.retention'
         | `admin.user.${string}`
         | 'admin.account.manage'
         | 'cpa.settings.update'

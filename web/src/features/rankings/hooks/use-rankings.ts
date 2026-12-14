@@ -22,13 +22,18 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getRankingModelUsage, getRankings } from '../api'
-import type { RankingPeriod } from '../types'
+import { normalizeRankingPeriod, type RankingPeriod } from '../types'
 
 export function useRankings(period: RankingPeriod) {
+  const canonicalPeriod = normalizeRankingPeriod(period)
+  const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
   return useQuery({
-    queryKey: ['rankings', period],
-    queryFn: async () => requireServerSuccess(await getRankings(period)),
-    staleTime: 5 * 60 * 1000,
+    queryKey: ['rankings', canonicalPeriod],
+    queryFn: async ({ signal }) =>
+      requireServerSuccess(await getRankings(canonicalPeriod, signal)),
+    // Calendar boundaries can move while another window or route is open.
+    staleTime: isCalendarPeriod ? 0 : 5 * 60 * 1000,
+    ...(isCalendarPeriod ? { gcTime: 0 } : {}),
   })
 }
 
@@ -50,21 +55,29 @@ export function useRankingModelUsage(
   const user = useAuthStore((state) => state.auth.user)
   const viewerKey = user?.id ?? 'anon'
   const roleKey = user?.role ?? 0
+  const canonicalPeriod = normalizeRankingPeriod(period)
+  const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
 
   return useQuery({
     queryKey: [
       'rankings',
       'model-usage',
       modelName,
-      period,
+      canonicalPeriod,
       viewerKey,
       roleKey,
     ],
     queryFn: async ({ signal }) => {
-      const result = await getRankingModelUsage(modelName, period, signal)
+      const result = await getRankingModelUsage(
+        modelName,
+        canonicalPeriod,
+        signal
+      )
       return requireServerSuccess(result)
     },
     enabled: enabled && modelName.length > 0,
-    staleTime: 60 * 1000,
+    // Closing the drawer clears its model name, releasing the old query.
+    staleTime: isCalendarPeriod ? 0 : 60 * 1000,
+    ...(isCalendarPeriod ? { gcTime: 0 } : {}),
   })
 }

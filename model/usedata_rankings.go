@@ -28,7 +28,7 @@ func GetModelUserUsageRanking(ctx context.Context, modelName string, startTime i
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
-	data, err := readUsageDashboard(ctx, startTime, endTime, usageDashboardFilter{ModelName: modelName, FilterModel: true, RankingLimit: limit}, []string{"user_id"})
+	data, err := readRankingUsage(ctx, startTime, endTime, usageDashboardFilter{ModelName: modelName, FilterModel: true, RankingLimit: limit}, []string{"user_id"})
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ type ModelUsageTotals struct {
 // range, independent of any leaderboard limit, so displayed totals are not
 // undercounted by a bounded top-N list.
 func GetModelUsageTotals(ctx context.Context, modelName string, startTime int64, endTime int64) (ModelUsageTotals, error) {
-	rows, err := readUsageDashboard(ctx, startTime, endTime, usageDashboardFilter{ModelName: modelName, FilterModel: true}, nil)
+	rows, err := readRankingUsage(ctx, startTime, endTime, usageDashboardFilter{ModelName: modelName, FilterModel: true}, nil)
 	if err != nil {
 		return ModelUsageTotals{}, err
 	}
@@ -69,7 +69,7 @@ func GetModelUsageTotals(ctx context.Context, modelName string, startTime int64,
 }
 
 func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal, error) {
-	data, err := readUsageDashboard(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name"})
+	data, err := readRankingUsage(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name"})
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +88,11 @@ func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal,
 	return rows, nil
 }
 
-func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64) ([]RankingQuotaBucket, error) {
+func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64, dayStarts ...int64) ([]RankingQuotaBucket, error) {
 	if bucketSize <= 0 {
 		bucketSize = 3600
 	}
-	data, err := readUsageDashboard(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name", "created_at"})
+	data, err := readRankingUsage(context.Background(), startTime, endTime, usageDashboardFilter{NonemptyModel: true}, []string{"model_name", "created_at"}, dayStarts...)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,18 @@ func GetRankingQuotaBuckets(startTime int64, endTime int64, bucketSize int64) ([
 	}
 	byBucket := make(map[bucketKey]int64, len(data))
 	for _, row := range data {
-		key := bucketKey{row.ModelName, row.CreatedAt - row.CreatedAt%bucketSize}
+		timestamp := row.CreatedAt - row.CreatedAt%bucketSize
+		if len(dayStarts) > 0 {
+			index, found := slices.BinarySearch(dayStarts, row.CreatedAt)
+			if !found {
+				index--
+			}
+			if index < 0 {
+				return nil, ErrUsageStatisticsNotReady
+			}
+			timestamp = dayStarts[index]
+		}
+		key := bucketKey{row.ModelName, timestamp}
 		total, err := checkedUsageAdd(byBucket[key], row.TokenUsed)
 		if err != nil {
 			return nil, err
