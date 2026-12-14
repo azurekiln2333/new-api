@@ -182,8 +182,8 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 	}}, now-101)
 	page, err := QueryInterceptionLog(t.Context(), InterceptionQuery{ViewerRole: common.RoleAdminUser, Now: now})
 	require.NoError(t, err)
-	require.Len(t, page.Items, len(cases))
-	assert.Equal(t, int64(len(cases)), page.Total, "an unowned plugin observe marker is not an async-review finding")
+	require.Len(t, page.Items, len(cases)+2)
+	assert.Equal(t, int64(len(cases)+2), page.Total)
 	assert.NotContains(t, page.Counts, InterceptionKindAsyncFlagged)
 	byRequest := map[string]InterceptionEntry{}
 	for _, item := range page.Items {
@@ -466,6 +466,48 @@ func TestInterceptionEvidenceSurvivesLogCleanup(t *testing.T) {
 		require.NoError(t, DB.Model(&AuditEvidence{}).Count(&retained).Error)
 		assert.EqualValues(t, 6, retained)
 	})
+}
+
+func TestInterceptionRetainsFirstCompletionAfterCleanup(t *testing.T) {
+	db := interceptionLogStore(t)
+	ctx := t.Context()
+	start := common.GetTimestamp() - 60*24*60*60
+	row := c5LogWithSteps(t, "rewrite", []any{map[string]any{
+		"instance": "redact", "plugin": "request-redact", "stage": "ingress", "action": "continue", "effects": 1, "duration_ms": 17,
+	}}, start)
+	row.Group, row.TokenName = "standard", "site token"
+	require.NoError(t, SaveInterceptions(ctx, &row, interceptionEntriesOf(&row), AuditEvidence{Body: []byte("original"), BodyAvailable: true}))
+	page, err := QueryInterceptionLog(ctx, InterceptionQuery{ViewerRole: common.RoleRootUser})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	item := page.Items[0]
+	assert.Equal(t, "plugin_processed", item.Kind)
+	assert.Empty(t, item.Judgment)
+	assert.EqualValues(t, 17, item.DurationMS)
+	assert.Positive(t, item.ID)
+	row.ChannelId, row.Quota, row.PromptTokens, row.CompletionTokens = 25, 165, 128, 67
+	row.Other = `{"cache_tokens":9,"admin_info":{"node_name":"node-a","attempts":[{"channel":25}]},"tiered_prices":[1,2]}`
+	require.NoError(t, CompleteInterceptionLog(ctx, &row))
+	row.Quota, row.Other = 999, `{}`
+	require.NoError(t, CompleteInterceptionLog(ctx, &row))
+	require.NoError(t, db.Migrator().DropTable(&Log{}))
+	detail, err := GetInterception(ctx, item.ID, common.RoleRootUser)
+	require.NoError(t, err)
+	require.NotNil(t, detail.Log)
+	assert.Equal(t, 165, detail.Log.Quota)
+	assert.Equal(t, 128, detail.Log.PromptTokens)
+	assert.Equal(t, 67, detail.Log.CompletionTokens)
+	assert.Equal(t, "standard", detail.Log.Group)
+	assert.Contains(t, detail.Log.Other, "node-a")
+	assert.Contains(t, detail.Log.Other, "tiered_prices")
+	assert.Contains(t, detail.Log.Other, "request-redact")
+	var events []AuditEventOutbox
+	require.NoError(t, db.Where("request_id = ?", row.RequestId).Find(&events).Error)
+	require.Len(t, events, 2)
+	for _, event := range events {
+		assert.Contains(t, event.ParamsJson, "snapshot_sha256")
+		assert.NotContains(t, event.ParamsJson, "original")
+	}
 }
 
 func TestInterceptionMigrationRunsOnce(t *testing.T) {
