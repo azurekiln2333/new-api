@@ -1363,6 +1363,7 @@ func TestChannelWaitRouting(t *testing.T) {
 		pinned      bool
 		strict      bool
 		cancel      bool
+		redisRefund bool
 		revoke      string
 		upstream    string
 		two         bool
@@ -1373,6 +1374,7 @@ func TestChannelWaitRouting(t *testing.T) {
 	}{
 		{name: "pinned local capacity waits before billing", local: true, pinned: true, wantA: 1, wantCharge: 1},
 		{name: "cancel removes local waiter without billing", local: true, pinned: true, cancel: true},
+		{name: "cancel_refunds_after_redis_busy_wait", upstream: "busy", cancel: true, redisRefund: true, wantA: 1},
 		{name: "changed group model scope selects next grant", local: true, two: true, revoke: "group", wantB: 1, wantCharge: 1},
 		{name: "changed goal policy selects next grant", local: true, two: true, revoke: "goal", wantB: 1, wantCharge: 1},
 		{name: "disabled keys select next grant", local: true, two: true, revoke: "key", wantB: 1, wantCharge: 1},
@@ -1389,6 +1391,12 @@ func TestChannelWaitRouting(t *testing.T) {
 			require.NoError(t, i18n.Init())
 			user, token := setupResponsesWSRequestTest(t)
 			db, logDB := model.DB, model.LOG_DB
+			if tc.redisRefund {
+				// The shared Responses fixture disables Redis for most billing tests;
+				// this case explicitly exercises the Redis-backed refund path.
+				common.RedisEnabled = true
+				require.NotNil(t, common.RDB, "the cancellation/refund fixture must retain its Redis client")
+			}
 			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.QuotaData{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			// These routing cases do not exercise asynchronous quota notifications.
@@ -1459,7 +1467,7 @@ func TestChannelWaitRouting(t *testing.T) {
 				}))
 				t.Cleanup(upstream.Close)
 				channels[i] = model.Channel{Id: user.Id*10 + i, Name: fmt.Sprintf("wait-%d", i), Type: constant.ChannelTypeOpenAI, Key: "test-only-channel-wait", BaseURL: &upstream.URL, Status: common.ChannelStatusEnabled, Group: "default", Models: "channel-wait-routing-test", Priority: common.GetPointer(int64(10 - i)), AutoBan: common.GetPointer(0)}
-				if tc.local {
+				if tc.local || tc.redisRefund {
 					channels[i].SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
 				}
 				if tc.revoke == "key" && i == 0 {
@@ -1568,14 +1576,34 @@ func TestChannelWaitRouting(t *testing.T) {
 			require.NoError(t, err)
 			defer response.Body.Close()
 			reader := bufio.NewReader(response.Body)
-			if tc.local {
+			if tc.local || tc.redisRefund {
 				line, err := reader.ReadString('\n')
 				require.NoError(t, err)
 				require.Equal(t, ": keepalive\n", line)
-				assert.Zero(t, calls[0].Load(), "waiting must not contact the upstream")
-				var quota int
-				require.NoError(t, db.Model(user).Select("quota").Scan(&quota).Error)
-				assert.Equal(t, user.Quota, quota, "initial admission waiting must not reserve quota")
+				if tc.redisRefund {
+					require.Eventually(t, func() bool {
+						return calls[0].Load() >= 1 && common.RDB.ZCard(context.Background(), "new-api:capacity:{leases}:wait:active").Val() == 1
+					}, 3*time.Second, 10*time.Millisecond, "the upstream busy response must be followed by a registered Redis waiter")
+					assert.Zero(t, calls[1].Load(), "the canceled retry must not reach another upstream")
+					var currentUser model.User
+					var currentToken model.Token
+					require.NoError(t, db.First(&currentUser, user.Id).Error)
+					require.NoError(t, db.First(&currentToken, token.Id).Error)
+					assert.Equal(t, user.Quota-1, currentUser.Quota, "pre-consume is persisted before the Redis wait")
+					assert.Equal(t, token.RemainQuota-1, currentToken.RemainQuota)
+					cachedUserQuota, err := model.GetUserQuota(user.Id, false)
+					require.NoError(t, err)
+					assert.Equal(t, currentUser.Quota, cachedUserQuota, "the Redis wallet cache holds the pre-consumed amount")
+					cachedToken, err := model.GetTokenByKey(token.Key, false)
+					require.NoError(t, err)
+					assert.Equal(t, currentToken.RemainQuota, cachedToken.RemainQuota)
+					cancel()
+				} else {
+					assert.Zero(t, calls[0].Load(), "waiting must not contact the upstream")
+					var quota int
+					require.NoError(t, db.Model(user).Select("quota").Scan(&quota).Error)
+					assert.Equal(t, user.Quota, quota, "initial admission waiting must not reserve quota")
+				}
 				switch tc.revoke {
 				case "group":
 					channels[0].SetOtherSettings(kitdto.ChannelOtherSettings{GroupModels: map[string][]string{"default": {"another-model"}}})
@@ -1602,9 +1630,9 @@ func TestChannelWaitRouting(t *testing.T) {
 					require.Equal(t, common.ChannelStatusEnabled, stored.Status)
 					require.Equal(t, common.ChannelStatusManuallyDisabled, stored.ChannelInfo.MultiKeyStatusList[0])
 				}
-				if tc.cancel {
+				if tc.cancel && !tc.redisRefund {
 					cancel()
-				} else {
+				} else if !tc.cancel {
 					for _, lease := range held {
 						lease.Release()
 					}
@@ -1644,16 +1672,26 @@ func TestChannelWaitRouting(t *testing.T) {
 			for quota := range reserved {
 				assert.Equal(t, user.Quota-1, quota, "every upstream attempt must share one reservation")
 			}
-			// Handler completion only schedules a failed request's refund. With
-			// Redis and batching disabled, both SQL balances fence its quota work.
+			// Handler completion schedules failed-request refunds asynchronously.
+			// Batching is disabled so the persisted balances are authoritative here.
 			accountingCtx, cancelAccounting := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancelAccounting()
 			require.Eventually(t, func() bool {
 				var currentUser model.User
 				var currentToken model.Token
-				return db.WithContext(accountingCtx).First(&currentUser, user.Id).Error == nil &&
-					db.WithContext(accountingCtx).First(&currentToken, token.Id).Error == nil &&
-					currentUser.Quota == user.Quota-tc.wantCharge && currentToken.RemainQuota == token.RemainQuota-tc.wantCharge
+				if db.WithContext(accountingCtx).First(&currentUser, user.Id).Error != nil ||
+					db.WithContext(accountingCtx).First(&currentToken, token.Id).Error != nil ||
+					currentUser.Quota != user.Quota-tc.wantCharge || currentToken.RemainQuota != token.RemainQuota-tc.wantCharge {
+					return false
+				}
+				if !tc.redisRefund {
+					return true
+				}
+				cachedUserQuota, userCacheErr := model.GetUserQuota(user.Id, false)
+				cachedToken, tokenCacheErr := model.GetTokenByKey(token.Key, false)
+				return userCacheErr == nil && tokenCacheErr == nil &&
+					cachedUserQuota == currentUser.Quota && cachedToken.RemainQuota == currentToken.RemainQuota &&
+					cachedToken.UsedQuota == currentToken.UsedQuota
 			}, 3*time.Second, 10*time.Millisecond, "wallet and token must reflect exactly one final charge or a full refund")
 			var quota int
 			require.NoError(t, db.Model(user).Select("quota").Scan(&quota).Error)
@@ -1661,6 +1699,23 @@ func TestChannelWaitRouting(t *testing.T) {
 			var tokenQuota int
 			require.NoError(t, db.Model(token).Select("remain_quota").Scan(&tokenQuota).Error)
 			assert.Equal(t, token.RemainQuota-tc.wantCharge, tokenQuota)
+			if tc.redisRefund {
+				cachedUserQuota, err := model.GetUserQuota(user.Id, false)
+				require.NoError(t, err)
+				assert.Equal(t, user.Quota-tc.wantCharge, cachedUserQuota, "the cancellation refund must reach the Redis wallet cache")
+				cachedToken, err := model.GetTokenByKey(token.Key, false)
+				require.NoError(t, err)
+				assert.Equal(t, token.RemainQuota-tc.wantCharge, cachedToken.RemainQuota, "the cancellation refund must reach the Redis token cache")
+				assert.Equal(t, token.UsedQuota+tc.wantCharge, cachedToken.UsedQuota, "the cancellation refund must reverse token usage")
+				assert.Zero(t, common.RDB.ZCard(context.Background(), "new-api:capacity:{leases}:wait:active").Val(), "the request cancellation removes its Redis waiter")
+				sample := service.ReadChannelConcurrency(t.Context(), []int{channels[0].Id})[channels[0].Id]
+				require.NotNil(t, sample.Current)
+				assert.Zero(t, *sample.Current, "the canceled request's Redis lease is released")
+				allocation := channelCapacityAllocationForTest(t, channels[0].Id, 0)
+				successor, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+				require.Nil(t, apiErr, "a successor request can acquire the canceled request's capacity")
+				successor.Release()
+			}
 			var logs []model.Log
 			require.NoError(t, logDB.Where("token_id = ? AND type = ?", token.Id, model.LogTypeConsume).Find(&logs).Error)
 			assert.Len(t, logs, tc.wantCharge, "busy attempts and canceled waits must never settle")
