@@ -1032,7 +1032,7 @@ func securityAuditRangeText(params AuditFields) string {
 	}
 }
 
-// TrimSecurityAuditRetention removes the oldest rows of the current generation.
+// TrimSecurityAuditRetention removes the oldest rows across recovered segments.
 // The chain is ordered by sequence, not by time: a row can be appended after an
 // older one, so MAX(seq) of expired rows would delete a newer row that happens
 // to sit at a lower sequence. The boundary is therefore the contiguous expired
@@ -1061,23 +1061,43 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 			// boundary to trim against, so retention leaves them to a clear.
 			return nil
 		}
-		boundarySeq, found, err := securityAuditRetentionPrefix(tx, head.Generation, cutoffTimestamp)
-		if err != nil || !found {
-			return err
+		if len(head.PreviousSegments) > 0 {
+			if reason, err := auditChainForeignGeneration(tx, head); err != nil {
+				return err
+			} else if reason != "" {
+				return fmt.Errorf("audit retention cannot verify sealed ranges: %s", reason)
+			}
+			for len(head.PreviousSegments) > 0 {
+				oldest := &head.PreviousSegments[0]
+				removed, err := trimSecurityAuditGeneration(tx, oldest.Generation, cutoffTimestamp)
+				if err != nil {
+					return err
+				}
+				deleted += removed
+				oldest.Rows -= removed
+				if oldest.Rows > 0 {
+					break
+				}
+				head.PreviousSegments = head.PreviousSegments[1:]
+			}
+			// Append reloads the checkpoint. Persist its signed ranges first,
+			// in the same transaction as the deletion and the retention event.
+			if deleted > 0 {
+				if err := AdvanceAuditChainHead(tx, head, head.Seq, head.Hash); err != nil {
+					return err
+				}
+			}
 		}
-		trimmed := SecurityAuditExcludeInternal(tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Model(&AuditLog{})).
-			Where("chain_generation = ? AND chain_seq > 0 AND chain_seq <= ?", head.Generation, boundarySeq)
-		var counted int64
-		if err := trimmed.Session(&gorm.Session{}).Count(&counted).Error; err != nil {
-			return err
+		if len(head.PreviousSegments) == 0 {
+			removed, err := trimSecurityAuditGeneration(tx, head.Generation, cutoffTimestamp)
+			if err != nil {
+				return err
+			}
+			deleted += removed
 		}
-		if counted == 0 {
+		if deleted == 0 {
 			return nil
 		}
-		if err := trimmed.Delete(&AuditLog{}).Error; err != nil {
-			return err
-		}
-		deleted = counted
 		// Retention records what it removed. The core append refuses an entry
 		// without an event id, and the append shares this transaction with the
 		// delete, so a missing id would roll the whole trim back. A fresh id per
@@ -1104,6 +1124,17 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func trimSecurityAuditGeneration(tx *gorm.DB, generation, cutoffTimestamp int64) (int64, error) {
+	boundary, found, err := securityAuditRetentionPrefix(tx, generation, cutoffTimestamp)
+	if err != nil || !found {
+		return 0, err
+	}
+	result := SecurityAuditExcludeInternal(tx.Model(&AuditLog{})).
+		Where("chain_generation = ? AND chain_seq > 0 AND chain_seq <= ?", generation, boundary).
+		Delete(&AuditLog{})
+	return result.RowsAffected, result.Error
 }
 
 // securityAuditRetentionPrefix finds the last sequence of the contiguous expired

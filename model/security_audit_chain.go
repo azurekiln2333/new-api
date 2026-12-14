@@ -15,12 +15,6 @@ type SecurityAuditChainStatus struct {
 	CoverageStartedAt int64  `json:"coverage_started_at"`
 }
 
-// securityAuditChainState reports whether B7 verification succeeded.
-func securityAuditChainState(ctx context.Context) (bool, string) {
-	status := securityAuditChainStatus(ctx)
-	return status.Verifiable, status.Status
-}
-
 // securityAuditChainStatus delegates to VerifyAuditChain, the verifier of the
 // audit core slice. This view owns no chain rules: it cannot invent a
 // verification, and it cannot soften a break. Damage outranks cause, so a

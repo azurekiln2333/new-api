@@ -869,7 +869,7 @@ func auditChainForeignGeneration(tx *gorm.DB, head *AuditChainHead) (string, err
 		}
 		return "", nil
 	}
-	if head.Generation > 1 {
+	if head.Generation > 1 && head.SealReason != SecurityAuditActionStartSegment {
 		// A sealed generation is expected to still hold the rows that were sealed,
 		// so only that generation is exempt.
 		query = query.Where("chain_generation <> ?", head.Generation-1)
