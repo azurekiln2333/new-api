@@ -101,6 +101,67 @@ func setupChannelCreateTest(t *testing.T) int {
 	return root.Id
 }
 
+func TestChannelUpdateCheckinSiteType(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Models: "checkin-test", Key: "test-channel-key",
+		Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer("https://site.example"),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { assert.NoError(t, channel.Delete()); model.CacheRemoveChannel(channel.Id) })
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+
+	for _, tc := range []struct {
+		name, input, want string
+		invalid           bool
+	}{
+		{name: "select Sub2API", input: "sub2api", want: "sub2api"},
+		{name: "legacy editor omits site type", want: "sub2api"},
+		{name: "unknown type rejects the whole edit", input: "unknown", want: "sub2api", invalid: true},
+		{name: "switch to New API", input: "newapi", want: "newapi"},
+		{name: "disable check-in", input: "none", want: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := gin.H{"id": channel.Id, "name": tc.name}
+			if tc.input != "" {
+				patch["site_type"] = tc.input
+			}
+			body, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					SiteType string `json:"site_type"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, !tc.invalid, result.Success)
+			if !tc.invalid {
+				assert.Equal(t, tc.want, result.Data.SiteType)
+			}
+			assert.NotContains(t, response.Body.String(), channel.Key)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			for _, current := range []*model.Channel{stored, cached} {
+				data, err := common.Marshal(current)
+				require.NoError(t, err)
+				var projection struct {
+					SiteType string `json:"site_type"`
+				}
+				require.NoError(t, common.Unmarshal(data, &projection))
+				assert.Equal(t, tc.want, projection.SiteType)
+				if tc.invalid {
+					assert.NotEqual(t, tc.name, current.Name)
+				}
+			}
+		})
+	}
+}
+
 func TestChannelUpdate429AvoidSettingsAndDisabledStatePublication(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	common.MemoryCacheEnabled = true
