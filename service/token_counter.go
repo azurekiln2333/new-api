@@ -110,14 +110,33 @@ func PrepareRequestTokenEstimate(c *gin.Context, info *relaycommon.RelayInfo) (i
 		}
 		bodyBytes = int64(len(body))
 	}
+	// Preserve inline media byte lengths before media estimation. Loading a
+	// source may clear its raw data, and the byte estimate must not depend on
+	// that later mutation. Ordinary text is never removed from this bound.
+	inlineMediaBytes := int64(0)
+	for _, file := range meta.Files {
+		if file == nil || file.Source == nil || file.Source.IsURL() {
+			continue
+		}
+		rawData := file.Source.GetRawData()
+		if rawData == "" {
+			continue
+		}
+		dataBytes := int64(len(rawData))
+		if dataBytes > bodyBytes || inlineMediaBytes > bodyBytes-dataBytes {
+			return 0, meta, errors.New("invalid inline media byte estimate")
+		}
+		inlineMediaBytes += dataBytes
+	}
 	mediaTokens, err := countRequestMediaTokens(c, meta, info)
 	if err != nil {
 		return 0, meta, err
 	}
-	// A BPE token covers at least one byte. Four per original JSON byte also
-	// covers replacement UTF-8, joined separators and per-message/tool framing.
-	// Media quantities are independent and retain their established estimates.
-	reservation, err := common.QuotaFromFloatStrict(float64(bodyBytes)*4 + 3 + float64(mediaTokens))
+	textBytes := bodyBytes - inlineMediaBytes
+	// One byte is a conservative token upper bound for the remaining request
+	// text. The fixed framing allowance covers JSON/protocol overhead; media
+	// quantities are independent and retain their established estimates.
+	reservation, err := common.QuotaFromFloatStrict(float64(textBytes) + 3 + float64(mediaTokens))
 	if err != nil {
 		return 0, meta, err
 	}
