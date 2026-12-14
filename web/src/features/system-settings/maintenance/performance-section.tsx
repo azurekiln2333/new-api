@@ -114,10 +114,8 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
       defaults['performance_setting.disk_cache_max_size_mb'],
     disk_cache_path: defaults['performance_setting.disk_cache_path'] ?? '',
     monitor_enabled: defaults['performance_setting.monitor_enabled'],
-    cpu_queue_enabled:
-      defaults['performance_setting.cpu_queue_enabled'],
-    cpu_queue_max_length:
-      defaults['performance_setting.cpu_queue_max_length'],
+    cpu_queue_enabled: defaults['performance_setting.cpu_queue_enabled'],
+    cpu_queue_max_length: defaults['performance_setting.cpu_queue_max_length'],
     cpu_queue_max_wait_seconds:
       defaults['performance_setting.cpu_queue_max_wait_seconds'],
     monitor_cpu_threshold:
@@ -566,7 +564,9 @@ export function PerformanceSection(props: Props) {
               render={({ field }) => (
                 <SettingsSwitchItem>
                   <SettingsSwitchContent>
-                    <FormLabel>{t('Queue requests under CPU overload')}</FormLabel>
+                    <FormLabel>
+                      {t('Queue requests under CPU overload')}
+                    </FormLabel>
                   </SettingsSwitchContent>
                   <FormControl>
                     <Switch
@@ -577,10 +577,20 @@ export function PerformanceSection(props: Props) {
                 </SettingsSwitchItem>
               )}
             />
-            {([
-              ['performance_setting.cpu_queue_max_length', t('Maximum queue length'), 1024],
-              ['performance_setting.cpu_queue_max_wait_seconds', t('Maximum wait (seconds)'), 3600],
-            ] as const).map(([name, label, maximum]) => (
+            {(
+              [
+                [
+                  'performance_setting.cpu_queue_max_length',
+                  t('Maximum queue length'),
+                  1024,
+                ],
+                [
+                  'performance_setting.cpu_queue_max_wait_seconds',
+                  t('Maximum wait (seconds)'),
+                  3600,
+                ],
+              ] as const
+            ).map(([name, label, maximum]) => (
               <FormField
                 key={name}
                 control={form.control}
@@ -682,7 +692,9 @@ export function PerformanceSection(props: Props) {
               }).map(([reason, label]) => (
                 <div key={reason}>
                   <dt>{label}</dt>
-                  <dd>{formatNumber(stats.admission?.rejections[reason] ?? 0)}</dd>
+                  <dd>
+                    {formatNumber(stats.admission?.rejections[reason] ?? 0)}
+                  </dd>
                 </div>
               ))}
             </dl>
