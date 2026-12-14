@@ -1920,8 +1920,8 @@ function getFirstLine(text: string) {
 /**
  * The provider's own failure text as it appears in the captured body. The
  * capture is already sanitised and bounded by the server; this only picks the
- * human-readable field out of the conventional OpenAI-style error envelope so
- * the result column does not print raw JSON.
+ * human-readable field out of the conventional OpenAI-style error envelope,
+ * retaining the sanitised JSON when it has no message field.
  */
 function getUpstreamBodyMessage(body: string) {
   const text = body.trim()
@@ -1940,7 +1940,7 @@ function getUpstreamBodyMessage(body: string) {
         return getFirstLine(candidate)
       }
     }
-    return ''
+    return normalizeInlineError(text)
   } catch {
     return getFirstLine(text)
   }
@@ -1957,7 +1957,7 @@ function getResponseSummaryLine(
   failureSummary: string
 ): string {
   if (result.status !== 'error') {
-    return normalizeInlineError(getFirstLine(result.responseBody ?? ''))
+    return normalizeInlineError(result.responseBody ?? '')
   }
 
   const upstream = result.upstreamError
