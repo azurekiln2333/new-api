@@ -170,6 +170,22 @@ func TestGeminiResponsesStreamHandlerReturnsOpenAIResponsesSSE(t *testing.T) {
 	)
 }
 
+func TestGeminiResponsesHandlerCapturesPromptBlockReason(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	info := newGeminiResponsesRelayInfo(false)
+	captured := false
+	c.Request = c.Request.WithContext(service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, body []byte) {
+		captured = true
+		assert.Equal(t, http.StatusOK, status)
+		assert.Contains(t, string(body), "private-safety-reason")
+	}))
+	_, apiErr := GeminiResponsesHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"promptFeedback":{"blockReason":"private-safety-reason"}}`))})
+	require.Error(t, apiErr)
+	assert.True(t, captured)
+}
+
 func TestGeminiResponsesHandlerPreservesReceivedStatusOnRejection(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
