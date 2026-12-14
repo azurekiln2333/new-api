@@ -1062,7 +1062,7 @@ func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
 	assert.Contains(t, events[0].ParamsJson, stored.ProbeMode)
 }
 
-func TestInstanceDNSUnbindPreservesManagedRecords(t *testing.T) {
+func TestSecurityAuditInstanceDNSUnbindPreservesManagedRecords(t *testing.T) {
 	t.Setenv("CRYPTO_SECRET", "test-only")
 	jwt, _ := setupSecurityAuditController(t)
 	db := model.DB

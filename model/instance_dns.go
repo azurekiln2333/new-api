@@ -134,24 +134,35 @@ func InstanceDNSOverview(ctx context.Context) (InstanceDNSSettings, map[string]I
 func SaveInstanceDNS(ctx context.Context, next InstanceDNSSettings, unbind bool, auth *AuthFlowAuthorization, draft AuditEventDraft) (InstanceDNSSettings, error) {
 	err := InstanceDNSChange(ctx, next.Revision, auth, draft, func(tx *gorm.DB, current *InstanceDNSSettings) error {
 		changed := current.ZoneID != next.ZoneID || current.RecordName != next.RecordName
-		if current.BindingID != "" && (changed || unbind) {
-			if current.Enabled || !unbind {
+		if unbind {
+			if current.Enabled {
 				return ErrDNSConflict
 			}
-			var pending int64
+			var pending, managed int64
 			if err := tx.Model(&InstanceDNSState{}).Where("binding_id = ? AND pending_id <> ?", current.BindingID, "").Count(&pending).Error; err != nil {
 				return err
 			}
 			if pending != 0 {
 				return ErrDNSConflict
 			}
-			if err := tx.Where("binding_id = ?", current.BindingID).Delete(&InstanceDNSState{}).Error; err != nil {
+			if err := tx.Model(&InstanceDNSState{}).Where("binding_id = ? AND (record_id <> ? OR retired_id <> ?)", current.BindingID, "", "").Count(&managed).Error; err != nil {
 				return err
 			}
-		}
-		if unbind {
-			next = InstanceDNSSettings{ProbeMode: "origin_ca", Port: 443, TraceURL: DefaultTraceURL}
+			if managed > 0 {
+				// Removing credentials does not remove Cloudflare records. Keep
+				// their ownership tied to this zone and name across token changes.
+				next = *current
+				next.SealedToken = ""
+			} else {
+				if err := tx.Where("binding_id = ?", current.BindingID).Delete(&InstanceDNSState{}).Error; err != nil {
+					return err
+				}
+				next = InstanceDNSSettings{ProbeMode: "origin_ca", Port: 443, TraceURL: DefaultTraceURL}
+			}
 		} else {
+			if current.BindingID != "" && changed {
+				return ErrDNSConflict
+			}
 			next.BindingID = current.BindingID
 			next.RetryAfter = current.RetryAfter
 			if next.BindingID == "" {
