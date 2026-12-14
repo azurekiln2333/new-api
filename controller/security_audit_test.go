@@ -1062,6 +1062,48 @@ func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
 	assert.Contains(t, events[0].ParamsJson, stored.ProbeMode)
 }
 
+func TestInstanceDNSUnbindPreservesManagedRecords(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	jwt, _ := setupSecurityAuditController(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}))
+	const path = "/api/system-info/cloudflare"
+	router := newSecurityAuditRouter()
+	router.PUT(path, middleware.RootAuth(), middleware.DisableCache(), UpdateInstanceDNS)
+	save := func(body string) securityAuditEnvelope {
+		t.Helper()
+		op := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSUpdate, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(body))))}
+		proof := securityAuditReportProof(t, router, jwt, op)
+		return decodeSecurityAuditEnvelope(t, securityAuditCall(router, http.MethodPut, path, jwt, proof, body))
+	}
+	settings := model.InstanceDNSSettings{ID: 1, ZoneID: strings.Repeat("e", 32), RecordName: "api.example.org", BindingID: "binding", Revision: "old", SealedToken: "old-token"}
+	require.NoError(t, db.Create(&settings).Error)
+	rows := []model.InstanceDNSState{
+		{NodeName: "active", BindingID: settings.BindingID, RecordID: "record", ManagedIP: "8.8.8.8", Marker: "owned"},
+		{NodeName: "retiring", BindingID: settings.BindingID, RetiredID: "old-record", RetiredIP: "8.8.4.4", RetiredMarker: "old-owned"},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	result := save(`{"unbind":true,"revision":"old"}`)
+	require.True(t, result.Success, result.Message)
+	unbound, states, err := model.InstanceDNSOverview(t.Context())
+	require.NoError(t, err)
+	assert.False(t, unbound.Enabled)
+	assert.Empty(t, unbound.SealedToken)
+	assert.False(t, unbound.TokenConfigured)
+	require.Len(t, states, 2)
+	rebind := fmt.Sprintf(`{"zone_id":%q,"record_name":%q,"revision":%q,"token":"new-test-token"}`, settings.ZoneID, settings.RecordName, unbound.Revision)
+	require.False(t, save(strings.Replace(rebind, settings.RecordName, "other.example.org", 1)).Success)
+	result = save(rebind)
+	require.True(t, result.Success, result.Message)
+	rebound, states, err := model.InstanceDNSOverview(t.Context())
+	require.NoError(t, err)
+	assert.True(t, rebound.TokenConfigured)
+	assert.Equal(t, settings.BindingID, rebound.BindingID)
+	for _, row := range rows {
+		assert.Equal(t, row, states[row.NodeName])
+	}
+}
+
 func TestInstanceDNSRestoreRequiresHealthyProbe(t *testing.T) {
 	jwt, _ := setupSecurityAuditController(t)
 	db := model.DB
