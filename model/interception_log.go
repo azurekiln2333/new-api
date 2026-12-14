@@ -2,24 +2,14 @@ package model
 
 import (
 	"context"
+
 	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
-// Interception log (C5) and observe hits (D9).
-//
-// One source only: the administrator request-plugin record that
-// service/log_info_generate.go already stores at admin_info.request_plugins.
-// Nothing here reads, copies or extends the capped public request-plugin record,
-// and nothing here stores a second record of the interception: the usage log is
-// the record.
-//
-// D9 frozen contract: a hit step carries hit_action "reject" or "observe". An
-// observe hit lets the request through (action "continue") and keeps its
-// findings, so the difference between a hard block and an observation is the hit
-// action, not a second entry type.
 const (
 	InterceptionKindKeywordBlocked  = "keyword_blocked"
 	InterceptionKindKeywordObserved = "keyword_observed"
@@ -40,10 +30,6 @@ const (
 	// flagged-message list stopped the request before any review call.
 	interceptionPrehashRule = "prehash"
 	interceptionPageSizeMax = 100
-	// interceptionAggregateScanLimit bounds the pass that counts the whole filtered
-	// set. Past it the result is reported as truncated instead of pretending the
-	// tail has no hits.
-	interceptionAggregateScanLimit = 5000
 )
 
 // interceptionKinds is the closed set of C5 categories a caller may filter on.
@@ -54,7 +40,7 @@ var interceptionKinds = []string{
 	InterceptionKindPrehashBlocked,
 	InterceptionKindAsyncFlagged,
 	InterceptionKindAutoBanned,
-	InterceptionKindReviewError,
+	InterceptionKindReviewError, "review_passed", "review_failed_allowed", "review_invalid_allowed", "review_unreviewed",
 }
 
 // ValidInterceptionKind reports whether kind names one C5 category. An empty
@@ -66,6 +52,9 @@ func ValidInterceptionKind(kind string) bool {
 // InterceptionQuery selects one page of interceptions. ViewerRole gates both the
 // rows (a common user gets nothing) and the matched-word projection.
 type InterceptionQuery struct {
+	Judgment   string
+	Released   *bool
+	Review     string
 	ViewerRole int
 	Now        int64
 	Kind       string
@@ -87,19 +76,26 @@ type InterceptionQuery struct {
 // from the administrator findings. Categories lists the configured category that
 // matched; it reaches only a caller on the administrator surface.
 type InterceptionEntry struct {
-	RequestID  string   `json:"request_id"`
-	Kind       string   `json:"kind"`
-	Outcome    string   `json:"outcome"`
-	Instance   string   `json:"instance"`
-	Name       string   `json:"name,omitempty"`
-	Plugin     string   `json:"plugin"`
-	Stage      string   `json:"stage"`
-	Username   string   `json:"username,omitempty"`
-	ModelName  string   `json:"model_name,omitempty"`
-	CreatedAt  int64    `json:"created_at"`
-	MatchCount int      `json:"match_count"`
-	Categories []string `json:"categories,omitempty"`
-	ErrorClass string   `json:"error_class,omitempty"`
+	Judgment        string   `json:"judgment" gorm:"size:24;index:idx_interception_decision,priority:1"`
+	Released        bool     `json:"released" gorm:"index:idx_interception_decision,priority:2"`
+	ReviewFailure   string   `json:"review_failure,omitempty" gorm:"size:64"`
+	ReviewTruncated bool     `json:"review_truncated,omitempty"`
+	Rule            string   `json:"rule,omitempty" gorm:"type:text"`
+	ReviewModel     string   `json:"review_model,omitempty" gorm:"type:text"`
+	ReviewCategory  string   `json:"review_category,omitempty" gorm:"type:text"`
+	RequestID       string   `json:"request_id" gorm:"size:64;index"`
+	Kind            string   `json:"kind" gorm:"size:40;index"`
+	Outcome         string   `json:"outcome"`
+	Instance        string   `json:"instance"`
+	Name            string   `json:"name,omitempty"`
+	Plugin          string   `json:"plugin"`
+	Stage           string   `json:"stage"`
+	Username        string   `json:"username,omitempty" gorm:"size:191;index"`
+	ModelName       string   `json:"model_name,omitempty" gorm:"type:text;index:,length:191"`
+	CreatedAt       int64    `json:"created_at" gorm:"index:idx_interception_time,priority:1;autoCreateTime:false"`
+	MatchCount      int      `json:"match_count"`
+	Categories      []string `json:"categories,omitempty" gorm:"serializer:json;type:text"`
+	ErrorClass      string   `json:"error_class,omitempty"`
 }
 
 type InterceptionPage struct {
@@ -110,17 +106,21 @@ type InterceptionPage struct {
 	Total    int64 `json:"total"`
 	Page     int   `json:"page"`
 	PageSize int   `json:"page_size"`
-	// ScannedLogs counts the usage logs the filters selected, before per-step hit
-	// extraction. One log can hold hits at several stages or retries.
+	// Kept for existing clients. Indexed pages never scan usage logs or truncate totals.
 	ScannedLogs int64 `json:"scanned_logs"`
-	// Truncated is true when the log scan hit its ceiling, so Total and Counts
-	// describe that bounded set rather than every stored row.
-	Truncated bool `json:"truncated"`
+	Truncated   bool  `json:"truncated"`
 }
 
 // interceptionStep is the administrator step shape this projection reads. Only
 // the fields C5 needs are decoded.
 type interceptionStep struct {
+	Review *struct {
+		Model     string `json:"model"`
+		Verdict   string `json:"verdict"`
+		Category  string `json:"category"`
+		Failure   string `json:"failure"`
+		Truncated bool   `json:"truncated"`
+	} `json:"review"`
 	Instance  string `json:"instance"`
 	Name      string `json:"name"`
 	Plugin    string `json:"plugin"`
@@ -136,17 +136,29 @@ type interceptionStep struct {
 	Error string `json:"error_class"`
 }
 
-// QueryInterceptionLog projects the stored usage logs. It is read-only.
+type InterceptionRecord struct {
+	ID                int64 `gorm:"primaryKey;index:idx_interception_time,priority:2"`
+	InterceptionEntry `gorm:"embedded"`
+	UserID            int `gorm:"index"`
+	TokenID           int
+	TokenName         string `gorm:"type:text"`
+	ChannelID         int
+	IP                string `gorm:"size:64"`
+	SourceKey         string `gorm:"size:64;uniqueIndex"`
+}
+
+type InterceptionCategory struct {
+	RecordID int64  `gorm:"primaryKey;autoIncrement:false"`
+	Digest   string `gorm:"size:64;primaryKey;index"`
+}
+
 func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (InterceptionPage, error) {
-	page := InterceptionPage{Items: []InterceptionEntry{}, Counts: map[string]int64{},
-		Page: max(query.Page, 1), PageSize: query.PageSize}
+	page := InterceptionPage{Items: []InterceptionEntry{}, Counts: map[string]int64{}, Page: max(query.Page, 1), PageSize: query.PageSize}
 	if query.ViewerRole < common.RoleAdminUser {
-		// The interception log is an administrator surface; a common user's own
-		// usage logs must never reveal which filter matched.
 		return page, nil
 	}
-	if LOG_DB == nil {
-		return page, ErrSecurityAuditQuery
+	if DB == nil || !ValidInterceptionKind(query.Kind) {
+		return page, ErrSecurityAuditFilterInvalid
 	}
 	if page.PageSize <= 0 || page.PageSize > interceptionPageSizeMax {
 		page.PageSize = 50
@@ -154,68 +166,80 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 	if query.Now <= 0 {
 		query.Now = common.GetTimestamp()
 	}
-	// Only logs that recorded an administrator plugin step can be interceptions.
-	// The steps live in an unindexed text column, so a bounded window is always
-	// applied: the newest 7 days unless the caller asks for less.
-	startAt := query.StartAt
-	if startAt <= 0 {
-		startAt = query.Now - 7*24*60*60
+	if query.StartAt <= 0 {
+		query.StartAt = query.Now - 7*24*60*60
 	}
-	db := LOG_DB.WithContext(ctx).Model(&Log{}).
-		Where("created_at >= ?", startAt).
-		Where("other LIKE ?", "%request_plugins%")
+	db := DB.WithContext(ctx).Model(&InterceptionRecord{}).Where("created_at >= ?", query.StartAt)
 	if query.EndAt > 0 {
 		db = db.Where("created_at <= ?", query.EndAt)
 	}
-	if query.Username != "" {
-		db = db.Where("username = ?", query.Username)
-	}
-	if query.ModelName != "" {
-		db = db.Where("model_name = ?", query.ModelName)
-	}
-	if query.RequestID != "" {
-		db = db.Where("request_id = ?", query.RequestID)
-	}
-	// Steps live in a text column, so SQL cannot page interception entries. Read
-	// one bounded window of candidate logs, then apply the kind filter and page
-	// the extracted entries. This keeps clean logs and multi-step logs from
-	// producing short or overfull pages.
-	rows := make([]Log, 0, min(interceptionAggregateScanLimit+1, 256))
-	if err := db.Select("id", "request_id", "username", "model_name", "created_at", "other").
-		Order("created_at DESC").Order("id DESC").Limit(interceptionAggregateScanLimit + 1).Find(&rows).Error; err != nil {
-		return page, err
-	}
-	if len(rows) > interceptionAggregateScanLimit {
-		rows = rows[:interceptionAggregateScanLimit]
-		page.Truncated = true
-	}
-	source := strings.ToLower(strings.TrimSpace(query.Source))
-	entries := make([]InterceptionEntry, 0)
-	for i := range rows {
-		page.ScannedLogs++
-		for _, entry := range interceptionEntriesOf(&rows[i]) {
-			if query.Kind != "" && entry.Kind != query.Kind {
-				continue
-			}
-			if query.Category != "" && !slices.Contains(entry.Categories, query.Category) {
-				continue
-			}
-			if source != "" && !strings.Contains(strings.ToLower(entry.Instance), source) &&
-				!strings.Contains(strings.ToLower(entry.Plugin), source) && !strings.Contains(strings.ToLower(entry.Stage), source) {
-				continue
-			}
-			entries = append(entries, entry)
-			page.Total++
-			page.Counts[entry.Kind]++
+	for name, value := range map[string]string{"username": query.Username, "model_name": query.ModelName, "request_id": query.RequestID, "kind": query.Kind, "judgment": query.Judgment} {
+		if value != "" {
+			db = db.Where(name+" = ?", value)
 		}
 	}
-	start := len(entries)
-	if page.Page-1 <= len(entries)/page.PageSize {
-		start = (page.Page - 1) * page.PageSize
+	if query.Released != nil {
+		db = db.Where("released = ?", *query.Released)
 	}
-	end := min(start+page.PageSize, len(entries))
-	page.Items = entries[start:end]
+	if query.Review == "reviewed" {
+		db = db.Where("judgment <> ?", "unreviewed")
+	}
+	if query.Review == "flagged" {
+		db = db.Where("judgment = ?", "confirmed")
+	}
+	if query.Category != "" {
+		db = db.Where("id IN (?)", DB.WithContext(ctx).Model(&InterceptionCategory{}).Select("record_id").Where("digest = ?", sha256HexString(query.Category)))
+	}
+	if source := strings.TrimSpace(query.Source); source != "" {
+		pattern := securityAuditLikePattern(source)
+		db = db.Where("(LOWER(instance) LIKE LOWER(?) ESCAPE '!' OR LOWER(plugin) LIKE LOWER(?) ESCAPE '!' OR LOWER(stage) LIKE LOWER(?) ESCAPE '!')", pattern, pattern, pattern)
+	}
+	var counts []struct {
+		Kind   string
+		Amount int64
+	}
+	if err := db.Session(&gorm.Session{}).Select("kind, count(*) AS amount").Group("kind").Scan(&counts).Error; err != nil {
+		return page, err
+	}
+	for _, count := range counts {
+		page.Total += count.Amount
+		page.Counts[count.Kind] = count.Amount
+	}
+	if int64(page.Page-1) > page.Total/int64(page.PageSize) {
+		return page, nil
+	}
+	var records []InterceptionRecord
+	if err := db.Order("created_at DESC").Order("id ASC").Limit(page.PageSize).Offset((page.Page - 1) * page.PageSize).Find(&records).Error; err != nil {
+		return page, err
+	}
+	for i := range records {
+		page.Items = append(page.Items, records[i].InterceptionEntry)
+	}
 	return page, nil
+}
+
+func InterceptionCounts(ctx context.Context) (map[string]int64, error) {
+	var rows []struct {
+		Judgment string
+		Released bool
+		Amount   int64
+	}
+	if err := DB.WithContext(ctx).Model(&InterceptionRecord{}).Select("judgment, released, count(*) AS amount").Group("judgment, released").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	totals := map[string]int64{}
+	for _, row := range rows {
+		totals[row.Judgment] += row.Amount
+		if row.Released {
+			totals["released"] += row.Amount
+			if row.Judgment != "confirmed" {
+				totals["released_suspect"] += row.Amount
+			}
+		} else {
+			totals["blocked"] += row.Amount
+		}
+	}
+	return totals, nil
 }
 
 // interceptionEntriesOf derives the interception entries of one usage log. A log
@@ -244,7 +268,28 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 			RequestID: entry.RequestId, Kind: kind, Outcome: outcome,
 			Instance: step.Instance, Name: step.Name, Plugin: step.Plugin, Stage: step.Stage,
 			Username: entry.Username, ModelName: entry.ModelName, CreatedAt: entry.CreatedAt,
-			ErrorClass: step.Error,
+			ErrorClass: step.Error, Rule: step.RuleID, Released: step.Action == "continue", Judgment: "unreviewed",
+		}
+		if review := step.Review; review != nil {
+			item.ReviewFailure = review.Failure
+			item.ReviewTruncated = review.Truncated
+			item.ReviewModel = review.Model
+			item.ReviewCategory = review.Category
+			switch {
+			case review.Failure == "invalid_verdict":
+				item.Judgment = "invalid_verdict"
+			case review.Failure != "":
+				item.Judgment = "review_failed"
+			case review.Verdict == "violates":
+				item.Judgment = "confirmed"
+			case review.Verdict == "allowed":
+				item.Judgment = "review_passed"
+			default:
+				item.Judgment = "invalid_verdict"
+			}
+		} else if step.Error != "" {
+			item.Judgment = "review_failed"
+			item.ReviewFailure = step.Error
 		}
 		categories := make([]string, 0, len(step.Findings))
 		for _, finding := range step.Findings {
@@ -269,6 +314,26 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 func interceptionKindOf(step *interceptionStep) (string, string) {
 	if step.Action == "fail" && step.Error != "" {
 		return InterceptionKindReviewError, InterceptionOutcomeError
+	}
+	if step.Plugin == "request-filter" && step.Action == "continue" {
+		if step.Review != nil {
+			switch {
+			case step.Review.Failure == "invalid_verdict":
+				return "review_invalid_allowed", "passed"
+			case step.Review.Failure != "":
+				return "review_failed_allowed", "passed"
+			case step.Review.Verdict == "allowed":
+				return "review_passed", "passed"
+			default:
+				return InterceptionKindReviewError, "passed"
+			}
+		}
+		if len(step.Findings) > 0 && step.HitAction != "observe" {
+			return "review_unreviewed", "passed"
+		}
+	}
+	if step.Review != nil && step.Review.Verdict == "violates" && step.Action == "reject" {
+		return InterceptionKindReviewRejected, InterceptionOutcomeBlocked
 	}
 	hit := step.HitAction
 	if hit == "" && step.Action == "reject" {
