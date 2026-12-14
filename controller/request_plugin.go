@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
@@ -72,22 +71,9 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
-	if targets := reviewCredentialMutationIDs(request.Instances, instances); len(targets) > 0 {
-		if c.GetInt("role") != common.RoleRootUser {
-			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
-			return
-		}
-		payload, _ := common.Marshal(map[string]any{"instance_ids": targets})
-		operation := service.VerificationOperation{Scope: service.VerificationScopeRequestPluginReviewUpdate, Context: payload}
-		if strings.TrimSpace(c.GetHeader("X-Security-Proof")) == "" {
-			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Additional verification required"), gin.H{
-				"code": "SECURITY_PROOF_REQUIRED", "data": gin.H{"verification": operation},
-			})
-			return
-		}
-		if middleware.RequireSecurityProof(c, operation) == nil {
-			return
-		}
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return
 	}
 	encoded, err := common.Marshal(instances)
 	if err != nil {
@@ -98,7 +84,10 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Request plugin settings must not exceed {{max}} bytes", map[string]any{"max": maxRequestPluginOptionBytes}))
 		return
 	}
-	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{"key": request_plugin_setting.InstancesOption})
+	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
+		"key":            request_plugin_setting.InstancesOption,
+		"changed_fields": requestPluginChanges(request_plugin_setting.GetInstances(), instances),
+	})
 	if err = model.UpdateOrdinaryOptionsBatch(c.Request.Context(), []model.Option{{Key: request_plugin_setting.InstancesOption, Value: string(encoded)}}, draft); err != nil {
 		common.ApiError(c, common.NewMessage("Failed to update settings"))
 		return
@@ -107,60 +96,50 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"instances": publicRequestPluginInstances(instances, true)})
 }
 
-// reviewCredentialMutationIDs binds reauthentication to every affected secret
-// owner, including removal and edits that could redirect its paid requests.
-func reviewCredentialMutationIDs(instances, normalized []request_plugin_setting.Instance) []string {
-	saved := map[string]request_plugin_setting.Instance{}
-	for _, instance := range request_plugin_setting.GetInstances() {
-		saved[instance.ID] = instance
+// Record only fixed field names. Arbitrary plugin keys and values may contain secrets.
+func requestPluginChanges(before, after []request_plugin_setting.Instance) []string {
+	changes := make([]string, 0)
+	previous := make(map[string]int, len(before))
+	for i, instance := range before {
+		previous[instance.ID] = i
 	}
-	var targets []string
-	for index, instance := range instances {
-		previous, exists := saved[instance.ID]
-		delete(saved, instance.ID)
-		var fields, before map[string]json.RawMessage
-		_ = common.Unmarshal(normalized[index].Config, &fields)
-		_ = common.Unmarshal(previous.Config, &before)
-		var input map[string]json.RawMessage
-		_ = common.Unmarshal(instance.Config, &input)
-		var key, envelope string
-		_ = common.Unmarshal(input["reviewApiKey"], &key)
-		_ = common.Unmarshal(before[request_plugin_setting.ReviewSecretField], &envelope)
-		changed := instance.Plugin == "request-filter" && (key != "" || instance.ClearReviewKey)
-		if exists && envelope != "" {
-			changed = changed || instance.Plugin != previous.Plugin
-			// Removing a review field can reset a model/policy to its default.
-			// Compare both directions so omission cannot bypass step-up.
-			for name, value := range fields {
-				if strings.HasPrefix(name, "review") && name != "reviewApiKey" && string(value) != string(before[name]) {
-					changed = true
+	for i, instance := range after {
+		index, exists := previous[instance.ID]
+		if !exists {
+			changes = append(changes, "instance_added")
+			continue
+		}
+		delete(previous, instance.ID)
+		old := before[index]
+		if i != index {
+			changes = append(changes, "order")
+		}
+		if old.Enabled != instance.Enabled {
+			changes = append(changes, "enabled")
+		}
+		if old.Plugin != instance.Plugin || old.Name != instance.Name {
+			changes = append(changes, "instance")
+		}
+		if old.Global != instance.Global || !slices.Equal(old.Groups, instance.Groups) || !slices.Equal(old.Models, instance.Models) || !reflect.DeepEqual(old.PluginScope, instance.PluginScope) {
+			changes = append(changes, "scope")
+		}
+		if !slices.Equal(old.Config, instance.Config) {
+			changes = append(changes, "config")
+			var left, right map[string]json.RawMessage
+			_ = common.Unmarshal(old.Config, &left)
+			_ = common.Unmarshal(instance.Config, &right)
+			for _, field := range []string{"keywords", "reviewEnabled", "reviewModel", "reviewPrompt", "reviewPolicy", request_plugin_setting.ReviewSecretField} {
+				if !slices.Equal(left[field], right[field]) {
+					changes = append(changes, field)
 				}
 			}
-			for name, value := range before {
-				if strings.HasPrefix(name, "review") && name != "reviewApiKey" && string(value) != string(fields[name]) {
-					changed = true
-				}
-			}
-		}
-		if changed {
-			id := instance.ID
-			if id == "" {
-				id = "new"
-			}
-			if !slices.Contains(targets, id) {
-				targets = append(targets, id)
-			}
 		}
 	}
-	for id, instance := range saved {
-		var fields map[string]json.RawMessage
-		_ = common.Unmarshal(instance.Config, &fields)
-		if fields[request_plugin_setting.ReviewSecretField] != nil {
-			targets = append(targets, id)
-		}
+	if len(previous) != 0 {
+		changes = append(changes, "instance_removed")
 	}
-	slices.Sort(targets)
-	return targets
+	slices.Sort(changes)
+	return slices.Compact(changes)
 }
 
 // normalizeRequestPluginInstances checks an instance list and returns it as

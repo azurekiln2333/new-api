@@ -17,30 +17,29 @@ import (
 )
 
 const (
-	VerificationMethodTwoFA                    = "2fa"
-	VerificationMethodPasskey                  = "passkey"
-	VerificationMethodPassword                 = "password"
-	VerificationMethodOAuth                    = "oauth"
-	VerificationMethodSession                  = "session"
-	VerificationScopeRequestPluginReviewUpdate = "request_plugin.review.update"
-	VerificationScopeChannelKeyRead            = "channel.key.read"
-	VerificationScopePasskeyRegister           = "passkey.register"
-	VerificationScopePasskeyDelete             = "passkey.delete"
-	VerificationScopeTwoFASetup                = "2fa.setup"
-	VerificationScopeTwoFADisable              = "2fa.disable"
-	VerificationScopeTwoFABackupCodes          = "2fa.backup_codes.regenerate"
-	VerificationScopeLogin                     = "auth.login"
-	VerificationScopeLoginPreferenceDisable    = "auth.login_verification.disable"
-	VerificationScopeAccessTokenGenerate       = "access_token.generate"
-	VerificationScopeAccessTokenRevoke         = "access_token.revoke"
-	VerificationScopeAccessTokenUpdate         = "access_token.update"
-	VerificationScopeTokenKeyRotate            = "token.key.rotate"
-	VerificationScopeTokenKeyCustomCreate      = "token.key.custom_create"
-	VerificationScopeAccountBind               = "account.binding.bind"
-	VerificationScopeAccountUnbind             = "account.binding.unbind"
-	VerificationScopePasswordSet               = "account.password.set"
-	VerificationScopePasswordChange            = "account.password.change"
-	VerificationScopeAccountDelete             = "account.delete"
+	VerificationMethodTwoFA                 = "2fa"
+	VerificationMethodPasskey               = "passkey"
+	VerificationMethodPassword              = "password"
+	VerificationMethodOAuth                 = "oauth"
+	VerificationMethodSession               = "session"
+	VerificationScopeChannelKeyRead         = "channel.key.read"
+	VerificationScopePasskeyRegister        = "passkey.register"
+	VerificationScopePasskeyDelete          = "passkey.delete"
+	VerificationScopeTwoFASetup             = "2fa.setup"
+	VerificationScopeTwoFADisable           = "2fa.disable"
+	VerificationScopeTwoFABackupCodes       = "2fa.backup_codes.regenerate"
+	VerificationScopeLogin                  = "auth.login"
+	VerificationScopeLoginPreferenceDisable = "auth.login_verification.disable"
+	VerificationScopeAccessTokenGenerate    = "access_token.generate"
+	VerificationScopeAccessTokenRevoke      = "access_token.revoke"
+	VerificationScopeAccessTokenUpdate      = "access_token.update"
+	VerificationScopeTokenKeyRotate         = "token.key.rotate"
+	VerificationScopeTokenKeyCustomCreate   = "token.key.custom_create"
+	VerificationScopeAccountBind            = "account.binding.bind"
+	VerificationScopeAccountUnbind          = "account.binding.unbind"
+	VerificationScopePasswordSet            = "account.password.set"
+	VerificationScopePasswordChange         = "account.password.change"
+	VerificationScopeAccountDelete          = "account.delete"
 
 	// Security audit operations are root-only and always need a fresh proof.
 	// clear and export bind to the action and session only; retention binds to
@@ -192,20 +191,6 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
-	case VerificationScopeRequestPluginReviewUpdate:
-		var ids []string
-		if len(fields) != 1 || common.Unmarshal(fields["instance_ids"], &ids) != nil || len(ids) == 0 || len(ids) > 256 {
-			return VerificationBinding{}, ErrVerificationContextInvalid
-		}
-		for _, id := range ids {
-			if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
-				return VerificationBinding{}, ErrVerificationContextInvalid
-			}
-		}
-		slices.Sort(ids)
-		normalized = struct {
-			InstanceIDs []string `json:"instance_ids"`
-		}{slices.Compact(ids)}
 	case VerificationScopeAccountManage:
 		var context AccountManageContext
 		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
@@ -463,7 +448,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			}
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
-		VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage,
+		VerificationScopeAccountManage,
 		VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeTokenKeyRotate,
@@ -517,7 +502,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeRequestPluginReviewUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -534,7 +519,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
-			case VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+			case VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
