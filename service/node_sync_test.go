@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -599,4 +601,66 @@ func TestInstanceDNSChallengeBinding(t *testing.T) {
 	next, ok := InstanceHealthResponse(challenge)
 	require.True(t, ok)
 	assert.NotEqual(t, proof, next)
+}
+
+func TestInstanceDNSSettingsAndProof(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("CRYPTO_SECRET", "")
+	value := "dummy-token-for-test"
+	input := InstanceDNSInput{InstanceDNSSettings: model.InstanceDNSSettings{ZoneID: strings.Repeat("b", 32), RecordName: "Api.Example.COM."}, Token: &value}
+	_, err := input.Settings()
+	require.Error(t, err)
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	settings, err := input.Settings()
+	require.NoError(t, err)
+	assert.Equal(t, "api.example.com", settings.RecordName)
+	assert.Equal(t, "origin_ca", settings.ProbeMode)
+	assert.Equal(t, 443, settings.Port)
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	require.NotEmpty(t, settings.SealedToken)
+	assert.NotContains(t, string(encoded), value)
+	assert.NotContains(t, string(encoded), settings.SealedToken)
+	for _, scope := range []string{VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation} {
+		_, err = securityVerificationPolicy(scope, model.UserVerificationState{Role: common.RoleAdminUser, HasPassword: true})
+		require.ErrorIs(t, err, ErrVerificationForbidden)
+		_, err = BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"invalid"}`)})
+		require.ErrorIs(t, err, ErrVerificationContextInvalid)
+		a, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"` + strings.Repeat("a", 64) + `"}`)})
+		require.NoError(t, err)
+		b, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"` + strings.Repeat("b", 64) + `"}`)})
+		require.NoError(t, err)
+		assert.NotEqual(t, a.ContextHash, b.ContextHash)
+	}
+}
+
+func TestInstanceDNSRecordPagination(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	sealed, err := common.SealSecret([]byte("test-token"), model.CloudflareTokenPurpose)
+	require.NoError(t, err)
+	cf := newCloudflareDNS(model.InstanceDNSSettings{SealedToken: sealed, ZoneID: strings.Repeat("a", 32), RecordName: "api.example.org"})
+	calls := 0
+	cf.client.Transport = officialStatusTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, "api.cloudflare.com", req.URL.Host)
+		assert.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+		assert.Equal(t, "api.example.org", req.URL.Query().Get("name.exact"))
+		page := req.URL.Query().Get("page")
+		reply := fmt.Sprintf(`{"success":true,"result":[{"id":"r%s","type":"A","name":"api.example.org"}],"result_info":{"count":1,"page":%s,"total_pages":2,"total_count":2}}`, page, page)
+		if calls == 4 {
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"600"}}, Body: io.NopCloser(strings.NewReader("test-token"))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	rows, err := cf.records(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, rows, 2)
+	rows, err = cf.records(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, rows)
+	assert.NotContains(t, err.Error(), "test-token")
+	assert.Greater(t, cf.retryAfter, time.Now().Unix()+500)
+	_, err = cf.records(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, 4, calls)
 }
