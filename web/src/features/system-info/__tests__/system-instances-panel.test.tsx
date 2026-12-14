@@ -314,3 +314,53 @@ test('a reported public IPv4 address stays with its instance and hostname', asyn
     '203.0.113.19'
   )
 })
+
+test('mobile cards keep instance actions and show the probe reason', async () => {
+  const original = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+    const media = original(query)
+    if (query.includes('639px'))
+      Object.defineProperty(media, 'matches', {
+        value: true,
+        configurable: true,
+      })
+    return media
+  })
+  const worker = instance('mobile-worker', 'stale')
+  worker.info = {
+    host: { hostname: 'worker-a', public_ip: '8.8.8.8' },
+    node: { should_configure_manually: true },
+  }
+  worker.rotation = {
+    node_name: worker.node_name,
+    health: 'tls_failed',
+    dns: 'last_healthy',
+    enabled: true,
+    probe_mode: 'origin_ca',
+    port: 443,
+    version: 1,
+    revision: 'rev',
+    last_check: 0,
+    managed_ip: '8.8.8.8',
+    manual_out: true,
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-info/instances' ? [worker] : sync,
+    },
+  }))
+  renderPanel()
+  const card = await screen.findByRole('article')
+  expect(card).toHaveTextContent('8.8.8.8')
+  expect(card).toHaveTextContent('tls_failed')
+  expect(
+    within(card).getByRole('button', { name: 'Configure NODE_NAME' })
+  ).toBeVisible()
+  expect(
+    within(card).getByRole('button', { name: 'Delete stale instance' })
+  ).toBeEnabled()
+  expect(
+    within(card).getByRole('button', { name: 'Restore DNS rotation' })
+  ).toBeDisabled()
+})
