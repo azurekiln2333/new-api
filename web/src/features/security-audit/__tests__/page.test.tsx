@@ -522,12 +522,12 @@ describe('security audit center', () => {
   it.each([
     [
       'unstable_secret',
-      'Audit chain secret changed; the chain cannot be verified',
+      'No persistent signing key is configured. The audit chain cannot be verified.',
       'Not verified',
     ],
     [
       'secret_changed',
-      'Audit chain secret changed; the chain cannot be verified',
+      'The signing key changed. The audit chain cannot be verified.',
       'Not verified',
     ],
     [
@@ -543,6 +543,14 @@ describe('security audit center', () => {
       reason,
     }
     mockApi({
+      '/api/security-audit/overview': {
+        ...(payloads['/api/security-audit/overview'] as Record<
+          string,
+          unknown
+        >),
+        chain_ok: false,
+        chain_status: reason,
+      },
       '/api/security-audit/summary': {
         ...(payloads['/api/security-audit/summary'] as Record<string, unknown>),
         chain,
@@ -555,6 +563,9 @@ describe('security audit center', () => {
       },
     })
     renderPage()
+    await userEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(screen.queryByText('Verified')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('tab', { name: 'Settings' }))
     expect(await screen.findByText(message)).toBeVisible()
     expect(screen.getAllByText(badge).length).toBeGreaterThan(0)
