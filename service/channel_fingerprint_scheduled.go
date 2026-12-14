@@ -170,6 +170,34 @@ func fingerprintCandidateProbability(results []lmfp.Candidate, modelName string)
 	return 0, false
 }
 
+// GetFingerprintSnapshotJob supplies polling state when another node owns the
+// probes. Never register this read-only view as a cancellable or retryable job.
+func GetFingerprintSnapshotJob(ctx context.Context, channelID int, jobID string) (*FingerprintJob, error) {
+	row, err := model.GetChannelModelFingerprintByJob(ctx, channelID, jobID)
+	if errors.Is(err, model.ErrChannelModelFingerprintNotFound) {
+		return nil, ErrFingerprintJobNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := fingerprintJobs.now()
+	job := &FingerprintJob{
+		ID: row.JobID, ChannelID: row.ChannelID, Model: row.ModelName, State: row.Status,
+		StartedAt: time.Unix(row.SampledAt, 0).UnixMilli(), Probes: []FingerprintProbe{},
+	}
+	if row.Status == model.ChannelModelFingerprintRunning {
+		if !row.RunActiveAt(now.Unix()) {
+			return nil, ErrFingerprintJobNotFound
+		}
+		return job, nil
+	}
+	if row.UpdatedAt < now.Add(-fingerprintJobTTL).Unix() {
+		return nil, ErrFingerprintJobNotFound
+	}
+	job.FinishedAt = time.Unix(row.UpdatedAt, 0).UnixMilli()
+	return job, nil
+}
+
 // StartChannelFingerprintSnapshotRun starts one bounded paid recheck of an exact
 // channel/model pair and persists its snapshot through the same terminal
 // transition. The captured allocation is the only one the run may use: the

@@ -640,7 +640,11 @@ func fingerprintWireControls(raw json.RawMessage, allowed ...string) bool {
 }
 
 func GetChannelFingerprint(c *gin.Context) {
-	job, err := fingerprintJobForChannel(c)
+	job, err := fingerprintJobForChannel(c, true)
+	if err != nil && !errors.Is(err, service.ErrFingerprintJobNotFound) {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Database error, please contact the administrator"))
+		return
+	}
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusNotFound, err)
 		return
@@ -649,7 +653,7 @@ func GetChannelFingerprint(c *gin.Context) {
 }
 
 func CancelChannelFingerprint(c *gin.Context) {
-	observed, err := fingerprintJobForChannel(c)
+	observed, err := fingerprintJobForChannel(c, false)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusNotFound, err)
 		return
@@ -686,12 +690,15 @@ func CancelChannelFingerprint(c *gin.Context) {
 
 // A job belongs to the channel in its route for reads and cancellation alike.
 // Check this before cancellation so a mismatched URL cannot mutate another run.
-func fingerprintJobForChannel(c *gin.Context) (*service.FingerprintJob, error) {
+func fingerprintJobForChannel(c *gin.Context, allowSnapshot bool) (*service.FingerprintJob, error) {
 	channelID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || channelID <= 0 {
 		return nil, service.ErrFingerprintJobNotFound
 	}
 	job, err := service.GetChannelFingerprint(c.Param("job_id"))
+	if allowSnapshot && errors.Is(err, service.ErrFingerprintJobNotFound) {
+		return service.GetFingerprintSnapshotJob(c.Request.Context(), channelID, c.Param("job_id"))
+	}
 	if err != nil {
 		return nil, err
 	}

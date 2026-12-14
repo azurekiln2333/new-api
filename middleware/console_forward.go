@@ -78,6 +78,7 @@ var consoleForwardProcessLocalRoutes = map[string]struct{}{
 	http.MethodGet + " /api/channel/:id/fingerprint/preview/:preview": {},
 	http.MethodPost + " /api/channel/:id/fingerprint/reply":           {},
 	http.MethodPost + " /api/channel/:id/fingerprint":                 {},
+	http.MethodPost + " /api/channel/:id/fingerprint/recheck":         {},
 	http.MethodGet + " /api/channel/:id/fingerprint/:job":             {},
 	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel":     {},
 	http.MethodPost + " /api/channel/:id/fingerprint/:job/retry":      {},

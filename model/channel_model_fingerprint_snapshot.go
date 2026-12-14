@@ -30,6 +30,23 @@ func GetChannelModelFingerprint(ctx context.Context, channelID int, modelName st
 	return &snapshot, nil
 }
 
+// GetChannelModelFingerprintByJob resolves only the current run of a pair.
+func GetChannelModelFingerprintByJob(ctx context.Context, channelID int, jobID string) (*ChannelModelFingerprint, error) {
+	if channelID <= 0 || jobID == "" || len(jobID) > 64 {
+		return nil, ErrChannelModelFingerprintNotFound
+	}
+	var snapshot ChannelModelFingerprint
+	err := dbWithContext(ctx).Where("channel_id = ? AND job_id = ? AND source = ?", channelID, jobID, ChannelModelFingerprintSourceUpstream).Take(&snapshot).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	// A case-insensitive database collation must not alias job handles.
+	if snapshot.JobID != jobID {
+		return nil, ErrChannelModelFingerprintNotFound
+	}
+	return &snapshot, nil
+}
+
 // GetChannelModelFingerprintTx reads and locks one exact snapshot row inside an
 // already-locked channel transaction. Mapping apply uses it to verify the same
 // row the preview was built from, after the channel row is locked.
