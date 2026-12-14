@@ -665,6 +665,29 @@ func TestInstanceDNSRecordPagination(t *testing.T) {
 	assert.Equal(t, 4, calls)
 }
 
+func TestInstanceDNSHealthStreaks(t *testing.T) {
+	var state model.InstanceDNSState
+	check := func(now int64, health string, successes, failures int) {
+		t.Helper()
+		observeInstance(&state, "8.8.8.8", "boot", health, now)
+		assert.Equal(t, successes, state.Successes)
+		assert.Equal(t, failures, state.Failures)
+	}
+	check(60, "unreachable", 0, 1)
+	check(120, "unreachable", 0, 2)
+	check(125, "healthy", 1, 0)
+	check(130, "healthy", 1, 0)
+	check(180, "healthy", 1, 0)
+	check(185, "healthy", 2, 0)
+	check(190, "identity_failed", 0, 0)
+	check(195, "healthy", 1, 0)
+	check(200, "unreachable", 0, 1)
+	check(205, "stale", 0, 1)
+	check(260, "stale", 0, 2)
+	observeInstance(&state, "8.8.8.8", "restarted", "unhealthy", 266)
+	assert.Equal(t, 1, state.Failures)
+}
+
 func TestInstanceDNSRotation(t *testing.T) {
 	db := useNodeSync(t)
 	t.Setenv("CRYPTO_SECRET", "test-only")
