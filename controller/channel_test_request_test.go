@@ -2089,7 +2089,7 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 		})
 	}
 	for _, mutation := range []string{"credential", "revision"} {
-		t.Run("reject queued "+mutation+" change", func(t *testing.T) {
+		t.Run("reject stale "+mutation+" after saturation", func(t *testing.T) {
 			requests := make(chan channelDiagnosticWire, 1)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests <- captureChannelDiagnostic(r)
@@ -2097,7 +2097,7 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			selected := &model.Channel{
-				Type: constant.ChannelTypeOpenAI, Name: "diagnostic-queued-" + mutation, Key: "original-key", Models: "gpt-4.1", Group: "default",
+				Type: constant.ChannelTypeOpenAI, Name: "diagnostic-saturated-" + mutation, Key: "original-key", Models: "gpt-4.1", Group: "default",
 				Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, Setting: lo.ToPtr(`{"max_concurrent_requests":1}`),
 			}
 			require.NoError(t, selected.Insert())
@@ -2107,30 +2107,12 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			held, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr)
 			t.Cleanup(held.Release)
-			read := make(chan struct{}, 1)
-			queries := model.DB.Callback().Query()
-			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(diagnosticRequest{}) != nil {
-					select {
-					case read <- struct{}{}:
-					default:
-					}
-				}
-			}))
-			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
-			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
-			done := make(chan testResult, 1)
-			finished := make(chan struct{})
-			t.Cleanup(func() { cancel(); <-finished })
-			go func() {
-				defer close(finished)
-				done <- testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
-			}()
-			select {
-			case <-read:
-			case <-ctx.Done():
-				t.Fatal("diagnostic did not attempt admission into the held pool")
-			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			refused := testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
+			require.NotNil(t, refused.newAPIError)
+			require.Equal(t, types.ErrorCodeChannelCapacitySaturated, refused.newAPIError.GetErrorCode())
+			require.ErrorContains(t, refused.localErr, "live_count=1 limit=1")
 			_, err := model.UpdateChannelKeyAllocations(selected.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
 				if mutation == "credential" {
 					entries[0].Key = "replacement-key"
@@ -2141,13 +2123,9 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, requests, "a full selected pool cannot dispatch before its holder releases")
 			held.Release()
-			select {
-			case result := <-done:
-				require.ErrorIs(t, result.localErr, model.ErrChannelKeyEntryRevisionStale)
-				assert.Empty(t, requests, "a queued diagnostic must not send the old or replacement credential")
-			case <-ctx.Done():
-				t.Fatal("changed allocation was not rejected after re-admission")
-			}
+			result := testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
+			require.ErrorIs(t, result.localErr, model.ErrChannelKeyEntryRevisionStale)
+			assert.Empty(t, requests, "retry must not send the old or replacement credential")
 			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
 			require.NotNil(t, sample.Current)
 			assert.Zero(t, *sample.Current)
