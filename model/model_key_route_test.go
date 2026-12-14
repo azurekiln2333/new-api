@@ -121,6 +121,11 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				const target = "removed-model"
 				a := newModelKeyRouteTestChannel(t, "source-a", target+",kept-model", "default", 100, 1, 2)
 				b := newModelKeyRouteTestChannel(t, "source-b", target+",kept-model", "default", 90, 1, 1)
+				routeRow := ModelKeyRoute{
+					ScopeKey: modelChannelPriorityScopeKey(target, "default"), Model: target,
+					GroupName: "default", KeyEntryId: a.KeyEntryIDs[1], ChannelId: a.Id, Position: 0,
+				}
+				require.NoError(t, db.Create(&routeRow).Error)
 				catalogCounts := func() map[string]int {
 					t.Helper()
 					catalog, err := GetModelChannelPriorityModels()
@@ -154,6 +159,9 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				counts := catalogCounts()
 				assert.NotContains(t, counts, target)
 				assert.Equal(t, 2, counts["kept-model"])
+				var savedRoutes []ModelKeyRoute
+				require.NoError(t, db.Where("model = ?", target).Find(&savedRoutes).Error)
+				assert.Equal(t, []ModelKeyRoute{routeRow}, savedRoutes, "catalog reads preserve saved route rows")
 			})
 
 			t.Run("default uses effective priorities weight channel identity and key position", func(t *testing.T) {

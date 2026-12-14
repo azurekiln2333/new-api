@@ -203,30 +203,9 @@ func routingCatalogSources(tx *gorm.DB) (map[int]map[string]bool, error) {
 		return nil, err
 	}
 	ids := make([]int, 0, len(channels))
-	legacyIDs := make([]int, 0, len(channels))
 	for _, channel := range channels {
 		if channel.ChannelInfo.KeyEntryRevision != 0 {
 			ids = append(ids, channel.Id)
-		} else {
-			legacyIDs = append(legacyIDs, channel.Id)
-		}
-	}
-	if len(legacyIDs) > 0 {
-		var legacyKeys []struct {
-			ID  int    `gorm:"column:id"`
-			Key string `gorm:"column:key"`
-		}
-		if err := tx.Model(&Channel{}).Select("id", "key").Where("id IN ?", legacyIDs).Scan(&legacyKeys).Error; err != nil {
-			return nil, err
-		}
-		keysByID := make(map[int]string, len(legacyKeys))
-		for _, row := range legacyKeys {
-			keysByID[row.ID] = row.Key
-		}
-		for _, channel := range channels {
-			if channel.ChannelInfo.KeyEntryRevision == 0 {
-				channel.Key = keysByID[channel.Id]
-			}
 		}
 	}
 	// Only scope and mapping data are needed. Do not load credentials.
