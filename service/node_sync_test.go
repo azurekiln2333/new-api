@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -545,4 +548,52 @@ func TestNodeSyncCapsWhatTheRegistryRowCarries(t *testing.T) {
 	for _, message := range state.Errors {
 		assert.Equal(t, 300, utf8.RuneCountInString(message))
 	}
+}
+
+func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
+	t.Setenv("INSTANCE_PUBLIC_IP", "")
+	settings := model.InstanceDNSSettings{TraceURL: model.DefaultTraceURL}
+	assert.Empty(t, discoverInstanceAddress(t.Context(), settings, nil))
+	settings.Enabled = true
+	for _, value := range []string{"::1", "::ffff:8.8.8.8", "127.0.0.1", "172.16.1.1", "100.64.0.1", "169.254.1.1", "192.0.2.1", "invalid"} {
+		t.Setenv("INSTANCE_PUBLIC_IP", value)
+		assert.Equal(t, instanceAddress{Source: "invalid_override"}, discoverInstanceAddress(t.Context(), settings, nil))
+	}
+	t.Setenv("INSTANCE_PUBLIC_IP", "8.8.4.4")
+	assert.Equal(t, instanceAddress{IP: "8.8.4.4", Source: "env"}, discoverInstanceAddress(t.Context(), settings, nil))
+	t.Setenv("INSTANCE_PUBLIC_IP", "")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "other_ip=1.1.1.1\nip=8.8.8.8\n")
+	}))
+	defer server.Close()
+	settings.TraceURL = server.URL
+	address := discoverInstanceAddress(t.Context(), settings, server.Client())
+	require.Equal(t, instanceAddress{IP: "8.8.8.8", Source: "trace"}, address)
+	info, err := common.Marshal(SystemInstanceInfo{BootID: "hidden-test-id", Host: SystemInstanceHostInfo{instanceAddress: address}})
+	require.NoError(t, err)
+	instance := model.SystemInstance{Info: string(info)}
+	output, err := common.Marshal(instance.ToResponse(1))
+	require.NoError(t, err)
+	assert.NotContains(t, string(output), "hidden-test-id")
+	assert.Contains(t, string(output), `"public_ip":"8.8.8.8"`)
+}
+
+func TestInstanceDNSChallengeBinding(t *testing.T) {
+	original := instanceRotationEnabled.Swap(true)
+	t.Cleanup(func() { instanceRotationEnabled.Store(original) })
+	t.Setenv("SESSION_SECRET", "")
+	challenge := make([]byte, 32)
+	_, ok := InstanceHealthResponse(challenge)
+	require.False(t, ok)
+	t.Setenv("SESSION_SECRET", "test-only")
+	proof, ok := InstanceHealthResponse(challenge)
+	require.True(t, ok)
+	node := common.GetNodeIdentity().Name
+	assert.Equal(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, instanceBootID, node)))
+	assert.NotEqual(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, "previous-boot", node)))
+	assert.NotEqual(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, instanceBootID, node+"-other")))
+	challenge[1]++
+	next, ok := InstanceHealthResponse(challenge)
+	require.True(t, ok)
+	assert.NotEqual(t, proof, next)
 }
