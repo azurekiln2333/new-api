@@ -1689,6 +1689,7 @@ func TestChannelWaitRouting(t *testing.T) {
 func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, model.MigrateRequestErrorMonitor(model.DB))
 	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
 	previousRetries, previousLogs, previousErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
 	previousCount, previousBatch := constant.CountToken, common.BatchUpdateEnabled
@@ -1717,18 +1718,19 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	})
 	service.InitHttpClient()
 	for _, tc := range []struct {
-		name       string
-		status     int
-		body       string
-		streamBody string
-		retries    int
-		secondFail bool
-		firstByte  bool
-		pinned     bool
-		strict     bool
-		wantStatus int
-		wantSecond int32
-		wantReason string
+		name        string
+		status      int
+		body        string
+		streamBody  string
+		consumeOnly bool
+		retries     int
+		secondFail  bool
+		firstByte   bool
+		pinned      bool
+		strict      bool
+		wantStatus  int
+		wantSecond  int32
+		wantReason  string
 	}{
 		{name: "structured removed model", status: 404, body: `{"error":{"message":"Model gpt-6-astra is not supported by any configured account in this group","type":"invalid_request_error","code":"model_not_found"}}`, retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "structured disabled upstream group", status: 403, body: `{"error":{"message":"API Key 所属分组已停用","type":"invalid_request_error","code":"group_disabled"}}`, retries: 2, wantStatus: 200, wantSecond: 1},
@@ -1744,12 +1746,13 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 		{name: "stream failed before any output", status: 200, streamBody: "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "stream truncated before any output", status: 200, streamBody: "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_A\",\"status\":\"in_progress\"}}\n\n", retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "stream failure after output is not replayed", status: 200, streamBody: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 0},
+		{name: "stream failure retained with consume logging alone", consumeOnly: true, status: 200, streamBody: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			common.RetryTimes = tc.retries
 			var initialUserQuota, initialTokenQuota int
-			checkRefusal := tc.wantSecond > 0 && strings.Contains(tc.streamBody, "response.failed")
-			constant.ErrorLogEnabled = checkRefusal
+			checkRefusal := strings.Contains(tc.streamBody, "response.failed")
+			constant.ErrorLogEnabled = checkRefusal && !tc.consumeOnly
 			reservedQuotas := make(chan int, 2)
 			if tc.firstByte || tc.streamBody != "" {
 				previousPrices := ratio_setting.ModelPrice2JSONString()
@@ -1865,8 +1868,20 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 			assert.Equal(t, int32(1), firstCalls.Load(), "a failed channel is not retried after eligible channels are exhausted")
 			assert.Equal(t, tc.wantSecond, secondCalls.Load())
 			if checkRefusal {
+				var samples []model.RequestErrorMonitorOccurrence
+				require.NoError(t, model.DB.Where("channel_id = ?", channels[0].Id).Find(&samples).Error)
+				var errors []model.Log
+				require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeError).Find(&errors).Error)
 				var refusal model.Log
-				require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeError).First(&refusal).Error)
+				if tc.consumeOnly {
+					assert.Empty(t, samples)
+					assert.Empty(t, errors)
+					require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeConsume).First(&refusal).Error)
+				} else {
+					assert.Len(t, samples, 1)
+					require.Len(t, errors, 1)
+					refusal = errors[0]
+				}
 				var other struct {
 					Admin struct {
 						Upstream upstreamErrorDetail `json:"upstream_error"`
@@ -2847,7 +2862,7 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 		stream bool
 	}{
 		{"chat", true}, {"image", false}, {"image fallback", false}, {"image stream", true},
-		{"claude", false}, {"claude stream", true}, {"interrupted HTTP", false},
+		{"claude", false}, {"claude stream", true}, {"claude responses stream", true}, {"interrupted HTTP", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -2880,12 +2895,17 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 				_, apiErr = claude.ClaudeHandler(c, resp, info)
 			case "claude stream":
 				_, apiErr = claude.ClaudeStreamHandler(c, resp, info)
+			case "claude responses stream":
+				info.RelayFormat = types.RelayFormatOpenAIResponses
+				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
+				require.Nil(t, apiErr)
+				assert.Contains(t, recorder.Body.String(), "response.failed")
 			case "interrupted HTTP":
 				resp.StatusCode = http.StatusBadGateway
 				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))
 				apiErr = service.RelayErrorHandler(ctx, resp, false)
 			}
-			if tc.name != "chat" && tc.name != "image stream" {
+			if tc.name != "chat" && tc.name != "image stream" && tc.name != "claude responses stream" {
 				require.NotNil(t, apiErr)
 			}
 			assert.NotContains(t, recorder.Body.String(), "private refusal")
