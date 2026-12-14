@@ -142,7 +142,7 @@ func assertChannelModelFingerprintRunClaims(t *testing.T) {
 	first, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-first")
 	require.NoError(t, err)
 	second, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-second")
-	require.Error(t, err, "a second node request in the active window must not acquire another paid run")
+	require.ErrorIs(t, err, ErrChannelModelFingerprintRunInProgress)
 	assert.Nil(t, second)
 
 	var stored ChannelModelFingerprint
@@ -151,10 +151,7 @@ func assertChannelModelFingerprintRunClaims(t *testing.T) {
 	assert.Equal(t, first.JobID, stored.JobID)
 	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
 
-	// A live claim rejects serial duplicates. An expired claim permits recovery,
-	// and the previous owner remains fenced from publishing a late result.
-	_, err = BeginChannelModelFingerprintRun(t.Context(), channel.Id, "claim-model", allocation, ChannelModelFingerprintSourceUpstream, "claim-live-duplicate")
-	require.Error(t, err)
+	// An expired claim permits recovery and fences late results from the previous owner.
 	expiredAt := common.GetTimestamp() - ChannelModelFingerprintRunLeaseSeconds - 1
 	require.NoError(t, DB.Model(&ChannelModelFingerprint{}).Where("pair_key = ?", first.PairKey).
 		UpdateColumn("sampled_at", expiredAt).Error)

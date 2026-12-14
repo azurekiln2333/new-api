@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	ErrChannelModelFingerprintStale          = errors.New("channel model fingerprint changed; recheck this model")
+	ErrChannelModelFingerprintStale         = errors.New("channel model fingerprint changed; recheck this model")
 	ErrChannelModelFingerprintRunInProgress = errors.New("a channel model fingerprint run is already in progress")
 )
 

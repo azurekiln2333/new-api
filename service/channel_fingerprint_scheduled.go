@@ -232,6 +232,9 @@ func StartChannelFingerprintSnapshotRun(
 			accepted.snapshotOwned = true
 			accepted.mu.Unlock()
 			started, beginErr := model.BeginChannelModelFingerprintRun(parent, channelID, modelName, allocation, model.ChannelModelFingerprintSourceUpstream, accepted.ID)
+			if errors.Is(beginErr, model.ErrChannelModelFingerprintRunInProgress) {
+				return ErrChannelFingerprintBusy
+			}
 			if beginErr != nil {
 				return beginErr
 			}
