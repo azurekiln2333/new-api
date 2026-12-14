@@ -183,7 +183,8 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "cache-model", SystemPrompt: "policy", Text: "unique selected text", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
 	calling := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: userID}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
 	plan := makePlan("reject")
-	for range 2 {
+	for i := range 2 {
+		request.Truncated = i == 1
 		result, err := plan.reviewModel(t.Context(), calling, request)
 		require.NoError(t, err)
 		assert.Equal(t, "allowed", result.Verdict)
@@ -231,6 +232,59 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "allowed", result.Verdict)
 	assert.Equal(t, 31, calls)
+}
+
+func TestSiteReviewAcrossFilterStages(t *testing.T) {
+	previousRelay, previousRedis := reviewRelay.Load(), common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
+	token := newReviewToken(t, "SyntheticStageReviewFixture1234567890")
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Key: "request-filter"})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	config, err := plugin.ValidateConfig([]byte(fmt.Sprintf(`{"keywords":"hax0r","reviewEnabled":true,"reviewTokenId":%d,"reviewFailurePolicy":"allow","reviewInvalidVerdictPolicy":"allow"}`, token.Id)))
+	require.NoError(t, err)
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: "stage-review", Plugin: "request-filter", ReviewOwnerID: token.UserId, Enabled: true, Global: true, Config: config}})
+	require.NoError(t, err)
+	setInstances(t, string(instances))
+	plan := NewPlan(t.Context())
+	require.NotNil(t, plan)
+	var sent []string
+	SetReviewRelayFunc(func(ctx context.Context, _ []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
+		sent = append(sent, request.Text)
+		assert.Nil(t, NewPlan(common.WithSiteReviewCall(ctx, "origin", request.Model)))
+		if strings.Contains(request.Text, "changed") {
+			return jsplugin.ReviewFailure("invalid_verdict")
+		}
+		return jsplugin.ReviewFailure("timeout")
+	})
+	for _, tc := range []struct {
+		stage, text, failure, judgment string
+		reused                         bool
+	}{
+		{StageIngress, "hax0r", "timeout", "review_failed", false},
+		{StageEgress, "hax0r", "timeout", "review_failed", true},
+		{StageEgress, "hax0r changed", "invalid_verdict", "invalid_verdict", false},
+	} {
+		body := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":%q}]}`, tc.text))
+		out := plan.Run(t.Context(), Call{Stage: tc.stage, Format: "openai", User: jsplugin.TransformUser{ID: 812490}, Body: body})
+		require.Nil(t, out.Failed)
+		require.Nil(t, out.Rejected)
+		require.Len(t, out.Steps, 1)
+		step := out.Steps[0].RequestPluginStep
+		require.NotNil(t, step.Review)
+		assert.Equal(t, tc.stage, step.Stage)
+		assert.Equal(t, tc.failure, step.Review.Failure)
+		record, err := common.Marshal(step)
+		require.NoError(t, err)
+		assert.Equal(t, tc.reused, gjson.GetBytes(record, "review.reused").Bool())
+		assert.Equal(t, tc.judgment, gjson.GetBytes(record, "judgment").Str)
+		assert.True(t, gjson.GetBytes(record, "released").Bool())
+		assert.Empty(t, out.Record)
+	}
+	assert.Equal(t, []string{"[user]\nhax0r", "[user]\nhax0r changed"}, sent)
 }
 
 func TestSiteReviewRefreshesTokenBeforeCachedVerdicts(t *testing.T) {
