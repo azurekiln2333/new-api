@@ -1393,6 +1393,133 @@ func TestModelDeletionDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
 			assert.EqualValues(t, 1, count)
 
+			t.Run("history_and_finances_survive_model_removal_and_log_cleanup", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Log{}, &model.QuotaData{}, &model.Token{}, &model.TopUp{},
+					&model.UserSubscription{}, &model.SubscriptionOrder{}, &model.SubscriptionPreConsumeRecord{},
+					&model.SystemTask{}, &model.SystemTaskLock{}, &model.LogRequestDetail{}, &model.LogRequestContentProtection{}))
+				previousConsume, previousExport := common.LogConsumeEnabled, common.DataExportEnabled
+				common.LogConsumeEnabled, common.DataExportEnabled = true, true
+				t.Cleanup(func() { common.LogConsumeEnabled, common.DataExportEnabled = previousConsume, previousExport })
+				const name, keep = "r53-history-model", "r53-history-keep"
+				const start, end int64 = 7200, 10799
+				metadata := model.Model{ModelName: name, NameRule: model.NameRuleExact, Status: 1}
+				require.NoError(t, metadata.Insert())
+				channels := []model.Channel{
+					{Name: "R53 first", Type: 1, Key: "r53-first-fixture", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
+					{Name: "R53 second", Type: 1, Key: "r53-second-fixture", Models: name + "," + keep, Group: "default", Status: common.ChannelStatusEnabled},
+				}
+				for i := range channels {
+					require.NoError(t, db.Create(&channels[i]).Error)
+					require.NoError(t, channels[i].UpdateAbilities(db))
+				}
+				user := model.User{Username: "r53-history", Role: common.RoleRootUser, Group: "default", AffCode: "r53-history", Quota: 9000, UsedQuota: 123, RequestCount: 2}
+				require.NoError(t, db.Create(&user).Error)
+				token := model.Token{UserId: user.Id, Name: "R53 history", Key: "r53-history-fixture-token", RemainQuota: 700, UsedQuota: 30}
+				require.NoError(t, db.Create(&token).Error)
+				subscription := model.UserSubscription{UserId: user.Id, AmountTotal: 1000, AmountUsed: 25, Status: "active", StartTime: start, EndTime: end + 3600}
+				require.NoError(t, db.Create(&subscription).Error)
+				order := model.SubscriptionOrder{UserId: user.Id, TradeNo: "r53-history-order", Money: 2, Status: common.TopUpStatusSuccess,
+					PaymentMethod: model.PaymentMethodBalance, PaymentProvider: model.PaymentProviderBalance, ProviderPayload: "charged_quota=25"}
+				require.NoError(t, db.Create(&order).Error)
+				charge := model.SubscriptionPreConsumeRecord{RequestId: "r53-history-charge", UserId: user.Id, UserSubscriptionId: subscription.Id, PreConsumed: 25, Status: "consumed"}
+				require.NoError(t, db.Create(&charge).Error)
+				topup := model.TopUp{UserId: user.Id, TradeNo: "r53-history-topup", Amount: 50, Money: 1, Status: common.TopUpStatusSuccess}
+				require.NoError(t, db.Create(&topup).Error)
+				// A real aggregate-only legacy baseline and a distinct finalized
+				// live fact must both survive removing every current model source.
+				require.NoError(t, db.Create(&model.QuotaData{UserID: user.Id, Username: user.Username, ModelName: name,
+					CreatedAt: start, Count: 1, TokenUsed: 40, Quota: 3, CacheReadTokens: 10, CacheCreationTokens: 2}).Error)
+				activateUsageStatisticsForEmptyRetainedSource(t, db, start, end)
+				report, err := model.NewUsageSourceReport(t.Context(), model.UsageEventSourceRelay, model.UsageEventKindConsume, model.UsageEventInput{
+					OccurredAt: start + 100, UserID: int64(user.Id), Username: user.Username, TokenID: int64(token.Id), TokenName: token.Name,
+					ChannelID: int64(channels[0].Id), ModelName: name, GroupName: "default", WriterNode: common.NodeName, ExportNode: common.NodeName,
+					RequestID: "r53-history-usage", PromptTokens: 100, CompletionTokens: 20, QuotaMagnitude: 7,
+					CacheReadTokens: 30, CacheWriteTokens: 5, UsageSemantic: model.UsageSemanticOpenAI,
+					KnownMask: model.UsageEventKnownUserID | model.UsageEventKnownUsername | model.UsageEventKnownTokenID | model.UsageEventKnownTokenName |
+						model.UsageEventKnownChannelID | model.UsageEventKnownModelName | model.UsageEventKnownGroupName | model.UsageEventKnownWriterNode |
+						model.UsageEventKnownExportNode | model.UsageEventKnownRequestID | model.UsageEventKnownUpstreamRequestID |
+						model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens | model.UsageEventKnownQuota |
+						model.UsageEventKnownCacheReadTokens | model.UsageEventKnownCacheWriteTokens | model.UsageEventKnownUsageSemantic,
+				})
+				require.NoError(t, err)
+				require.NoError(t, model.PrepareUsageSourceReport(t.Context(), report))
+				require.NoError(t, model.ConfirmUsageSourceReport(t.Context(), report, model.UsageEventSourceReady, "r53-history-finalized"))
+				logContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+				logContext.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				logContext.Set("username", user.Username)
+				other := model.NewLogOther()
+				other.SetPublic("cache_tokens", 30)
+				other.SetPublic("cache_write_tokens", 5)
+				other.SetPublic("usage_semantic", "openai")
+				model.RecordConsumeLog(logContext, user.Id, model.RecordConsumeLogParams{UsageReport: report, ChannelId: channels[0].Id,
+					TokenId: token.Id, TokenName: token.Name, ModelName: name, Group: "default", PromptTokens: 100, CompletionTokens: 20, Quota: 7, Other: other})
+				// Read back authoritative fixtures once, including defaults/hooks.
+				for _, row := range []any{&user, &token, &subscription, &order, &charge, &topup} {
+					require.NoError(t, db.First(row).Error)
+				}
+				for _, stage := range []string{"initial", "one_channel_removed", "all_channels_and_metadata_removed", "verified_logs_cleared"} {
+					t.Run(stage, func(t *testing.T) {
+						switch stage {
+						case "one_channel_removed":
+							var response struct{ Success bool }
+							recorder := modelManagementRequest(t, func(c *gin.Context) {
+								c.Set("id", user.Id)
+								UpdateChannel(c)
+							}, http.MethodPut, "/api/channel/", map[string]any{"id": channels[0].Id, "models": keep}, &response)
+							require.True(t, response.Success, recorder.Body.String())
+							var sibling model.Channel
+							require.NoError(t, db.First(&sibling, channels[1].Id).Error)
+							assert.Equal(t, name+","+keep, sibling.Models)
+						case "all_channels_and_metadata_removed":
+							result, err := model.DeleteModelMetadata([]int{metadata.Id}, true, false)
+							require.NoError(t, err)
+							assert.Equal(t, model.ModelDeleteResult{DeletedCount: 1, UpdatedChannels: 1}, result)
+							for _, channel := range channels {
+								var stored model.Channel
+								require.NoError(t, db.First(&stored, channel.Id).Error)
+								assert.Equal(t, keep, stored.Models)
+							}
+						case "verified_logs_cleared":
+							deleted, err := model.DeleteOldLogBatch(t.Context(), end+1, 100)
+							require.NoError(t, err)
+							assert.EqualValues(t, 1, deleted)
+						}
+						rankings, err := model.GetRankingQuotaTotals(start, end)
+						require.NoError(t, err)
+						assert.Equal(t, []model.RankingQuotaTotal{{ModelName: name, TotalTokens: 160, CacheReadTokens: 40, CacheCreationTokens: 7}}, rankings)
+						usage, err := model.GetModelUsageTotals(t.Context(), name, start, end)
+						require.NoError(t, err)
+						assert.Equal(t, model.ModelUsageTotals{Requests: 2, Tokens: 160, Quota: 10}, usage)
+						users, err := model.GetModelUserUsageRanking(t.Context(), name, start, end, 20)
+						require.NoError(t, err)
+						assert.Equal(t, []model.UserRankingRow{{UserID: user.Id, Requests: 2, Tokens: 160, Quota: 10}}, users)
+						channelUsage, err := model.GetChannelUsageDetail(channels[0].Id, nil)
+						require.NoError(t, err)
+						assert.EqualValues(t, 120, channelUsage.TotalTokens)
+						balanceCharges, malformed, err := model.GetSubscriptionBalanceUsedQuota(t.Context(), []int{user.Id})
+						require.NoError(t, err)
+						assert.Zero(t, malformed)
+						assert.Equal(t, map[int]int64{user.Id: 25}, balanceCharges)
+						var retainedLogs int64
+						require.NoError(t, db.Model(&model.Log{}).Where("model_name = ?", name).Count(&retainedLogs).Error)
+						if stage == "verified_logs_cleared" {
+							assert.Zero(t, retainedLogs)
+						} else {
+							assert.EqualValues(t, 1, retainedLogs)
+						}
+						for _, rows := range []struct {
+							id            int
+							before, after any
+						}{
+							{user.Id, &user, &model.User{}}, {token.Id, &token, &model.Token{}}, {subscription.Id, &subscription, &model.UserSubscription{}},
+							{order.Id, &order, &model.SubscriptionOrder{}}, {charge.Id, &charge, &model.SubscriptionPreConsumeRecord{}}, {topup.Id, &topup, &model.TopUp{}},
+						} {
+							require.NoError(t, db.First(rows.after, rows.id).Error)
+							assert.Equal(t, rows.before, rows.after, "usage cleanup never replays or refunds financial state")
+						}
+					})
+				}
+			})
 			for _, rule := range []int{model.NameRuleExact, model.NameRulePrefix, model.NameRuleContains, model.NameRuleSuffix} {
 				t.Run(fmt.Sprintf("rule_%d_exact_names_only_atomic_and_cached", rule), func(t *testing.T) {
 					name := fmt.Sprintf("delete-rule-%d", rule)

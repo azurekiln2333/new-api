@@ -26,21 +26,16 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 import { formatRankingTokens } from '../lib/format'
-import type {
-  ModelHistorySeries,
-  ModelRanking,
-  RankingPeriod,
-  RankingTokenTotals,
+import {
+  getRankingPeriodLabel,
+  normalizeRankingPeriod,
+  type ModelHistorySeries,
+  type ModelRanking,
+  type RankingPeriod,
+  type RankingTokenTotals,
 } from '../types'
 import { CacheTokenDetails } from './cache-token-details'
 import { ModelLeaderboard } from './model-leaderboard'
-
-const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
-  today: 'Hourly token usage by model across the last 24 hours',
-  week: 'Weekly token usage by model across the past few weeks',
-  month: 'Daily token usage by model across the past month',
-  year: 'Weekly token usage by model across the past year',
-}
 
 const TOOLTIP_MAX_ROWS = 10
 
@@ -183,7 +178,9 @@ export function ModelsSection(props: ModelsSectionProps) {
             {t('Top Models')}
           </h2>
           <p className='text-muted-foreground mt-1 text-sm'>
-            {t(PERIOD_DESCRIPTIONS[props.period])}
+            {t('Token usage by model · {{period}}', {
+              period: getRankingPeriodLabel(props.period, t),
+            })}
           </p>
         </div>
         <div className='max-w-full shrink-0 self-end text-right sm:max-w-[50%] sm:self-auto'>
@@ -239,6 +236,7 @@ export function ModelsSection(props: ModelsSectionProps) {
           <div className='px-5 pt-1 pb-4'>
             <ModelLeaderboard
               rows={props.rows}
+              showGrowth={normalizeRankingPeriod(props.period) !== 'all'}
               onOpenModel={props.onOpenModel}
             />
           </div>

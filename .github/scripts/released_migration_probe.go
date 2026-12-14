@@ -55,9 +55,32 @@ type redemptionIndex struct {
 }
 
 type releasedMigrationManifest struct {
-	RedemptionIndexes []string `json:"redemption_indexes"`
-	UsageLogID        int      `json:"usage_log_id"`
-	QuotaDataID       int      `json:"quota_data_id"`
+	RedemptionIndexes []string                       `json:"redemption_indexes"`
+	UsageLogID        int                            `json:"usage_log_id"`
+	QuotaDataID       int                            `json:"quota_data_id"`
+	R53Financial      *r53FinancialMigrationManifest `json:"r53_financial,omitempty"`
+}
+
+type r53FinancialMigrationManifest struct {
+	Version    int                         `json:"version"`
+	Database   string                      `json:"database"`
+	Stage      string                      `json:"stage"`
+	Released   []r53FinancialTableSnapshot `json:"released"`
+	AfterFirst []r53FinancialTableSnapshot `json:"after_first,omitempty"`
+}
+
+type r53FinancialTableSnapshot struct {
+	Table          migrationTableSnapshot                       `json:"table"`
+	ColumnMetadata []requestErrorMonitorMigrationColumnSnapshot `json:"column_metadata"`
+}
+
+var r53FinancialTables = []string{
+	"users",
+	"tokens",
+	"top_ups",
+	"user_subscriptions",
+	"subscription_orders",
+	"subscription_pre_consume_records",
 }
 
 type subscriptionCodeMigrationManifest struct {
@@ -263,7 +286,7 @@ func main() {
 		return
 	}
 	if strings.HasPrefix(phase, "upgrade-") {
-		verifyCurrentMigration()
+		verifyCurrentMigration(phase)
 	}
 	verifySubscriptionCodeMigration(phase, shared, logTables)
 	verifyUsageMigration(strings.HasSuffix(phase, "-first"), shared, logTables)
@@ -1900,6 +1923,7 @@ func seedReleasedRows() {
 	if err := model.DB.Create(&quotaRow).Error; err != nil {
 		fail("seed released dashboard row: %v", err)
 	}
+	financialRows := seedR53FinancialRows()
 	indexes := readRedemptionIndexes()
 	if !hasUniqueKeyIndex(indexes) {
 		fail("released migration did not create a unique redemption key index")
@@ -1917,6 +1941,7 @@ func seedReleasedRows() {
 		RedemptionIndexes: lines,
 		UsageLogID:        logRow.Id,
 		QuotaDataID:       quotaRow.Id,
+		R53Financial:      financialRows,
 	})
 	if err != nil {
 		fail("encode released migration manifest: %v", err)
@@ -1928,7 +1953,7 @@ func seedReleasedRows() {
 	fmt.Println("seeded legacy redemption, usage log and dashboard rows and recorded released indexes and usage row IDs")
 }
 
-func verifyCurrentMigration() {
+func verifyCurrentMigration(phase string) {
 	for _, table := range []string{
 		"management_operation_batches", "audit_event_outbox",
 		"usage_events", "usage_hours", "usage_channels", "usage_channel_models",
@@ -2004,8 +2029,12 @@ func verifyCurrentMigration() {
 	if quotas[0] != expectedQuota {
 		fail("released dashboard fields changed during migration")
 	}
+	verifyR53FinancialMigration(phase, &manifest)
+	if phase == "upgrade-first" {
+		writeReleasedMigrationManifest(manifestPath, manifest)
+	}
 	assertDuplicateKeyRejected()
-	fmt.Printf("verified %d released indexes, redemption rows and retained usage history\n", len(manifest.RedemptionIndexes))
+	fmt.Printf("verified %d released indexes, redemption rows, retained usage history and six R53 financial rows phase=%s\n", len(manifest.RedemptionIndexes), phase)
 }
 
 func releasedUsageRows() (model.Log, model.QuotaData) {
@@ -2043,6 +2072,253 @@ func releasedUsageRows() (model.Log, model.QuotaData) {
 			CacheReadTokens:     11,
 			CacheCreationTokens: 7,
 		}
+}
+
+func seedR53FinancialRows() *r53FinancialMigrationManifest {
+	user := model.User{
+		Username: "r53-history", Password: "r53-released-seed-synthetic-password-hash",
+		Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default",
+		AffCode: "r53-history", Quota: 9000, UsedQuota: 123, RequestCount: 2, CreatedAt: 1_700_000_000,
+	}
+	if err := model.DB.Create(&user).Error; err != nil {
+		fail("seed released R53 financial owner: %v", err)
+	}
+	token := model.Token{
+		UserId: user.Id, Name: "R53 released fixture", Key: "r53-history-fixture-token",
+		Status: common.TokenStatusEnabled, CreatedTime: 1_700_000_000, ExpiredTime: -1,
+		RemainQuota: 700, UsedQuota: 30, Group: "default",
+	}
+	if err := model.DB.Create(&token).Error; err != nil {
+		fail("seed released R53 token: %v", err)
+	}
+	subscription := model.UserSubscription{
+		UserId: user.Id, AmountTotal: 1000, AmountUsed: 25,
+		StartTime: 1_700_000_000, EndTime: 4_102_444_800, Status: "active", Source: "order",
+		AllowWalletOverflow: true,
+	}
+	if err := model.DB.Create(&subscription).Error; err != nil {
+		fail("seed released R53 user subscription: %v", err)
+	}
+	order := model.SubscriptionOrder{
+		UserId: user.Id, TradeNo: "r53-history-order", Money: 2,
+		PaymentMethod: model.PaymentMethodBalance, PaymentProvider: model.PaymentProviderBalance,
+		Status: common.TopUpStatusSuccess, CreateTime: 1_700_000_000, CompleteTime: 1_700_000_001,
+		ProviderPayload: "charged_quota=25",
+	}
+	if err := model.DB.Create(&order).Error; err != nil {
+		fail("seed released R53 subscription order: %v", err)
+	}
+	charge := model.SubscriptionPreConsumeRecord{
+		RequestId: "r53-history-charge", UserId: user.Id, UserSubscriptionId: subscription.Id,
+		PreConsumed: 25, Status: "consumed",
+	}
+	if err := model.DB.Create(&charge).Error; err != nil {
+		fail("seed released R53 pre-consume record: %v", err)
+	}
+	topup := model.TopUp{
+		UserId: user.Id, TradeNo: "r53-history-topup", Amount: 50, Money: 1,
+		PaymentMethod: model.PaymentMethodBalance, PaymentProvider: model.PaymentProviderBalance,
+		CreateTime: 1_700_000_000, CompleteTime: 1_700_000_002, Status: common.TopUpStatusSuccess,
+	}
+	if err := model.DB.Create(&topup).Error; err != nil {
+		fail("seed released R53 top-up: %v", err)
+	}
+
+	released := captureR53FinancialTables(true)
+	assertR53FinancialFixture(released)
+	return &r53FinancialMigrationManifest{
+		Version: 1, Database: string(common.MainDatabaseType()), Stage: "released_seeded",
+		Released: released,
+	}
+}
+
+func assertR53FinancialFixture(tables []r53FinancialTableSnapshot) {
+	rowFor := func(table string) map[string]*string {
+		for _, snapshot := range tables {
+			if snapshot.Table.Table == table && len(snapshot.Table.Rows) == 1 {
+				return snapshot.Table.Rows[0]
+			}
+		}
+		fail("R53 released financial fixture is missing table %s", table)
+		return nil
+	}
+	assertValue := func(table, column, expected string) {
+		value := rowFor(table)[column]
+		if value == nil || *value != expected {
+			fail("R53 released financial fixture has unexpected %s.%s", table, column)
+		}
+	}
+	assertAnyValue := func(table, column string, expected ...string) {
+		value := rowFor(table)[column]
+		if value == nil || !slices.Contains(expected, *value) {
+			fail("R53 released financial fixture has unexpected %s.%s", table, column)
+		}
+	}
+	assertMoney := func(table, column string, expected float64) {
+		value := rowFor(table)[column]
+		if value == nil {
+			fail("R53 released financial fixture has NULL %s.%s", table, column)
+		}
+		actual, err := strconv.ParseFloat(*value, 64)
+		if err != nil || actual != expected {
+			fail("R53 released financial fixture has unexpected %s.%s", table, column)
+		}
+	}
+	userID := rowFor("users")["id"]
+	subscriptionID := rowFor("user_subscriptions")["id"]
+	if userID == nil || subscriptionID == nil {
+		fail("R53 released financial fixture IDs are missing")
+	}
+	assertValue("users", "username", "r53-history")
+	assertValue("users", "role", strconv.Itoa(common.RoleRootUser))
+	assertValue("users", "status", strconv.Itoa(common.UserStatusEnabled))
+	assertValue("users", "quota", "9000")
+	assertValue("users", "used_quota", "123")
+	assertValue("users", "request_count", "2")
+	assertValue("tokens", "user_id", *userID)
+	assertValue("tokens", "name", "R53 released fixture")
+	assertValue("tokens", "status", strconv.Itoa(common.TokenStatusEnabled))
+	assertValue("tokens", "remain_quota", "700")
+	assertValue("tokens", "used_quota", "30")
+	assertValue("top_ups", "user_id", *userID)
+	assertValue("top_ups", "trade_no", "r53-history-topup")
+	assertValue("top_ups", "amount", "50")
+	assertMoney("top_ups", "money", 1)
+	assertValue("top_ups", "status", common.TopUpStatusSuccess)
+	assertValue("user_subscriptions", "user_id", *userID)
+	assertValue("user_subscriptions", "amount_total", "1000")
+	assertValue("user_subscriptions", "amount_used", "25")
+	assertValue("user_subscriptions", "start_time", "1700000000")
+	assertValue("user_subscriptions", "end_time", "4102444800")
+	assertValue("user_subscriptions", "status", "active")
+	assertAnyValue("user_subscriptions", "allow_wallet_overflow", "1", "true")
+	assertValue("subscription_orders", "user_id", *userID)
+	assertMoney("subscription_orders", "money", 2)
+	assertValue("subscription_orders", "trade_no", "r53-history-order")
+	assertValue("subscription_orders", "payment_method", model.PaymentMethodBalance)
+	assertValue("subscription_orders", "payment_provider", model.PaymentProviderBalance)
+	assertValue("subscription_orders", "status", common.TopUpStatusSuccess)
+	assertValue("subscription_orders", "provider_payload", "charged_quota=25")
+	assertValue("subscription_pre_consume_records", "request_id", "r53-history-charge")
+	assertValue("subscription_pre_consume_records", "user_id", *userID)
+	assertValue("subscription_pre_consume_records", "user_subscription_id", *subscriptionID)
+	assertValue("subscription_pre_consume_records", "pre_consumed", "25")
+	assertValue("subscription_pre_consume_records", "status", "consumed")
+}
+
+func r53FinancialUserID() string {
+	var user struct{ Id int }
+	if err := model.DB.Table("users").Select("id").Where("username = ?", "r53-history").Take(&user).Error; err != nil {
+		fail("read R53 financial owner ID: %v", err)
+	}
+	if user.Id <= 0 {
+		fail("R53 financial owner ID is missing")
+	}
+	return strconv.Itoa(user.Id)
+}
+
+func captureR53FinancialTables(checkConstraints bool) []r53FinancialTableSnapshot {
+	result := make([]r53FinancialTableSnapshot, 0, len(r53FinancialTables))
+	userID := r53FinancialUserID()
+	for _, table := range r53FinancialTables {
+		snapshot := readMigrationTable(table)
+		var fixtureRows []map[string]*string
+		for _, row := range snapshot.Rows {
+			matches := false
+			switch table {
+			case "users":
+				matches = row["username"] != nil && *row["username"] == "r53-history"
+			case "tokens", "top_ups", "user_subscriptions", "subscription_orders", "subscription_pre_consume_records":
+				matches = row["user_id"] != nil && *row["user_id"] == userID
+			}
+			if matches {
+				fixtureRows = append(fixtureRows, row)
+			}
+		}
+		if len(fixtureRows) != 1 {
+			fail("R53 financial table %s must contain exactly one matching fixture row, got %d", table, len(fixtureRows))
+		}
+		snapshot.Rows = fixtureRows
+		if checkConstraints {
+			assertMigrationConstraints(snapshot)
+		}
+		for _, row := range snapshot.Rows {
+			for _, column := range []string{"password", "access_token", "key", "verification_code"} {
+				if value := row[column]; value != nil {
+					digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(*value)))
+					row[column] = &digest
+				}
+			}
+		}
+		result = append(result, r53FinancialTableSnapshot{
+			Table: snapshot, ColumnMetadata: readMigrationColumnMetadata(model.DB, table),
+		})
+	}
+	return result
+}
+
+func verifyR53FinancialMigration(phase string, manifest *releasedMigrationManifest) {
+	financial := manifest.R53Financial
+	if financial == nil || financial.Version != 1 || financial.Database != string(common.MainDatabaseType()) ||
+		financial.Stage != "released_seeded" && financial.Stage != "first_verified" ||
+		len(financial.Released) != len(r53FinancialTables) {
+		fail("released R53 financial manifest is missing, invalid or at the wrong stage")
+	}
+	if phase == "upgrade-first" && financial.Stage != "released_seeded" {
+		fail("first current R53 financial startup requires released-seeded evidence")
+	}
+	if phase == "upgrade-second" && (financial.Stage != "first_verified" || len(financial.AfterFirst) != len(r53FinancialTables)) {
+		fail("second current R53 financial startup requires first-startup evidence")
+	}
+
+	checkConstraints := phase != "upgrade-second"
+	current := captureR53FinancialTables(checkConstraints)
+	assertR53FinancialTables(financial.Released, current)
+	if phase == "upgrade-first" {
+		financial.AfterFirst = current
+		financial.Stage = "first_verified"
+		return
+	}
+	if !reflect.DeepEqual(financial.AfterFirst, current) {
+		fail("second current startup changed R53 financial rows, schema, indexes or nullable metadata")
+	}
+}
+
+func assertR53FinancialTables(expected, actual []r53FinancialTableSnapshot) {
+	if len(expected) != len(r53FinancialTables) || len(actual) != len(r53FinancialTables) {
+		fail("R53 financial snapshot is missing tables")
+	}
+	for i, table := range r53FinancialTables {
+		want, got := expected[i], actual[i]
+		if want.Table.Table != table || got.Table.Table != table {
+			fail("R53 financial snapshot order or table identity changed at %s", table)
+		}
+		assertMigrationTable(want.Table, got.Table, 0)
+		metadataByName := make(map[string]requestErrorMonitorMigrationColumnSnapshot, len(got.ColumnMetadata))
+		for _, column := range got.ColumnMetadata {
+			metadataByName[column.Name] = column
+		}
+		for _, column := range want.ColumnMetadata {
+			actualColumn, ok := metadataByName[column.Name]
+			if !ok || !reflect.DeepEqual(column, actualColumn) {
+				fail("R53 financial column metadata changed for %s.%s", table, column.Name)
+			}
+		}
+	}
+}
+
+func writeReleasedMigrationManifest(path string, manifest releasedMigrationManifest) {
+	encoded, err := common.Marshal(manifest)
+	if err != nil {
+		fail("encode released migration manifest after R53 first startup: %v", err)
+	}
+	temporaryPath := path + ".r53.tmp"
+	if err := os.WriteFile(temporaryPath, encoded, 0o600); err != nil {
+		fail("write released migration manifest after R53 first startup: %v", err)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		fail("publish released migration manifest after R53 first startup: %v", err)
+	}
 }
 
 // These physical migration fixtures deliberately use maps and existing GORM

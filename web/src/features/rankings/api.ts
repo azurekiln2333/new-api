@@ -18,17 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type {
-  RankingModelUsageResponse,
-  RankingPeriod,
-  RankingsResponse,
+import {
+  normalizeRankingPeriod,
+  type RankingModelUsageResponse,
+  type RankingPeriod,
+  type RankingsResponse,
 } from './types'
 
 export async function getRankings(
-  period: RankingPeriod
+  period: RankingPeriod,
+  signal?: AbortSignal
 ): Promise<RankingsResponse> {
   const res = await api.get<RankingsResponse>('/api/rankings', {
-    params: { period },
+    params: { period: normalizeRankingPeriod(period) },
+    signal,
   })
   return res.data
 }
@@ -47,7 +50,10 @@ export async function getRankingModelUsage(
 ): Promise<RankingModelUsageResponse> {
   const res = await api.get<RankingModelUsageResponse>(
     '/api/rankings/model-usage',
-    { params: { model: modelName, period }, signal }
+    {
+      params: { model: modelName, period: normalizeRankingPeriod(period) },
+      signal,
+    }
   )
   return res.data
 }
