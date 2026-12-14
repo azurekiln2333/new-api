@@ -148,7 +148,11 @@ export const Route = createRootRouteWithContext<{
       !setupStatusChecked && !pathname.startsWith('/setup')
     const authBootstrap = bootstrapAuthentication()
 
-    if (pathname === '/') return
+    // Only the embedded server checks setup before serving the landing page.
+    const homeMarker = document.documentElement.dataset.customHomePage
+    if (pathname === '/' && (homeMarker === 'true' || homeMarker === 'false')) {
+      return
+    }
 
     // 只检查 setup 状态（如果需要）
     if (needsSetupCheck) {
