@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,6 +25,8 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -2830,5 +2833,73 @@ func TestGoalTurnPolicyRouting(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const refusal = `{"type":"error","error":{"type":"api_error","code":"provider_refusal","message":"private refusal"},"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	for _, tc := range []struct {
+		name   string
+		stream bool
+	}{
+		{"chat", true}, {"image", false}, {"image fallback", false}, {"image stream", true},
+		{"claude", false}, {"claude stream", true}, {"interrupted HTTP", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+				IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, DisablePing: true}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(refusal))}
+			if tc.stream {
+				resp.Header.Set("Content-Type", "text/event-stream")
+				resp.Body = io.NopCloser(strings.NewReader("data: " + refusal + "\n\ndata: [DONE]\n\n"))
+			}
+			ctx := service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, body []byte) {
+				detail := upstreamErrorFromResponse(status, body, headers, &model.Channel{}, info)
+				common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
+			})
+			c.Request = c.Request.WithContext(ctx)
+			var apiErr *types.NewAPIError
+			switch tc.name {
+			case "chat":
+				usage, err := openai.OaiStreamHandler(c, info, resp)
+				require.Nil(t, err)
+				require.NotNil(t, usage)
+				assert.Equal(t, 14, usage.TotalTokens)
+			case "image":
+				_, apiErr = openai.OpenaiImageHandler(c, info, resp)
+			case "image fallback", "image stream":
+				_, apiErr = openai.OpenaiImageStreamHandler(c, info, resp)
+			case "claude":
+				_, apiErr = claude.ClaudeHandler(c, resp, info)
+			case "claude stream":
+				_, apiErr = claude.ClaudeStreamHandler(c, resp, info)
+			case "interrupted HTTP":
+				resp.StatusCode = http.StatusBadGateway
+				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))
+				apiErr = service.RelayErrorHandler(ctx, resp, false)
+			}
+			if tc.name != "chat" && tc.name != "image stream" {
+				require.NotNil(t, apiErr)
+			}
+			assert.NotContains(t, recorder.Body.String(), "private refusal")
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			fields := other.Snapshot()
+			admin := fields["admin_info"].(map[string]any)
+			got, ok := admin["upstream_error"].(upstreamErrorDetail)
+			require.True(t, ok)
+			assert.Equal(t, resp.StatusCode, got.Status)
+			assert.Equal(t, "provider_refusal", got.Code)
+			assert.Equal(t, "private refusal", got.Message)
+			assert.Contains(t, got.Body, "private refusal")
+			assert.NotContains(t, fields, "upstream_error")
+		})
 	}
 }
