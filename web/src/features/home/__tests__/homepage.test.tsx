@@ -4,6 +4,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
 } from '@testing-library/react'
 import i18next, { createInstance } from 'i18next'
 import { createRef, type AnchorHTMLAttributes, type ReactNode } from 'react'
@@ -188,6 +189,17 @@ describe('kiln homepage', () => {
       }
     }
   )
+
+  test('an API failure cannot restore a cleared custom homepage', async () => {
+    document.documentElement.dataset.customHomePage = 'false'
+    localStorage.setItem('home_page_content', 'https://old.example.test/')
+    state.contentApiResponse = Promise.reject(new Error('offline'))
+
+    const { result } = renderHook(() => useHomePageContent())
+    await waitFor(() => expect(result.current.isLoaded).toBe(true))
+    expect(result.current.content).toBe('')
+    expect(result.current.isUrl).toBe(false)
+  })
 
   test('the hook clears cached custom content when the API returns empty', async () => {
     let resolveResponse!: (response: {
