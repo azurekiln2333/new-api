@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -86,7 +87,7 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 		if item.Name == "" {
 			item.Name = proxyImportName(item.ProxyKey)
 		}
-		if len(item.Name) > 100 || strings.ContainsRune(item.Name, '\x00') {
+		if !utf8.ValidString(item.Name) || utf8.RuneCountInString(item.Name) > 100 || strings.ContainsRune(item.Name, '\x00') {
 			return result, model.ErrProxyInvalid
 		}
 		// sub2api distinguishes inactive from expired; both map onto the
