@@ -243,8 +243,24 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, model.ErrCPASettingsInvalid)
 		return
 	}
+	_, baseURL, err := model.ValidateCPASourceInput(input, true)
+	if err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
+		BaseURL: baseURL, Revision: "source:create", ManagementKey: input.ManagementKey,
+	})
+	if err != nil {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	authorization := middleware.RequireSecurityProof(c, operation)
+	if authorization == nil {
+		return
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.create", map[string]any{
-		"key_action": "replace", "verification_method": "session",
+		"key_action": "replace", "verification_method": authorization.Method,
 	})
 	created, err := model.CreateCPASource(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
