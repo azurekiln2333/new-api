@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -482,5 +484,98 @@ func TestResponsesUsageAccumulatorMissingUsageEstimation(t *testing.T) {
 			assert.Equal(t, tc.wantCompletion, usage.CompletionTokens)
 			assert.Equal(t, tc.wantPrompt+tc.wantCompletion, usage.TotalTokens)
 		})
+	}
+}
+
+func TestPromptPrefixCountingPreservesExactUsage(t *testing.T) {
+	history := strings.Repeat(" abc", 20000)
+	for _, model := range []string{"gpt-4o", "gpt-4", "claude-3"} {
+		t.Run(model, func(t *testing.T) {
+			var cache promptPrefixCache
+			info := &relaycommon.RelayInfo{UserId: 7, TokenId: 11}
+			var counted []int
+			count := func(model, text string) int { counted = append(counted, len(text)); return tokenkit.Count(model, text) }
+			for _, tc := range []struct {
+				name, text string
+				reuse      bool
+			}{
+				{"first", history + "\nassistant\nhello", false},
+				{"append", history + "\nassistant\nhello\nuser\nnext", true},
+				{"edit inside prefix", history[:50000] + "X" + history[50001:] + "\nassistant\nhello\nuser\nnext", false},
+				{"punctuation and CRLF", history + "!\r\n\n/next", false},
+				{"unicode", history + "\n中文🙂\n\t hello", false},
+			} {
+				counted = nil
+				got := cache.count(info, model, tc.text, count)
+				assert.Equal(t, tokenkit.Count(model, tc.text), got, tc.name)
+				if tc.reuse && tokenkit.ModelFamily(model) == tokenkit.FamilyOpenAI {
+					require.NotEmpty(t, counted)
+					for _, n := range counted {
+						assert.Less(t, n, len(history), "append must not tokenize the shared history again")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPromptPrefixIsolation(t *testing.T) {
+	history := strings.Repeat(" abc", 5000) + "\n"
+	text := history + "assistant\nanswer"
+	for _, tc := range []struct {
+		name         string
+		user, token  int
+		model, input string
+	}{
+		{"user", 8, 11, "gpt-4o", text},
+		{"token", 7, 12, "gpt-4o", text},
+		{"encoding", 7, 11, "gpt-4", text},
+		{"changed boundary", 7, 11, "gpt-4o", history + "assistant\n/answer\nnext"},
+		{"changed middle", 7, 11, "gpt-4o", history[:12000] + "中文" + history[12000:] + "assistant\nanswer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cache promptPrefixCache
+			cache.count(&relaycommon.RelayInfo{UserId: 7, TokenId: 11}, "gpt-4o", text, tokenkit.Count)
+			counted := 0
+			got := cache.count(&relaycommon.RelayInfo{UserId: tc.user, TokenId: tc.token}, tc.model, tc.input, func(model, part string) int {
+				counted += len(part)
+				return tokenkit.Count(model, part)
+			})
+			assert.Equal(t, len(tc.input), counted)
+			assert.Equal(t, tokenkit.Count(tc.model, tc.input), got)
+		})
+	}
+	var cache promptPrefixCache
+	var wg sync.WaitGroup
+	for i, suffix := range []string{"assistant\nhello", "assistant\nworld", "user\n你好", "user\nmore\nwords"} {
+		wg.Go(func() {
+			info := &relaycommon.RelayInfo{UserId: 7, TokenId: 11 + i%2}
+			input := history + suffix
+			assert.Equal(t, tokenkit.Count("gpt-4o", input), cache.count(info, "gpt-4o", input, tokenkit.Count))
+		})
+	}
+	wg.Wait()
+}
+
+func TestPromptPrefixInterleavedConversations(t *testing.T) {
+	var cache promptPrefixCache
+	history := strings.Repeat(" shared", 3000) + "\nassistant\n"
+	for turn, suffix := range []string{"reply", "reply\nuser\nnext"} {
+		for _, owner := range []struct {
+			user, token int
+			model       string
+		}{{7, 11, "gpt-4o"}, {8, 11, "gpt-4o"}, {7, 12, "gpt-4o"}, {7, 11, "gpt-4"}} {
+			info := &relaycommon.RelayInfo{UserId: owner.user, TokenId: owner.token}
+			text := history + suffix
+			counted := 0
+			got := cache.count(info, owner.model, text, func(model, part string) int {
+				counted += len(part)
+				return tokenkit.Count(model, part)
+			})
+			assert.Equal(t, tokenkit.Count(owner.model, text), got)
+			if turn == 1 {
+				assert.Equal(t, len(suffix), counted, "shared system prompts must not displace other users or encodings")
+			}
+		}
 	}
 }
