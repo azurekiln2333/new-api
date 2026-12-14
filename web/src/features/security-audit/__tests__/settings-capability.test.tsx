@@ -440,6 +440,11 @@ describe('audit chain recovery', () => {
       { reason: 'secret_changed' },
     ],
     [
+      'checkpoint with no signed rows',
+      { id: 1, username: 'root', role: 100 },
+      { reason: 'secret_changed', anchor_seq: 0, verified_rows: 0 },
+    ],
+    [
       'broken chain',
       { id: 1, username: 'root', role: 100 },
       { reason: 'secret_changed', first_broken_seq: 3 },
@@ -466,7 +471,7 @@ describe('audit chain recovery', () => {
         },
       })
       renderTab()
-      await screen.findByText('10 / 10')
+      await screen.findByText('Clear audit records', { selector: 'h3' })
       expect(
         screen.queryByRole('button', { name: 'Start a new audit segment' })
       ).not.toBeInTheDocument()

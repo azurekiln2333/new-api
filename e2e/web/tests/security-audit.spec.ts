@@ -1130,6 +1130,22 @@ test.describe('security audit console', () => {
     }
   })
 
+  test('does not offer recovery for an empty checkpoint after a key change', async ({ page }) => {
+    await loginAsRoot(page)
+    await page.route(`${BASE}/settings`, async (route) => {
+      await route.fulfill({ json: { success: true, data: {
+        retention_days: 30, retention_min_days: 0, retention_max_days: 36500,
+        record_ip_enabled: true,
+        chain: { supported: true, partial: false, generation: 1, verifiable: false, verified_rows: 0, total_rows: 0, reason: 'secret_changed' },
+      } } })
+    })
+    await openAuditPage(page)
+    await page.getByRole('tab', { name: 'Settings', exact: true }).click()
+    const panel = page.getByRole('tabpanel')
+    await expect(panel.getByText('0 / 0', { exact: true })).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Start a new audit segment', exact: true })).toHaveCount(0)
+  })
+
   test('starts a new segment after root verification and distinguishes old signatures', async ({ page }) => {
     await loginAsRoot(page)
     // Simulate the two key epochs without rotating the shared test server's key.
