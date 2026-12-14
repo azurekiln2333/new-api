@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -90,10 +91,27 @@ func SaveInterceptions(ctx context.Context, row *Log, entries []InterceptionEntr
 	if evidence.BodyAvailable {
 		evidence.SHA256 = fmt.Sprintf("%x", sha256.Sum256(evidence.Body))
 	}
+	snapshot, err := common.Marshal(row)
+	if err != nil {
+		return err
+	}
+	summary, err := interceptionLogSummary(row)
+	if err != nil {
+		return err
+	}
 	return DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for i, entry := range entries {
 			key := sha256HexString(row.RequestId, "/", strconv.Itoa(row.Id), "/", entry.Instance, "/", entry.Stage, "/", strconv.Itoa(i))
 			record := InterceptionRecord{SourceKey: key, InterceptionEntry: entry, UserID: row.UserId, TokenID: row.TokenId, TokenName: row.TokenName, IP: row.Ip, ChannelID: row.ChannelId}
+			record.RequestSnapshot, record.Summary = LongText(snapshot), summary
+			record.UserGroup, record.LogType = row.Group, row.Type
+			if entry.Review != nil {
+				review, err := common.Marshal(entry.Review)
+				if err != nil {
+					return err
+				}
+				record.ReviewSnapshot = LongText(review)
+			}
 			record.RequestID = row.RequestId
 			record.CreatedAt = row.CreatedAt
 			record.ModelName, record.Username = row.ModelName, row.Username
@@ -114,7 +132,7 @@ func SaveInterceptions(ctx context.Context, row *Log, entries []InterceptionEntr
 					return err
 				}
 			}
-			params, err := common.Marshal(map[string]any{"sha256": evidence.SHA256, "kind": entry.Kind, "judgment": entry.Judgment, "released": entry.Released, "review_failure": entry.ReviewFailure, "review_truncated": entry.ReviewTruncated})
+			params, err := common.Marshal(map[string]any{"sha256": evidence.SHA256, "snapshot_sha256": sha256HexString(key, string(snapshot), string(record.ReviewSnapshot)), "kind": entry.Kind, "judgment": entry.Judgment, "released": entry.Released, "review_failure": entry.ReviewFailure, "review_truncated": entry.ReviewTruncated})
 			if err != nil {
 				return err
 			}
@@ -125,6 +143,131 @@ func SaveInterceptions(ctx context.Context, row *Log, entries []InterceptionEntr
 		}
 		return nil
 	})
+}
+
+// List pages use a small projection. Full diagnostics and selected review text
+// are read only when a permitted viewer opens one item.
+func interceptionLogSummary(row *Log) (LongText, error) {
+	summary := *row
+	summary.Other = "{}"
+	summary.Content = ""
+	encoded, err := common.Marshal(summary)
+	return LongText(encoded), err
+}
+
+// CompleteInterceptionLog appends one immutable completion per request. The
+// conditional update elects a single writer even when log delivery is retried.
+func CompleteInterceptionLog(ctx context.Context, row *Log) error {
+	if row == nil || row.RequestId == "" || DB == nil {
+		return ErrSecurityAuditFilterInvalid
+	}
+	snapshot, err := common.Marshal(row)
+	if err != nil {
+		return err
+	}
+	summary, err := interceptionLogSummary(row)
+	if err != nil {
+		return err
+	}
+	return DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&InterceptionRecord{}).Where("request_id = ? AND user_id = ? AND completion_snapshot IS NULL", row.RequestId, row.UserId).Updates(map[string]any{
+			"completion_snapshot": string(snapshot), "summary": summary, "log_type": row.Type, "channel_id": row.ChannelId,
+		})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		params, err := common.Marshal(map[string]any{"snapshot_sha256": sha256HexString(string(snapshot)), "records": result.RowsAffected})
+		if err != nil {
+			return err
+		}
+		_, err = EnqueueAuditEventTx(tx, AuditEventDraft{EventId: common.GetUUID(), Category: AuditCategorySecurity, Action: "request.interception.completed", ActorUserId: row.UserId, ActorUsername: row.Username, RequestId: row.RequestId, Success: true, CreatedAt: common.GetTimestamp(), Content: "Interception log completed", ParamsJson: string(params)})
+		return err
+	})
+}
+
+func GetInterception(ctx context.Context, id int64, role int) (*InterceptionEntry, error) {
+	if role < common.RoleAdminUser {
+		return nil, ErrSecurityAuditRawForbidden
+	}
+	var record InterceptionRecord
+	if err := DB.WithContext(ctx).Where("id = ?", id).Take(&record).Error; err != nil {
+		return nil, err
+	}
+	var initial Log
+	if err := common.UnmarshalJsonStr(string(record.RequestSnapshot), &initial); err != nil {
+		return nil, err
+	}
+	if record.CompletionSnapshot != nil {
+		var final Log
+		if err := common.UnmarshalJsonStr(string(*record.CompletionSnapshot), &final); err != nil {
+			return nil, err
+		}
+		if final.RequestId != initial.RequestId || final.UserId != initial.UserId {
+			return nil, ErrSecurityAuditFilterInvalid
+		}
+		final.Username, final.TokenName, final.TokenId, final.Ip, final.Group, final.ModelName = initial.Username, initial.TokenName, initial.TokenId, initial.Ip, initial.Group, initial.ModelName
+		other, err := mergeInterceptionMetadata(initial.Other, final.Other)
+		if err != nil {
+			return nil, err
+		}
+		final.Other = other
+		initial = final
+	}
+	if role == common.RoleRootUser {
+		FormatRootLogs([]*Log{&initial})
+		if record.ReviewSnapshot != "" {
+			if err := common.UnmarshalJsonStr(string(record.ReviewSnapshot), &record.Review); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		FormatAdminLogs([]*Log{&initial})
+	}
+	record.Log = &initial
+	return &record.InterceptionEntry, nil
+}
+
+// Keep the final attempt timeline and all plugin stages, falling back to the
+// decision-time diagnostics when a failed request did not log them again.
+func mergeInterceptionMetadata(initial, final string) (string, error) {
+	if initial == "" {
+		return final, nil
+	}
+	if final == "" {
+		return initial, nil
+	}
+	var before, after map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(initial, &before); err != nil {
+		return "", err
+	}
+	if err := common.UnmarshalJsonStr(final, &after); err != nil {
+		return "", err
+	}
+	if after == nil {
+		return initial, nil
+	}
+	for key, value := range before {
+		if _, ok := after[key]; !ok {
+			after[key] = value
+			continue
+		}
+		if key == logOtherAdminInfoKey {
+			var admin map[string]json.RawMessage
+			if err := common.Unmarshal(value, &admin); err != nil {
+				return "", err
+			}
+			if err := common.Unmarshal(after[key], &admin); err != nil {
+				return "", err
+			}
+			merged, err := common.Marshal(admin)
+			if err != nil {
+				return "", err
+			}
+			after[key] = merged
+		}
+	}
+	encoded, err := common.Marshal(after)
+	return string(encoded), err
 }
 
 func importInterceptionLog(ctx context.Context, row *Log) error {
@@ -165,7 +308,7 @@ func BackfillInterceptions(ctx context.Context) error {
 	var lastID, offset int
 	for {
 		var rows []Log
-		query := LOG_DB.WithContext(ctx).Model(&Log{}).Select("id, request_id, created_at, user_id, username, token_id, token_name, ip, model_name, channel_id, other").Where("other LIKE ?", "%request_plugins%").Limit(batch)
+		query := LOG_DB.WithContext(ctx).Model(&Log{}).Where("other LIKE ?", "%request_plugins%").Limit(batch)
 		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 			// ClickHouse usage rows do not have auto-incrementing IDs.
 			query = query.Order("created_at, request_id, user_id, other").Offset(offset)

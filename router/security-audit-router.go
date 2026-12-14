@@ -23,4 +23,5 @@ func registerSecurityAuditRoutes(apiRouter *gin.RouterGroup) {
 	// The interception log shares the security-audit read permission and the
 	// existing access-token scope rule; it is not a separate export.
 	handlePermissionRoute(route, http.MethodGet, "/interceptions", authz.AuditRead, controller.GetSecurityAuditInterceptions)
+	handlePermissionRoute(route, http.MethodGet, "/interceptions/:id", authz.AuditRead, controller.GetSecurityAuditInterception)
 }

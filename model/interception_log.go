@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-
 	"slices"
 	"strings"
 
@@ -18,6 +17,7 @@ const (
 	InterceptionKindAsyncFlagged    = "async_flagged"
 	InterceptionKindAutoBanned      = "auto_banned"
 	InterceptionKindReviewError     = "review_error"
+	InterceptionKindProcessed       = "plugin_processed"
 
 	InterceptionOutcomeBlocked  = "blocked"
 	InterceptionOutcomeObserved = "observed"
@@ -40,6 +40,7 @@ var interceptionKinds = []string{
 	InterceptionKindPrehashBlocked,
 	InterceptionKindAsyncFlagged,
 	InterceptionKindAutoBanned,
+	InterceptionKindProcessed,
 	InterceptionKindReviewError, "review_passed", "review_failed_allowed", "review_invalid_allowed", "review_unreviewed",
 }
 
@@ -52,6 +53,12 @@ func ValidInterceptionKind(kind string) bool {
 // InterceptionQuery selects one page of interceptions. ViewerRole gates both the
 // rows (a common user gets nothing) and the matched-word projection.
 type InterceptionQuery struct {
+	TokenName  string
+	Group      string
+	IP         string
+	ChannelID  int
+	LogType    int
+	UserID     int
 	Judgment   string
 	Released   *bool
 	Review     string
@@ -76,26 +83,34 @@ type InterceptionQuery struct {
 // from the administrator findings. Categories lists the configured category that
 // matched; it reaches only a caller on the administrator surface.
 type InterceptionEntry struct {
-	Judgment        string   `json:"judgment" gorm:"size:24;index:idx_interception_decision,priority:1"`
-	Released        bool     `json:"released" gorm:"index:idx_interception_decision,priority:2"`
-	ReviewFailure   string   `json:"review_failure,omitempty" gorm:"size:64"`
-	ReviewTruncated bool     `json:"review_truncated,omitempty"`
-	Rule            string   `json:"rule,omitempty" gorm:"type:text"`
-	ReviewModel     string   `json:"review_model,omitempty" gorm:"type:text"`
-	ReviewCategory  string   `json:"review_category,omitempty" gorm:"type:text"`
-	RequestID       string   `json:"request_id" gorm:"size:64;index"`
-	Kind            string   `json:"kind" gorm:"size:40;index"`
-	Outcome         string   `json:"outcome"`
-	Instance        string   `json:"instance"`
-	Name            string   `json:"name,omitempty"`
-	Plugin          string   `json:"plugin"`
-	Stage           string   `json:"stage"`
-	Username        string   `json:"username,omitempty" gorm:"size:191;index"`
-	ModelName       string   `json:"model_name,omitempty" gorm:"type:text;index:,length:191"`
-	CreatedAt       int64    `json:"created_at" gorm:"index:idx_interception_time,priority:1;autoCreateTime:false"`
-	MatchCount      int      `json:"match_count"`
-	Categories      []string `json:"categories,omitempty" gorm:"serializer:json;type:text"`
-	ErrorClass      string   `json:"error_class,omitempty"`
+	ID              int64               `json:"id" gorm:"primaryKey;index:idx_interception_time,priority:2"`
+	Action          string              `json:"action" gorm:"size:32"`
+	DurationMS      int64               `json:"duration_ms"`
+	NotForwarded    bool                `json:"not_forwarded"`
+	ReviewVerdict   string              `json:"review_verdict,omitempty" gorm:"size:32"`
+	ReviewReused    bool                `json:"review_reused,omitempty"`
+	Review          *InterceptionReview `json:"review,omitempty" gorm:"-"`
+	Log             *Log                `json:"log,omitempty" gorm:"-"`
+	Judgment        string              `json:"judgment" gorm:"size:24;index:idx_interception_decision,priority:1"`
+	Released        bool                `json:"released" gorm:"index:idx_interception_decision,priority:2"`
+	ReviewFailure   string              `json:"review_failure,omitempty" gorm:"size:64"`
+	ReviewTruncated bool                `json:"review_truncated,omitempty"`
+	Rule            string              `json:"rule,omitempty" gorm:"type:text"`
+	ReviewModel     string              `json:"review_model,omitempty" gorm:"type:text"`
+	ReviewCategory  string              `json:"review_category,omitempty" gorm:"type:text"`
+	RequestID       string              `json:"request_id" gorm:"size:64;index"`
+	Kind            string              `json:"kind" gorm:"size:40;index"`
+	Outcome         string              `json:"outcome"`
+	Instance        string              `json:"instance"`
+	Name            string              `json:"name,omitempty"`
+	Plugin          string              `json:"plugin"`
+	Stage           string              `json:"stage"`
+	Username        string              `json:"username,omitempty" gorm:"size:191;index"`
+	ModelName       string              `json:"model_name,omitempty" gorm:"type:text;index:,length:191"`
+	CreatedAt       int64               `json:"created_at" gorm:"index:idx_interception_time,priority:1;autoCreateTime:false"`
+	MatchCount      int                 `json:"match_count"`
+	Categories      []string            `json:"categories,omitempty" gorm:"serializer:json;type:text"`
+	ErrorClass      string              `json:"error_class,omitempty"`
 }
 
 type InterceptionPage struct {
@@ -113,22 +128,34 @@ type InterceptionPage struct {
 
 // interceptionStep is the administrator step shape this projection reads. Only
 // the fields C5 needs are decoded.
+type InterceptionReview struct {
+	Model            string `json:"model"`
+	Verdict          string `json:"verdict"`
+	Category         string `json:"category"`
+	Failure          string `json:"failure"`
+	Truncated        bool   `json:"truncated"`
+	Reused           bool   `json:"reused"`
+	Policy           string `json:"policy"`
+	RawOutput        string `json:"raw_output"`
+	Text             string `json:"text"`
+	DurationMS       int64  `json:"duration_ms"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	Quota            int    `json:"quota"`
+}
+
 type interceptionStep struct {
-	Review *struct {
-		Model     string `json:"model"`
-		Verdict   string `json:"verdict"`
-		Category  string `json:"category"`
-		Failure   string `json:"failure"`
-		Truncated bool   `json:"truncated"`
-	} `json:"review"`
-	Instance  string `json:"instance"`
-	Name      string `json:"name"`
-	Plugin    string `json:"plugin"`
-	Stage     string `json:"stage"`
-	Action    string `json:"action"`
-	HitAction string `json:"hit_action"`
-	RuleID    string `json:"rule"`
-	Findings  []struct {
+	Review     *InterceptionReview `json:"review"`
+	Effects    int                 `json:"effects"`
+	DurationMS int64               `json:"duration_ms"`
+	Instance   string              `json:"instance"`
+	Name       string              `json:"name"`
+	Plugin     string              `json:"plugin"`
+	Stage      string              `json:"stage"`
+	Action     string              `json:"action"`
+	HitAction  string              `json:"hit_action"`
+	RuleID     string              `json:"rule"`
+	Findings   []struct {
 		Rule     string `json:"rule"`
 		Category string `json:"category"`
 		Count    int    `json:"count"`
@@ -137,14 +164,19 @@ type interceptionStep struct {
 }
 
 type InterceptionRecord struct {
-	ID                int64 `gorm:"primaryKey;index:idx_interception_time,priority:2"`
-	InterceptionEntry `gorm:"embedded"`
-	UserID            int `gorm:"index"`
-	TokenID           int
-	TokenName         string `gorm:"type:text"`
-	ChannelID         int
-	IP                string `gorm:"size:64"`
-	SourceKey         string `gorm:"size:64;uniqueIndex"`
+	InterceptionEntry  `gorm:"embedded"`
+	RequestSnapshot    LongText
+	CompletionSnapshot *LongText
+	ReviewSnapshot     LongText
+	Summary            LongText
+	LogType            int
+	UserGroup          string `gorm:"size:191"`
+	UserID             int    `gorm:"index"`
+	TokenID            int
+	TokenName          string `gorm:"type:text"`
+	ChannelID          int
+	IP                 string `gorm:"size:64"`
+	SourceKey          string `gorm:"size:64;uniqueIndex"`
 }
 
 type InterceptionCategory struct {
@@ -163,18 +195,20 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 	if page.PageSize <= 0 || page.PageSize > interceptionPageSizeMax {
 		page.PageSize = 50
 	}
-	if query.Now <= 0 {
-		query.Now = common.GetTimestamp()
+	db := DB.WithContext(ctx).Model(&InterceptionRecord{})
+	if query.StartAt > 0 {
+		db = db.Where("created_at >= ?", query.StartAt)
 	}
-	if query.StartAt <= 0 {
-		query.StartAt = query.Now - 7*24*60*60
-	}
-	db := DB.WithContext(ctx).Model(&InterceptionRecord{}).Where("created_at >= ?", query.StartAt)
 	if query.EndAt > 0 {
 		db = db.Where("created_at <= ?", query.EndAt)
 	}
-	for name, value := range map[string]string{"username": query.Username, "model_name": query.ModelName, "request_id": query.RequestID, "kind": query.Kind, "judgment": query.Judgment} {
+	for name, value := range map[string]string{"username": query.Username, "model_name": query.ModelName, "request_id": query.RequestID, "kind": query.Kind, "judgment": query.Judgment, "user_group": query.Group, "token_name": query.TokenName, "ip": query.IP} {
 		if value != "" {
+			db = db.Where(name+" = ?", value)
+		}
+	}
+	for name, value := range map[string]int{"channel_id": query.ChannelID, "log_type": query.LogType, "user_id": query.UserID} {
+		if value > 0 {
 			db = db.Where(name+" = ?", value)
 		}
 	}
@@ -182,7 +216,7 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 		db = db.Where("released = ?", *query.Released)
 	}
 	if query.Review == "reviewed" {
-		db = db.Where("judgment <> ?", "unreviewed")
+		db = db.Where("judgment NOT IN ?", []string{"", "unreviewed"})
 	}
 	if query.Review == "flagged" {
 		db = db.Where("judgment = ?", "confirmed")
@@ -209,10 +243,15 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 		return page, nil
 	}
 	var records []InterceptionRecord
-	if err := db.Order("created_at DESC").Order("id ASC").Limit(page.PageSize).Offset((page.Page - 1) * page.PageSize).Find(&records).Error; err != nil {
+	if err := db.Omit("RequestSnapshot", "ReviewSnapshot", "CompletionSnapshot").Order("created_at DESC").Order("id ASC").Limit(page.PageSize).Offset((page.Page - 1) * page.PageSize).Find(&records).Error; err != nil {
 		return page, err
 	}
 	for i := range records {
+		if records[i].Summary != "" {
+			if err := common.UnmarshalJsonStr(string(records[i].Summary), &records[i].Log); err != nil {
+				return page, err
+			}
+		}
 		page.Items = append(page.Items, records[i].InterceptionEntry)
 	}
 	return page, nil
@@ -224,7 +263,7 @@ func InterceptionCounts(ctx context.Context) (map[string]int64, error) {
 		Released bool
 		Amount   int64
 	}
-	if err := DB.WithContext(ctx).Model(&InterceptionRecord{}).Select("judgment, released, count(*) AS amount").Group("judgment, released").Scan(&rows).Error; err != nil {
+	if err := DB.WithContext(ctx).Model(&InterceptionRecord{}).Where("judgment <> ?", "").Select("judgment, released, count(*) AS amount").Group("judgment, released").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	totals := map[string]int64{}
@@ -265,12 +304,16 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 			continue
 		}
 		item := InterceptionEntry{
+			Action: step.Action, DurationMS: step.DurationMS, NotForwarded: (step.Action == "reject" || step.Action == "fail") && step.Stage != "reply",
 			RequestID: entry.RequestId, Kind: kind, Outcome: outcome,
 			Instance: step.Instance, Name: step.Name, Plugin: step.Plugin, Stage: step.Stage,
 			Username: entry.Username, ModelName: entry.ModelName, CreatedAt: entry.CreatedAt,
 			ErrorClass: step.Error, Rule: step.RuleID, Released: step.Action == "continue", Judgment: "unreviewed",
 		}
 		if review := step.Review; review != nil {
+			item.Review = review
+			item.ReviewReused = review.Reused
+			item.ReviewVerdict = review.Verdict
 			item.ReviewFailure = review.Failure
 			item.ReviewTruncated = review.Truncated
 			item.ReviewModel = review.Model
@@ -287,9 +330,8 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 			default:
 				item.Judgment = "invalid_verdict"
 			}
-		} else if step.Error != "" {
-			item.Judgment = "review_failed"
-			item.ReviewFailure = step.Error
+		} else if kind == InterceptionKindProcessed || kind == InterceptionKindReviewError {
+			item.Judgment = ""
 		}
 		categories := make([]string, 0, len(step.Findings))
 		for _, finding := range step.Findings {
@@ -308,11 +350,9 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 	return results
 }
 
-// interceptionKindOf maps one administrator step to the C5 category. An empty
-// kind means the step is not an interception: a plain continue, or a change a
-// plugin made without finding anything.
+// Only a no-op is omitted. A rewrite is not a suspected policy violation.
 func interceptionKindOf(step *interceptionStep) (string, string) {
-	if step.Action == "fail" && step.Error != "" {
+	if step.Action == "fail" {
 		return InterceptionKindReviewError, InterceptionOutcomeError
 	}
 	if step.Plugin == "request-filter" && step.Action == "continue" {
@@ -346,9 +386,7 @@ func interceptionKindOf(step *interceptionStep) (string, string) {
 		if step.Plugin == "request-filter" {
 			return InterceptionKindKeywordObserved, InterceptionOutcomeObserved
 		}
-		// Other plugins have no released background-review origin contract. An
-		// observe marker by itself is not evidence of an asynchronous finding.
-		return "", ""
+		return InterceptionKindProcessed, InterceptionOutcomeObserved
 	case InterceptionHitReject:
 		if step.RuleID == interceptionPrehashRule {
 			return InterceptionKindPrehashBlocked, InterceptionOutcomeBlocked
@@ -358,6 +396,9 @@ func interceptionKindOf(step *interceptionStep) (string, string) {
 		}
 		return InterceptionKindReviewRejected, InterceptionOutcomeBlocked
 	default:
+		if step.Effects > 0 || len(step.Findings) > 0 || step.Review != nil || step.Action == "unchecked" {
+			return InterceptionKindProcessed, "passed"
+		}
 		return "", ""
 	}
 }

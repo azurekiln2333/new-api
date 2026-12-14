@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 	assert.Equal(t, service.AccessTokenScopeOf(authz.AuditRead), rule.Scope())
 
 	seedSecurityAuditInterceptionLogs(t, fixture)
+	var blocked model.InterceptionRecord
+	require.NoError(t, fixture.database.Where("request_id = ?", "req-intercept-blocked").Take(&blocked).Error)
+	detailPath := path + "/" + strconv.FormatInt(blocked.ID, 10)
 
 	// Audit-read token, distinct from the fixture admin's channel:read token.
 	auditPAT := createAdminSurfacePAT(t, fixture.adminId, authz.AuditRead)
@@ -51,13 +55,19 @@ func TestSecurityAuditInterceptionsRouteAuthorization(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			response := fixture.request(http.MethodGet, path, test.credential, "")
 			require.Equal(t, test.status, response.Code, response.Body.String())
+			detail := fixture.request(http.MethodGet, detailPath, test.credential, "")
+			require.Equal(t, test.status, detail.Code, detail.Body.String())
 			if test.status != http.StatusOK {
+				assert.NotContains(t, detail.Body.String(), "req-intercept-blocked")
 				assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
 				assert.NotContains(t, response.Body.String(), "req-intercept-blocked",
 					"a refused caller must not see the interception list")
 				return
 			}
 			assert.Contains(t, response.Body.String(), `"success":true`)
+			assert.Contains(t, detail.Body.String(), "req-intercept-blocked")
+			assert.Contains(t, detail.Body.String(), `"log":`)
+			assert.Contains(t, detail.Header().Get("Cache-Control"), "no-store")
 			assert.Contains(t, response.Body.String(), "req-intercept-blocked")
 			assert.Contains(t, response.Body.String(), `"kind":"keyword_blocked"`)
 			assert.NotContains(t, response.Body.String(), "req-intercept-clean",
@@ -82,12 +92,13 @@ func TestSecurityAuditInterceptionsKindValidation(t *testing.T) {
 	seedSecurityAuditInterceptionLogs(t, fixture)
 	const path = "/api/security-audit/interceptions"
 
-	invalid := fixture.request(http.MethodGet, path+"?kind=blocked", fixture.adminSession, "")
-	require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
-	assert.Contains(t, invalid.Body.String(), `"success":false`)
-	assert.NotContains(t, invalid.Body.String(), "req-intercept-blocked")
-
-	valid := fixture.request(http.MethodGet, path+"?kind=keyword_blocked", fixture.adminSession, "")
+	for _, query := range []string{"kind=blocked", "judgment=unknown", "released=maybe", "released=true&released=false"} {
+		invalid := fixture.request(http.MethodGet, path+"?"+query, fixture.adminSession, "")
+		require.Equal(t, http.StatusOK, invalid.Code, invalid.Body.String())
+		assert.Contains(t, invalid.Body.String(), `"success":false`)
+		assert.NotContains(t, invalid.Body.String(), "req-intercept-blocked")
+	}
+	valid := fixture.request(http.MethodGet, path+"?kind=keyword_blocked&judgment=unreviewed&released=false", fixture.adminSession, "")
 	require.Equal(t, http.StatusOK, valid.Code, valid.Body.String())
 	assert.Contains(t, valid.Body.String(), "req-intercept-blocked")
 }
