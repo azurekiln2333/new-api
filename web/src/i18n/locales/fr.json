@@ -9226,6 +9226,19 @@
     "Manage source": "Gérer la source",
     "Management key is required.": "La clé de gestion est requise.",
     "No CPA sources configured yet.": "Aucune source CPA configurée pour le moment.",
-    "Optional, defaults to domain": "Optionnel, utilise le domaine par défaut"
+    "Optional, defaults to domain": "Optionnel, utilise le domaine par défaut",
+    "Calendar periods": "Périodes calendaires",
+    "Rankings period: All time": "Depuis toujours",
+    "Rankings period: Last 24 hours": "Dernières 24 heures",
+    "Rankings period: Last 30 days": "30 derniers jours",
+    "Rankings period: Last 365 days": "365 derniers jours",
+    "Rankings period: Last 7 days": "7 derniers jours",
+    "Rankings period: This month": "Ce mois-ci",
+    "Rankings period: This week": "Cette semaine",
+    "Rankings period: This year": "Cette année",
+    "Rankings period: Today": "Aujourd’hui",
+    "Rolling periods": "Périodes glissantes",
+    "Token share by model author · {{period}}": "Part des tokens par auteur de modèle · {{period}}",
+    "Token usage by model · {{period}}": "Utilisation des tokens par modèle · {{period}}"
   }
 }

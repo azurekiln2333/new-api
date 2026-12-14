@@ -9226,6 +9226,19 @@
     "Manage source": "ソースを管理",
     "Management key is required.": "管理キーは必須です。",
     "No CPA sources configured yet.": "CPA ソースはまだ設定されていません。",
-    "Optional, defaults to domain": "任意（空欄の場合はドメインを使用）"
+    "Optional, defaults to domain": "任意（空欄の場合はドメインを使用）",
+    "Calendar periods": "カレンダー期間",
+    "Rankings period: All time": "全期間",
+    "Rankings period: Last 24 hours": "過去24時間",
+    "Rankings period: Last 30 days": "過去30日間",
+    "Rankings period: Last 365 days": "過去365日間",
+    "Rankings period: Last 7 days": "過去7日間",
+    "Rankings period: This month": "今月",
+    "Rankings period: This week": "今週",
+    "Rankings period: This year": "今年",
+    "Rankings period: Today": "今日",
+    "Rolling periods": "ローリング期間",
+    "Token share by model author · {{period}}": "モデル提供者別トークンシェア · {{period}}",
+    "Token usage by model · {{period}}": "モデル別トークン使用量 · {{period}}"
   }
 }

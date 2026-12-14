@@ -263,9 +263,13 @@ func BenchmarkLongContextChannelSelect(b *testing.B) {
 	}{
 		{name: "short_512_bytes", targetBytes: 512},
 		{name: "long_context_600k_tokens", targetBytes: 2_500_000},
+		{name: "long_context_goal_turn", targetBytes: 2_500_000},
 	} {
 		b.Run(fixture.name, func(b *testing.B) {
 			body, text := longContextChannelSelectBody(b, fixture.targetBytes)
+			if fixture.name == "long_context_goal_turn" {
+				body = append(body[:len(body)-1], `,"`+strings.Repeat("x", 128)+`":0,"client_metadata":{"x-codex-turn-metadata":"{\"turn_trigger\":\"goal\"}"}}`...)
+			}
 			tokens := tokenkit.Count("gpt-4o", text)
 			b.SetBytes(int64(len(body)))
 			b.ReportAllocs()
