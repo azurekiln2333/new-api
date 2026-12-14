@@ -76,8 +76,9 @@ export const SEVERITY_VARIANTS: Record<
 
 /** Chain reasons come from the verifier; keep unknown codes visible verbatim. */
 const CHAIN_REASON_KEYS: Record<string, string> = {
-  unstable_secret: 'Audit chain secret changed; the chain cannot be verified',
-  secret_changed: 'Audit chain secret changed; the chain cannot be verified',
+  unstable_secret:
+    'No persistent signing key is configured. The audit chain cannot be verified.',
+  secret_changed: 'The signing key changed. The audit chain cannot be verified.',
   partial: 'The verification scan stopped before the full retained range',
   broken: 'The audit chain is broken',
   legacy: 'Rows written before the chain existed were not verified',
