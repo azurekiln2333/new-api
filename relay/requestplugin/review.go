@@ -227,7 +227,11 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	secret := []byte(token.Key)
 	defer clear(secret)
 	keyHash := sha256.Sum256(secret)
-	requestJSON, _ := common.Marshal(request)
+	// Truncation describes how this stage selected the text. It changes neither
+	// the selected text nor the review policy sent to the model.
+	input := request
+	input.Truncated = false
+	requestJSON, _ := common.Marshal(input)
 	configHash := sha256.Sum256(instance.Config)
 	hash := sha256.New()
 	_, _ = hash.Write(keyHash[:])
@@ -238,28 +242,41 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	var digest [32]byte
 	copy(digest[:], hash.Sum(nil))
 	if result, ok := p.reviewResults[digest]; ok {
+		result.Reused = true
 		return result, nil
 	}
+	result := dispatchReview(ctx, tctx.User.ID, secret, request, digest)
+	if p.reviewResults == nil {
+		p.reviewResults = map[[32]byte]jsplugin.ReviewModelResult{}
+	}
+	p.reviewResults[digest] = result
+	return result, nil
+}
+
+func dispatchReview(ctx context.Context, userID int, secret []byte, request jsplugin.ReviewModelRequest, digest [32]byte) jsplugin.ReviewModelResult {
 	now := time.Now()
 	reviewCosts.Lock()
 	cached, found := reviewCosts.verdicts[digest]
 	if found && cached.expires.After(now) {
 		reviewCosts.Unlock()
-		return cached.result, nil
+		cached.result.Reused = true
+		return cached.result
 	}
 	if flight := reviewCosts.inflight[digest]; flight != nil {
 		reviewCosts.Unlock()
 		clear(secret)
 		select {
 		case <-flight.done:
-			return flight.result, nil
+			result := flight.result
+			result.Reused = true
+			return result
 		case <-ctx.Done():
-			return jsplugin.ReviewFailure("timeout"), nil
+			return jsplugin.ReviewFailure("timeout")
 		}
 	}
 	if len(reviewCosts.inflight) >= 10000 {
 		reviewCosts.Unlock()
-		return jsplugin.ReviewFailure("rate_limited"), nil
+		return jsplugin.ReviewFailure("rate_limited")
 	}
 	flight := &reviewFlight{done: make(chan struct{}), result: jsplugin.ReviewFailure("transport")}
 	if reviewCosts.inflight == nil {
@@ -276,13 +293,13 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	fn := reviewRelay.Load()
 	if fn == nil {
 		flight.result = jsplugin.ReviewFailure("unavailable")
-		return flight.result, nil
+		return flight.result
 	}
 	// The controller carries admission to the final outbound boundary. Invalid
 	// credentials, denied models and local quota failures consume no allowance.
 	parent := ctx
 	ctx = common.WithSiteReviewAdmission(parent, func() error {
-		if !allowReviewCall(parent, tctx.User.ID, time.Now()) {
+		if !allowReviewCall(parent, userID, time.Now()) {
 			return common.ErrSiteReviewRateLimited
 		}
 		return nil
@@ -291,11 +308,7 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	if !result.Valid() {
 		result = jsplugin.ReviewFailure("invalid_verdict")
 	}
-	if p.reviewResults == nil {
-		p.reviewResults = map[[32]byte]jsplugin.ReviewModelResult{}
-	}
 	flight.result = result
-	p.reviewResults[digest] = result
 	if result.Failure == "" {
 		reviewCosts.Lock()
 		for key, entry := range reviewCosts.verdicts {
@@ -308,5 +321,5 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 		}
 		reviewCosts.Unlock()
 	}
-	return result, nil
+	return result
 }

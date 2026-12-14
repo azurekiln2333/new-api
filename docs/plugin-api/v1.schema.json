@@ -46,14 +46,15 @@
         "systemPrompt": {"type": "string", "minLength": 1, "maxLength": 16384},
         "text": {"type": "string", "minLength": 1, "maxLength": 131072},
         "maxTokens": {"const": 32}, "temperature": {"const": 0},
-        "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 15000}
+        "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 15000},
+        "truncated": {"type": "boolean"}
       },
-      "description": "Optional site-model-review@1 utility in ingress/egress only. Host additionally enforces UTF-8 byte bounds, nonblank strings, a saved host-only credential and one actual billed upstream dispatch. Dry runs return dry_run without dispatch or charge."
+      "description": "Optional site-model-review@1 utility in ingress/egress only. Host additionally enforces UTF-8 byte bounds, nonblank strings, a saved host-only credential and one actual billed upstream dispatch. The optional truncated flag records context reduction. Dry runs return dry_run without dispatch or charge."
     },
     "reviewModelResult": {
       "type": "object", "additionalProperties": false,
-      "required": ["verdict", "category", "failure"],
-      "properties": {"verdict": {"type": "string"}, "category": {"type": "string"}, "failure": {"type": "string"}},
+      "required": ["verdict", "category", "failure", "truncated"],
+      "properties": {"verdict": {"type": "string"}, "category": {"type": "string"}, "failure": {"type": "string"}, "truncated": {"type": "boolean"}},
       "oneOf": [
         {"properties": {"verdict": {"const": "allowed"}, "category": {"const": "none"}, "failure": {"const": ""}}},
         {"properties": {"verdict": {"const": "violates"}, "category": {"enum": ["malware", "exploitation", "intrusion", "credential_theft", "ddos", "jailbreak", "other_cyber_abuse"]}, "failure": {"const": ""}}},
