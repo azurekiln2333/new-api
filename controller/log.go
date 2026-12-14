@@ -72,6 +72,12 @@ func logFilterFromQuery(c *gin.Context, admin bool) (model.LogFilter, error) {
 		if err != nil {
 			return model.LogFilter{}, common.NewMessage("Invalid parameters")
 		}
+		if reviews, provided := query["review"]; provided {
+			if len(reviews) != 1 || !model.ValidLogReviewFilter(reviews[0]) {
+				return model.LogFilter{}, common.NewMessage("Invalid parameters")
+			}
+			filter.Review = reviews[0]
+		}
 		if scopes, provided := query["user_scope"]; provided {
 			if len(scopes) != 1 {
 				return model.LogFilter{}, common.NewMessage("Invalid parameters")

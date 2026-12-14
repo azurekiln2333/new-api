@@ -23,6 +23,8 @@ import (
 const (
 	InterceptionKindKeywordBlocked  = "keyword_blocked"
 	InterceptionKindKeywordObserved = "keyword_observed"
+	InterceptionKindReviewPassed    = "review_passed"
+	InterceptionOutcomePassed       = "passed"
 	InterceptionKindReviewRejected  = "review_rejected"
 	InterceptionKindPrehashBlocked  = "prehash_blocked"
 	InterceptionKindAsyncFlagged    = "async_flagged"
@@ -48,6 +50,7 @@ const (
 
 // interceptionKinds is the closed set of C5 categories a caller may filter on.
 var interceptionKinds = []string{
+	InterceptionKindReviewPassed,
 	InterceptionKindKeywordBlocked,
 	InterceptionKindKeywordObserved,
 	InterceptionKindReviewRejected,
@@ -66,6 +69,7 @@ func ValidInterceptionKind(kind string) bool {
 // InterceptionQuery selects one page of interceptions. ViewerRole gates both the
 // rows (a common user gets nothing) and the matched-word projection.
 type InterceptionQuery struct {
+	Review     string
 	ViewerRole int
 	Now        int64
 	Kind       string
@@ -87,19 +91,21 @@ type InterceptionQuery struct {
 // from the administrator findings. Categories lists the configured category that
 // matched; it reaches only a caller on the administrator surface.
 type InterceptionEntry struct {
-	RequestID  string   `json:"request_id"`
-	Kind       string   `json:"kind"`
-	Outcome    string   `json:"outcome"`
-	Instance   string   `json:"instance"`
-	Name       string   `json:"name,omitempty"`
-	Plugin     string   `json:"plugin"`
-	Stage      string   `json:"stage"`
-	Username   string   `json:"username,omitempty"`
-	ModelName  string   `json:"model_name,omitempty"`
-	CreatedAt  int64    `json:"created_at"`
-	MatchCount int      `json:"match_count"`
-	Categories []string `json:"categories,omitempty"`
-	ErrorClass string   `json:"error_class,omitempty"`
+	ReviewStatus  string `json:"review_status,omitempty"`
+	reviewFlagged bool
+	RequestID     string   `json:"request_id"`
+	Kind          string   `json:"kind"`
+	Outcome       string   `json:"outcome"`
+	Instance      string   `json:"instance"`
+	Name          string   `json:"name,omitempty"`
+	Plugin        string   `json:"plugin"`
+	Stage         string   `json:"stage"`
+	Username      string   `json:"username,omitempty"`
+	ModelName     string   `json:"model_name,omitempty"`
+	CreatedAt     int64    `json:"created_at"`
+	MatchCount    int      `json:"match_count"`
+	Categories    []string `json:"categories,omitempty"`
+	ErrorClass    string   `json:"error_class,omitempty"`
 }
 
 type InterceptionPage struct {
@@ -121,6 +127,10 @@ type InterceptionPage struct {
 // interceptionStep is the administrator step shape this projection reads. Only
 // the fields C5 needs are decoded.
 type interceptionStep struct {
+	Review *struct {
+		Verdict string `json:"verdict"`
+		Failure string `json:"failure"`
+	} `json:"review"`
 	Instance  string `json:"instance"`
 	Name      string `json:"name"`
 	Plugin    string `json:"plugin"`
@@ -136,6 +146,33 @@ type interceptionStep struct {
 	Error string `json:"error_class"`
 }
 
+func ValidLogReviewFilter(review string) bool {
+	return review == "reviewed" || review == "flagged"
+}
+
+func (entry InterceptionEntry) matchesReview(filter string) bool {
+	switch filter {
+	case "reviewed":
+		return entry.ReviewStatus != ""
+	case "flagged":
+		return entry.reviewFlagged
+	default:
+		return filter == ""
+	}
+}
+
+func (log *Log) matchesReview(filter string) bool {
+	if filter == "" {
+		return true
+	}
+	for _, entry := range interceptionEntriesOf(log) {
+		if entry.matchesReview(filter) {
+			return true
+		}
+	}
+	return false
+}
+
 // QueryInterceptionLog projects the stored usage logs. It is read-only.
 func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (InterceptionPage, error) {
 	page := InterceptionPage{Items: []InterceptionEntry{}, Counts: map[string]int64{},
@@ -145,7 +182,7 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 		// usage logs must never reveal which filter matched.
 		return page, nil
 	}
-	if LOG_DB == nil {
+	if LOG_DB == nil || (query.Review != "" && !ValidLogReviewFilter(query.Review)) {
 		return page, ErrSecurityAuditQuery
 	}
 	if page.PageSize <= 0 || page.PageSize > interceptionPageSizeMax {
@@ -194,7 +231,7 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 	for i := range rows {
 		page.ScannedLogs++
 		for _, entry := range interceptionEntriesOf(&rows[i]) {
-			if query.Kind != "" && entry.Kind != query.Kind {
+			if !entry.matchesReview(query.Review) || (query.Kind != "" && entry.Kind != query.Kind) {
 				continue
 			}
 			if query.Category != "" && !slices.Contains(entry.Categories, query.Category) {
@@ -237,10 +274,25 @@ func interceptionEntriesOf(entry *Log) []InterceptionEntry {
 	for i := range other.AdminInfo.RequestPlugins {
 		step := &other.AdminInfo.RequestPlugins[i]
 		kind, outcome := interceptionKindOf(step)
+		var status string
+		flagged := false
+		if review := step.Review; review != nil {
+			switch {
+			case review.Failure != "":
+				kind, outcome, status = InterceptionKindReviewError, InterceptionOutcomeError, "failed"
+				flagged = step.Action == "reject" || step.Action == "fail"
+			case review.Verdict == "violates":
+				kind, outcome, status = InterceptionKindReviewRejected, InterceptionOutcomeBlocked, "flagged"
+				flagged = true
+			case review.Verdict == "allowed":
+				kind, outcome, status = InterceptionKindReviewPassed, InterceptionOutcomePassed, "passed"
+			}
+		}
 		if kind == "" {
 			continue
 		}
 		item := InterceptionEntry{
+			ReviewStatus: status, reviewFlagged: flagged,
 			RequestID: entry.RequestId, Kind: kind, Outcome: outcome,
 			Instance: step.Instance, Name: step.Name, Plugin: step.Plugin, Stage: step.Stage,
 			Username: entry.Username, ModelName: entry.ModelName, CreatedAt: entry.CreatedAt,

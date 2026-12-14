@@ -16,6 +16,11 @@ import (
 // detail view stays the single place a full request is inspected. Entries carry
 // the request id that links there.
 func GetSecurityAuditInterceptions(c *gin.Context) {
+	review := c.Query("review")
+	if values, provided := c.GetQueryArray("review"); provided && (len(values) != 1 || !model.ValidLogReviewFilter(review)) {
+		common.ApiErrorMsg(c, "Invalid security audit query")
+		return
+	}
 	kind := c.Query("kind")
 	if kind != "" && !model.ValidInterceptionKind(kind) {
 		common.ApiErrorMsg(c, "Invalid interception kind")
@@ -42,6 +47,7 @@ func GetSecurityAuditInterceptions(c *gin.Context) {
 		return
 	}
 	result, err := model.QueryInterceptionLog(c.Request.Context(), model.InterceptionQuery{
+		Review:     review,
 		ViewerRole: c.GetInt("role"),
 		Now:        common.GetTimestamp(),
 		Kind:       kind,

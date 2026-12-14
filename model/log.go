@@ -634,6 +634,7 @@ var errInvalidLogUserScope = errors.New("invalid usage log user scope")
 // scopes a self endpoint to its authenticated owner. UserScope/ScopeUserId are
 // only populated by an administrator handler from that authenticated context.
 type LogFilter struct {
+	Review            string
 	UserId            int
 	UserScope         LogUserScope
 	ScopeUserId       int
@@ -672,6 +673,14 @@ func (f LogFilter) textFilters() []logTextFilter {
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
+	if f.Review != "" {
+		if !ValidLogReviewFilter(f.Review) {
+			return nil, ErrSecurityAuditQuery
+		}
+		// Portable prefilter for the text column. Only decoded administrator steps
+		// decide the result, including which failure belongs to a rejected step.
+		tx = tx.Where("logs.other LIKE ?", `%"review"%`)
+	}
 	if f.UserScope != "" {
 		switch f.UserScope {
 		case LogUserScopeAll:
@@ -733,15 +742,29 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
 	order := "logs.created_at desc, logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
+	if filter.Review != "" {
+		// Keep memory bounded to one page even when several steps match a row.
+		logs = make([]*Log, 0)
+		err = streamLogs(tx, order, func(row *Log) error {
+			if row.matchesReview(filter.Review) {
+				if total >= int64(startIdx) && len(logs) < num {
+					logs = append(logs, row)
+				}
+				total++
+			}
+			return nil
+		})
+	} else {
+		err = tx.Model(&Log{}).Count(&total).Error
+		if err != nil {
+			return nil, 0, err
+		}
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			order = clickHouseLogOrder("logs.")
+		}
+		err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
 	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
 	if err != nil {
 		return nil, 0, err
 	}
@@ -870,6 +893,9 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 	}
 	channelNames := make(map[int]string)
 	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
+		if !log.matchesReview(filter.Review) {
+			return nil
+		}
 		if log.ChannelId != 0 {
 			name, ok := channelNames[log.ChannelId]
 			if !ok {
