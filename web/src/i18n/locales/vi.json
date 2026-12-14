@@ -6590,6 +6590,8 @@
     "Dry runs do not call or charge the review model.": "Chạy thử không gọi mô hình kiểm duyệt và không phát sinh phí kiểm duyệt.",
     "Invalid review API key": "Khóa API kiểm duyệt không hợp lệ",
     "Keep saved review key": "Giữ khóa kiểm duyệt đã lưu",
+    "Review API key": "Khóa API kiểm duyệt",
+    "Review API key unavailable. Select another API key.": "Khóa API kiểm duyệt không khả dụng. Hãy chọn khóa API khác.",
     "Review category": "Danh mục kiểm duyệt",
     "Review failure": "Lỗi kiểm duyệt",
     "Review key configured": "Đã cấu hình khóa kiểm duyệt",

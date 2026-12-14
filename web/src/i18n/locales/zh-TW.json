@@ -6590,6 +6590,8 @@
     "Dry runs do not call or charge the review model.": "試執行不呼叫審查模型，也不產生審查費用。",
     "Invalid review API key": "審查 API 金鑰無效",
     "Keep saved review key": "保留已儲存的審查金鑰",
+    "Review API key": "審查 API 金鑰",
+    "Review API key unavailable. Select another API key.": "審查 API 金鑰無法使用，請選擇其他 API 金鑰。",
     "Review category": "審查類別",
     "Review failure": "審查失敗原因",
     "Review key configured": "已設定審查金鑰",

@@ -6590,6 +6590,8 @@
     "Dry runs do not call or charge the review model.": "Пробные запуски не вызывают модель проверки и не оплачивают её работу.",
     "Invalid review API key": "Недействительный API-ключ проверки",
     "Keep saved review key": "Оставить сохранённый ключ проверки",
+    "Review API key": "API-ключ проверки",
+    "Review API key unavailable. Select another API key.": "API-ключ проверки недоступен. Выберите другой API-ключ.",
     "Review category": "Категория проверки",
     "Review failure": "Ошибка проверки",
     "Review key configured": "Ключ проверки настроен",

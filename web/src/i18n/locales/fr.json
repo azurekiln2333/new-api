@@ -6590,6 +6590,8 @@
     "Dry runs do not call or charge the review model.": "Les essais n’appellent pas le modèle de contrôle et ne génèrent aucun frais de contrôle.",
     "Invalid review API key": "Clé API de contrôle invalide",
     "Keep saved review key": "Conserver la clé de contrôle enregistrée",
+    "Review API key": "Clé API de vérification",
+    "Review API key unavailable. Select another API key.": "Clé API de vérification indisponible. Sélectionnez une autre clé API.",
     "Review category": "Catégorie du contrôle",
     "Review failure": "Échec du contrôle",
     "Review key configured": "Clé de contrôle configurée",

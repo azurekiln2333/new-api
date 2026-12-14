@@ -181,7 +181,17 @@ test('an unavailable review key prompts reselection from paginated API keys', as
   const get = vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
     expect(url).toBe('/api/request_plugin/review_tokens')
     const page = (options?.params as { p: number }).p
-    return { data: {success:true, data:{ page, page_size:1,total:2, items:[{ id:page, name:page===1?'First key':'Review key' }] } } }
+    return {
+      data: {
+        success: true,
+        data: {
+          page,
+          page_size: 1,
+          total: 2,
+          items: [{ id: page, name: page === 1 ? 'First key' : 'Review key' }],
+        },
+      },
+    }
   })
   const user = userEvent.setup()
   const onSave = vi.fn<(instance: RequestPluginInstance) => void>()
@@ -211,15 +221,31 @@ test('an unavailable review key prompts reselection from paginated API keys', as
     </QueryClientProvider>
   )
   const dialog = await screen.findByRole('dialog', { name: /Safety review/ })
-  expect(await within(dialog).findByText('Review API key unavailable. Select another API key.')).toBeVisible()
+  expect(
+    await within(dialog).findByText(
+      'Review API key unavailable. Select another API key.'
+    )
+  ).toBeVisible()
   expect(get).toHaveBeenCalledTimes(2)
-  expect(within(dialog).getByText('Selected request text is sent to the review model upstream provider.')).toBeVisible()
-  await user.click(within(dialog).getByRole('combobox',{name:'Review API key'}))
-  await user.click(await screen.findByRole('option',{name:/Review key/}))
-  expect(screen.queryByText('Review API key unavailable. Select another API key.')).toBeNull()
+  expect(
+    within(dialog).getByText(
+      'Selected request text is sent to the review model upstream provider.'
+    )
+  ).toBeVisible()
+  await user.click(
+    within(dialog).getByRole('combobox', { name: 'Review API key' })
+  )
+  await user.click(await screen.findByRole('option', { name: /Review key/ }))
+  expect(
+    screen.queryByText('Review API key unavailable. Select another API key.')
+  ).toBeNull()
   await user.click(within(dialog).getByRole('button', { name: 'Save' }))
   expect(onSave).toHaveBeenCalledOnce()
-  expect(onSave.mock.calls[0][0].config).toEqual({reviewEnabled:true,reviewTokenId:2,reviewPrompt:'Policy'})
+  expect(onSave.mock.calls[0][0].config).toEqual({
+    reviewEnabled: true,
+    reviewTokenId: 2,
+    reviewPrompt: 'Policy',
+  })
 })
 
 beforeEach(() => {
