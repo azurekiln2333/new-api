@@ -627,6 +627,45 @@ test('non-root does not fetch inventory and demotion discards a credential draft
   expect(document.body).not.toHaveTextContent('synthetic-unsaved-secret')
 })
 
+test('reimport binds the selected subscription to verification and import', async () => {
+  const user = setup()
+  await screen.findByText('Synthetic proxy')
+  await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Edit Synthetic subscription' })
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Import Clash subscription' })
+  )
+  expect(dialog.getByLabelText('Name')).toHaveValue('Synthetic subscription')
+  await user.click(dialog.getByLabelText('Paste Clash YAML'))
+  await user.paste('proxies: []')
+  await user.click(dialog.getByRole('button', { name: 'Import' }))
+  await verifyProxyAction(user)
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({
+      scope: 'proxy.manage',
+      context: { action: 'subscription_import', ids: [3] },
+    }),
+    expect.anything()
+  )
+  await waitFor(() =>
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/proxy/subscriptions/import',
+      {
+        subscription_id: 3,
+        name: 'Synthetic subscription',
+        source: 'file',
+        data: 'proxies: []',
+      },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'synthetic-subscription_import-proof' },
+      })
+    )
+  )
+})
+
 test('Clash inventory remains available without mihomo', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
