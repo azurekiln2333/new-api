@@ -1101,6 +1101,55 @@ func TestManagedProxyFallbackResolvesOnlyUsableTargetsAndKeepsCycles(t *testing.
 	}
 }
 
+func TestManagedProxyExpiryUpdatesOnlyBoundAccountsOnce(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Account{}))
+	now := time.Now().Unix()
+	create := func(name, mode string, expiry int64, backup *int) *model.Proxy {
+		proxy, err := model.CreateProxy(t.Context(), model.ProxyInput{
+			Name: &name, Host: common.GetPointer("synthetic.invalid"), Port: common.GetPointer(8080),
+			Protocol: common.GetPointer("http"), FallbackMode: &mode, ExpiresAt: &expiry, BackupProxyId: backup,
+		})
+		require.NoError(t, err)
+		return proxy
+	}
+	backup := create("backup", "none", 0, nil)
+	primary := create("primary", "proxy", now, &backup.Id)
+	direct := create("direct", "direct", now-1, nil)
+	keep := create("keep", "none", now-1, nil)
+	future := create("future", "direct", now+3600, nil)
+	const extra = `{"retained":9007199254740993}`
+	rows := []model.Account{
+		{Name: "primary", ProxyId: &primary.Id, Extra: extra, UsageSnapshot: "previous"},
+		{Name: "direct", ProxyId: &direct.Id, Extra: extra},
+		{Name: "keep", ProxyId: &keep.Id, Extra: extra},
+		{Name: "future", ProxyId: &future.Id, Extra: extra},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	changed, err := ApplyExpiredProxyFallbacks(t.Context(), now)
+	require.NoError(t, err)
+	assert.Equal(t, 2, changed)
+	changed, err = ApplyExpiredProxyFallbacks(t.Context(), now)
+	require.NoError(t, err)
+	assert.Zero(t, changed)
+	var got []model.Account
+	require.NoError(t, db.Order("id").Find(&got).Error)
+	require.Len(t, got, 4)
+	assert.Equal(t, &backup.Id, got[0].ProxyId)
+	assert.Empty(t, got[0].UsageSnapshot)
+	assert.Nil(t, got[1].ProxyId)
+	for i, origin := range []int{primary.Id, direct.Id} {
+		var fields map[string]common.RawMessage
+		require.NoError(t, common.UnmarshalJsonStr(got[i].Extra, &fields))
+		assert.Equal(t, "9007199254740993", string(fields["retained"]))
+		assert.Equal(t, strconv.Itoa(origin), string(fields["proxy_fallback_origin_id"]))
+	}
+	assert.Equal(t, &keep.Id, got[2].ProxyId)
+	assert.Equal(t, &future.Id, got[3].ProxyId)
+	assert.Equal(t, extra, got[2].Extra)
+	assert.Equal(t, extra, got[3].Extra)
+}
+
 // managedProxyDataFixture prepares a root session and the account/audit tables
 // the DataProxy import rechecks under its own transaction.
 func managedProxyDataFixture(t *testing.T) (model.AuthSessionIdentity, func(string) model.AuditEventDraft) {
