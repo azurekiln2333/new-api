@@ -665,4 +665,42 @@ func TestChannelFingerprintRecheckReturnsRemoteRun(t *testing.T) {
 	current, err := model.GetChannelModelFingerprint(t.Context(), channel.Id, name)
 	require.NoError(t, err)
 	assert.Equal(t, first.RunID, current.RunID)
+
+	poll := func(channelID int, jobID string) *httptest.ResponseRecorder {
+		return performFingerprintRequest(t, GetChannelFingerprint, http.MethodGet,
+			fmt.Sprintf("/api/channel/%d/fingerprint/%s", channelID, jobID),
+			gin.Params{{Key: "id", Value: fmt.Sprint(channelID)}, {Key: "job_id", Value: jobID}}, nil, 1)
+	}
+	assert.Equal(t, http.StatusNotFound, poll(channel.Id+1, first.JobID).Code)
+	assert.Equal(t, http.StatusNotFound, poll(channel.Id, "REMOTE-JOB").Code)
+	assert.Equal(t, http.StatusNotFound, performFingerprintRequest(t, CancelChannelFingerprint, http.MethodPost,
+		fmt.Sprintf("/api/channel/%d/fingerprint/%s/cancel", channel.Id, first.JobID),
+		gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}, {Key: "job_id", Value: first.JobID}}, nil, 1).Code)
+	for _, state := range []string{model.ChannelModelFingerprintRunning, model.ChannelModelFingerprintCompleted} {
+		if state == model.ChannelModelFingerprintCompleted {
+			current.Status = state
+			updated, err := model.CompleteChannelModelFingerprintRun(t.Context(), first.PairKey, first.RunID, first.ConfigurationDigest, *current)
+			require.NoError(t, err)
+			require.True(t, updated)
+		}
+		read := poll(channel.Id, first.JobID)
+		require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+		var response struct {
+			Success bool                   `json:"success"`
+			Data    service.FingerprintJob `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(read.Body.Bytes(), &response))
+		require.True(t, response.Success)
+		assert.Equal(t, first.JobID, response.Data.ID)
+		assert.Equal(t, channel.Id, response.Data.ChannelID)
+		assert.Equal(t, name, response.Data.Model)
+		assert.Equal(t, state, response.Data.State)
+	}
+	require.NoError(t, model.DB.Model(first).UpdateColumn("updated_at", common.GetTimestamp()-31*60).Error)
+	assert.Equal(t, http.StatusNotFound, poll(channel.Id, first.JobID).Code)
+	second, err := model.BeginChannelModelFingerprintRun(t.Context(), channel.Id, name, allocation, model.ChannelModelFingerprintSourceUpstream, "second-job")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusNotFound, poll(channel.Id, first.JobID).Code)
+	require.NoError(t, model.DB.Model(second).UpdateColumn("sampled_at", common.GetTimestamp()-model.ChannelModelFingerprintRunLeaseSeconds).Error)
+	assert.Equal(t, http.StatusNotFound, poll(channel.Id, second.JobID).Code)
 }
