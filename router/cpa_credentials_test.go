@@ -269,11 +269,16 @@ func (fixture *cpaFixture) proof(t *testing.T, operation service.VerificationOpe
 	require.NoError(t, common.Unmarshal(methods.Body.Bytes(), &available))
 	require.True(t, available.Success, methods.Body.String())
 	require.Equal(t, operation.Scope, available.Data.Scope)
-	require.Contains(t, available.Data.Methods, service.VerificationMethodOption{Method: service.VerificationMethodPassword, Available: true})
-	response := fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{
-		Scope: operation.Scope, Context: operation.Context, Method: service.VerificationMethodPassword,
-		Password: "synthetic-cpa-root-password!",
-	})
+	input := service.VerificationInput{Scope: operation.Scope, Context: operation.Context}
+	if len(available.Data.Methods) == 1 && available.Data.Methods[0].Method == service.VerificationMethodSession {
+		require.True(t, available.Data.Methods[0].Available)
+		input.Method = service.VerificationMethodSession
+	} else {
+		require.Contains(t, available.Data.Methods, service.VerificationMethodOption{Method: service.VerificationMethodPassword, Available: true})
+		input.Method = service.VerificationMethodPassword
+		input.Password = "synthetic-cpa-root-password!"
+	}
+	response := fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", input)
 	var result struct {
 		Success bool                  `json:"success"`
 		Data    service.SecurityProof `json:"data"`
@@ -303,7 +308,7 @@ func saveCPASettings(t *testing.T, fixture *cpaFixture, baseURL, managementKey s
 	current, err := model.GetCPASettings(t.Context())
 	require.NoError(t, err)
 	input := model.CPASettingsUpdate{BaseURL: baseURL, ManagementKey: managementKey, Revision: current.Revision}
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -413,7 +418,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	fixture := newCPAFixture(t)
 	const syntheticKey = "synthetic-cpa-management-key-not-for-production"
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: syntheticKey}
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -493,7 +498,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(&model.Option{Key: stored.Key}).Take(&retained).Error)
 	assert.Equal(t, stored.Value, retained.Value, "blank is not a re-encryption or circuit reset")
 	input.ClearKey, input.Revision = true, result.Data.Revision
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	assert.False(t, result.Data.KeyConfigured)
@@ -523,7 +528,11 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(mutations[index].ParamsJson, &params))
 		assert.Equal(t, "cpa", params.Key)
 		assert.Equal(t, action, params.KeyAction)
-		assert.Equal(t, "session", params.Method)
+		if action == "keep" {
+			assert.Equal(t, "session", params.Method)
+		} else {
+			assert.Equal(t, service.VerificationMethodPassword, params.Method)
+		}
 	}
 }
 
@@ -575,10 +584,15 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 		}
 	}
 	assert.Zero(t, upstreamCalls.Load(), "all CPA routes reject unauthorized identities before dispatch")
-	// Active root browser session can update CPA settings directly without a 2FA popup.
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
 	// A revoked root browser session must be rejected immediately.
 	revokedSession, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "revoked-cpa-root")
 	require.NoError(t, err)
@@ -621,7 +635,7 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 			_ = tx.AddError(fmt.Errorf("synthetic-atomic-key private database details"))
 		}
 	}))
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.NoError(t, fixture.database.Callback().Create().Remove(callback))
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
@@ -631,7 +645,7 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 	assert.Zero(t, count, "settings and their audit roll back together")
 	t.Setenv("CRYPTO_SECRET", "")
 	t.Setenv("SESSION_SECRET", "")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
 }
