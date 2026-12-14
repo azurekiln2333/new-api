@@ -91,7 +91,7 @@ func SetApiRouter(router *gin.Engine) {
 
 		// Universal secure verification routes
 		apiRouter.GET("/verify/methods", middleware.UserAuth(), middleware.DisableCache(), controller.GetVerificationMethods)
-		apiRouter.POST("/verify", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("security-verification"), middleware.DisableCache(), controller.UniversalVerify)
+		apiRouter.POST("/verify", middleware.UserAuth(), middleware.SecurityVerificationRateLimit(), middleware.DisableCache(), controller.UniversalVerify)
 
 		userRoute := apiRouter.Group("/user")
 		{
@@ -268,14 +268,14 @@ func SetApiRouter(router *gin.Engine) {
 			accountRoute.GET("/", controller.ListAccounts)
 			accountRoute.GET("/export", middleware.CriticalRateLimit(), controller.ExportAccounts)
 			accountRoute.GET("/:id", controller.GetAccount)
-			accountWriteRoute := accountRoute.Group("", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"))
+			accountWriteRoute := accountRoute.Group("")
 			accountWriteRoute.POST("/", controller.CreateAccount)
 			accountWriteRoute.PUT("/:id", controller.UpdateAccount)
-			accountWriteRoute.DELETE("/:id", controller.DeleteAccount)
+			accountWriteRoute.DELETE("/:id", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"), controller.DeleteAccount)
 			accountWriteRoute.POST("/import", controller.ImportAccounts)
 			accountWriteRoute.POST("/import/credentials", controller.ImportAccountCredentials)
-			accountWriteRoute.GET("/export/credentials", controller.ExportAccountCredentials)
-			accountWriteRoute.POST("/batch/delete", controller.BatchDeleteAccounts)
+			accountWriteRoute.GET("/export/credentials", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"), controller.ExportAccountCredentials)
+			accountWriteRoute.POST("/batch/delete", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"), controller.BatchDeleteAccounts)
 			accountWriteRoute.POST("/batch/clear-error", controller.BatchClearAccountErrors)
 			accountWriteRoute.POST("/batch/update-credentials", controller.BatchUpdateAccountCredentials)
 			accountWriteRoute.POST("/batch/refresh-usage", controller.BatchRefreshAccountUsage)
