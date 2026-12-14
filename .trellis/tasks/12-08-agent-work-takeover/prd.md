@@ -380,6 +380,7 @@ R64 still is not in main (`service/upstream_error_capture.go` absent, no `Upstre
 - 上游错误（如 rate_limit_error）标红，长文本截断，悬停或展开看全文，任何宽度下都不能重叠。
 - 状态要细化：生效、已禁用、错误、限流冷却（显示到期时间）、令牌过期/需要重新授权、额度用尽、刷新中，各配颜色。
 - 在凭证管理页直接启用/禁用 CPA 凭证。
+- 账号支持隐藏，和渠道一致：筛选标签为「全部 / 已启用 / 已禁用 / 已隐藏」。
 - Grok 支持查询用量。
 - 详情里不要列出 `_token_version`、`access_token`、`id_token` 这类「已配置」字段清单。改为展示有用的信息：邮箱、套餐、组织、到期时间、令牌剩余有效期、最近刷新时间。
 - 验证：Playwright 在桌面宽度和 390px 下截图，无重叠；补 vitest。
