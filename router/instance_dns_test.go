@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInstanceDNSRoutesRequireRoot(t *testing.T) {
@@ -44,15 +47,29 @@ func TestInstanceHealthRejectsInvalidChallenges(t *testing.T) {
 func TestInstanceHealthHasIndependentRateLimit(t *testing.T) {
 	for _, redis := range []bool{false, true} {
 		t.Run(fmt.Sprintf("redis=%t", redis), func(t *testing.T) {
+			previous := common.NodeName
+			t.Cleanup(func() { common.NodeName = previous })
+			common.NodeName = "worker-one"
 			engine := newPanelRateLimitTestEngine(t, redis, 1)
+			common.NodeName = "worker-two"
+			other := gin.New()
+			require.NoError(t, other.SetTrustedProxies(nil))
+			SetApiRouter(other)
 			ip := fmt.Sprintf("198.19.20.%d", panelRateLimitTestIPs.Add(1))
 			login := func() int {
 				return panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`).Code
 			}
 			assert.Equal(t, http.StatusOK, login())
-			probe := panelRateLimitRequest(engine, http.MethodGet, "/api/instance-health", ip, "")
-			assert.Equal(t, http.StatusBadRequest, probe.Code)
-			assert.Contains(t, probe.Header().Get("Cache-Control"), "no-store")
+			probe := func(target http.Handler) int {
+				response := panelRateLimitRequest(target, http.MethodGet, "/api/instance-health", ip, "")
+				assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+				return response.Code
+			}
+			for range 10 {
+				require.Equal(t, http.StatusBadRequest, probe(engine))
+			}
+			assert.Equal(t, http.StatusTooManyRequests, probe(engine))
+			assert.Equal(t, http.StatusBadRequest, probe(other))
 			assert.Equal(t, http.StatusTooManyRequests, login())
 		})
 	}

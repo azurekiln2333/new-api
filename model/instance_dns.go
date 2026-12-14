@@ -179,7 +179,7 @@ func SetInstanceManualOut(ctx context.Context, node, revision string, version in
 			return ErrDNSConflict
 		}
 		var instance SystemInstance
-		if err := tx.Select("node_name").Where("node_name = ?", node).Take(&instance).Error; err != nil || instance.NodeName != node {
+		if err := tx.Select("node_name", "last_seen_at", "started_at").Where("node_name = ?", node).Take(&instance).Error; err != nil || instance.NodeName != node {
 			return ErrDNSConflict
 		}
 		var row InstanceDNSState
@@ -191,6 +191,13 @@ func SetInstanceManualOut(ctx context.Context, node, revision string, version in
 		}
 		if row.BindingID != s.BindingID || row.Version != version || row.NodeName != node {
 			return ErrDNSConflict
+		}
+		if !out {
+			now := common.GetTimestamp()
+			if !row.ManualOut || row.Health != "healthy" || row.PendingID != "" || row.LastCheck < instance.StartedAt ||
+				now-row.LastCheck > SystemInstanceStaleAfterSeconds || now-instance.LastSeenAt > SystemInstanceStaleAfterSeconds {
+				return ErrDNSConflict
+			}
 		}
 		row.ManualOut = out
 		row.ManualActor = auth.UserID

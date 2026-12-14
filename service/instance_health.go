@@ -237,6 +237,9 @@ func probeInstance(ctx context.Context, settings model.InstanceDNSSettings, node
 		return "unreachable"
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		return "unknown"
+	}
 	if response.StatusCode != http.StatusOK {
 		return "unhealthy"
 	}

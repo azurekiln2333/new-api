@@ -227,6 +227,16 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 	}
 }
 
+// A master probes several instances from the same IP. Keep probes local to
+// the receiving process so they never share the cluster's ordinary API quota.
+func InstanceHealthRateLimit() gin.HandlerFunc {
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	mark := "instance-health:" + common.NodeName + ":"
+	return func(c *gin.Context) {
+		memoryRateLimiter(c, 10, 60, mark)
+	}
+}
+
 func GlobalAPIRateLimit() func(c *gin.Context) {
 	if common.GlobalApiRateLimitEnable {
 		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")

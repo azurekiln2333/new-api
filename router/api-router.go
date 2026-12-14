@@ -22,13 +22,13 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiRouter.Use(middleware.AccessTokenAudit())
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
+	apiRouter.GET("/instance-health", middleware.DisableCache(), middleware.InstanceHealthRateLimit(), controller.GetInstanceHealth)
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
-		apiRouter.GET("/instance-health", middleware.DisableCache(), controller.GetInstanceHealth)
 		apiRouter.POST("/key-usage/lookup", middleware.DisableCache(), middleware.PublicKeyUsageIPLimit(), controller.LookupPublicKeyUsage)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/official-status", controller.GetOfficialServiceStatus)

@@ -182,7 +182,10 @@ func (cycle *instanceDNSCycle) run(ctx context.Context, now int64, probe instanc
 		}
 		switch {
 		case row.RecordID != "" && row.ManagedIP == row.ObservedIP:
-			row.DNS = "active"
+			row.DNS = "pending"
+			if !row.ManualOut && row.Health == "healthy" && row.Successes >= 2 {
+				row.DNS = "active"
+			}
 		case !row.ManualOut && row.Health == "healthy" && row.Successes >= 2 && row.RetiredID == "":
 			if cycle.hasAddress(row.ObservedIP) {
 				row.DNS = "conflict"
@@ -238,7 +241,7 @@ func (cycle *instanceDNSCycle) hasAddress(ip string) bool {
 }
 func (cycle *instanceDNSCycle) hasHealthyAlternative(id string) bool {
 	for _, other := range cycle.states {
-		if other.RecordID != id && !other.ManualOut && other.Health == "healthy" && other.ObservedIP == other.ManagedIP && cycle.owns(other.RecordID, other.ManagedIP, other.Marker) {
+		if other.RecordID != id && !other.ManualOut && other.Health == "healthy" && other.Successes >= 2 && other.ObservedIP == other.ManagedIP && cycle.owns(other.RecordID, other.ManagedIP, other.Marker) {
 			return true
 		}
 	}
@@ -290,13 +293,24 @@ func (cycle *instanceDNSCycle) mutate(ctx context.Context, row *model.InstanceDN
 			return encodeErr
 		}
 		err = cycle.request(ctx, http.MethodPost, "", body, &result)
-		if err == nil && result.Success && result.Result.ID != "" {
-			cycle.remote[result.Result.ID] = result.Result
+		if err == nil && result.Success {
+			if result.Result.ID == "" || result.Result.Comment != record.Comment {
+				err = errCloudflare
+			} else {
+				cycle.remote[result.Result.ID] = result.Result
+			}
 		}
 	} else {
 		err = cycle.request(ctx, http.MethodDelete, "/"+url.PathEscape(id), nil, &result)
 		if err == nil && result.Success && result.Result.ID == id {
 			delete(cycle.remote, id)
+		} else if err == nil && result.Success {
+			// An empty or mismatched receipt cannot establish the outcome.
+			// Reconcile against a fresh inventory, never the pre-write list.
+			cycle.remote, err = cycle.records(ctx)
+			if _, present := cycle.remote[id]; present {
+				err = errCloudflare
+			}
 		}
 	}
 	if err != nil || !result.Success {
