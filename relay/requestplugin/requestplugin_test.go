@@ -260,9 +260,16 @@ func TestSiteReviewRefreshesTokenBeforeCachedVerdicts(t *testing.T) {
 	require.NoError(t, model.DB.Model(token).Update("key", expected).Error)
 	require.Equal(t, "allowed", check(plan).Verdict)
 	assert.Equal(t, 2, calls)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	request.Model = "claude-3-7-sonnet-thinking"
+	require.NoError(t, model.DB.Model(token).Updates(map[string]any{"model_limits_enabled": true, "model_limits": "claude-3-7-sonnet"}).Error)
+	require.Equal(t, "allowed", check(plan).Verdict)
+	assert.Equal(t, 3, calls)
 	saved := *token
 	for name, changes := range map[string]map[string]any{
-		"owner": {"user_id": token.UserId + 1}, "disabled": {"status": common.TokenStatusDisabled}, "expired": {"expired_time": common.GetTimestamp() - 1}, "exhausted": {"remain_quota": 0}, "model": {"model_limits_enabled": true, "model_limits": "other-model"}, "ip": {"allow_ips": "192.0.2.42"}, "group": {"group": "unavailable-group"},
+		"malformed auto": {"group": "auto", "auto_groups": "invalid"},
+		"revoked auto":   {"group": "auto", "auto_groups": `["removed-group"]`},
+		"owner":          {"user_id": token.UserId + 1}, "disabled": {"status": common.TokenStatusDisabled}, "expired": {"expired_time": common.GetTimestamp() - 1}, "exhausted": {"remain_quota": 0}, "model": {"model_limits_enabled": true, "model_limits": "other-model"}, "ip": {"allow_ips": "192.0.2.42"}, "group": {"group": "unavailable-group"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token.Id).Updates(changes).Error)
@@ -273,7 +280,7 @@ func TestSiteReviewRefreshesTokenBeforeCachedVerdicts(t *testing.T) {
 	}
 	require.NoError(t, model.DB.Delete(token).Error)
 	assert.Equal(t, jsplugin.ReviewFailure("unavailable"), check(plan))
-	assert.Equal(t, 2, calls)
+	assert.Equal(t, 3, calls)
 }
 
 func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {

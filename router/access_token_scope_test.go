@@ -717,6 +717,27 @@ func TestSiteUsageSummaryRequiresAdminAndLogReadScope(t *testing.T) {
 // Every registered credential-store route uses the real production middleware,
 // including no-store headers on authentication and role denials (ASVS 5.0.0
 // 8.2.1–8.2.3/8.3.1). A hidden menu is not authorization.
+func TestReviewTokenPickerRootRoute(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.AutoMigrate(&model.Token{}))
+	root := &model.User{Username: "review-route-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "review-route-root", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "review-route-root")
+	require.NoError(t, err)
+	token := &model.Token{UserId: root.Id, Name: "route-review", Key: "SyntheticRouteReviewKey1234567890", RemainQuota: 10}
+	require.NoError(t, token.Insert())
+	for _, tc := range []struct {
+		credential string
+		status     int
+	}{{"", http.StatusUnauthorized}, {fixture.adminSession, http.StatusForbidden}, {bundle.AccessToken, http.StatusOK}} {
+		res := fixture.request(http.MethodGet, "/api/request_plugin/review_tokens?p=1&page_size=1", tc.credential, "")
+		require.Equal(t, tc.status, res.Code, res.Body.String())
+		assert.Contains(t, res.Header().Get("Cache-Control"), "no-store")
+		assert.NotContains(t, res.Body.String(), token.Key)
+		assert.Equal(t, tc.status == http.StatusOK, strings.Contains(res.Body.String(), token.Name))
+	}
+}
+
 func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
 	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false

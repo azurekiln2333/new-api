@@ -2198,6 +2198,8 @@ func TestRequestPluginReviewTokenPickerAndBinding(t *testing.T) {
 		assert.Contains(t, response.Body.String(), "Review API key unavailable. Select another API key.")
 		assert.NotContains(t, response.Body.String(), token.Key)
 	}
+	forged := strings.Replace(fmt.Sprintf(body, tokens[2].Id), `"global":true`, fmt.Sprintf(`"global":true,"review_owner_id":%d`, other.Id), 1)
+	assert.Equal(t, http.StatusBadRequest, save(forged, "").Code)
 	missing := strings.Replace(body, `,"reviewTokenId":%d`, "", 1)
 	assert.Equal(t, http.StatusBadRequest, save(missing, "").Code)
 	disabled := strings.Replace(missing, `"reviewEnabled":true`, `"reviewEnabled":false`, 1)
