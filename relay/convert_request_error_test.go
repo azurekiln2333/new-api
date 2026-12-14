@@ -23,6 +23,7 @@ import (
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -424,6 +425,36 @@ func TestImageHelperLocalFailuresAreRequestErrors(t *testing.T) {
 			assert.True(t, types.IsSkipRetryError(apiErr), "the same request fails the same way on every channel")
 			assert.Equal(t, "local", service.RelayErrorSource(apiErr))
 		})
+	}
+}
+
+func TestPromptReservationExcludesInlineImageBytes(t *testing.T) {
+	configurePromptBillingFixture(t)
+	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, false
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_expr": `{"r7-fixture":"len <= 200000 ? tier(\"standard\", p * 10) : tier(\"long\", p * 20)"}`,
+	}))
+	// Both images have the same low-detail charge. A 5 MB inline payload
+	// must not itself select the long tier or reserve $400 as prompt text.
+	var smallQuota int
+	for _, size := range []int{4, 5_000_000} {
+		body := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image_url","image_url":{"detail":"low","url":"data:image/png;base64,` + strings.Repeat("A", size) + `"}}]}]}`)
+		request := &dto.GeneralOpenAIRequest{}
+		require.NoError(t, common.Unmarshal(body, request))
+		c, info := promptBillingFixture(t, body, request)
+		require.Nil(t, PrepareRequestBilling(c, info))
+		quota := info.Billing.GetPreConsumedQuota()
+		require.NotNil(t, info.TieredBillingSnapshot)
+		assert.Equal(t, "standard", info.TieredBillingSnapshot.EstimatedTier)
+		assert.GreaterOrEqual(t, info.TieredBillingSnapshot.EstimatedPromptTokens, info.GetEstimatePromptTokens())
+		if size == 4 {
+			require.Positive(t, quota)
+			smallQuota = quota
+			continue
+		}
+		assert.Equal(t, smallQuota, quota, "reserved $%.6f", float64(quota)/common.QuotaPerUnit)
 	}
 }
 
