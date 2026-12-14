@@ -179,13 +179,17 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 	if now-instance.LastSeenAt > SystemInstanceStaleAfterSeconds {
 		status = SystemInstanceStatusStale
 	}
+	info := decodeSystemInstanceInfo(instance.Info)
+	if fields, ok := info.(map[string]any); ok {
+		delete(fields, "boot_id")
+	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,
 		Status:            status,
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
 		LastSeenAt:        instance.LastSeenAt,
-		Info:              decodeSystemInstanceInfo(instance.Info),
+		Info:              info,
 	}
 }
 

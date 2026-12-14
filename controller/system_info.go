@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/hex"
 	"net/http"
 	"strings"
 
@@ -74,4 +75,23 @@ func DeleteStaleSystemInstance(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"deleted_count": 1,
 	})
+}
+
+func GetInstanceHealth(c *gin.Context) {
+	values := c.Request.Header.Values("X-Instance-Challenge")
+	if len(values) != 1 || len(values[0]) != 64 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	challenge, err := hex.DecodeString(values[0])
+	if err != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	proof, ready := service.InstanceHealthResponse(challenge)
+	if !ready {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ready": true, "proof": proof})
 }

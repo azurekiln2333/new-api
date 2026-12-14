@@ -579,6 +579,9 @@ func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
 }
 
 func TestInstanceDNSChallengeBinding(t *testing.T) {
+	previous := common.NodeName
+	common.NodeName = "worker-a"
+	t.Cleanup(func() { common.NodeName = previous })
 	original := instanceRotationEnabled.Swap(true)
 	t.Cleanup(func() { instanceRotationEnabled.Store(original) })
 	t.Setenv("SESSION_SECRET", "")
