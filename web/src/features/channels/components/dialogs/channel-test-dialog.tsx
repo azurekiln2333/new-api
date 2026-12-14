@@ -2024,7 +2024,7 @@ function TestResultCell({
         aria-haspopup='dialog'
         aria-label={`${t('Response details')}: ${model}`}
         title={summary}
-        className='absolute inset-0 size-auto cursor-pointer rounded-none p-0'
+        className='absolute inset-0 size-auto cursor-pointer rounded-none p-0 hover:bg-transparent dark:hover:bg-transparent'
         onClick={() => onOpenDetails({ model, result })}
       />
       <div className='pointer-events-none flex min-w-0 flex-1 items-center gap-2 text-xs'>
