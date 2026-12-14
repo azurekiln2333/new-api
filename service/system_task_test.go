@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -909,4 +910,152 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.True(t, created)
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
+}
+
+func TestNextChannelCheckinRunUsesConfiguredLocalTimeAndJitter(t *testing.T) {
+	newYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		state   model.ChannelCheckinState
+		now     time.Time
+		random  float64
+		wantDay string
+		wantAt  int64
+	}{
+		{
+			name:    "non-hour timezone offset",
+			state:   model.ChannelCheckinState{TimeZone: "Asia/Kathmandu", DailyTime: "08:30"},
+			now:     time.Date(2026, time.March, 4, 2, 0, 0, 0, time.UTC),
+			wantDay: "2026-03-04", wantAt: time.Date(2026, time.March, 4, 2, 45, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:  "random minimum delay",
+			state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 60},
+			now:   time.Date(2026, time.March, 4, 7, 0, 0, 0, time.UTC), random: 0,
+			wantDay: "2026-03-04", wantAt: time.Date(2026, time.March, 4, 8, 0, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:  "random maximum delay",
+			state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 60},
+			now:   time.Date(2026, time.March, 4, 7, 0, 0, 0, time.UTC), random: math.Nextafter(1, 0),
+			wantDay: "2026-03-04", wantAt: time.Date(2026, time.March, 4, 8, 1, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:  "maximum configured jitter",
+			state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 7200},
+			now:   time.Date(2026, time.March, 4, 7, 0, 0, 0, time.UTC), random: math.Nextafter(1, 0),
+			wantDay: "2026-03-04", wantAt: time.Date(2026, time.March, 4, 10, 0, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "spring gap advances by the clock gap",
+			state:   model.ChannelCheckinState{TimeZone: "America/New_York", DailyTime: "02:30"},
+			now:     time.Date(2026, time.March, 8, 0, 0, 0, 0, newYork),
+			wantDay: "2026-03-08", wantAt: time.Date(2026, time.March, 8, 7, 30, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "fall fold selects the earlier occurrence",
+			state:   model.ChannelCheckinState{TimeZone: "America/New_York", DailyTime: "01:30"},
+			now:     time.Date(2026, time.November, 1, 0, 0, 0, 0, newYork),
+			wantDay: "2026-11-01", wantAt: time.Date(2026, time.November, 1, 5, 30, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "half-hour spring gap advances by its offset change",
+			state:   model.ChannelCheckinState{TimeZone: "Australia/Lord_Howe", DailyTime: "02:15"},
+			now:     time.Date(2024, time.October, 5, 12, 0, 0, 0, time.UTC),
+			wantDay: "2024-10-06", wantAt: time.Date(2024, time.October, 5, 15, 45, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "half-hour fold rolls to tomorrow after its first occurrence",
+			state:   model.ChannelCheckinState{TimeZone: "Australia/Lord_Howe", DailyTime: "01:45"},
+			now:     time.Date(2024, time.April, 6, 15, 30, 0, 0, time.UTC),
+			wantDay: "2024-04-08", wantAt: time.Date(2024, time.April, 7, 15, 15, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:  "jitter crossing midnight keeps its nominal scheduled day",
+			state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "23:59", JitterSeconds: 120},
+			now:   time.Date(2026, time.March, 4, 22, 0, 0, 0, time.UTC), random: math.Nextafter(1, 0),
+			wantDay: "2026-03-04", wantAt: time.Date(2026, time.March, 5, 0, 1, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "run exactly at now moves to the next day",
+			state:   model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00"},
+			now:     time.Date(2026, time.March, 4, 8, 0, 0, 0, time.UTC),
+			wantDay: "2026-03-05", wantAt: time.Date(2026, time.March, 5, 8, 0, 0, 0, time.UTC).Unix(),
+		},
+		{
+			name:    "past time rolls to tomorrow",
+			state:   model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00"},
+			now:     time.Date(2026, time.March, 4, 8, 0, 1, 0, time.UTC),
+			wantDay: "2026-03-05", wantAt: time.Date(2026, time.March, 5, 8, 0, 0, 0, time.UTC).Unix(),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			day, at, err := NextChannelCheckinRun(test.state, test.now, func() float64 { return test.random })
+			require.NoError(t, err)
+			assert.Equal(t, test.wantDay, day)
+			assert.Equal(t, test.wantAt, at)
+		})
+	}
+}
+
+func TestNextChannelCheckinRunDrawsOneDelayBeforeRollingToTomorrow(t *testing.T) {
+	state := model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 60}
+	calls := 0
+	day, at, err := NextChannelCheckinRun(state, time.Date(2026, time.March, 4, 9, 0, 0, 0, time.UTC), func() float64 {
+		calls++
+		return 0.5
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "the random delay is drawn once, not again for a later date")
+	assert.Equal(t, "2026-03-05", day)
+	assert.Equal(t, time.Date(2026, time.March, 5, 8, 1, 0, 0, time.UTC).Unix(), at)
+}
+
+func TestNextChannelCheckinRunRetainsPersistedPlanWithoutRedrawing(t *testing.T) {
+	state := model.ChannelCheckinState{
+		TimeZone: "UTC", DailyTime: "08:00", ScheduledDay: "2026-03-04", NextRunAt: 1772611200,
+	}
+	day, at, err := NextChannelCheckinRun(state, time.Date(2030, time.January, 1, 0, 0, 0, 0, time.UTC), nil)
+	require.NoError(t, err)
+	assert.Equal(t, state.ScheduledDay, day)
+	assert.Equal(t, state.NextRunAt, at, "restart must keep the previously drawn timestamp")
+}
+
+func TestNextChannelCheckinRunRejectsInvalidConfigurationAndRandomness(t *testing.T) {
+	valid := model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00"}
+	now := time.Date(2026, time.March, 4, 7, 0, 0, 0, time.UTC)
+	validRandom := func() float64 { return 0.5 }
+	tests := []struct {
+		name   string
+		state  model.ChannelCheckinState
+		random func() float64
+	}{
+		{name: "empty timezone", state: model.ChannelCheckinState{DailyTime: "08:00"}, random: validRandom},
+		{name: "unknown timezone", state: model.ChannelCheckinState{TimeZone: "Mars/Olympus", DailyTime: "08:00"}, random: validRandom},
+		{name: "local machine timezone is not explicit", state: model.ChannelCheckinState{TimeZone: "Local", DailyTime: "08:00"}, random: validRandom},
+		{name: "invalid hour", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "24:00"}, random: validRandom},
+		{name: "un-padded time", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "8:00"}, random: validRandom},
+		{name: "negative jitter", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: -1}, random: validRandom},
+		{name: "jitter above configured maximum", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 7201}, random: validRandom},
+		{name: "jitter not measured in whole minutes", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", JitterSeconds: 59}, random: validRandom},
+		{name: "nil random source", state: valid},
+		{name: "negative random result", state: valid, random: func() float64 { return -0.1 }},
+		{name: "one is outside random range", state: valid, random: func() float64 { return 1 }},
+		{name: "NaN random result", state: valid, random: func() float64 { return math.NaN() }},
+		{name: "infinite random result", state: valid, random: func() float64 { return math.Inf(1) }},
+		{name: "scheduled day without timestamp", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", ScheduledDay: "2026-03-04"}, random: validRandom},
+		{name: "timestamp without scheduled day", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", NextRunAt: 1772611200}, random: validRandom},
+		{name: "invalid persisted scheduled day", state: model.ChannelCheckinState{TimeZone: "UTC", DailyTime: "08:00", ScheduledDay: "2026-02-30", NextRunAt: 1772611200}, random: validRandom},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := NextChannelCheckinRun(test.state, now, test.random)
+			assert.Error(t, err)
+		})
+	}
 }
