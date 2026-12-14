@@ -33,6 +33,7 @@ const STORAGE_KEY = 'home_page_content'
  */
 export function useHomePageContent(): HomePageContentResult {
   const [content, setContent] = useState<string>(() => {
+    if (document.documentElement.dataset.customHomePage === 'false') return ''
     try {
       return localStorage.getItem(STORAGE_KEY) ?? ''
     } catch {
