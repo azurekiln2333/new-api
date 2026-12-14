@@ -1385,6 +1385,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 			tx.Rollback()
 			return 0, err
 		}
+		if err := pruneChannelCheckinsTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -1663,6 +1667,9 @@ func (channel *Channel) saveConfiguration(omit ...string) error {
 		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
 			return err
 		}
+		if err := invalidateChannelCheckinTx(tx, &current, &updated); err != nil {
+			return err
+		}
 		return markChannelCapacityPolicyPendingTx(tx, &updated)
 	}); err != nil {
 		return err
@@ -1714,6 +1721,9 @@ func (channel *Channel) Delete() error {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
+			return err
+		}
+		if err := pruneChannelCheckinsTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
 		return tx.Delete(&Channel{}, channel.Id).Error
@@ -2275,6 +2285,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
 			return err
 		}
+		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
+			return err
+		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		deletedCount = result.RowsAffected
 		return result.Error
@@ -2307,6 +2320,9 @@ func DeleteDisabledChannel() (int64, error) {
 			return err
 		}
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
+			return err
+		}
+		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
 			return err
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})

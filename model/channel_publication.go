@@ -603,6 +603,9 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 		}
 		keyChanged = changedKey
 		if edit.Apply != nil {
+			if err := invalidateChannelCheckinTx(tx, &baseline, &stored); err != nil {
+				return err
+			}
 			// stored now carries both the requested configuration and the reconciled
 			// key projection, so writing it keeps the row, the allocation rows and the
 			// ability rows describing the same set of keys and scopes.

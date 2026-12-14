@@ -103,6 +103,7 @@ func setupChannelCreateTest(t *testing.T) int {
 
 func TestChannelUpdateCheckinSiteType(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCheckinState{}))
 	common.MemoryCacheEnabled = true
 	channel := &model.Channel{
 		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Models: "checkin-test", Key: "test-channel-key",
