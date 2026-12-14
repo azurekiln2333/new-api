@@ -3,7 +3,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 package service
 
-import "github.com/QuantumNous/new-api/model"
+import (
+	"context"
+
+	"github.com/QuantumNous/new-api/model"
+)
 
 // ResolveProxyFallbackTarget is a pure decision over one caller-owned snapshot.
 // A disabled/expired backup may define a next hop, but is never the destination.
@@ -40,4 +44,43 @@ func ResolveProxyFallbackTarget(start model.Proxy, byID map[int]model.Proxy, now
 		}
 	}
 	return nil, false
+}
+
+// ApplyExpiredProxyFallbacks runs under the existing system task lease. An
+// unreadable backup leaves its accounts in place without blocking other sources.
+func ApplyExpiredProxyFallbacks(ctx context.Context, now int64) (int, error) {
+	const pageSize = 100
+	var after, changed int
+	var firstErr error
+	for {
+		var ids []int
+		bound := model.DB.WithContext(ctx).Model(&model.Account{}).Select("proxy_id").Where("proxy_id IS NOT NULL")
+		err := model.DB.WithContext(ctx).Model(&model.Proxy{}).
+			Where("id > ? AND expires_at > 0 AND expires_at <= ? AND fallback_mode IN ?", after, now, []string{"proxy", "direct"}).
+			Where("id IN (?)", bound).Order("id").Limit(pageSize).Pluck("id", &ids).Error
+		if err != nil {
+			return changed, model.ErrProxyStorage
+		}
+		for _, id := range ids {
+			cursor := 0
+			for {
+				if err := ctx.Err(); err != nil {
+					return changed, err
+				}
+				next, count, err := model.ApplyProxyExpiryBatch(ctx, id, cursor, now, ResolveProxyFallbackTarget)
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				changed += count
+				if next == 0 {
+					break
+				}
+				cursor = next
+			}
+		}
+		if len(ids) < pageSize {
+			return changed, firstErr
+		}
+		after = ids[len(ids)-1]
+	}
 }

@@ -25,6 +25,24 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(usageProjectionRecoveryHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(proxyExpiryHandler{})
+}
+
+type proxyExpiryHandler struct{}
+
+func (proxyExpiryHandler) Type() string            { return "proxy_expiry_fallback" }
+func (proxyExpiryHandler) Enabled() bool           { return true }
+func (proxyExpiryHandler) Interval() time.Duration { return time.Hour }
+func (proxyExpiryHandler) NewPayload() any         { return nil }
+
+func (proxyExpiryHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	changed, err := service.ApplyExpiredProxyFallbacks(ctx, common.GetTimestamp())
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+		err = errors.New("proxy expiry fallback failed")
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int{"updated_accounts": changed}, err)
 }
 
 // usageProjectionRecoveryHandler retries only a bounded page of ready facts.

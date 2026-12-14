@@ -340,3 +340,80 @@ func GetProxyNodes(ctx context.Context, ids []int) ([]ProxyNode, error) {
 	}
 	return rows, nil
 }
+
+// ApplyProxyExpiryBatch holds only the selected fallback chain and a bounded
+// page of accounts. Re-read the chain on each page in case an operator renewed
+// the proxy or changed its backup while the hourly scan was running.
+func ApplyProxyExpiryBatch(ctx context.Context, sourceID, afterID int, now int64, resolve func(Proxy, map[int]Proxy, int64) (*int, bool)) (int, int, error) {
+	const pageSize = 100
+	var nextID, changed int
+	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
+		chain := make(map[int]Proxy)
+		for id := sourceID; id > 0; {
+			if _, seen := chain[id]; seen {
+				return nil
+			}
+			var row Proxy
+			err := lockForUpdate(tx).First(&row, id).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			if err != nil {
+				return ErrProxyStorage
+			}
+			if id == sourceID && !row.IsExpired(now) {
+				return nil
+			}
+			chain[id] = row
+			if row.Status == "active" && !row.IsExpired(now) || row.FallbackMode != "proxy" || row.BackupProxyId == nil {
+				break
+			}
+			id = *row.BackupProxyId
+		}
+		target, change := resolve(chain[sourceID], chain, now)
+		if !change {
+			return nil
+		}
+		if target != nil {
+			backup := chain[*target]
+			password, err := backup.OpenPassword()
+			clear(password)
+			if err != nil {
+				return err
+			}
+		}
+		var accounts []Account
+		if lockForUpdate(tx).Select("id", "extra").Where("proxy_id = ? AND id > ?", sourceID, afterID).
+			Order("id").Limit(pageSize).Find(&accounts).Error != nil {
+			return ErrProxyStorage
+		}
+		for _, account := range accounts {
+			extra := make(map[string]common.RawMessage)
+			if account.Extra != "" && (common.UnmarshalJsonStr(account.Extra, &extra) != nil || extra == nil) {
+				return ErrProxyInvalid
+			}
+			if _, found := extra["proxy_fallback_origin_id"]; !found {
+				extra["proxy_fallback_origin_id"] = common.RawMessage(strconv.Itoa(sourceID))
+			}
+			raw, err := common.Marshal(extra)
+			if err != nil || len(raw) > 24000 {
+				return ErrProxyInvalid
+			}
+			result := tx.Model(&Account{}).Where("id = ? AND proxy_id = ?", account.Id, sourceID).Updates(map[string]any{
+				"proxy_id": target, "extra": string(raw), "updated_time": now, "usage_snapshot": "", "usage_fetched_at": 0,
+			})
+			if result.Error != nil {
+				return ErrProxyStorage
+			}
+			changed += int(result.RowsAffected)
+		}
+		if len(accounts) == pageSize {
+			nextID = accounts[len(accounts)-1].Id
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return nextID, changed, nil
+}
