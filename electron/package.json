@@ -10,6 +10,7 @@
     "build:mac": "electron-builder --mac",
     "build:win": "electron-builder --win",
     "build:linux": "electron-builder --linux",
+    "postinstall": "install-electron",
     "test:release-config": "node --test __tests__/release-config.test.cjs"
   },
   "keywords": [

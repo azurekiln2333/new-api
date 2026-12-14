@@ -23,8 +23,10 @@ import { parseUserSettings } from './format'
 /** Switches whose absence means "never chosen", which the server resolves */
 type DefaultedSwitch = 'quota_warning_enabled' | 'channel_notify_enabled'
 
+// IP recording is a site policy: the personal field is neither read nor
+// written back, so it is removed from the normalized save shape.
 type NormalizedUserSettings = Required<
-  Omit<UpdateUserSettingsRequest, DefaultedSwitch>
+  Omit<UpdateUserSettingsRequest, DefaultedSwitch | 'record_ip_log'>
 > &
   Pick<UpdateUserSettingsRequest, DefaultedSwitch> & { notify_type: NotifyType }
 
@@ -53,7 +55,6 @@ export function normalizeUserSettings(
     gotify_priority: parsed.gotify_priority ?? 5,
     accept_unset_model_ratio_model:
       parsed.accept_unset_model_ratio_model || false,
-    record_ip_log: parsed.record_ip_log || false,
     upstream_model_update_notify_enabled:
       parsed.upstream_model_update_notify_enabled || false,
     channel_notify_enabled: parsed.channel_notify_enabled,

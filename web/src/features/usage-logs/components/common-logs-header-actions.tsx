@@ -27,22 +27,54 @@ import {
 } from '@/components/ui/tooltip'
 
 import { CommonLogsStats } from './common-logs-stats'
+import {
+  LogAutoRefreshControl,
+  LogManualRefreshButton,
+} from './log-auto-refresh-control'
 import { useUsageLogsContext } from './usage-logs-provider'
 
 /**
- * Page-header actions for the Common Logs view: live usage stats plus a
- * toggle for masking sensitive values (token names, usernames, group names,
- * and the quota figure shown in stats). Both controls live in the page
- * header so the toolbar below stays focused on filter inputs and form
- * actions only.
+ * Page-header actions for the Common Logs view: live usage stats, the optional
+ * auto-refresh interval, a manual refresh, and a toggle for masking sensitive
+ * values (token names, usernames, group names, and the quota figure shown in
+ * stats). All controls live in the page header so the toolbar below stays
+ * focused on filter inputs and form actions only.
  */
-export function CommonLogsHeaderActions() {
+export function CommonLogsHeaderActions({
+  refreshing = false,
+  failed = false,
+  onRefresh,
+  refreshOnly = false,
+}: {
+  refreshing?: boolean
+  failed?: boolean
+  onRefresh?: () => void
+  /** Compose only refresh controls into the existing filter-toolbar actions. */
+  refreshOnly?: boolean
+} = {}) {
   const { t } = useTranslation()
-  const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
+  const { sensitiveVisible, setSensitiveVisible, autoRefresh, setAutoRefresh } =
+    useUsageLogsContext()
+
+  const refreshControls = (
+    <>
+      <LogAutoRefreshControl
+        option={autoRefresh}
+        onChange={setAutoRefresh}
+        refreshing={refreshing}
+        failed={failed}
+      />
+      {onRefresh && (
+        <LogManualRefreshButton refreshing={refreshing} onRefresh={onRefresh} />
+      )}
+    </>
+  )
+  if (refreshOnly) return refreshControls
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
       <CommonLogsStats />
+      {refreshControls}
       <Tooltip>
         <TooltipTrigger
           render={
