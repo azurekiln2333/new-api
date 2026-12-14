@@ -1016,12 +1016,12 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		policy.Successful = false
-		statusCode := http.StatusBadRequest
-		if mjErr.Code == 30 {
+		statusCode := mjErr.StatusCode
+		switch {
+		case mjErr.Code == 30 && (statusCode == 0 || statusCode == http.StatusOK):
 			statusCode = http.StatusTooManyRequests
-		}
-		if mjErr.StatusCode != 0 {
-			statusCode = mjErr.StatusCode
+		case statusCode == 0:
+			statusCode = http.StatusBadRequest
 		}
 		clientErrorMessage := fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)
 		reportErr = types.NewErrorWithStatusCode(errors.New(clientErrorMessage), types.ErrorCodeBadResponseStatusCode, statusCode)
