@@ -251,6 +251,8 @@ test('measures an untested model once from the drawer and refreshes the result',
       expect(saved.models.split(',')).toContain('gpt-4.1')
       expect(saved.models.split(',')).not.toContain(FIXTURE_MODEL)
       expect(JSON.parse(saved.model_mapping)).toEqual({ [detected]: target })
+      await expect(row).toHaveCount(0)
+      await expect(section.getByRole('listitem', { name: detected, exact: true })).toBeVisible()
       expect(starts).toBe(rejected + 1)
     }
   } catch (error) {

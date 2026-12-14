@@ -1503,7 +1503,18 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
   })
 
   it('previews the exact mapping and default model removal before applying it', async () => {
-    const snapshots = [mismatchedFingerprint]
+    let snapshots = [mismatchedFingerprint]
+    const correction = {
+      revision: 'mapping-revision-7',
+      model_name: 'gpt-4o',
+      detected_model: 'gpt-4.1',
+      effective_upstream_model: 'gpt-4o',
+      previous_target: null,
+      overwrite_required: false,
+      remove_requested: true,
+      models: ['gpt-4o-mini', 'gpt-4.1'],
+      model_mapping: { 'gpt-4.1': 'gpt-4o' },
+    }
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
@@ -1512,25 +1523,11 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
       if (url === '/api/channel/7/fingerprint/mapping/preview') {
         expect(body).toEqual({ model: 'gpt-4o', remove_requested: true })
-        return {
-          data: {
-            success: true,
-            data: {
-              revision: 'mapping-revision-7',
-              model_name: 'gpt-4o',
-              detected_model: 'gpt-4.1',
-              effective_upstream_model: 'gpt-4o',
-              previous_target: null,
-              overwrite_required: false,
-              remove_requested: true,
-              models: ['gpt-4o-mini', 'gpt-4.1'],
-              model_mapping: { 'gpt-4.1': 'gpt-4o' },
-            },
-          },
-        }
+        return { data: { success: true, data: correction } }
       }
       if (url === '/api/channel/7/fingerprint/mapping') {
-        return { data: { success: true, data: body } }
+        snapshots = []
+        return { data: { success: true, data: correction } }
       }
       throw new Error(`unexpected POST request: ${url}`)
     })
@@ -1587,6 +1584,16 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
           ([url]) => url === '/api/channel/7/fingerprint/snapshots'
         )
       ).toHaveLength(2)
+    )
+    expect(
+      await within(section).findByRole('button', {
+        name: 'Recheck gpt-4.1 fingerprint',
+      })
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(
+        within(section).queryByRole('listitem', { name: 'gpt-4o' })
+      ).not.toBeInTheDocument()
     )
   })
 
