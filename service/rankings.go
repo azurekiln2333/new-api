@@ -122,6 +122,8 @@ type rankingPeriodConfig struct {
 	bucketSize  int64
 	labelLayout string
 	hasPrevious bool
+	calendar    bool
+	location    *time.Location
 }
 
 type rankingCacheItem struct {
@@ -163,9 +165,18 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 	if err != nil {
 		return nil, err
 	}
-	cacheKey := config.id + ":" + lineage.LineageDigest
-
 	now := time.Now()
+	startTime, _ := rankingTimeRange(config, now)
+	location := config.location
+	if location == nil {
+		location = time.Local
+	}
+	cacheRange := ""
+	if config.calendar {
+		cacheRange = fmt.Sprintf(":%d", startTime)
+	}
+	cacheKey := fmt.Sprintf("%s:%s%s:%s", config.id, location.String(), cacheRange, lineage.LineageDigest)
+
 	rankingCacheMu.Lock()
 	if item, ok := rankingCache[cacheKey]; ok && now.Before(item.expiresAt) {
 		rankingCacheMu.Unlock()
@@ -210,15 +221,26 @@ func RankingPeriodRange(period string) RankingTimeRange {
 }
 
 func rankingConfig(period string) (rankingPeriodConfig, error) {
+	location := time.Local
 	switch period {
-	case "", "week":
-		return rankingPeriodConfig{id: "week", duration: 7 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
-	case "today":
-		return rankingPeriodConfig{id: "today", duration: 24 * time.Hour, bucketSize: 3600, labelLayout: "15:04", hasPrevious: true}, nil
-	case "month":
-		return rankingPeriodConfig{id: "month", duration: 30 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
-	case "year":
-		return rankingPeriodConfig{id: "year", duration: 365 * 24 * time.Hour, bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true}, nil
+	case "", "rolling_7d", "week":
+		return rankingPeriodConfig{id: "rolling_7d", duration: 7 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "rolling_24h", "today":
+		return rankingPeriodConfig{id: "rolling_24h", duration: 24 * time.Hour, bucketSize: 3600, labelLayout: "15:04", hasPrevious: true, location: location}, nil
+	case "rolling_30d", "month":
+		return rankingPeriodConfig{id: "rolling_30d", duration: 30 * 24 * time.Hour, bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "rolling_365d", "year":
+		return rankingPeriodConfig{id: "rolling_365d", duration: 365 * 24 * time.Hour, bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, location: location}, nil
+	case "calendar_today":
+		return rankingPeriodConfig{id: "calendar_today", bucketSize: 3600, labelLayout: "15:04", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_week":
+		return rankingPeriodConfig{id: "calendar_week", bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_month":
+		return rankingPeriodConfig{id: "calendar_month", bucketSize: 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "calendar_year":
+		return rankingPeriodConfig{id: "calendar_year", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
+	case "all":
+		return rankingPeriodConfig{id: "all", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2, 2006", hasPrevious: false, location: location}, nil
 	default:
 		return rankingPeriodConfig{}, fmt.Errorf("invalid ranking period: %s", period)
 	}
@@ -226,7 +248,7 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 
 func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 	startTime, endTime := rankingTimeRange(config, now)
-	coverage, err := model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, startTime, endTime)
+	coverage, err := model.GetRankingUsageCoverage(ctx, startTime, endTime)
 	if err != nil {
 		return nil, err
 	}
@@ -234,19 +256,53 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 	if err != nil {
 		return nil, err
 	}
-	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize)
+	var bucketStarts []int64
+	switch config.id {
+	case "calendar_today":
+		// Count elapsed hours from local midnight, including repeated hours.
+		for start := startTime; start <= endTime; start += config.bucketSize {
+			bucketStarts = append(bucketStarts, start)
+		}
+	case "calendar_week", "calendar_month", "calendar_year":
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		// Walk civil dates, since local days can be shorter or longer than 24h.
+		year, month, date := time.Unix(startTime, 0).In(location).Date()
+		day := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
+		bucketStarts = append(bucketStarts, startTime)
+		step := 1
+		if config.id == "calendar_year" {
+			// Keep the partial first week in this year. Later weeks start on Monday.
+			daysSinceMonday := (int(day.Weekday()) + 6) % 7
+			day = day.AddDate(0, 0, -daysSinceMonday)
+			step = 7
+		}
+		for day = day.AddDate(0, 0, step); ; day = day.AddDate(0, 0, step) {
+			start := rankingCalendarDayStart(day, location).Unix()
+			if start > endTime {
+				break
+			}
+			if start > bucketStarts[len(bucketStarts)-1] {
+				bucketStarts = append(bucketStarts, start)
+			}
+		}
+	}
+	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, bucketStarts...)
 	if err != nil {
 		return nil, err
 	}
 
 	var previousTotals []model.RankingQuotaTotal
-	previousCoverage := model.UsageStatisticsCoverageView{
-		Coverage: model.UsageCoveragePartial, HistoricalCoverage: model.UsageCoverageUnknown,
-		LiveCoverage: model.UsageCoveragePartial,
-	}
+	var previousCoverage model.UsageStatisticsCoverageView
 	if config.hasPrevious {
+		previousCoverage = model.UsageStatisticsCoverageView{
+			Coverage: model.UsageCoveragePartial, HistoricalCoverage: model.UsageCoverageUnknown,
+			LiveCoverage: model.UsageCoveragePartial,
+		}
 		previousStart, previousEnd := previousRankingTimeRange(config, startTime)
-		previousCoverage, err = model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, previousStart, previousEnd)
+		previousCoverage, err = model.GetRankingUsageCoverage(ctx, previousStart, previousEnd)
 		if err != nil {
 			return nil, err
 		}
@@ -283,13 +339,83 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 
 func rankingTimeRange(config rankingPeriodConfig, now time.Time) (int64, int64) {
 	endTime := now.Unix()
+	if config.calendar {
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		localNow := now.In(location)
+		// Select the civil date before resolving its first valid instant. A
+		// skipped midnight must not change the weekday used to find Monday.
+		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+		switch config.id {
+		case "calendar_week":
+			daysSinceMonday := (int(localNow.Weekday()) + 6) % 7
+			day = day.AddDate(0, 0, -daysSinceMonday)
+		case "calendar_month":
+			day = time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, time.UTC)
+		case "calendar_year":
+			day = time.Date(localNow.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+		}
+		return rankingCalendarDayStart(day, location).Unix(), endTime
+	}
 	if config.duration <= 0 {
 		return 0, endTime
 	}
 	return now.Add(-config.duration).Unix(), endTime
 }
 
+// rankingCalendarDayStart chooses the first valid instant of a civil date,
+// including a skipped or repeated midnight. time.Date alone can choose either
+// side of an offset transition. ZoneBounds lets both offsets be considered
+// without assuming that every local day starts at an unambiguous 00:00.
+func rankingCalendarDayStart(day time.Time, location *time.Location) time.Time {
+	year, month, date := day.Date()
+	midnight := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
+	var first time.Time
+	for instant := midnight.Add(-24 * time.Hour).In(location); !instant.After(midnight.Add(24 * time.Hour)); {
+		_, offset := instant.Zone()
+		zoneStart, zoneEnd := instant.ZoneBounds()
+		candidate := midnight.Add(-time.Duration(offset) * time.Second)
+		if candidate.Before(zoneStart) {
+			candidate = zoneStart
+		}
+		local := candidate.In(location)
+		if local.Year() == year && local.Month() == month && local.Day() == date &&
+			(zoneEnd.IsZero() || candidate.Before(zoneEnd)) && (first.IsZero() || candidate.Before(first)) {
+			first = candidate
+		}
+		if zoneEnd.IsZero() {
+			break
+		}
+		instant = zoneEnd.In(location)
+	}
+	if first.IsZero() {
+		return time.Date(year, month, date, 0, 0, 0, 0, location)
+	}
+	return first
+}
+
 func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (int64, int64) {
+	if config.calendar {
+		location := config.location
+		if location == nil {
+			location = time.Local
+		}
+		current := time.Unix(currentStart, 0).In(location)
+		day := time.Date(current.Year(), current.Month(), current.Day(), 0, 0, 0, 0, time.UTC)
+		switch config.id {
+		case "calendar_today":
+			day = day.AddDate(0, 0, -1)
+		case "calendar_week":
+			day = day.AddDate(0, 0, -7)
+		case "calendar_month":
+			day = day.AddDate(0, -1, 0)
+		case "calendar_year":
+			day = day.AddDate(-1, 0, 0)
+		}
+		return rankingCalendarDayStart(day, location).Unix(), currentStart - 1
+	}
 	previousEnd := currentStart - 1
 	previousStart := time.Unix(currentStart, 0).Add(-config.duration).Unix()
 	return previousStart, previousEnd
@@ -593,7 +719,21 @@ func rankingBucketTs(bucket int64) string {
 }
 
 func rankingBucketLabel(bucket int64, config rankingPeriodConfig) string {
-	return time.Unix(bucket, 0).Format(config.labelLayout)
+	location := config.location
+	if location == nil {
+		location = time.Local
+	}
+	local := time.Unix(bucket, 0).In(location)
+	if config.id == "calendar_today" {
+		// The chart uses the label as its category. Distinguish both instances
+		// of a repeated hour without changing labels on ordinary days.
+		for _, adjacent := range []time.Time{local.Add(-time.Hour), local.Add(time.Hour)} {
+			if adjacent.Hour() == local.Hour() && adjacent.Minute() == local.Minute() {
+				return local.Format("15:04 -07:00")
+			}
+		}
+	}
+	return local.Format(config.labelLayout)
 }
 
 func rankingRankMap(totals []model.RankingQuotaTotal) map[string]int {

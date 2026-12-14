@@ -18,9 +18,9 @@ const rankingModelUsageUserLimit = 20
 // on the server for ordinary and anonymous viewers.
 //
 // The totals cover every user that used the model in the period; the user list
-// is a bounded top-N and may cover less. Data comes from the same primary
-// quota_data aggregation as the rankings page, which is written from hourly
-// export buckets, so it is not realtime and must not be presented as such.
+// is a bounded top-N and may cover less. Rankings retain legacy hourly history
+// and use durable event seconds at partial-hour boundaries. Aggregate-only
+// boundary residue remains visible under the accompanying partial coverage.
 func GetRankingModelUsage(c *gin.Context) {
 	modelName := strings.TrimSpace(c.Query("model"))
 	if modelName == "" {
@@ -58,7 +58,7 @@ func GetRankingModelUsage(c *gin.Context) {
 		return
 	}
 	users := model.BuildUserRankingView(viewer, rows, names)
-	coverage, err := model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, startTime, endTime)
+	coverage, err := model.GetRankingUsageCoverage(ctx, startTime, endTime)
 	if err != nil {
 		common.ApiError(c, err)
 		return
