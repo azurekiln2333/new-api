@@ -1169,6 +1169,47 @@ func managedProxyDataFixture(t *testing.T) (model.AuthSessionIdentity, func(stri
 	}
 }
 
+func TestManagedProxyDataRoundTripIdentity(t *testing.T) {
+	identity, audit := managedProxyDataFixture(t)
+	var payload ProxyDataPayload
+	require.NoError(t, common.UnmarshalJsonStr(`{"accounts":[],"proxies":[
+		{"name":"first","protocol":"http","host":"proxy.invalid","port":8080,"username":"a|b","password":"c","expiry_warn_days":0},
+		{"name":"second","protocol":"http","host":"proxy.invalid","port":8080,"username":"a","password":"b|c","fallback_mode":"proxy","backup_proxy_name":"first"}
+	]}`, &payload))
+	created, err := ImportManagedProxyData(t.Context(), payload, identity, audit("proxy.import"))
+	require.NoError(t, err)
+	require.Equal(t, 2, created.ProxyCreated)
+	var first, second model.Proxy
+	require.NoError(t, model.DB.Where("name = ?", "first").First(&first).Error)
+	require.NoError(t, model.DB.Where("name = ?", "second").First(&second).Error)
+	assert.Zero(t, first.ExpiryWarnDays)
+	assert.Equal(t, 7, second.ExpiryWarnDays)
+	exported, err := ExportManagedProxyData(t.Context(), []int{second.Id})
+	require.NoError(t, err)
+	require.Len(t, exported.Proxies, 2)
+	assert.NotEqual(t, exported.Proxies[0].ProxyKey, exported.Proxies[1].ProxyKey)
+	encoded, err := common.Marshal(exported)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"expiry_warn_days":0`)
+	var reimport ProxyDataPayload
+	require.NoError(t, common.Unmarshal(encoded, &reimport))
+	for i := range reimport.Proxies {
+		item := &reimport.Proxies[i]
+		if item.Name == "first" {
+			item.Name = "renamed backup"
+		} else {
+			item.BackupProxyName = "renamed backup"
+		}
+	}
+	reused, err := ImportManagedProxyData(t.Context(), reimport, identity, audit("proxy.import"))
+	require.NoError(t, err)
+	assert.Equal(t, 2, reused.ProxyReused)
+	assert.Zero(t, reused.ProxyCreated)
+	var updated model.Proxy
+	require.NoError(t, model.DB.First(&updated, second.Id).Error)
+	assert.Equal(t, &first.Id, updated.BackupProxyId)
+}
+
 func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {
 	identity, audit := managedProxyDataFixture(t)
 	backupName := strings.Repeat("备", 100)
