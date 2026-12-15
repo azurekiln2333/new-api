@@ -40,6 +40,7 @@ import { api } from '@/lib/api'
 import {
   ChannelConcurrencyContext,
   ChannelConcurrencyCell,
+  type ChannelConcurrencyLastKnown,
 } from '../../components/channel-concurrency-context'
 import type { ChannelConcurrencyEntry } from '../../types'
 import {
@@ -202,6 +203,59 @@ test('keeps the last sample and marks it stale when a refresh fails', async () =
   await waitFor(() => expect(result.current.stale).toBe(true))
   expect(result.current.entriesById[3].current).toBe(4)
   expect(result.current.refreshFailed).toBe(true)
+  expect(get).toHaveBeenCalledTimes(2)
+})
+
+test('keeps each channel’s last real reading and sample time across an unavailable refresh', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          items: [
+            entry({ id: 3, current: 4, limit: 8, sample_time: 1_000 }),
+            entry({ id: 7, current: 1, limit: 2, sample_time: 1_000 }),
+          ],
+        },
+      },
+    })
+    .mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          items: [
+            entry({ id: 3, current: null, limit: 8, sample_time: 2_000 }),
+            entry({ id: 7, current: 5, limit: 2, sample_time: 2_000 }),
+          ],
+        },
+      },
+    })
+
+  const { result } = renderHook(() => useChannelConcurrency([3, 7]), {
+    wrapper: QueryWrapper,
+  })
+  await waitFor(() => expect(result.current.entriesById[3]).toBeDefined())
+
+  await client.refetchQueries({ queryKey: ['channels', 'concurrency'] })
+  await waitFor(() => expect(result.current.entriesById[7]?.current).toBe(5))
+
+  // The unavailable channel keeps its own last real value and the time it was
+  // observed; the healthy channel uses the new sample. Neither borrows the
+  // other channel's number or receipt time.
+  expect(result.current.entriesById[3].current).toBeNull()
+  expect(result.current.lastKnownById[3]).toEqual({
+    current: 4,
+    limit: 8,
+    scope: 'instance',
+    sampleTime: 1_000,
+  })
+  expect(result.current.lastKnownById[7]).toEqual({
+    current: 5,
+    limit: 2,
+    scope: 'instance',
+    sampleTime: 2_000,
+  })
   expect(get).toHaveBeenCalledTimes(2)
 })
 
@@ -414,16 +468,25 @@ test('pauses the refresh timer while the tab is hidden', async () => {
 function renderCell(
   value: {
     entriesById: Record<number, ChannelConcurrencyEntry>
+    lastKnownById?: Record<number, ChannelConcurrencyLastKnown>
     isPending: boolean
     stale: boolean
     refreshFailed: boolean
   },
-  props: { channelId: number | null; aggregate?: boolean }
+  props: {
+    channelId: number | null
+    aggregate?: boolean
+    /** Card presentation is the R60 default in this file. */
+    numericOnly?: boolean
+  }
 ) {
   render(
     <I18nextProvider i18n={i18n}>
       <ChannelConcurrencyContext.Provider value={value}>
-        <ChannelConcurrencyCell {...props} />
+        <ChannelConcurrencyCell
+          {...props}
+          numericOnly={props.numericOnly ?? true}
+        />
       </ChannelConcurrencyContext.Provider>
     </I18nextProvider>
   )
@@ -449,7 +512,7 @@ test('shows the live count of an unlimited channel without inventing a cap', () 
   expect(screen.getByText('7 / ∞')).toBeVisible()
 })
 
-test('shows unavailable, never zero, when the sample could not be read', () => {
+test('shows a dash, never zero, when a channel was never read', () => {
   renderCell(
     {
       ...settled,
@@ -458,16 +521,96 @@ test('shows unavailable, never zero, when the sample could not be read', () => {
     { channelId: 1 }
   )
 
-  expect(screen.getByText('Unavailable')).toBeVisible()
+  expect(screen.getByText('-')).toBeVisible()
+  expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
   expect(screen.queryByText('0/10')).not.toBeInTheDocument()
 })
 
+test('keeps the last real count in blue-purple with the reason only in the tooltip', async () => {
+  renderCell(
+    {
+      entriesById: { 1: entry({ current: null, limit: 10 }) },
+      lastKnownById: {
+        1: { current: 4, limit: 10, scope: 'instance', sampleTime: 1_000 },
+      },
+      isPending: false,
+      stale: true,
+      refreshFailed: true,
+    },
+    { channelId: 1 }
+  )
+
+  const reading = screen.getByText('4/10')
+  expect(reading).toHaveClass('text-concurrency-muted')
+  expect(reading).not.toHaveClass('text-warning')
+  expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
+  expect(screen.queryByText('Stale')).not.toBeInTheDocument()
+  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+  expect(
+    screen.getByLabelText('4/10: Last known sample; the latest refresh failed')
+  ).toBe(reading)
+  await userEvent.setup().hover(reading)
+  await waitFor(() => {
+    const tooltip = document.querySelector('[data-slot="tooltip-content"]')
+    expect(tooltip).toBeVisible()
+    expect(tooltip).toHaveTextContent(
+      'Last known sample; the latest refresh failed'
+    )
+    expect(tooltip).toHaveTextContent('Current requests: 4')
+  })
+})
+
+test('keeps each channel’s own last count when one sample goes missing', () => {
+  renderCell(
+    {
+      entriesById: { 7: entry({ id: 7, current: 9, limit: 12 }) },
+      lastKnownById: {
+        1: { current: 4, limit: 10, scope: 'instance', sampleTime: 1_000 },
+        7: { current: 2, limit: 12, scope: 'instance', sampleTime: 1_000 },
+      },
+      isPending: false,
+      stale: false,
+      refreshFailed: false,
+    },
+    { channelId: 1 }
+  )
+
+  // Channel 1 left the sample but keeps its own 4, not channel 7's fresh 9.
+  const reading = screen.getByText('4/10')
+  expect(reading).toHaveClass('text-concurrency-muted')
+  expect(screen.queryByText('9/12')).not.toBeInTheDocument()
+})
+
+test('returns to the normal foreground when the sample recovers', () => {
+  renderCell(
+    {
+      entriesById: { 1: entry({ current: 6, limit: 10 }) },
+      lastKnownById: {
+        1: { current: 4, limit: 10, scope: 'instance', sampleTime: 1_000 },
+      },
+      isPending: false,
+      stale: false,
+      refreshFailed: false,
+    },
+    { channelId: 1 }
+  )
+
+  const reading = screen.getByText('6/10')
+  expect(reading).toHaveClass('text-foreground')
+  expect(reading).not.toHaveClass('text-concurrency-muted')
+  expect(reading).not.toHaveClass('text-warning')
+  expect(reading.closest('[data-concurrency-stale]')).toBeNull()
+})
+
 test.each([false, true])(
-  'keeps an unavailable stale count accessible without inline Stale, refreshFailed=%s',
+  'keeps an unavailable stale count accessible without inline text, refreshFailed=%s',
   (refreshFailed) => {
     renderCell(
       {
         entriesById: { 1: entry({ current: null, limit: 10 }) },
+        lastKnownById: {
+          1: { current: 4, limit: 10, scope: 'instance', sampleTime: 1_000 },
+        },
         isPending: false,
         stale: true,
         refreshFailed,
@@ -475,17 +618,18 @@ test.each([false, true])(
       { channelId: 1 }
     )
 
-    expect(screen.getByText('Unavailable')).toBeVisible()
-    const reading = screen.getByLabelText('Unavailable: Stale')
-    expect(reading).toHaveClass('text-warning')
-    expect(reading).toHaveAttribute('title', 'Unavailable: Stale')
+    const reading = screen.getByText('4/10')
+    expect(reading).toHaveClass('text-concurrency-muted')
+    expect(
+      screen.getByLabelText(
+        refreshFailed
+          ? '4/10: Last known sample; the latest refresh failed'
+          : '4/10: Stale'
+      )
+    ).toBe(reading)
     expect(screen.queryByText('Stale')).not.toBeInTheDocument()
-    if (refreshFailed) {
-      expect(screen.getByText('Refresh failed')).toBeVisible()
-    } else {
-      expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
-    }
-    expect(screen.queryByText('0/10')).not.toBeInTheDocument()
+    expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument()
   }
 )
 
@@ -508,16 +652,17 @@ test('a tag aggregate row has no channel of its own to sample', () => {
   expect(screen.queryByText('3/10')).not.toBeInTheDocument()
 })
 
-test('shows a pending placeholder before the first sample arrives', () => {
+test('shows a quiet dash before the first sample arrives', () => {
   renderCell(
     { entriesById: {}, isPending: true, stale: false, refreshFailed: false },
     { channelId: 1 }
   )
 
-  expect(screen.getByText('…')).toBeVisible()
+  expect(screen.getByText('-')).toBeVisible()
+  expect(screen.queryByText('…')).not.toBeInTheDocument()
 })
 
-test('keeps the last count and reports a failed refresh separately', () => {
+test('keeps the last count on a failed refresh without visible status text', () => {
   renderCell(
     {
       entriesById: { 1: entry({ current: 3, limit: 10 }) },
@@ -528,16 +673,17 @@ test('keeps the last count and reports a failed refresh separately', () => {
     { channelId: 1 }
   )
 
-  expect(screen.getByText('3/10')).toBeVisible()
-  expect(screen.getByText('Refresh failed')).toBeVisible()
-  expect(document.querySelector('[data-concurrency-stale]')).toBeInTheDocument()
+  const reading = screen.getByText('3/10')
+  expect(reading).toHaveClass('text-concurrency-muted')
+  expect(screen.queryByText('Refresh failed')).not.toBeInTheDocument()
+  expect(reading).toHaveAttribute('data-concurrency-stale')
 })
 
 test.each([
   { limit: 10, label: '3/10' },
   { limit: null, label: '3 / ∞' },
 ])(
-  'an overdue $label reading uses warning colour and accessible Stale instead of inline text',
+  'an overdue $label reading uses the blue-purple tone and accessible Stale instead of inline text',
   async ({ limit, label }) => {
     renderCell(
       {
@@ -556,7 +702,8 @@ test.each([
       screen.queryByText('Last known sample; the latest refresh failed')
     ).not.toBeInTheDocument()
     const reading = screen.getByLabelText(`${label}: Stale`)
-    expect(reading).toHaveClass('text-warning')
+    expect(reading).toHaveClass('text-concurrency-muted')
+    expect(reading).not.toHaveClass('text-warning')
     expect(reading).toHaveAttribute('data-concurrency-stale')
     await userEvent.setup().hover(reading)
     await waitFor(() => {
@@ -567,3 +714,49 @@ test.each([
     })
   }
 )
+
+test('omits the last-updated line when a retained reading has no sample time', async () => {
+  renderCell(
+    {
+      entriesById: { 1: entry({ current: null, limit: 10 }) },
+      lastKnownById: {
+        1: { current: 4, limit: 10, scope: 'instance', sampleTime: 0 },
+      },
+      isPending: false,
+      stale: true,
+      refreshFailed: false,
+    },
+    { channelId: 1 }
+  )
+
+  const reading = screen.getByLabelText('4/10: Stale')
+  await userEvent.setup().hover(reading)
+  await waitFor(() => {
+    const tooltip = document.querySelector('[data-slot="tooltip-content"]')
+    expect(tooltip).toBeVisible()
+    expect(tooltip).toHaveTextContent('Current requests: 4')
+  })
+  // A zero sample time has no readable date, so the line is omitted instead of
+  // rendering a bare dash as the reading's timestamp.
+  expect(
+    document.querySelector('[data-slot="tooltip-content"]')
+  ).not.toHaveTextContent('Last updated:')
+})
+
+test('keeps the badge presentation for the surfaces that still use it', () => {
+  renderCell(
+    {
+      entriesById: { 1: entry({ current: null, limit: 10 }) },
+      isPending: false,
+      stale: true,
+      refreshFailed: true,
+    },
+    { channelId: 1, numericOnly: false }
+  )
+
+  // The drawer and the model-routing cards keep the status-badge rendering; it
+  // stays reachable from the shared cell so those surfaces cannot silently lose
+  // their explanatory text.
+  expect(screen.getByText('Unavailable')).toBeVisible()
+  expect(screen.getByText('Refresh failed')).toBeVisible()
+})

@@ -93,6 +93,7 @@ export function ModelRoutingPriorityList(props: {
   const concurrencyContext = useMemo(
     () => ({
       entriesById: concurrency.entriesById,
+      lastKnownById: concurrency.lastKnownById,
       isPending: concurrency.isPending,
       stale: concurrency.stale,
       refreshFailed: concurrency.refreshFailed,
@@ -100,6 +101,7 @@ export function ModelRoutingPriorityList(props: {
     [
       concurrency.entriesById,
       concurrency.isPending,
+      concurrency.lastKnownById,
       concurrency.refreshFailed,
       concurrency.stale,
     ]

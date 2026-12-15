@@ -46,6 +46,7 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHANNEL_STATUS } from '../../constants'
+import { channelsQueryKeys } from '../../lib/query-keys'
 import type { Channel } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelsTable } from '../channels-table'
@@ -639,8 +640,9 @@ it('shows the live concurrency of the card from one batched page request', async
   })
 })
 
-it('renders an unavailable concurrency sample as unknown instead of zero', async () => {
+it('keeps the last card count in a muted tone when a refresh has no reading', async () => {
   const card = await renderCardView()
+  expect(await within(card).findByText('2/5')).toBeVisible()
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/channel/concurrency') {
       return {
@@ -653,7 +655,7 @@ it('renders an unavailable concurrency sample as unknown instead of zero', async
                 current: null,
                 limit: 5,
                 scope: 'cluster',
-                sample_time: 1_700_000_000_000,
+                sample_time: 1_700_000_100_000,
               },
             ],
           },
@@ -663,9 +665,20 @@ it('renders an unavailable concurrency sample as unknown instead of zero', async
     return { data: { success: true, data: [] } }
   })
 
-  // Force one refresh with the unavailable payload.
-  await userEvent.setup().click(await within(card).findByText('2/5'))
-  await waitFor(() => expect(card.textContent).toContain('Unavailable'))
+  // Force one refresh with the unavailable payload. The card keeps the number it
+  // actually read last, in the muted blue-purple tone, and never swaps it for a
+  // status word.
+  const client = clients.at(-1)
+  expect(client).toBeDefined()
+  await client!.refetchQueries({
+    queryKey: channelsQueryKeys.concurrency([channel.id]),
+  })
+  await waitFor(() =>
+    expect(within(card).getByText('2/5')).toHaveClass('text-concurrency-muted')
+  )
+  expect(card.textContent).not.toContain('Unavailable')
+  expect(card.textContent).not.toContain('Stale')
+  expect(card.textContent).not.toContain('Refresh failed')
 })
 
 it('reuses the card sample when the same channel details are opened', async () => {
