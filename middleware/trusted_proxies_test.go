@@ -340,6 +340,35 @@ func TestLoadConsoleForwardConfigAppliesBoundedTimeouts(t *testing.T) {
 	assert.Equal(t, 600, config.RequestTimeoutSecond)
 }
 
+func TestLoadConsoleForwardConfigKeepsWireGuardHop(t *testing.T) {
+	// The private target can be a TCP proxy on a neighboring WireGuard node.
+	// Its port and transport are independent of the public HTTPS origin.
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"wireguard via private proxy", "http://10.100.3.7:18080"},
+		{"private HTTPS", "https://10.100.2.1:8443"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useConsoleNodeRole(t, false, "hk02")
+			setConsoleForwardEnv(t, map[string]string{
+				"CONSOLE_FORWARD_MASTER_URL":     tc.target,
+				"CONSOLE_FORWARD_SECRET":         consoleForwardTestSecret,
+				"CONSOLE_FORWARD_TRUSTED_CIDRS":  "10.100.3.0/24",
+				"CONSOLE_FORWARD_PUBLIC_ORIGINS": "https://console.example.com",
+			})
+
+			config, err := common.LoadConsoleForwardConfig()
+			require.NoError(t, err)
+			require.NotNil(t, config)
+			require.NotNil(t, config.MasterURL)
+			assert.Equal(t, tc.target, config.MasterURL.String())
+			assert.Contains(t, config.PublicOrigins, "https://console.example.com")
+		})
+	}
+}
+
 func TestLoadConsoleForwardConfigMasterNeverForwards(t *testing.T) {
 	useConsoleNodeRole(t, true, "us01")
 
