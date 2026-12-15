@@ -143,6 +143,51 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 				}
 			})
 
+			t.Run("proxy_backup_cycle_rejection_preserves_existing_reference", func(t *testing.T) {
+				t.Run("indirect_cycle", func(t *testing.T) {
+					a, err := CreateProxy(t.Context(), ProxyInput{
+						Name: common.GetPointer("cycle-a"), Protocol: common.GetPointer("http"), Host: common.GetPointer("cycle-a.invalid"), Port: common.GetPointer(8080),
+					})
+					require.NoError(t, err)
+					b, err := CreateProxy(t.Context(), ProxyInput{
+						Name: common.GetPointer("cycle-b"), Protocol: common.GetPointer("http"), Host: common.GetPointer("cycle-b.invalid"), Port: common.GetPointer(8081),
+						FallbackMode: common.GetPointer("proxy"), BackupProxyId: &a.Id,
+					})
+					require.NoError(t, err)
+
+					updateErr := db.Transaction(func(tx *gorm.DB) error {
+						_, err := UpdateManagedProxyTx(tx, a.Id, ProxyInput{
+							FallbackMode: common.GetPointer("proxy"), BackupProxyId: &b.Id,
+						})
+						return err
+					})
+					assert.ErrorIs(t, updateErr, ErrProxyInvalid)
+
+					saved, err := GetProxy(t.Context(), a.Id)
+					require.NoError(t, err)
+					assert.Equal(t, a.BackupProxyId, saved.BackupProxyId, "a must retain its original backup after the rejected cycle")
+				})
+
+				t.Run("self_cycle", func(t *testing.T) {
+					proxy, err := CreateProxy(t.Context(), ProxyInput{
+						Name: common.GetPointer("self-cycle"), Protocol: common.GetPointer("http"), Host: common.GetPointer("self-cycle.invalid"), Port: common.GetPointer(8080),
+					})
+					require.NoError(t, err)
+
+					updateErr := db.Transaction(func(tx *gorm.DB) error {
+						_, err := UpdateManagedProxyTx(tx, proxy.Id, ProxyInput{
+							FallbackMode: common.GetPointer("proxy"), BackupProxyId: &proxy.Id,
+						})
+						return err
+					})
+					assert.ErrorIs(t, updateErr, ErrProxyInvalid)
+
+					saved, err := GetProxy(t.Context(), proxy.Id)
+					require.NoError(t, err)
+					assert.Equal(t, proxy.BackupProxyId, saved.BackupProxyId, "self-cycle rejection must preserve the original backup")
+				})
+			})
+
 			t.Run("ciphertext_is_bound_to_allocated_row_and_column", func(t *testing.T) {
 				first, err := CreateProxy(t.Context(), ProxyInput{Name: common.GetPointer("binding first"), Protocol: common.GetPointer("https"), Host: common.GetPointer("one.invalid"), Port: common.GetPointer(443), Password: common.GetPointer("synthetic-bound-password")})
 				require.NoError(t, err)
