@@ -1,0 +1,1102 @@
+diff --git a/web/src/features/models/components/model-key-route-card.tsx b/web/src/features/models/components/model-key-route-card.tsx
+index a18c7cac1..91e376648 100644
+--- a/web/src/features/models/components/model-key-route-card.tsx
++++ b/web/src/features/models/components/model-key-route-card.tsx
+@@ -46,8 +46,10 @@ import { resolveModelProvider } from '@/lib/model-provider'
+ import { getServerErrorMessage } from '@/lib/server-error-message'
+ import { cn } from '@/lib/utils'
+ 
++import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
+ import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
+ import type { ModelChannelPriorityQueryIdentity } from '../types'
++import { ModelConcurrencySummary } from './model-concurrency-summary'
+ import { ModelKeyRouteList } from './model-key-route-list'
+ import { ModelRoutingPriorityList } from './model-routing-priority-list'
+ 
+@@ -62,6 +64,9 @@ export function ModelKeyRouteCard(props: {
+   showDisabledKeys: boolean
+   refreshInterval: number
+   onPollingChange: (model: string, active: boolean) => void
++  onCapacityVisibility: (model: string, group: string, active: boolean) => void
++  capacityReading?: ModelConcurrencyReading
++  capacityPending: boolean
+   /** Opens the channel editor for a Key's channel, when permitted. */
+   onOpenChannel?: (channelId: number) => void
+ }) {
+@@ -107,6 +112,12 @@ export function ModelKeyRouteCard(props: {
+     observer.observe(target)
+     return () => observer.disconnect()
+   }, [])
++  const onCapacityVisibility = props.onCapacityVisibility
++  const capacityVisible = visible && props.available && props.identity.canRead
++  useEffect(() => {
++    onCapacityVisibility(props.model, props.group, capacityVisible)
++    return () => onCapacityVisibility(props.model, props.group, false)
++  }, [props.model, props.group, capacityVisible, onCapacityVisibility])
+   const polling =
+     expanded && visible && props.available && props.identity.canRead
+   const onPollingChange = props.onPollingChange
+@@ -183,7 +194,7 @@ export function ModelKeyRouteCard(props: {
+         render={<article ref={article} aria-labelledby={headingId} />}
+         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
+       >
+-        <div className='flex min-w-0 items-center'>
++        <div className='flex min-w-0 flex-wrap items-center'>
+           <h2 aria-labelledby={headingId} className='min-w-0 flex-1'>
+             <CollapsibleTrigger
+               render={
+@@ -239,6 +250,11 @@ export function ModelKeyRouteCard(props: {
+               />
+             </CollapsibleTrigger>
+           </h2>
++          <ModelConcurrencySummary
++            model={props.model}
++            reading={props.capacityReading}
++            pending={props.capacityPending}
++          />
+           {snapshot?.custom && (
+             <Button
+               type='button'
+diff --git a/web/src/features/models/components/model-routing-section.tsx b/web/src/features/models/components/model-routing-section.tsx
+index e0ecabf58..e0b844ee1 100644
+--- a/web/src/features/models/components/model-routing-section.tsx
++++ b/web/src/features/models/components/model-routing-section.tsx
+@@ -55,6 +55,7 @@ import { useAuthStore } from '@/stores/auth-store'
+ import { useModelRoutingPreferencesStore } from '@/stores/model-routing-preferences-store'
+ 
+ import { getVendors } from '../api'
++import { useModelConcurrency } from '../hooks/use-model-concurrency'
+ import { MODEL_KEY_ROUTE_REFRESH_MS } from '../hooks/use-model-key-route-order'
+ import {
+   modelChannelPriorityQueryKeys,
+@@ -176,6 +177,24 @@ function ModelRoutingCatalogEditor(props: {
+       return next
+     })
+   }, [])
++  const [capacityScopes, setCapacityScopes] = useState<Set<string>>(
++    () => new Set()
++  )
++  const updateCapacityVisibility = useCallback(
++    (model: string, scopeGroup: string, active: boolean) => {
++      // A new group's cards must register their own observed visibility before
++      // sampling; the previous group's same model names are not subscriptions.
++      const scope = JSON.stringify([model, scopeGroup])
++      setCapacityScopes((previous) => {
++        if (previous.has(scope) === active) return previous
++        const next = new Set(previous)
++        if (active) next.add(scope)
++        else next.delete(scope)
++        return next
++      })
++    },
++    []
++  )
+   // Target 120 periodic order reads per three minutes across active cards.
+   // Up to 20 visible expanded cards keep the existing 30-second cadence.
+   const refreshInterval =
+@@ -283,6 +302,15 @@ function ModelRoutingCatalogEditor(props: {
+           ? !knownVendorIds.has(item.vendor_id)
+           : String(item.vendor_id) === effectiveVendor))
+   )
++  const capacity = useModelConcurrency({
++    models: filtered
++      .filter((item) => capacityScopes.has(JSON.stringify([item.model, group])))
++      .map((item) => item.model),
++    group,
++    identity: props.identity,
++    sessionId: props.sessionId,
++    available: props.available,
++  })
+   const shown = formatNumber(filtered.length, locale)
+   const total = formatNumber(props.models.length, locale)
+   const groupOptions = [
+@@ -394,6 +422,14 @@ function ModelRoutingCatalogEditor(props: {
+           onRetry={() => void vendors.refetch()}
+         />
+       )}
++      {props.available && capacity.isError && (
++        <ErrorState
++          className='min-h-0 shrink-0 p-3'
++          title={t('Failed to load model concurrency')}
++          description={getServerErrorMessage(capacity.error)}
++          onRetry={() => void capacity.refetch()}
++        />
++      )}
+       <ScrollArea hidden={!props.available} className='min-h-0 flex-1'>
+         <div className='flex min-w-0 flex-col gap-3 p-1'>
+           {filtered.length ? (
+@@ -410,6 +446,9 @@ function ModelRoutingCatalogEditor(props: {
+                 showDisabledKeys={showDisabledKeys}
+                 refreshInterval={refreshInterval}
+                 onPollingChange={updatePollingModel}
++                onCapacityVisibility={updateCapacityVisibility}
++                capacityReading={capacity.readings.get(item.model)}
++                capacityPending={capacity.isPending}
+                 onOpenChannel={canEditChannel ? setEditingChannelId : undefined}
+               />
+             ))
+diff --git a/web/src/features/models/types.ts b/web/src/features/models/types.ts
+index f07f5f066..ec459029f 100644
+--- a/web/src/features/models/types.ts
++++ b/web/src/features/models/types.ts
+@@ -539,3 +539,77 @@ export interface DeploymentLogsResponse {
+     cursor?: string
+   }
+ }
++
++// ============================================================================
++// Model Concurrency Types
++// ============================================================================
++
++export type ModelCapacityBound =
++  | { kind: 'finite'; value: number }
++  | { kind: 'unlimited' }
++  | { kind: 'unavailable' }
++
++export type ModelConcurrencyState = 'known' | 'partial' | 'unavailable'
++
++export type ModelConcurrencyErrorClass =
++  | 'coordinator_missing'
++  | 'coordinator_unavailable'
++  | 'invalid_response'
++  | 'incomplete'
++  | 'config_changed'
++  | 'scope_unavailable'
++  | 'graph_too_large'
++  | 'configuration_unavailable'
++  | 'count_out_of_range'
++
++export type ModelConcurrencyEntry = {
++  model: string
++  group: string
++  /** Capacity graph identity, independent of the route write revision. */
++  config_revision: string
++  /** Unique shared-resource owner count supplied by the coordinator. */
++  current: number | null
++  configured_limit: ModelCapacityBound
++  configured_remaining: ModelCapacityBound
++  effective_limit: ModelCapacityBound
++  effective_remaining: ModelCapacityBound
++  scope: 'cluster'
++  state: ModelConcurrencyState
++  error_class?: ModelConcurrencyErrorClass
++  resource_ids: string[]
++  membership_ids: string[]
++}
++
++export type ModelConcurrencyResource = {
++  id: string
++  current: number | null
++  configured_limit: ModelCapacityBound
++  state: ModelConcurrencyState
++  error_class?: ModelConcurrencyErrorClass
++} & (
++  | {
++      kind: 'channel_pool'
++      channel_id: number
++      /** Canonical signed decimal identity; never converted to Number. */
++      pool_id: string
++    }
++  | {
++      kind: 'account'
++      account_id: number
++    }
++)
++
++export type ModelConcurrencyMembership = {
++  id: string
++  channel_pool_id: string
++  account_resource_id: string | null
++}
++
++export type ModelConcurrencyData = {
++  /** Successful Redis TIME in milliseconds; null is not a known-zero sample. */
++  sample_time: number | null
++  enforcement: 'on' | 'off'
++  resources: ModelConcurrencyResource[]
++  memberships: ModelConcurrencyMembership[]
++  items: ModelConcurrencyEntry[]
++}
+diff --git a/web/src/i18n/locales/en.json b/web/src/i18n/locales/en.json
+index 8e325a1b6..e60612269 100644
+--- a/web/src/i18n/locales/en.json
++++ b/web/src/i18n/locales/en.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "Concatenate channel system prompt with user&apos;s prompt",
+     "Concurrency": "Concurrency",
+     "Concurrency limit": "Concurrency limit",
++    "Counting only": "Counting only",
++    "Effective concurrency limit": "Effective concurrency limit",
++    "Effective remaining concurrency": "Effective remaining concurrency",
++    "Failed to load model concurrency": "Failed to load model concurrency",
++    "Model concurrency for {{model}}": "Model concurrency for {{model}}",
++    "No serving pools": "No serving pools",
++    "Remaining concurrency": "Remaining concurrency",
++    "Shared serving-pool occupancy, including other models": "Shared serving-pool occupancy, including other models",
+     "Condition {{path}}": "Condition {{path}}",
+     "Condition actions {{path}}": "Condition actions {{path}}",
+     "Condition group": "Condition group",
+diff --git a/web/src/i18n/locales/fr.json b/web/src/i18n/locales/fr.json
+index 0c005f7c6..d61ecc0b2 100644
+--- a/web/src/i18n/locales/fr.json
++++ b/web/src/i18n/locales/fr.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "Concaténer l'invite système du canal avec l'invite de l'utilisateur",
+     "Concurrency": "Concurrence",
+     "Concurrency limit": "Limite de concurrence",
++    "Counting only": "Comptage seul",
++    "Effective concurrency limit": "Limite de concurrence effective",
++    "Effective remaining concurrency": "Concurrence restante effective",
++    "Failed to load model concurrency": "Échec du chargement de la concurrence du modèle",
++    "Model concurrency for {{model}}": "Concurrence du modèle {{model}}",
++    "No serving pools": "Aucun pool de service",
++    "Remaining concurrency": "Concurrence restante",
++    "Shared serving-pool occupancy, including other models": "Occupation des pools partagés, autres modèles inclus",
+     "Condition {{path}}": "Condition {{path}}",
+     "Condition actions {{path}}": "Actions de la condition {{path}}",
+     "Condition group": "Groupe de conditions",
+diff --git a/web/src/i18n/locales/ja.json b/web/src/i18n/locales/ja.json
+index 9baae5c14..c69dfdc13 100644
+--- a/web/src/i18n/locales/ja.json
++++ b/web/src/i18n/locales/ja.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "チャネルのシステムプロンプトをユーザーのプロンプトと連結する",
+     "Concurrency": "同時実行",
+     "Concurrency limit": "同時実行上限",
++    "Counting only": "計数のみ",
++    "Effective concurrency limit": "有効な同時実行上限",
++    "Effective remaining concurrency": "有効な残り同時実行数",
++    "Failed to load model concurrency": "モデルの同時実行数を読み込めませんでした",
++    "Model concurrency for {{model}}": "{{model}} の同時実行数",
++    "No serving pools": "利用可能なプールなし",
++    "Remaining concurrency": "残り同時実行数",
++    "Shared serving-pool occupancy, including other models": "他のモデルを含む共有サービスプールの使用数",
+     "Condition {{path}}": "条件 {{path}}",
+     "Condition actions {{path}}": "条件 {{path}} の操作",
+     "Condition group": "条件の組み合わせ",
+diff --git a/web/src/i18n/locales/ru.json b/web/src/i18n/locales/ru.json
+index 22bf75e46..e0aa48560 100644
+--- a/web/src/i18n/locales/ru.json
++++ b/web/src/i18n/locales/ru.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "Объединить системный промпт канала с промптом пользователя",
+     "Concurrency": "Параллельность",
+     "Concurrency limit": "Лимит параллельности",
++    "Counting only": "Только подсчёт",
++    "Effective concurrency limit": "Действующий лимит параллельности",
++    "Effective remaining concurrency": "Доступная параллельность по действующему лимиту",
++    "Failed to load model concurrency": "Не удалось загрузить параллельность модели",
++    "Model concurrency for {{model}}": "Параллельность модели {{model}}",
++    "No serving pools": "Нет обслуживающих пулов",
++    "Remaining concurrency": "Оставшаяся параллельность",
++    "Shared serving-pool occupancy, including other models": "Занятость общих пулов, включая другие модели",
+     "Condition {{path}}": "Условие {{path}}",
+     "Condition actions {{path}}": "Действия условия {{path}}",
+     "Condition group": "Группа условий",
+diff --git a/web/src/i18n/locales/vi.json b/web/src/i18n/locales/vi.json
+index f9e3397b0..eb7c0305c 100644
+--- a/web/src/i18n/locales/vi.json
++++ b/web/src/i18n/locales/vi.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "Nối lời nhắc hệ thống kênh với lời nhắc của người dùng",
+     "Concurrency": "Đồng thời",
+     "Concurrency limit": "Giới hạn đồng thời",
++    "Counting only": "Chỉ đếm",
++    "Effective concurrency limit": "Giới hạn đồng thời có hiệu lực",
++    "Effective remaining concurrency": "Số lượt đồng thời còn lại có hiệu lực",
++    "Failed to load model concurrency": "Không tải được số lượt đồng thời của mô hình",
++    "Model concurrency for {{model}}": "Số lượt đồng thời của {{model}}",
++    "No serving pools": "Không có nhóm phục vụ",
++    "Remaining concurrency": "Số lượt đồng thời còn lại",
++    "Shared serving-pool occupancy, including other models": "Mức sử dụng nhóm phục vụ chung, gồm các mô hình khác",
+     "Condition {{path}}": "Điều kiện {{path}}",
+     "Condition actions {{path}}": "Thao tác điều kiện {{path}}",
+     "Condition group": "Nhóm điều kiện",
+diff --git a/web/src/i18n/locales/zh-TW.json b/web/src/i18n/locales/zh-TW.json
+index 13599d7ca..16de976e8 100644
+--- a/web/src/i18n/locales/zh-TW.json
++++ b/web/src/i18n/locales/zh-TW.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "將渠道系統提示與用戶的提示連接起來",
+     "Concurrency": "並行請求",
+     "Concurrency limit": "並行上限",
++    "Counting only": "僅計數",
++    "Effective concurrency limit": "生效並行上限",
++    "Effective remaining concurrency": "生效剩餘並行數",
++    "Failed to load model concurrency": "模型並行數載入失敗",
++    "Model concurrency for {{model}}": "{{model}} 的模型並行數",
++    "No serving pools": "無可用並行池",
++    "Remaining concurrency": "剩餘並行數",
++    "Shared serving-pool occupancy, including other models": "共用服務池占用，包含其他模型",
+     "Condition {{path}}": "條件 {{path}}",
+     "Condition actions {{path}}": "條件 {{path}} 操作",
+     "Condition group": "條件組合",
+diff --git a/web/src/i18n/locales/zh.json b/web/src/i18n/locales/zh.json
+index b1bab4e86..07feb51cc 100644
+--- a/web/src/i18n/locales/zh.json
++++ b/web/src/i18n/locales/zh.json
+@@ -1655,6 +1655,14 @@
+     "Concatenate channel system prompt with user&apos;s prompt": "将渠道系统提示与用户的提示连接起来",
+     "Concurrency": "并发",
+     "Concurrency limit": "并发上限",
++    "Counting only": "仅计数",
++    "Effective concurrency limit": "生效并发上限",
++    "Effective remaining concurrency": "生效剩余并发",
++    "Failed to load model concurrency": "模型并发加载失败",
++    "Model concurrency for {{model}}": "{{model}} 的模型并发",
++    "No serving pools": "无可用并发池",
++    "Remaining concurrency": "剩余并发",
++    "Shared serving-pool occupancy, including other models": "共享服务池占用，包含其他模型",
+     "Condition {{path}}": "条件 {{path}}",
+     "Condition actions {{path}}": "条件 {{path}} 操作",
+     "Condition group": "条件组合",
+diff --git a/web/src/features/models/model-concurrency-api.ts b/web/src/features/models/model-concurrency-api.ts
+new file mode 100644
+--- /dev/null
++++ b/web/src/features/models/model-concurrency-api.ts
+@@ -0,0 +1,375 @@
++/*
++Copyright (C) 2023-2026 QuantumNous
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU Affero General Public License as
++published by the Free Software Foundation, either version 3 of the
++License, or (at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++GNU Affero General Public License for more details.
++
++You should have received a copy of the GNU Affero General Public License
++along with this program. If not, see <https://www.gnu.org/licenses/>.
++
++For commercial licensing, please contact support@quantumnous.com
++*/
++import { z } from 'zod'
++
++import { api } from '@/lib/api'
++import {
++  createServerError,
++  requireServerSuccess,
++} from '@/lib/server-error-message'
++
++import type {
++  ModelCapacityBound,
++  ModelConcurrencyData,
++  ModelConcurrencyEntry,
++  ModelConcurrencyMembership,
++  ModelConcurrencyResource,
++} from './types'
++
++export const MODEL_CONCURRENCY_BATCH_SIZE = 200
++const MODEL_CONCURRENCY_GRAPH_SIZE = 4096
++
++// A Unicode regexp treats valid surrogate pairs as a single code point and
++// rejects lone surrogates, which cannot represent an exact UTF-8 identifier.
++const scopeStringSchema = z
++  .string()
++  .refine((value) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value))
++const modelSchema = scopeStringSchema
++  .min(1)
++  .refine((value) => [...value].length <= 255)
++const groupSchema = scopeStringSchema.refine(
++  (value) => value !== 'auto' && [...value].length <= 64
++)
++const requestSchema = z
++  .object({
++    group: groupSchema,
++    models: z.array(modelSchema).min(1).max(MODEL_CONCURRENCY_BATCH_SIZE),
++  })
++  .strict()
++const countSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
++const stateSchema = z.enum(['known', 'partial', 'unavailable'])
++const errorClassSchema = z.enum([
++  'coordinator_missing',
++  'coordinator_unavailable',
++  'invalid_response',
++  'incomplete',
++  'config_changed',
++  'scope_unavailable',
++  'graph_too_large',
++  'configuration_unavailable',
++  'count_out_of_range',
++])
++const boundSchema: z.ZodType<ModelCapacityBound> = z.discriminatedUnion(
++  'kind',
++  [
++    z.object({ kind: z.literal('finite'), value: countSchema }).strict(),
++    z.object({ kind: z.literal('unlimited') }).strict(),
++    z.object({ kind: z.literal('unavailable') }).strict(),
++  ]
++)
++const resourceFields = {
++  id: z.string().min(1),
++  current: countSchema.nullable(),
++  // Stored policy zero means unlimited, not a finite zero resource.
++  configured_limit: boundSchema.refine(
++    (bound) => bound.kind !== 'finite' || bound.value > 0
++  ),
++  state: stateSchema,
++  error_class: errorClassSchema.optional(),
++}
++const resourceSchema: z.ZodType<ModelConcurrencyResource> = z
++  .discriminatedUnion('kind', [
++    z
++      .object({
++        ...resourceFields,
++        kind: z.literal('channel_pool'),
++        channel_id: countSchema.positive(),
++        pool_id: z
++          .string()
++          .refine(
++            (value) =>
++              /^(?:0|-?[1-9][0-9]*)$/.exec(value)?.[0] === value &&
++              BigInt(value) >= -9223372036854775808n &&
++              BigInt(value) <= 9223372036854775807n
++          ),
++      })
++      .strict(),
++    z
++      .object({
++        ...resourceFields,
++        kind: z.literal('account'),
++        account_id: countSchema.positive(),
++      })
++      .strict(),
++  ])
++  .refine((resource) => {
++    if (resource.kind === 'channel_pool') {
++      return (
++        resource.id ===
++        `channel:${resource.channel_id}:pool:${resource.pool_id}`
++      )
++    }
++    return resource.id === `account:${resource.account_id}`
++  })
++const membershipSchema: z.ZodType<ModelConcurrencyMembership> = z
++  .object({
++    id: scopeStringSchema.min(1),
++    channel_pool_id: z.string().min(1),
++    account_resource_id: z.string().min(1).nullable(),
++  })
++  .strict()
++const referenceIdsSchema = z
++  .array(z.string().min(1))
++  .max(MODEL_CONCURRENCY_GRAPH_SIZE)
++const entrySchema: z.ZodType<ModelConcurrencyEntry> = z
++  .object({
++    model: modelSchema,
++    group: groupSchema,
++    config_revision: z.string(),
++    current: countSchema.nullable(),
++    configured_limit: boundSchema,
++    configured_remaining: boundSchema,
++    effective_limit: boundSchema,
++    effective_remaining: boundSchema,
++    scope: z.literal('cluster'),
++    state: stateSchema,
++    error_class: errorClassSchema.optional(),
++    resource_ids: referenceIdsSchema,
++    membership_ids: referenceIdsSchema,
++  })
++  .strict()
++const responseSchema = z.object({
++  success: z.literal(true),
++  data: z
++    .object({
++      sample_time: countSchema.nullable(),
++      enforcement: z.enum(['on', 'off']),
++      resources: z.array(resourceSchema).max(MODEL_CONCURRENCY_GRAPH_SIZE),
++      memberships: z
++        .array(membershipSchema)
++        .max(MODEL_CONCURRENCY_GRAPH_SIZE),
++      items: z.array(entrySchema).min(1).max(MODEL_CONCURRENCY_BATCH_SIZE),
++    })
++    .strict()
++    .refine(hasValidModelConcurrencySnapshot),
++})
++
++function equalCapacityBounds(
++  configured: ModelCapacityBound,
++  effective: ModelCapacityBound
++): boolean {
++  if (configured.kind !== effective.kind) return false
++  if (configured.kind === 'finite' && effective.kind === 'finite') {
++    return configured.value === effective.value
++  }
++  return true
++}
++
++function isValidCapacityRemaining(
++  limit: ModelCapacityBound,
++  remaining: ModelCapacityBound
++): boolean {
++  if (remaining.kind === 'unavailable') return true
++  if (limit.kind === 'unavailable') return false
++  if (limit.kind === 'unlimited') return true
++  return remaining.kind === 'finite' && remaining.value <= limit.value
++}
++
++function hasValidModelConcurrencySnapshot(data: ModelConcurrencyData): boolean {
++  if (data.sample_time === 0) return false
++
++  for (const sample of [...data.resources, ...data.items]) {
++    if (sample.state === 'known' && sample.current === null) return false
++    if (sample.state === 'known' && sample.error_class !== undefined) {
++      return false
++    }
++    if (sample.current !== null && data.sample_time === null) return false
++    if (sample.state !== 'known' && sample.current !== null) return false
++  }
++
++  const resources = new Map<string, ModelConcurrencyResource>()
++  for (const resource of data.resources) {
++    if (resources.has(resource.id)) return false
++    resources.set(resource.id, resource)
++  }
++
++  const memberships = new Map<string, ModelConcurrencyMembership>()
++  const alternatives = new Set<string>()
++  for (const membership of data.memberships) {
++    if (memberships.has(membership.id)) return false
++    if (resources.get(membership.channel_pool_id)?.kind !== 'channel_pool') {
++      return false
++    }
++    if (
++      membership.account_resource_id !== null &&
++      resources.get(membership.account_resource_id)?.kind !== 'account'
++    ) {
++      return false
++    }
++    const alternative = JSON.stringify([
++      membership.channel_pool_id,
++      membership.account_resource_id,
++    ])
++    if (alternatives.has(alternative)) return false
++    alternatives.add(alternative)
++    memberships.set(membership.id, membership)
++  }
++
++  for (const entry of data.items) {
++    const resourceIds = new Set(entry.resource_ids)
++    const membershipIds = new Set(entry.membership_ids)
++    if (resourceIds.size !== entry.resource_ids.length) return false
++    if (membershipIds.size !== entry.membership_ids.length) return false
++    for (const id of resourceIds) {
++      const resource = resources.get(id)
++      if (!resource) return false
++      if (
++        entry.state === 'known' &&
++        (resource.state !== 'known' ||
++          resource.current === null ||
++          resource.configured_limit.kind === 'unavailable')
++      ) {
++        return false
++      }
++    }
++    const connectedResources = new Set<string>()
++    for (const id of membershipIds) {
++      const membership = memberships.get(id)
++      if (!membership || !resourceIds.has(membership.channel_pool_id)) {
++        return false
++      }
++      connectedResources.add(membership.channel_pool_id)
++      if (membership.account_resource_id !== null) {
++        if (!resourceIds.has(membership.account_resource_id)) return false
++        connectedResources.add(membership.account_resource_id)
++      }
++    }
++    if (connectedResources.size !== resourceIds.size) return false
++
++    const bounds = [
++      entry.configured_limit,
++      entry.configured_remaining,
++      entry.effective_limit,
++      entry.effective_remaining,
++    ]
++    if (
++      !isValidCapacityRemaining(
++        entry.configured_limit,
++        entry.configured_remaining
++      ) ||
++      !isValidCapacityRemaining(entry.effective_limit, entry.effective_remaining)
++    ) {
++      return false
++    }
++    // Residual capacity never exceeds its configured ceiling, even though
++    // union occupancy U can exceed L and U + R need not equal L.
++    if (
++      membershipIds.size > 0 &&
++      entry.configured_limit.kind === 'finite' &&
++      entry.configured_limit.value === 0
++    ) {
++      return false
++    }
++    if (
++      entry.state !== 'known' &&
++      entry.configured_remaining.kind !== 'unavailable'
++    ) {
++      return false
++    }
++    if (entry.state === 'known') {
++      if (bounds.some((bound) => bound.kind === 'unavailable')) return false
++      if (
++        membershipIds.size === 0 &&
++        (entry.current !== 0 ||
++          bounds.some((bound) => bound.kind !== 'finite' || bound.value !== 0))
++      ) {
++        return false
++      }
++    }
++    if (
++      data.enforcement === 'off' &&
++      entry.state === 'known' &&
++      membershipIds.size > 0 &&
++      entry.configured_limit.kind !== 'unavailable' &&
++      (entry.effective_limit.kind !== 'unlimited' ||
++        entry.effective_remaining.kind !== 'unlimited')
++    ) {
++      return false
++    }
++    if (
++      entry.configured_limit.kind === 'unavailable' &&
++      (entry.effective_limit.kind !== 'unavailable' ||
++        entry.effective_remaining.kind !== 'unavailable')
++    ) {
++      return false
++    }
++    if (
++      data.enforcement === 'on' &&
++      (!equalCapacityBounds(entry.configured_limit, entry.effective_limit) ||
++        !equalCapacityBounds(
++          entry.configured_remaining,
++          entry.effective_remaining
++        ))
++    ) {
++      return false
++    }
++    // Union occupancy and residual capacity are independent server facts:
++    // neither U <= L nor U + R = L holds for every shared-resource graph.
++  }
++  return true
++}
++
++export async function getModelConcurrency(
++  models: string[],
++  group: string,
++  signal?: AbortSignal
++): Promise<ModelConcurrencyData> {
++  const request = requestSchema.safeParse({ group, models })
++  if (!request.success) {
++    throw createServerError(
++      { message: 'Invalid parameters' },
++      'Invalid parameters'
++    )
++  }
++  signal?.throwIfAborted()
++  const response = await api.request<unknown>({
++    method: 'POST',
++    url: '/api/channel/model_key_route/concurrency',
++    data: request.data,
++    signal,
++  })
++  signal?.throwIfAborted()
++  const payload = requireServerSuccess(response.data)
++  const decoded = responseSchema.safeParse(payload)
++  if (!decoded.success) {
++    throw createServerError({ message: 'Invalid response' }, 'Invalid response')
++  }
++
++  // The page owns sorted model-set batching. Correlate exact IDs, without
++  // trimming, case folding, substring matching or reordering the response.
++  const requestedModels = new Set(request.data.models)
++  const receivedModels = new Set<string>()
++  for (const entry of decoded.data.data.items) {
++    if (
++      entry.group !== request.data.group ||
++      !requestedModels.has(entry.model) ||
++      receivedModels.has(entry.model)
++    ) {
++      throw createServerError(
++        { message: 'Invalid response' },
++        'Invalid response'
++      )
++    }
++    receivedModels.add(entry.model)
++  }
++  if (receivedModels.size !== requestedModels.size) {
++    throw createServerError({ message: 'Invalid response' }, 'Invalid response')
++  }
++  return decoded.data.data
++}
+diff --git a/web/src/features/models/hooks/use-model-concurrency.ts b/web/src/features/models/hooks/use-model-concurrency.ts
+new file mode 100644
+--- /dev/null
++++ b/web/src/features/models/hooks/use-model-concurrency.ts
+@@ -0,0 +1,182 @@
++/*
++Copyright (C) 2023-2026 QuantumNous
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU Affero General Public License as
++published by the Free Software Foundation, either version 3 of the
++License, or (at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++GNU Affero General Public License for more details.
++
++You should have received a copy of the GNU Affero General Public License
++along with this program. If not, see <https://www.gnu.org/licenses/>.
++
++For commercial licensing, please contact support@quantumnous.com
++*/
++import { useQuery, useQueryClient } from '@tanstack/react-query'
++import { useEffect, useMemo, useState } from 'react'
++
++import {
++  CHANNEL_CONCURRENCY_REFRESH_MS,
++  CHANNEL_CONCURRENCY_STALE_AFTER_MS,
++} from '@/features/channels/hooks/use-channel-concurrency'
++import { usePageVisible } from '@/hooks/use-polling-visibility'
++import { getServerErrorStatus } from '@/lib/server-error-message'
++
++import { modelKeyRouteQueryKeys } from '../lib/query-keys'
++import {
++  getModelConcurrency,
++  MODEL_CONCURRENCY_BATCH_SIZE,
++} from '../model-concurrency-api'
++import type {
++  ModelChannelPriorityQueryIdentity,
++  ModelConcurrencyData,
++  ModelConcurrencyEntry,
++} from '../types'
++
++type ModelConcurrencyBatch = {
++  data: ModelConcurrencyData
++  receivedAt: number
++}
++
++export type ModelConcurrencyReading = {
++  entry: ModelConcurrencyEntry
++  data: ModelConcurrencyData
++  stale: boolean
++  refreshFailed: boolean
++}
++
++/** One page timer, including visible collapsed headers, never a timer per row. */
++export function useModelConcurrency(props: {
++  models: string[]
++  group: string
++  identity: ModelChannelPriorityQueryIdentity
++  sessionId?: string
++  available: boolean
++}) {
++  const client = useQueryClient()
++  const pageVisible = usePageVisible()
++  const modelsKey = JSON.stringify([...new Set(props.models)].sort())
++  const models = useMemo<string[]>(() => JSON.parse(modelsKey), [modelsKey])
++  const queryKey = useMemo(
++    () => [
++      ...modelKeyRouteQueryKeys.all,
++      'concurrency',
++      props.group,
++      props.identity.userId,
++      props.identity.role,
++      props.identity.canRead,
++      props.identity.canWrite,
++      props.sessionId,
++      models,
++    ] as const,
++    [
++      props.group,
++      props.identity.userId,
++      props.identity.role,
++      props.identity.canRead,
++      props.identity.canWrite,
++      props.sessionId,
++      models,
++    ]
++  )
++  const active = props.available && props.identity.canRead && models.length > 0
++  const query = useQuery({
++    queryKey,
++    queryFn: async ({ signal }): Promise<ModelConcurrencyBatch[]> => {
++      // Split model scopes only. A model's resource graph is always one sample.
++      const generation = new AbortController()
++      const abortGeneration = () => generation.abort(signal.reason)
++      if (signal.aborted) abortGeneration()
++      else signal.addEventListener('abort', abortGeneration, { once: true })
++
++      try {
++        const requests: Array<Promise<ModelConcurrencyBatch>> = []
++        for (
++          let start = 0;
++          start < models.length;
++          start += MODEL_CONCURRENCY_BATCH_SIZE
++        ) {
++          requests.push(
++            getModelConcurrency(
++              models.slice(start, start + MODEL_CONCURRENCY_BATCH_SIZE),
++              props.group,
++              generation.signal
++            ).then((data) => ({ data, receivedAt: Date.now() }))
++          )
++        }
++        const batches = await Promise.all(requests)
++        signal.throwIfAborted()
++        return batches
++      } catch (error) {
++        // No sibling can publish after one batch fails. Abort this generation
++        // before a retry or the next page tick can start another set of reads.
++        generation.abort(error)
++        throw error
++      } finally {
++        signal.removeEventListener('abort', abortGeneration)
++      }
++    },
++    enabled: active && pageVisible,
++    gcTime: 0,
++    staleTime: 0,
++    refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
++    refetchIntervalInBackground: false,
++    refetchOnWindowFocus: false,
++    meta: { errorToast: false },
++  })
++
++  // Disabling an observer alone does not cancel its HTTP work. In particular,
++  // a hidden tab or unavailable catalog must release the current generation.
++  useEffect(() => {
++    if (!active || !pageVisible) {
++      void client.cancelQueries({ queryKey, exact: true })
++    }
++  }, [active, pageVisible, client, queryKey])
++
++  const [freshnessVersion, freshnessTick] = useState(0)
++  useEffect(() => {
++    const now = Date.now()
++    const deadlines = (query.data ?? [])
++      .map((batch) => batch.receivedAt + CHANNEL_CONCURRENCY_STALE_AFTER_MS)
++      .filter((deadline) => deadline > now)
++    if (!deadlines.length) return
++    const timer = window.setTimeout(
++      () => freshnessTick((tick) => tick + 1),
++      Math.min(...deadlines) - now
++    )
++    return () => window.clearTimeout(timer)
++  }, [query.data, freshnessVersion])
++
++  const status = getServerErrorStatus(query.error)
++  const denied = status === 401 || status === 403
++  const readings = new Map<string, ModelConcurrencyReading>()
++  if (active && !denied) {
++    const requestedModels = new Set(models)
++    for (const batch of query.data ?? []) {
++      const stale = query.isError ||
++        Date.now() - batch.receivedAt >= CHANNEL_CONCURRENCY_STALE_AFTER_MS
++      for (const entry of batch.data.items) {
++        if (entry.group !== props.group || !requestedModels.has(entry.model)) {
++          continue
++        }
++        readings.set(entry.model, {
++          entry,
++          data: batch.data,
++          stale,
++          refreshFailed: query.isError,
++        })
++      }
++    }
++  }
++  return {
++    readings,
++    isPending: active && query.isPending,
++    error: query.error,
++    isError: query.isError,
++    refetch: query.refetch,
++  }
++}
+diff --git a/web/src/features/models/components/model-concurrency-summary.tsx b/web/src/features/models/components/model-concurrency-summary.tsx
+new file mode 100644
+--- /dev/null
++++ b/web/src/features/models/components/model-concurrency-summary.tsx
+@@ -0,0 +1,178 @@
++/*
++Copyright (C) 2023-2026 QuantumNous
++
++This program is free software: you can redistribute it and/or modify
++it under the terms of the GNU Affero General Public License as
++published by the Free Software Foundation, either version 3 of the
++License, or (at your option) any later version.
++
++This program is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++GNU Affero General Public License for more details.
++
++You should have received a copy of the GNU Affero General Public License
++along with this program. If not, see <https://www.gnu.org/licenses/>.
++
++For commercial licensing, please contact support@quantumnous.com
++*/
++import { useTranslation } from 'react-i18next'
++
++import { StatusBadge } from '@/components/status-badge'
++import {
++  Tooltip,
++  TooltipContent,
++  TooltipProvider,
++  TooltipTrigger,
++} from '@/components/ui/tooltip'
++import { toIntlLocale } from '@/i18n/languages'
++import { formatNumber, formatTimestampToDate } from '@/lib/format'
++
++import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
++import type { ModelCapacityBound } from '../types'
++
++/** U/L is coverage, not a utilization percentage or an admission guarantee. */
++export function ModelConcurrencySummary(props: {
++  model: string
++  reading?: ModelConcurrencyReading
++  pending: boolean
++}) {
++  const { t, i18n } = useTranslation()
++  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
++  const reading = props.reading
++  const entry = reading?.entry
++  const boundText = (bound: ModelCapacityBound): string => {
++    if (bound.kind === 'unlimited') return '∞'
++    if (bound.kind === 'unavailable') return t('Unavailable')
++    return formatNumber(bound.value, locale)
++  }
++  let label = t('Unavailable')
++  if (entry) {
++    if (
++      entry.state === 'known' &&
++      entry.resource_ids.length === 0 &&
++      entry.configured_limit.kind === 'finite' &&
++      entry.configured_limit.value === 0
++    ) {
++      label = t('No serving pools')
++    } else {
++      const current = entry.current === null
++        ? t('Unavailable')
++        : formatNumber(entry.current, locale)
++      label = `${current}/${boundText(entry.configured_limit)}`
++    }
++  }
++  let accessibleLabel = `${t('Concurrency')}: ${label}`
++  if (reading?.stale) accessibleLabel += `: ${t('Stale')}`
++
++  return (
++    <div
++      role='group'
++      aria-label={t('Model concurrency for {{model}}', { model: props.model })}
++      className='mr-4 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-xs'
++    >
++      {props.pending && !reading ? (
++        <span
++          aria-label={t('Loading...')}
++          aria-busy='true'
++          className='text-muted-foreground'
++        >
++          …
++        </span>
++      ) : (
++        <TooltipProvider delay={0}>
++          <Tooltip>
++            <TooltipTrigger
++              render={
++                <StatusBadge
++                  label={label}
++                  aria-label={accessibleLabel}
++                  tabIndex={0}
++                  variant={reading?.stale ? 'warning' : 'info'}
++                  copyable={false}
++                  className='font-mono tabular-nums'
++                  data-concurrency-stale={reading?.stale || undefined}
++                />
++              }
++            />
++            <TooltipContent className='flex max-h-[min(24rem,70svh)] max-w-[min(20rem,calc(100vw-2rem))] flex-col items-start overflow-y-auto text-left wrap-anywhere'>
++              <p>{t('Shared serving-pool occupancy, including other models')}</p>
++              {entry && reading && (
++                <>
++                  <p>
++                    {t('Concurrency limit')}: {boundText(entry.configured_limit)}
++                  </p>
++                  <p>
++                    {t('Remaining concurrency')}:{' '}
++                    {boundText(entry.configured_remaining)}
++                  </p>
++                  <p>
++                    {t('Effective concurrency limit')}:{' '}
++                    {boundText(entry.effective_limit)}
++                  </p>
++                  <p>
++                    {t('Effective remaining concurrency')}:{' '}
++                    {boundText(entry.effective_remaining)}
++                  </p>
++                  <p>{t('Scope')}: {t('Cluster')}</p>
++                  <p>
++                    {t('Last updated')}:{' '}
++                    {reading.data.sample_time === null
++                      ? t('Unavailable')
++                      : formatTimestampToDate(
++                          reading.data.sample_time,
++                          'milliseconds'
++                        )}
++                  </p>
++                  {reading.data.resources
++                    .filter((resource) => entry.resource_ids.includes(resource.id))
++                    .map((resource) => (
++                      <p key={resource.id}>
++                        {resource.id}:{' '}
++                        {resource.current === null
++                          ? t('Unavailable')
++                          : formatNumber(resource.current, locale)}
++                        /{boundText(resource.configured_limit)}
++                      </p>
++                    ))}
++                  {reading.data.memberships
++                    .filter((edge) => entry.membership_ids.includes(edge.id))
++                    .map((edge) => (
++                      <p key={edge.id}>
++                        {edge.channel_pool_id}
++                        {edge.account_resource_id
++                          ? ` → ${edge.account_resource_id}`
++                          : ''}
++                      </p>
++                    ))}
++                  {reading.stale && (
++                    <p>
++                      {reading.refreshFailed
++                        ? t('Last known sample; the latest refresh failed')
++                        : t('Stale')}
++                    </p>
++                  )}
++                </>
++              )}
++            </TooltipContent>
++          </Tooltip>
++        </TooltipProvider>
++      )}
++      {reading?.data.enforcement === 'off' && (
++        <StatusBadge
++          label={t('Counting only')}
++          variant='neutral'
++          copyable={false}
++        />
++      )}
++      {reading?.refreshFailed && (
++        <StatusBadge
++          label={t('Refresh failed')}
++          variant='warning'
++          copyable={false}
++          type='text'
++        />
++      )}
++    </div>
++  )
++}

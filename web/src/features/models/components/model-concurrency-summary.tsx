@@ -56,9 +56,10 @@ export function ModelConcurrencySummary(props: {
     ) {
       label = t('No serving pools')
     } else {
-      const current = entry.current === null
-        ? t('Unavailable')
-        : formatNumber(entry.current, locale)
+      const current =
+        entry.current === null
+          ? t('Unavailable')
+          : formatNumber(entry.current, locale)
       label = `${current}/${boundText(entry.configured_limit)}`
     }
   }
@@ -69,13 +70,13 @@ export function ModelConcurrencySummary(props: {
     <div
       role='group'
       aria-label={t('Model concurrency for {{model}}', { model: props.model })}
-      className='mr-4 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-xs'
+      className='mr-4 flex h-5 max-w-full min-w-0 shrink-0 flex-wrap items-center gap-1.5 text-xs'
     >
       {props.pending && !reading ? (
         <span
           aria-label={t('Loading...')}
           aria-busy='true'
-          className='text-muted-foreground'
+          className='text-muted-foreground inline-flex h-5 items-center px-1.5 text-sm'
         >
           …
         </span>
@@ -96,11 +97,14 @@ export function ModelConcurrencySummary(props: {
               }
             />
             <TooltipContent className='flex max-h-[min(24rem,70svh)] max-w-[min(20rem,calc(100vw-2rem))] flex-col items-start overflow-y-auto text-left wrap-anywhere'>
-              <p>{t('Shared serving-pool occupancy, including other models')}</p>
+              <p>
+                {t('Shared serving-pool occupancy, including other models')}
+              </p>
               {entry && reading && (
                 <>
                   <p>
-                    {t('Concurrency limit')}: {boundText(entry.configured_limit)}
+                    {t('Concurrency limit')}:{' '}
+                    {boundText(entry.configured_limit)}
                   </p>
                   <p>
                     {t('Remaining concurrency')}:{' '}
@@ -114,7 +118,9 @@ export function ModelConcurrencySummary(props: {
                     {t('Effective remaining concurrency')}:{' '}
                     {boundText(entry.effective_remaining)}
                   </p>
-                  <p>{t('Scope')}: {t('Cluster')}</p>
+                  <p>
+                    {t('Scope')}: {t('Cluster')}
+                  </p>
                   <p>
                     {t('Last updated')}:{' '}
                     {reading.data.sample_time === null
@@ -125,7 +131,9 @@ export function ModelConcurrencySummary(props: {
                         )}
                   </p>
                   {reading.data.resources
-                    .filter((resource) => entry.resource_ids.includes(resource.id))
+                    .filter((resource) =>
+                      entry.resource_ids.includes(resource.id)
+                    )
                     .map((resource) => (
                       <p key={resource.id}>
                         {resource.id}:{' '}

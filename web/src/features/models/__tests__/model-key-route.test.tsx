@@ -347,6 +347,7 @@ function renderModelsPage(
     capacityData?: ReturnType<typeof modelConcurrencyBatch>
     holdCapacity?: boolean
     failCapacity?: boolean
+    capacityStatus?: number
   } = {}
 ) {
   useAuthStore.getState().auth.setUser({
@@ -416,6 +417,7 @@ function renderModelsPage(
   const primaryModel = options.models?.[0]?.model ?? initialOrder.model
   let capacityData = options.capacityData
   let failCapacity = options.failCapacity ?? false
+  const capacityStatus = options.capacityStatus
   let capacityGate: Promise<void> | undefined
   let releaseCapacity: (() => void) | undefined
   if (options.holdCapacity) {
@@ -444,12 +446,19 @@ function renderModelsPage(
             modelConcurrencyFixture(model, request.group)
           )
         )
-      if (!capacityData)
+      if (!capacityData) {
         response.sample_time = 1704067200000 + capacitySequence++ * 86_400_000
+      }
       const failed = failCapacity
       await capacityGate
-      if (failed)
+      if (capacityStatus !== undefined) {
+        throw Object.assign(new Error('Capacity read failed'), {
+          response: { status: capacityStatus },
+        })
+      }
+      if (failed) {
         return { data: { success: false, message: 'Capacity refresh failed' } }
+      }
       return { data: { success: true, data: response } }
     })
   let failVendorPage = options.failVendorPage
@@ -4461,8 +4470,9 @@ test.each([
       data.resources[1].current = 0
     }
     if (label === '2/∞') {
-      for (const resource of data.resources)
+      for (const resource of data.resources) {
         resource.configured_limit = { kind: 'unlimited' }
+      }
     }
     if (label === '5/1') {
       data.resources[0].current = 5
@@ -4476,8 +4486,9 @@ test.each([
         state: 'unavailable',
         error_class: 'incomplete',
       }
-      if (label === 'Unavailable/Unavailable')
+      if (label === 'Unavailable/Unavailable') {
         data.resources[1].configured_limit = { kind: 'unavailable' }
+      }
     }
     const fixture = renderModelsPage({
       models: [catalog[0]],
@@ -4570,6 +4581,28 @@ test('a pending capacity read and an explicit failed read never display zero and
   } finally {
     await act(async () => fixture.releaseCapacity())
   }
+})
+
+test('a gateway that does not serve the capacity read stops sampling and is not presented as a failure', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const fixture = renderModelsPage({
+    models: [catalog[0]],
+    capacityStatus: 404,
+  })
+  const summary = await screen.findByRole('group', {
+    name: 'Model concurrency for model-alpha',
+  })
+  await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000)
+  })
+  // One probe, then silence: a missing route must not keep a five-second timer
+  // alive or put a retryable failure on a page that has no such capability.
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  expect(within(summary).getByText('Unavailable')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Retry' })
+  ).not.toBeInTheDocument()
 })
 
 test('one five-second page timer refreshes collapsed headers and a failed refresh retains only an accessible stale sample', async () => {
@@ -4669,27 +4702,26 @@ test.each([
     expect(await screen.findByText('3/3')).toBeVisible()
     if (change === 'session') {
       const user = useAuthStore.getState().auth.user
-      if (!user)
+      if (!user) {
         throw new Error('The capacity administrator was not initialized')
+      }
       await act(async () =>
-        useAuthStore
-          .getState()
-          .auth.setBundle({
-            access_token: 'fixture-a',
-            token_type: 'Bearer',
-            access_expires_at: 2,
-            user,
-            session: {
-              sid: 'capacity-sid-a',
-              current: true,
-              login_method: 'password',
-              ip: '',
-              user_agent: '',
-              created_at: 1,
-              last_active_at: 1,
-              expires_at: 2,
-            },
-          })
+        useAuthStore.getState().auth.setBundle({
+          access_token: 'fixture-a',
+          token_type: 'Bearer',
+          access_expires_at: 2,
+          user,
+          session: {
+            sid: 'capacity-sid-a',
+            current: true,
+            login_method: 'password',
+            ip: '',
+            user_agent: '',
+            created_at: 1,
+            last_active_at: 1,
+            expires_at: 2,
+          },
+        })
       )
       await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
     }
@@ -4725,50 +4757,48 @@ test.each([
         await act(async () => {
           if (change === 'session') {
             const user = useAuthStore.getState().auth.user
-            if (!user)
+            if (!user) {
               throw new Error('The capacity administrator was not initialized')
-            useAuthStore
-              .getState()
-              .auth.setBundle({
-                access_token: 'fixture-b',
-                token_type: 'Bearer',
-                access_expires_at: 2,
-                user,
-                session: {
-                  sid: 'capacity-sid-b',
-                  current: true,
-                  login_method: 'password',
-                  ip: '',
-                  user_agent: '',
-                  created_at: 1,
-                  last_active_at: 1,
-                  expires_at: 2,
-                },
-              })
+            }
+            useAuthStore.getState().auth.setBundle({
+              access_token: 'fixture-b',
+              token_type: 'Bearer',
+              access_expires_at: 2,
+              user,
+              session: {
+                sid: 'capacity-sid-b',
+                current: true,
+                login_method: 'password',
+                ip: '',
+                user_agent: '',
+                created_at: 1,
+                last_active_at: 1,
+                expires_at: 2,
+              },
+            })
           } else {
-            useAuthStore
-              .getState()
-              .auth.setUser({
-                id: change === 'identity' ? 8 : 7,
-                username: 'capacity-admin',
-                role: 10,
-                permissions: {
-                  admin_permissions: {
-                    channel: {
-                      read: change !== 'read permission',
-                      write: true,
-                    },
+            useAuthStore.getState().auth.setUser({
+              id: change === 'identity' ? 8 : 7,
+              username: 'capacity-admin',
+              role: 10,
+              permissions: {
+                admin_permissions: {
+                  channel: {
+                    read: change !== 'read permission',
+                    write: true,
                   },
                 },
-              })
+              },
+            })
           }
         })
       }
       expect(screen.queryByText('3/3')).not.toBeInTheDocument()
       expect(signal.aborted).toBe(true)
       await act(async () => fixture.releaseCapacity())
-      if (change === 'read permission' || change === 'forbidden response')
+      if (change === 'read permission' || change === 'forbidden response') {
         expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+      }
       expect(fixture.post).not.toHaveBeenCalled()
     } finally {
       await act(async () => fixture.releaseCapacity())
@@ -4794,11 +4824,12 @@ test('offscreen headers leave the page batch and collapse retains only header sa
   const articles = await screen.findAllByRole('article')
   expect(fixture.capacityRead).not.toHaveBeenCalled()
   act(() => {
-    for (const article of articles)
+    for (const article of articles) {
       observed.get(article)?.(
         [intersectionEntry(article, true)],
         {} as IntersectionObserver
       )
+    }
   })
   await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(1))
   expect(fixture.capacityRead.mock.calls[0][0].data).toEqual({
@@ -4882,38 +4913,44 @@ test.each([
   async (invalid) => {
     const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
     if (invalid === 'missing item') data.items = []
-    if (invalid === 'negative count')
+    if (invalid === 'negative count') {
       data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
         current: -1,
       })
-    if (invalid === 'unsafe count')
+    }
+    if (invalid === 'unsafe count') {
       data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
         current: Number.MAX_SAFE_INTEGER + 1,
       })
-    if (invalid === 'fractional limit')
+    }
+    if (invalid === 'fractional limit') {
       data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
         configured_limit: { kind: 'finite', value: 1.5 },
       })
+    }
     if (invalid === 'wrong group') data.items[0].group = 'premium'
-    if (invalid === 'unknown bound')
+    if (invalid === 'unknown bound') {
       data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
         configured_limit: { kind: 'estimated', value: 0 },
       })
+    }
     if (invalid === 'missing resource') data.resources = []
-    if (invalid === 'historical enforced fields')
+    if (invalid === 'historical enforced fields') {
       data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
         effective_limit: undefined,
         effective_remaining: undefined,
         enforced_limit: { kind: 'unlimited' },
         enforced_remaining: { kind: 'unlimited' },
       })
-    if (invalid === 'unknown referenced resource')
+    }
+    if (invalid === 'unknown referenced resource') {
       data.resources[1] = {
         ...data.resources[1],
         current: null,
         state: 'unavailable',
         error_class: 'incomplete',
       }
+    }
     if (invalid === 'known referenced resource has unknown limit') {
       data.resources[1].configured_limit = { kind: 'unavailable' }
     }
@@ -4975,12 +5012,15 @@ test.each([
       data.items[0].resource_ids[0] = id
     }
     if (invalid === 'duplicate item') data.items.push({ ...data.items[0] })
-    if (invalid === 'duplicate resource')
+    if (invalid === 'duplicate resource') {
       data.resources.push({ ...data.resources[0] })
-    if (invalid === 'duplicate edge')
+    }
+    if (invalid === 'duplicate edge') {
       data.memberships.push({ ...data.memberships[0] })
-    if (invalid === 'duplicate resource ref')
+    }
+    if (invalid === 'duplicate resource ref') {
       data.items[0].resource_ids.push(data.items[0].resource_ids[0])
+    }
     renderModelsPage({ models: [catalog[0]], capacityData: data })
     expect(await screen.findByText('Invalid response')).toBeVisible()
     const summary = screen.getByRole('group', {

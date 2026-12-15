@@ -1,0 +1,55 @@
+diff --git a/web/src/features/models/__tests__/model-key-route.test.tsx b/web/src/features/models/__tests__/model-key-route.test.tsx
+index 1061aa986..f226a1781 100644
+--- a/web/src/features/models/__tests__/model-key-route.test.tsx
++++ b/web/src/features/models/__tests__/model-key-route.test.tsx
+@@ -4308,7 +4308,8 @@ test('shared Account outside load preserves U3 L3 R2 without inventing a full st
+   )
+   await user.tab()
+   expect(reading).toHaveFocus()
+-  const tooltip = await screen.findByRole('tooltip')
++  const tooltip = (await screen.findByText('Shared serving-pool occupancy, including other models')).closest('[data-slot="tooltip-content"]')
++  expect(tooltip).toBeVisible()
+   expect(tooltip).toHaveTextContent('Remaining concurrency: 2')
+   expect(tooltip).toHaveTextContent('Shared serving-pool occupancy, including other models')
+   expect(tooltip).toHaveTextContent('channel:1:pool:0')
+@@ -4360,7 +4361,7 @@ test('counting-only keeps configured U/L and shows effective infinity without tu
+   )
+   await user.tab()
+   expect(within(summary).getByLabelText('Concurrency: 3/3')).toHaveFocus()
+-  expect(await screen.findByRole('tooltip')).toHaveTextContent('Effective concurrency limit: ∞')
++  expect(await screen.findByText('Effective concurrency limit: ∞')).toBeVisible()
+   await user.tab()
+   const empty = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', {
+     current: 0, configured_limit: { kind: 'finite', value: 0 }, configured_remaining: { kind: 'finite', value: 0 },
+@@ -4825,13 +4826,19 @@ test.each([200, 201])('%s visible model scopes use bounded scope batches and kee
+     )
+     await user.tab()
+     expect(within(first).getByLabelText('Concurrency: 3/3')).toHaveFocus()
+-    expect(await screen.findByRole('tooltip')).toHaveTextContent('2024-01-01')
++    const firstTooltip = (await screen.findByText('Shared serving-pool occupancy, including other models')).closest('[data-slot="tooltip-content"]')
++    expect(firstTooltip).toBeVisible()
++    expect(firstTooltip).toHaveTextContent('2024-01-01')
+     act(() =>
+       screen.getByRole('button', { name: 'Expand Keys for ' + models[200].model }).focus()
+     )
+     await user.tab()
+     expect(within(last).getByLabelText('Concurrency: 3/3')).toHaveFocus()
+-    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('2024-01-02'))
++    await waitFor(() => {
++      const lastTooltip = screen.getByText('Shared serving-pool occupancy, including other models').closest('[data-slot="tooltip-content"]')
++      expect(lastTooltip).toBeVisible()
++      expect(lastTooltip).toHaveTextContent('2024-01-02')
++    })
+   }
+   expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
+   expect(fixture.post).not.toHaveBeenCalled()
+@@ -4851,7 +4858,8 @@ test('an exact pool identity larger than two to the power of 53 remains a string
+   )
+   await user.tab()
+   expect(reading).toHaveFocus()
+-  const tooltip = await screen.findByRole('tooltip')
++  const tooltip = (await screen.findByText('Shared serving-pool occupancy, including other models')).closest('[data-slot="tooltip-content"]')
++  expect(tooltip).toBeVisible()
+   expect(tooltip).toHaveTextContent(id)
+   expect(tooltip).not.toHaveTextContent('9007199254740992')
+ })

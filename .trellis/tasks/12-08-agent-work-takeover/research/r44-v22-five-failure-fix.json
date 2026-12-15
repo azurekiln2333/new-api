@@ -1,0 +1,43 @@
+{
+  "status": "SOURCE_READY_NOT_VERIFIED",
+  "baseline_test_commit": "58f35f8a7",
+  "input_log": "E:/MyNewProjects/Temp/new-api-reset-20261212/pr126-r44-integrated-58f35-v22.log",
+  "changed_paths": [
+    {
+      "path": "web/src/features/models/__tests__/model-key-route.test.tsx",
+      "sha256": "C82D2780BC6989480BFA83F06073A1445B4A5BDDC38DE1F6E6EE2E1A1036E323",
+      "bytes": 186681
+    }
+  ],
+  "fixes": [
+    {
+      "cases": [
+        "shared Account outside load",
+        "counting-only",
+        "201 sample timestamps",
+        "exact pool identity"
+      ],
+      "cause": "Base UI/Floating UI useFocus defaults to visibleOnly; synthetic focus does not establish keyboard focus-visible modality.",
+      "change": "Focus the model expansion control then use userEvent.tab to move onto the capacity badge; assert the badge has actual focus before checking the existing tooltip content."
+    },
+    {
+      "case": "forbidden response",
+      "cause": "invalidateQueries resolves the query promise before the batched query observer notification renders its denied result.",
+      "change": "Wait for the actual Forbidden error before asserting data is masked, the old signal is aborted and late successful response stays hidden."
+    }
+  ],
+  "preserved": [
+    "provider-icon test byte-for-byte unchanged",
+    "all R49 tests and source unchanged",
+    "all existing tooltip content and exact pool assertions retained",
+    "all production implementation untouched in this correction"
+  ],
+  "patch": {
+    "path": "E:\\MyNewProjects\\Temp\\new-api-model-capacity-integration-20261213\\.trellis\\tasks\\12-08-agent-work-takeover\\research\\r44-v22-five-failure-tests.patch",
+    "sha256": "BF049945897211F42D291F094C76385C801E41A284F4E02269891B9CF3413A3F"
+  },
+  "verification": {
+    "git_diff_check": "PASS",
+    "tests_typecheck_build_wrapper": "NOT RUN"
+  }
+}

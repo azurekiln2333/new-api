@@ -151,9 +151,7 @@ const responseSchema = z.object({
       sample_time: countSchema.nullable(),
       enforcement: z.enum(['on', 'off']),
       resources: z.array(resourceSchema).max(MODEL_CONCURRENCY_GRAPH_SIZE),
-      memberships: z
-        .array(membershipSchema)
-        .max(MODEL_CONCURRENCY_GRAPH_SIZE),
+      memberships: z.array(membershipSchema).max(MODEL_CONCURRENCY_GRAPH_SIZE),
       items: z.array(entrySchema).min(1).max(MODEL_CONCURRENCY_BATCH_SIZE),
     })
     .strict()
@@ -263,7 +261,10 @@ function hasValidModelConcurrencySnapshot(data: ModelConcurrencyData): boolean {
         entry.configured_limit,
         entry.configured_remaining
       ) ||
-      !isValidCapacityRemaining(entry.effective_limit, entry.effective_remaining)
+      !isValidCapacityRemaining(
+        entry.effective_limit,
+        entry.effective_remaining
+      )
     ) {
       return false
     }

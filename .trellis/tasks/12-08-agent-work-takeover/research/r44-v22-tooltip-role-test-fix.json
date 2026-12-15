@@ -1,0 +1,22 @@
+{
+  "status": "SOURCE_READY_NOT_VERIFIED",
+  "baseline_commit": "3569d39ce",
+  "failure_log": "E:/MyNewProjects/Temp/new-api-reset-20261212/pr126-r44-3569d-v22.log",
+  "path": "web/src/features/models/__tests__/model-key-route.test.tsx",
+  "sha256": "DF872DC408303A52CD38DD84BDD5A93A218633551C68BA37734CF451B178197C",
+  "bytes": 187261,
+  "source_observations": [
+    "All four keyboard focus assertions passed in the latest hosted repro; the failures occur at findByRole(\"tooltip\").",
+    "Installed shared @base-ui/react 1.7.0 TooltipPopup renders its popup div through useRenderElement and does not supply role=\"tooltip\"; the app wrapper also does not supply a role.",
+    "The app shared-tooltip test web/src/components/ui/__tests__/tooltip-contrast.test.tsx locates keyboard-open content by visible text, not a tooltip role.",
+    "Four tests now locate the visible tooltip copy and require its existing data-slot=tooltip-content element to be visible; value/date/pool-id assertions are retained, and each case verifies the currently focused badge before querying shared copy.",
+    "The fifth icon test was left byte-identical. Its lazy loader catches import failures and falls back; the latest 3569d v2.2 log has only five failures (the four tooltip queries plus the forbidden observer case), so the icon failure is no longer present on that head. No additional import or assertion change is warranted."
+  ],
+  "verification": {
+    "git_diff_check": "PASS",
+    "tests": "NOT RUN",
+    "typecheck": "NOT RUN",
+    "wrapper": "NOT RUN",
+    "git_write": "NONE"
+  }
+}

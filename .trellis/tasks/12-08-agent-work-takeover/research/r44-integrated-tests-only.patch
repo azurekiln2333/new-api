@@ -1,0 +1,248 @@
+diff --git a/web/src/features/models/__tests__/model-key-route.test.tsx b/web/src/features/models/__tests__/model-key-route.test.tsx
+index c950e119f..f3f7efc00 100644
+--- a/web/src/features/models/__tests__/model-key-route.test.tsx
++++ b/web/src/features/models/__tests__/model-key-route.test.tsx
+@@ -4402,7 +4402,10 @@ test('one five-second page timer refreshes collapsed headers and a failed refres
+   expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+   expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
+   fixture.allowCapacity()
+-  fixture.setCapacity(modelConcurrencyBatch(catalog.map((item) => modelConcurrencyFixture(item.model, 'default', { current: 1 }))))
++  const recovered = modelConcurrencyBatch(catalog.map((item) => modelConcurrencyFixture(item.model, 'default', { current: 1 })))
++  // One held owner consumes both the selected pool and Account: U1/P1/A1.
++  recovered.resources[0].current = 1
++  fixture.setCapacity(recovered)
+   await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+   expect(await within(summary).findByText('1/3')).toBeVisible()
+   expect(within(summary).queryByText('Refresh failed')).not.toBeInTheDocument()
+@@ -4421,7 +4424,9 @@ test('switching group aborts capacity HTTP and masks both cached and late sample
+     obsolete = fixture.capacityRead.mock.calls[1][0].signal as AbortSignal
+     expect(obsolete.aborted).toBe(false)
+   })
+-  fixture.setCapacity(modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'premium', { current: 1 })]))
++  const premium = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'premium', { current: 1 })])
++  premium.resources[0].current = 1
++  fixture.setCapacity(premium)
+   await user.click(screen.getByRole('combobox', { name: 'Group' }))
+   await user.click(screen.getByRole('option', { name: 'premium' }))
+   expect(screen.queryByText('3/3')).not.toBeInTheDocument()
+@@ -4514,7 +4519,8 @@ test('offscreen headers leave the page batch and collapse retains only header sa
+ 
+ test.each([
+   'missing item', 'negative count', 'unsafe count', 'fractional limit', 'wrong group', 'unknown bound', 'missing resource', 'historical enforced fields',
+-  'unknown referenced resource', 'zero sample time', 'null sample time', 'positive pool overflow', 'negative pool overflow', 'duplicate item', 'duplicate resource', 'duplicate edge', 'duplicate resource ref',
++    'unknown referenced resource', 'known referenced resource has unknown limit', 'residual exceeds limit', 'unlimited residual under finite limit', 'partial response claims exact effective remaining',
++  'zero sample time', 'zero sample time without readings', 'null sample time', 'finite zero resource limit', 'positive pool overflow', 'negative pool overflow', 'duplicate item', 'duplicate resource', 'duplicate edge', 'duplicate resource ref',
+ ])('malformed capacity %s rejects the batch instead of showing a successful zero', async (invalid) => {
+   const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
+   if (invalid === 'missing item') data.items = []
+@@ -4526,8 +4532,53 @@ test.each([
+   if (invalid === 'missing resource') data.resources = []
+   if (invalid === 'historical enforced fields') data.items[0] = modelConcurrencyFixture('model-alpha', 'default', { effective_limit: undefined, effective_remaining: undefined, enforced_limit: { kind: 'unlimited' }, enforced_remaining: { kind: 'unlimited' } })
+   if (invalid === 'unknown referenced resource') data.resources[1] = { ...data.resources[1], current: null, state: 'unavailable', error_class: 'incomplete' }
++  if (invalid === 'known referenced resource has unknown limit') {
++    data.resources[1].configured_limit = { kind: 'unavailable' }
++  }
++  if (invalid === 'residual exceeds limit') {
++    data.items[0].configured_remaining = { kind: 'finite', value: 4 }
++    data.items[0].effective_remaining = { kind: 'finite', value: 4 }
++  }
++  if (invalid === 'unlimited residual under finite limit') {
++    data.items[0].configured_remaining = { kind: 'unlimited' }
++    data.items[0].effective_remaining = { kind: 'unlimited' }
++  }
++  if (invalid === 'partial response claims exact effective remaining') {
++    data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
++      current: null,
++      state: 'partial',
++      error_class: 'incomplete',
++      configured_remaining: { kind: 'unavailable' },
++      effective_remaining: { kind: 'finite', value: 2 },
++    })
++    data.resources[1] = {
++      ...data.resources[1],
++      current: null,
++      state: 'unavailable',
++      error_class: 'incomplete',
++    }
++  }
+   if (invalid === 'zero sample time') data.sample_time = 0
++  if (invalid === 'zero sample time without readings') {
++    data.sample_time = 0
++    data.items[0] = modelConcurrencyFixture('model-alpha', 'default', {
++      current: null,
++      state: 'unavailable',
++      error_class: 'coordinator_unavailable',
++      configured_remaining: { kind: 'unavailable' },
++      effective_remaining: { kind: 'unavailable' },
++    })
++    data.resources = data.resources.map((resource) => ({
++      ...resource,
++      current: null,
++      state: 'unavailable',
++      error_class: 'coordinator_unavailable',
++    }))
++  }
+   if (invalid === 'null sample time') data.sample_time = null
++  if (invalid === 'finite zero resource limit') {
++    data.resources[0].configured_limit = { kind: 'finite', value: 0 }
++  }
+   if (invalid === 'positive pool overflow' || invalid === 'negative pool overflow') {
+     const pool = invalid === 'positive pool overflow' ? '9223372036854775808' : '-9223372036854775809'
+     const id = `channel:1:pool:${pool}`
+@@ -4604,6 +4655,145 @@ test('a long pending refresh becomes accessible stale at ten seconds without a f
+   await act(async () => fixture.releaseCapacity())
+ })
+ 
++test('a failed capacity generation aborts pending sibling batches before Retry and ignores their late responses', async () => {
++  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
++  const observed = new Map<Element, IntersectionObserverCallback>()
++  vi.stubGlobal('IntersectionObserver', class {
++    constructor(private callback: IntersectionObserverCallback) {}
++    observe(target: Element) { observed.set(target, this.callback) }
++    disconnect() {}
++  })
++  const models = Array.from({ length: 201 }, (_, index) => ({
++    ...catalog[1],
++    model: `capacity-generation-${String(index + 1).padStart(3, '0')}`,
++  }))
++  const requests: Array<{
++    models: string[]
++    signal: AbortSignal
++    respond: (success: boolean) => void
++  }> = []
++  const user = userEvent.setup()
++  const fixture = renderModelsPage({ models })
++  fixture.capacityRead.mockImplementation(async (config) => {
++    const request = config.data as { group: string; models: string[] }
++    const current = requests.length < 2 ? 3 : 1
++    const data = modelConcurrencyBatch(request.models.map((model) =>
++      modelConcurrencyFixture(model, request.group, { current })
++    ))
++    if (current === 1) data.resources[0].current = 1
++    // The obsolete HTTP boundary deliberately resolves after abort, so the real
++    // reader must consume its signal before accepting any late payload.
++    const success = await new Promise<boolean>((resolve) => {
++      requests.push({
++        models: request.models,
++        signal: config.signal as AbortSignal,
++        respond: resolve,
++      })
++    })
++    if (!success) {
++      return { data: { success: false, message: 'Capacity batch rejected' } }
++    }
++    return { data: { success: true, data } }
++  })
++  try {
++    const articles = await screen.findAllByRole('article')
++    act(() => {
++      for (const article of articles) {
++        observed.get(article)?.([intersectionEntry(article, true)], {} as IntersectionObserver)
++      }
++    })
++    await waitFor(() => expect(requests).toHaveLength(2))
++    expect(requests.map((request) => request.models.length)).toEqual([200, 1])
++    expect(requests[1].signal.aborted).toBe(false)
++    await act(async () => requests[0].respond(false))
++    expect(await screen.findByText('Capacity batch rejected')).toBeVisible()
++    expect(requests[1].signal.aborted).toBe(true)
++    const first = screen.getByRole('group', { name: `Model concurrency for ${models[0].model}` })
++    const last = screen.getByRole('group', { name: `Model concurrency for ${models[200].model}` })
++    expect(within(first).getByText('Unavailable')).toBeVisible()
++    expect(within(last).getByText('Unavailable')).toBeVisible()
++
++    await user.click(screen.getByRole('button', { name: 'Retry' }))
++    await waitFor(() => expect(requests).toHaveLength(4))
++    expect(requests[1].signal.aborted).toBe(true)
++    expect(requests[2].signal.aborted).toBe(false)
++    expect(requests[3].signal.aborted).toBe(false)
++    await act(async () => {
++      requests[2].respond(true)
++      requests[3].respond(true)
++    })
++    expect(await within(first).findByText('1/3')).toBeVisible()
++    expect(within(last).getByText('1/3')).toBeVisible()
++    await act(async () => requests[1].respond(true))
++    expect(within(first).getByText('1/3')).toBeVisible()
++    expect(within(last).getByText('1/3')).toBeVisible()
++    expect(within(last).queryByText('3/3')).not.toBeInTheDocument()
++    expect(fixture.capacityRead).toHaveBeenCalledTimes(4)
++    expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
++    expect(fixture.post).not.toHaveBeenCalled()
++  } finally {
++    await act(async () => {
++      for (const request of requests) request.respond(true)
++    })
++  }
++}, 60_000)
++
++test('a new group waits for its own header observer before sampling a same-name model', async () => {
++  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
++  const observed = new Map<Element, IntersectionObserverCallback>()
++  vi.stubGlobal('IntersectionObserver', class {
++    constructor(private callback: IntersectionObserverCallback) {}
++    observe(target: Element) { observed.set(target, this.callback) }
++    disconnect() {}
++  })
++  const user = userEvent.setup()
++  const fixture = renderModelsPage({ models: [catalog[0]] })
++  try {
++    const original = await screen.findByRole('article', { name: 'model-alpha' })
++    act(() => observed.get(original)?.([intersectionEntry(original, true)], {} as IntersectionObserver))
++    expect(await screen.findByText('3/3')).toBeVisible()
++    await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
++    fixture.holdCapacity()
++    act(() => { void fixture.client.invalidateQueries({ queryKey: ['models', 'key-route', 'concurrency'] }) })
++    await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(2))
++    const obsolete = fixture.capacityRead.mock.calls[1][0].signal as AbortSignal
++    const premium = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'premium', { current: 1 })])
++    premium.resources[0].current = 1
++    fixture.setCapacity(premium)
++
++    await user.click(screen.getByRole('combobox', { name: 'Group' }))
++    await user.click(screen.getByRole('option', { name: 'premium' }))
++    const replacement = screen.getByRole('article', { name: 'model-alpha' })
++    expect(replacement).not.toBe(original)
++    await waitFor(() => expect(obsolete.aborted).toBe(true))
++    expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
++    expect(screen.queryByText('3/3')).not.toBeInTheDocument()
++    act(() => {
++      // A late callback from the departed card remains scoped to default.
++      observed.get(original)?.([intersectionEntry(original, true)], {} as IntersectionObserver)
++      observed.get(replacement)?.([intersectionEntry(replacement, false)], {} as IntersectionObserver)
++    })
++    await act(async () => fixture.releaseCapacity())
++    await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
++    expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
++
++    act(() => observed.get(replacement)?.([intersectionEntry(replacement, true)], {} as IntersectionObserver))
++    expect(await screen.findByText('1/3')).toBeVisible()
++    expect(fixture.capacityRead).toHaveBeenCalledTimes(3)
++    expect(fixture.capacityRead.mock.calls[2][0].data).toEqual({ group: 'premium', models: ['model-alpha'] })
++    await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
++    act(() => observed.get(original)?.([intersectionEntry(original, false)], {} as IntersectionObserver))
++    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
++    await waitFor(() => expect(fixture.capacityRead).toHaveBeenCalledTimes(4))
++    expect(fixture.capacityRead.mock.calls[3][0].data).toEqual({ group: 'premium', models: ['model-alpha'] })
++    expect(screen.getByText('1/3')).toBeVisible()
++    expect(fixture.get.mock.calls.filter(([url]) => url === '/api/channel/model_key_route/order')).toHaveLength(0)
++    expect(fixture.post).not.toHaveBeenCalled()
++  } finally {
++    await act(async () => fixture.releaseCapacity())
++  }
++})
++
+ test.each([200, 201])('%s visible model scopes use bounded scope batches and keep each sample timestamp', async (count) => {
+   const models = Array.from({ length: count }, (_, index) => ({ ...catalog[1], model: `capacity-model-${String(index + 1).padStart(3, '0')}` }))
+   const fixture = renderModelsPage({ models })
+@@ -4650,7 +4840,9 @@ test('header polling updates occupancy without replacing a pending full route sa
+   await waitFor(() => expect(fixture.post).toHaveBeenCalledWith('/api/channel/model_key_route/order', {
+     model: 'model-alpha', group: 'default', revision: 'alpha-default-v1', entry_ids: ['9007199254740995', '9007199254740993'],
+   }, expect.anything()))
+-  fixture.setCapacity(modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', { current: 1, config_revision: 'capacity-remote-v2' })]))
++  const refreshed = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha', 'default', { current: 1, config_revision: 'capacity-remote-v2' })])
++  refreshed.resources[0].current = 1
++  fixture.setCapacity(refreshed)
+   await act(async () => { await fixture.client.invalidateQueries({ queryKey: ['models', 'key-route', 'concurrency'] }) })
+   expect(await screen.findByText('1/3')).toBeVisible()
+   expect(within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')).toBeVisible()

@@ -1,0 +1,225 @@
+{
+  "task": ".trellis/tasks/12-08-agent-work-takeover",
+  "scope": "R44 hunk integration on PR111 family",
+  "base": "c4cb8e0c396e63a99ba3fd3fa8637388449e1c3b",
+  "status": "SOURCE_READY_NOT_VERIFIED",
+  "worktree": "E:\\MyNewProjects\\Temp\\new-api-model-capacity-integration-20261213",
+  "test": {
+    "path": "web/src/features/models/__tests__/model-key-route.test.tsx",
+    "sha256": "62E306C2E5C3FA51C95201876DA557F62B3C5FE110B03F210333752523B11D24",
+    "bytes": 185817,
+    "test_declarations_before": 85,
+    "test_declarations_after": 87,
+    "all_pre_capacity_content_unchanged": true,
+    "added_malformed_cases": 6
+  },
+  "production": [
+    {
+      "path": "web/src/features/models/model-concurrency-api.ts",
+      "sha256": "8F7271586763C4FACE342174809A29FF3B14325D52174EC1D6DD381EC53F17E0",
+      "bytes": 11932
+    },
+    {
+      "path": "web/src/features/models/types.ts",
+      "sha256": "321BFE51038A4E042759B51B0E0B764AD27862ABFF7600D0BA6D52BA039C178B",
+      "bytes": 14743
+    },
+    {
+      "path": "web/src/features/models/hooks/use-model-concurrency.ts",
+      "sha256": "3292FA8C55BF98766C912851B1D3B60549D32AFE6FF03F079A17FB50AEA7EAA0",
+      "bytes": 5952
+    },
+    {
+      "path": "web/src/features/models/components/model-concurrency-summary.tsx",
+      "sha256": "532E7148BA7AD2700EE8B58F896F1AEDFBB4FB9D2E3295C70E6D000F9FD26617",
+      "bytes": 6412
+    },
+    {
+      "path": "web/src/features/models/components/model-key-route-card.tsx",
+      "sha256": "1B957CEC1CFE375E743C1C2FF2413248D4525EE65C84738F64BD69275F9B23B4",
+      "bytes": 13452
+    },
+    {
+      "path": "web/src/features/models/components/model-routing-section.tsx",
+      "sha256": "007A6067FF33086E919EEB3326418B818684D1474755703CDF7DF0566D66D467",
+      "bytes": 18675
+    },
+    {
+      "path": "web/src/i18n/locales/en.json",
+      "sha256": "1C77DC3BCFBA4DACB5E2280E8DD71B188D90F04410ABFDC5E0851E6879A4B9CB",
+      "bytes": 702546
+    },
+    {
+      "path": "web/src/i18n/locales/fr.json",
+      "sha256": "A7CE50B383D3FBBC876B6D2BC319434E0D8BDB61DF5A905132CDA432B2AAF068",
+      "bytes": 791877
+    },
+    {
+      "path": "web/src/i18n/locales/ja.json",
+      "sha256": "6DD2E95145993BC37A7D9DA29FC35BA22E6540055CEEE6249233DEBE6E57CEF9",
+      "bytes": 848060
+    },
+    {
+      "path": "web/src/i18n/locales/ru.json",
+      "sha256": "D8ABABFFAEDEB77A515C1F4233172C9DE0179706460CE52DD1583B51E4B0CB14",
+      "bytes": 1014281
+    },
+    {
+      "path": "web/src/i18n/locales/vi.json",
+      "sha256": "CE85A5D74EAE718E233E2C21468983AEF75C7A46A6A081279FB82B457E8C2520",
+      "bytes": 815965
+    },
+    {
+      "path": "web/src/i18n/locales/zh-TW.json",
+      "sha256": "E243DF9EE8932A937CA71CE947DFF21CBB6FA4F18B798CBCCBB18B2ADE5A03DE",
+      "bytes": 681137
+    },
+    {
+      "path": "web/src/i18n/locales/zh.json",
+      "sha256": "37E8C0794E4BBAC98ED70836C6B405FC192F5F67D41E6C24264D7E05E1C757C5",
+      "bytes": 678979
+    }
+  ],
+  "excluded_unchanged": [
+    {
+      "path": "web/src/features/models/components/model-key-route-list.tsx",
+      "sha256": "980D9B4EA7FC7B417FB4C098895AF44C670D35E7C28CDC15B5D10C9BE6AA5918"
+    },
+    {
+      "path": "web/src/features/models/hooks/use-model-key-route-drag.ts",
+      "sha256": "620127C7333444E456FA70353DCF156C1896F2D03E75C5DB52CFA4A7F23BCA29"
+    },
+    {
+      "path": "web/src/stores/model-routing-preferences-store.ts",
+      "sha256": "A71DB3FC519B5F20A61A88C4BE5DC1ACA9247E64AFA7EE334F97FA969A88F8AB"
+    },
+    {
+      "path": "web/scripts/add-missing-keys.mjs",
+      "sha256": "F4AC4F10B639D840FE00FE1BF399C884D89B445A133E85A56A83759E18C3725C"
+    }
+  ],
+  "locale_preservation": {
+    "en": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "fr": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "ja": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "ru": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "vi": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "zh-TW": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    },
+    "zh": {
+      "added_keys": [
+        "Counting only",
+        "Effective concurrency limit",
+        "Effective remaining concurrency",
+        "Failed to load model concurrency",
+        "Model concurrency for {{model}}",
+        "No serving pools",
+        "Remaining concurrency",
+        "Shared serving-pool occupancy, including other models"
+      ],
+      "existing_keys_preserved": 8955
+    }
+  },
+  "six_model_files_equal_frozen_logical_source": {
+    "web/src/features/models/model-concurrency-api.ts": true,
+    "web/src/features/models/types.ts": true,
+    "web/src/features/models/hooks/use-model-concurrency.ts": true,
+    "web/src/features/models/components/model-concurrency-summary.tsx": true,
+    "web/src/features/models/components/model-key-route-card.tsx": true,
+    "web/src/features/models/components/model-routing-section.tsx": true
+  },
+  "validation": {
+    "git_diff_check": "PASS",
+    "tests": "NOT RUN",
+    "typecheck": "NOT RUN",
+    "lint_format_build": "NOT RUN",
+    "browser": "NOT RUN",
+    "git_writes": "NONE"
+  },
+  "root_test_commit_observed": "58f35f8a7",
+  "artifacts": [
+    {
+      "path": "E:\\MyNewProjects\\Temp\\new-api-model-capacity-integration-20261213\\.trellis\\tasks\\12-08-agent-work-takeover\\research\\r44-integrated-tests-only.patch",
+      "sha256": "DB74AC20905697769D06085325E6CAAB44F6C8A77234DE805706A26F781635A4"
+    },
+    {
+      "path": "E:\\MyNewProjects\\Temp\\new-api-model-capacity-integration-20261213\\.trellis\\tasks\\12-08-agent-work-takeover\\research\\r44-integrated-production13.patch",
+      "sha256": "4CC02CC6072C7FF013DDC7D1AB5CCCA9179DC10A0CB0DD63B6B5120195EF5191"
+    },
+    {
+      "path": "E:\\MyNewProjects\\Temp\\new-api-model-capacity-integration-20261213\\.trellis\\tasks\\12-08-agent-work-takeover\\research\\r44-integration-source-handoff.md",
+      "sha256": "FA2AECFEEDC67631A6430BCBF8EFB912676BC26F1B0D86AE785D8DFAB208722F"
+    }
+  ]
+}

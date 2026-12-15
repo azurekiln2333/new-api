@@ -37,6 +37,14 @@ import type {
   ModelConcurrencyEntry,
 } from '../types'
 
+/**
+ * Statuses that mean the running gateway does not serve this read at all,
+ * rather than that one sample failed.
+ */
+function isUnservedRoute(status: number | undefined): boolean {
+  return status === 404 || status === 405 || status === 501
+}
+
 type ModelConcurrencyBatch = {
   data: ModelConcurrencyData
   receivedAt: number
@@ -62,17 +70,18 @@ export function useModelConcurrency(props: {
   const modelsKey = JSON.stringify([...new Set(props.models)].sort())
   const models = useMemo<string[]>(() => JSON.parse(modelsKey), [modelsKey])
   const queryKey = useMemo(
-    () => [
-      ...modelKeyRouteQueryKeys.all,
-      'concurrency',
-      props.group,
-      props.identity.userId,
-      props.identity.role,
-      props.identity.canRead,
-      props.identity.canWrite,
-      props.sessionId,
-      models,
-    ] as const,
+    () =>
+      [
+        ...modelKeyRouteQueryKeys.all,
+        'concurrency',
+        props.group,
+        props.identity.userId,
+        props.identity.role,
+        props.identity.canRead,
+        props.identity.canWrite,
+        props.sessionId,
+        models,
+      ] as const,
     [
       props.group,
       props.identity.userId,
@@ -123,7 +132,13 @@ export function useModelConcurrency(props: {
     enabled: active && pageVisible,
     gcTime: 0,
     staleTime: 0,
-    refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
+    // A gateway built before this read existed answers 404 forever. Stop the
+    // recurring sample once that is proven instead of re-reading it every five
+    // seconds for the life of the page.
+    refetchInterval: (current) =>
+      isUnservedRoute(getServerErrorStatus(current.state.error))
+        ? false
+        : CHANNEL_CONCURRENCY_REFRESH_MS,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
@@ -153,11 +168,16 @@ export function useModelConcurrency(props: {
 
   const status = getServerErrorStatus(query.error)
   const denied = status === 401 || status === 403
+  // A route this gateway does not serve is a capability gap, not a failed
+  // sample: presenting it as a retryable error inserts a banner above the card
+  // list, which shifts the last card out of view and stops its own polling.
+  const unserved = isUnservedRoute(status)
   const readings = new Map<string, ModelConcurrencyReading>()
   if (active && !denied) {
     const requestedModels = new Set(models)
     for (const batch of query.data ?? []) {
-      const stale = query.isError ||
+      const stale =
+        query.isError ||
         Date.now() - batch.receivedAt >= CHANNEL_CONCURRENCY_STALE_AFTER_MS
       for (const entry of batch.data.items) {
         if (entry.group !== props.group || !requestedModels.has(entry.model)) {
@@ -174,9 +194,11 @@ export function useModelConcurrency(props: {
   }
   return {
     readings,
-    isPending: active && query.isPending,
-    error: query.error,
-    isError: query.isError,
+    /** True when this gateway does not serve the capacity read at all. */
+    unserved,
+    isPending: active && !unserved && query.isPending,
+    error: unserved ? null : query.error,
+    isError: !unserved && query.isError,
     refetch: query.refetch,
   }
 }
