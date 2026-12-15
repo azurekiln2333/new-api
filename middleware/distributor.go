@@ -779,6 +779,7 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	entryID := state.KeyRouteEntryID
 	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
+	excludedIDs = append(slices.Clone(excludedIDs), state.CapacityRejectedKeyEntryIDs...)
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
 	}
@@ -810,7 +811,7 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
-	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
+	if !ok || current.ChannelID != selected.ChannelID || current.AuthorizationEpoch != selected.AuthorizationEpoch || current.Revision != selected.Revision || current.Key != selected.Key {
 		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	excluded := make([]int64, 0, len(channel.KeyEntryIDs)-1)

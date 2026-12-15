@@ -156,69 +156,51 @@ func streamMetaResponseZhipu2OpenAI(zhipuResponse *ZhipuStreamMetaResponse) (*dt
 }
 
 func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	closeBody := helper.CloseStreamBodyOnCancel(c.Request.Context(), resp)
+	defer closeBody()
 	var usage *dto.Usage
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
-	dataChan := make(chan string)
-	metaChan := make(chan string)
-	stopChan := make(chan bool)
-	go func() {
-		for scanner.Scan() {
-			data := scanner.Text()
-			lines := strings.Split(data, "\n")
-			for i, line := range lines {
-				if len(line) < 5 {
-					continue
+	helper.SetEventStreamHeaders(c)
+	c.Stream(func(w io.Writer) bool {
+		for c.Request.Context().Err() == nil && scanner.Scan() {
+			line := scanner.Text()
+			if data, ok := strings.CutPrefix(line, "data:"); ok {
+				response := streamResponseZhipu2OpenAI(data)
+				jsonResponse, err := common.Marshal(response)
+				if err != nil {
+					common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
+					return true
 				}
-				if line[:5] == "data:" {
-					dataChan <- line[5:]
-					if i != len(lines)-1 {
-						dataChan <- "\n"
-					}
-				} else if line[:5] == "meta:" {
-					metaChan <- line[5:]
-				}
+				c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+				return true
 			}
+			if data, ok := strings.CutPrefix(line, "meta:"); ok {
+				var zhipuResponse ZhipuStreamMetaResponse
+				if err := common.Unmarshal([]byte(data), &zhipuResponse); err != nil {
+					common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
+					return true
+				}
+				response, zhipuUsage := streamMetaResponseZhipu2OpenAI(&zhipuResponse)
+				jsonResponse, err := common.Marshal(response)
+				if err != nil {
+					common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
+					return true
+				}
+				usage = zhipuUsage
+				c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
+				return true
+			}
+		}
+		if c.Request.Context().Err() != nil {
+			return false
 		}
 		if err := scanner.Err(); err != nil {
 			common.SysLog(common.LogText("error reading stream: %s", err.Error()))
 		}
-		stopChan <- true
-	}()
-	helper.SetEventStreamHeaders(c)
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case data := <-dataChan:
-			response := streamResponseZhipu2OpenAI(data)
-			jsonResponse, err := json.Marshal(response)
-			if err != nil {
-				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
-				return true
-			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
-			return true
-		case data := <-metaChan:
-			var zhipuResponse ZhipuStreamMetaResponse
-			err := json.Unmarshal([]byte(data), &zhipuResponse)
-			if err != nil {
-				common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
-				return true
-			}
-			response, zhipuUsage := streamMetaResponseZhipu2OpenAI(&zhipuResponse)
-			jsonResponse, err := json.Marshal(response)
-			if err != nil {
-				common.SysLog(common.LogText("error marshalling stream response: %s", err.Error()))
-				return true
-			}
-			usage = zhipuUsage
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
-			return true
-		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
-			return false
-		}
+		c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+		return false
 	})
-	service.CloseResponseBodyGracefully(resp)
 	return usage, nil
 }
 

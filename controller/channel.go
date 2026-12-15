@@ -999,6 +999,11 @@ func AddChannel(c *gin.Context) {
 	// Only stable-allocation management assigns a protocol to an existing Key.
 	if addChannelRequest.Channel != nil {
 		addChannelRequest.Channel.ChannelInfo.MultiKeyUpstreamProtocols = nil
+		addChannelRequest.Channel.ChannelInfo.ConcurrencyGroups = nil
+		addChannelRequest.Channel.ChannelInfo.KeyConcurrencyGroups = nil
+		addChannelRequest.Channel.ChannelInfo.CapacityRevisions = nil
+		addChannelRequest.Channel.ChannelInfo.AuthorizationEpoch = 0
+		addChannelRequest.Channel.ChannelInfo.ConcurrencyGroupSequence = 0
 	}
 	baseURLFromPluginDefault := addChannelRequest.Channel != nil &&
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
@@ -2325,6 +2330,10 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
+	clone.ChannelInfo.ConcurrencyGroups = slices.Clone(origin.ChannelInfo.ConcurrencyGroups)
+	clone.ChannelInfo.KeyConcurrencyGroups = maps.Clone(origin.ChannelInfo.KeyConcurrencyGroups)
+	clone.ChannelInfo.CapacityRevisions = nil
+	clone.ChannelInfo.AuthorizationEpoch = 0
 	clone.KeyEntryNames = maps.Clone(origin.KeyEntryNames)
 	service.DropPluginCredentials(&clone)
 	// Retain source IDs only to address the read-only Name projection while
@@ -2384,6 +2393,9 @@ type MultiKeyManageRequest struct {
 	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
 	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
+	ConcurrencyGroupID         *string                  `json:"concurrency_group_id,omitempty"`
+	GroupID                    string                   `json:"group_id,omitempty"`
+	ConfirmAssigned            bool                     `json:"confirm_assigned,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
 	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
@@ -2443,6 +2455,9 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.KeyEntryNames = nil
 	singleKeyChannel.KeyEntryRemarks = nil
 	singleKeyChannel.KeyEntryConcurrentRequests = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = 0
 	if len(sourceIndex) > 0 {
 		index := sourceIndex[0]
 		keys := channel.GetKeys()
@@ -2451,6 +2466,13 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			singleKeyChannel.KeyEntryRevisions = []int64{channel.KeyEntryRevisions[index]}
 			singleKeyChannel.KeyEntryIDStrings = singleKeyChannel.ChannelKeyEntryIDsAsStrings()
 			entryID := channel.KeyEntryIDs[index]
+			if groupID := channel.ChannelInfo.KeyConcurrencyGroups[strconv.FormatInt(entryID, 10)]; groupID > 0 {
+				if group, exists := channel.ConcurrencyGroup(groupID); exists {
+					singleKeyChannel.ChannelInfo.ConcurrencyGroups = []model.ChannelConcurrencyGroup{group}
+					singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = map[string]int64{strconv.FormatInt(entryID, 10): groupID}
+					singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = channel.ChannelInfo.ConcurrencyGroupSequence
+				}
+			}
 			singleKeyChannel.KeyEntryNames = map[int64]string{entryID: channel.KeyEntryNames[entryID]}
 			singleKeyChannel.KeyEntryRemarks = map[int64]string{entryID: channel.KeyEntryRemarks[entryID]}
 			if limit := channel.KeyEntryConcurrentRequests[entryID]; limit != nil {
@@ -2487,13 +2509,14 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 
 // MultiKeyStatusResponse represents the response for key status query
 type MultiKeyStatusResponse struct {
-	Revision       int64       `json:"revision"`
-	QuotaSupported bool        `json:"quota_supported"`
-	Keys           []KeyStatus `json:"keys"`
-	Total          int         `json:"total"`
-	Page           int         `json:"page"`
-	PageSize       int         `json:"page_size"`
-	TotalPages     int         `json:"total_pages"`
+	Revision          int64                         `json:"revision"`
+	QuotaSupported    bool                          `json:"quota_supported"`
+	ConcurrencyGroups []channelConcurrencyGroupView `json:"concurrency_groups"`
+	Keys              []KeyStatus                   `json:"keys"`
+	Total             int                           `json:"total"`
+	Page              int                           `json:"page"`
+	PageSize          int                           `json:"page_size"`
+	TotalPages        int                           `json:"total_pages"`
 	// Statistics
 	EnabledCount        int `json:"enabled_count"`
 	ManualDisabledCount int `json:"manual_disabled_count"`
@@ -2511,6 +2534,7 @@ type KeyStatus struct {
 	EffectiveModelMapping string                   `json:"effective_model_mapping"`
 	Remark                string                   `json:"remark"`
 	MaxConcurrentRequests *int                     `json:"max_concurrent_requests"`
+	ConcurrencyGroupID    string                   `json:"concurrency_group_id"`
 	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
 	Index                 int                      `json:"index"`
 	Status                int                      `json:"status"` // 1: enabled, 2: disabled
@@ -2603,7 +2627,8 @@ func ManageMultiKeys(c *gin.Context) {
 	// Mutations retain the polling lock. Status reads use a fresh database
 	// snapshot and must not hold this mutex through budget/name enrichment.
 	lock := model.GetChannelPollingLock(request.ChannelId)
-	locked := request.Action != "get_key_status"
+	readOnly := request.Action == "get_key_status" || request.Action == "get_concurrency_groups"
+	locked := !readOnly
 	if locked {
 		lock.Lock()
 	}
@@ -2614,13 +2639,13 @@ func ManageMultiKeys(c *gin.Context) {
 	}()
 
 	var channel *model.Channel
-	if request.Action == "get_key_status" {
+	if readOnly {
 		channel, err = model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), request.ChannelId)
 	} else {
 		channel, err = model.GetChannelById(request.ChannelId, true)
 	}
 	if err != nil {
-		if request.Action == "get_key_status" && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
+		if readOnly && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
 			channelKeyManageError(c, err)
 		} else {
 			common.ApiErrorT(c, "Channel does not exist")
@@ -2628,6 +2653,17 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
+	if request.Action == "get_concurrency_groups" {
+		markAuditLogged(c)
+		common.ApiSuccess(c, gin.H{"revision": channel.ChannelInfo.KeyEntryRevision, "concurrency_groups": channelConcurrencyGroupViews(c, channel)})
+		return
+	}
+	if isChannelConcurrencyGroupAction(request.Action) {
+		lock.Unlock()
+		locked = false
+		handleChannelConcurrencyGroupAction(c, request)
+		return
+	}
 	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
 		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
@@ -2729,6 +2765,7 @@ func ManageMultiKeys(c *gin.Context) {
 				Name:                  channel.KeyEntryNames[channel.ChannelKeyEntryID(i)],
 				Remark:                channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)],
+				ConcurrencyGroupID:    channelConcurrencyGroupID(channel, channel.ChannelKeyEntryID(i)),
 				Index:                 i,
 				Status:                status,
 				DisabledTime:          disabledTime,
@@ -2829,6 +2866,7 @@ func ManageMultiKeys(c *gin.Context) {
 			"data": MultiKeyStatusResponse{
 				Revision:            channel.ChannelInfo.KeyEntryRevision,
 				QuotaSupported:      quotaSupported,
+				ConcurrencyGroups:   channelConcurrencyGroupViews(c, channel),
 				Keys:                pageKeyStatusList,
 				Total:               filteredTotal, // Total of filtered results
 				Page:                page,
@@ -3278,7 +3316,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	switch action {
 	case "append_keys":
 		return true
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false

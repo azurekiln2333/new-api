@@ -371,6 +371,13 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 		if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
 			continue
 		}
+		allocation, selected := channel.ChannelAllocationByPosition(index)
+		if selected && slices.ContainsFunc(state.CapacityRejectedKeyEntryIDs, func(id int64) bool {
+			rejected, exists := channel.ChannelAllocationByPosition(slices.Index(channel.KeyEntryIDs, id))
+			return exists && rejected.CapacityPoolID() == allocation.CapacityPoolID()
+		}) {
+			continue
+		}
 		if status, found := channel.ChannelInfo.MultiKeyStatusList[index]; found && status != common.ChannelStatusEnabled {
 			continue
 		}
@@ -563,7 +570,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
-	if retry.GetRetry() == 0 && len(state.FailedChannelIDs) == 0 && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
+	if retry.GetRetry() == 0 && len(state.FailedChannelIDs) == 0 && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.CapacityRejectedKeyEntryIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
 		// A key bound to the requesting user routes the first attempt to the
 		// channel carrying it, before session affinity. Retries keep the
 		// ordinary group routing so a failing bound channel can fail over.

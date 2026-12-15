@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -546,10 +547,27 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	return changed
 }
 func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []ChannelKeyEntry) error {
+	if channel.ChannelInfo.KeyEntryRevision < 0 || channel.ChannelInfo.KeyEntryRevision == math.MaxInt64 {
+		return ErrChannelKeyEntryRevisionStale
+	}
+	for _, entry := range retired {
+		if entry.ConfigRevision <= 0 || entry.ConfigRevision == math.MaxInt64 {
+			return ErrChannelKeyEntryRevisionStale
+		}
+	}
 	now := common.GetTimestamp()
 	managed := map[string]bool{}
+	var groupMembership map[string]int64
+	if len(channel.ChannelInfo.KeyConcurrencyGroups) > 0 {
+		groupMembership = make(map[string]int64, len(entries))
+	}
 	for i := range entries {
 		entry := &entries[i]
+		sourceID := entry.Id
+		if sourceID == 0 && channel.ChannelInfo.KeyEntryRevision == 0 {
+			sourceID = channel.ChannelKeyEntryID(i)
+		}
+		groupID := channel.ChannelInfo.KeyConcurrencyGroups[formatKeyEntryID(sourceID)]
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
 		if err != nil {
 			return err
@@ -612,11 +630,32 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
+			if entry.ConfigRevision <= 0 {
+				return ErrChannelKeyEntryRevisionStale
+			}
 			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
+		if groupID > 0 {
+			groupMembership[formatKeyEntryID(entry.Id)] = groupID
+		}
 	}
+	channel.ChannelInfo.KeyConcurrencyGroups = groupMembership
+	// Retired IDs and intervals superseded by a policy revision are incompatible.
+	// Attested capacity/presentation continuity stays bounded by active rows.
+	capacityRevisions := make(map[string]ChannelPinRevisionRange)
+	for _, entry := range entries {
+		id := formatKeyEntryID(entry.Id)
+		interval := channel.ChannelInfo.CapacityRevisions[id]
+		if interval.Base > 0 && interval.Base <= interval.Last && interval.Last == entry.ConfigRevision {
+			capacityRevisions[id] = interval
+		}
+	}
+	if len(capacityRevisions) == 0 {
+		capacityRevisions = nil
+	}
+	channel.ChannelInfo.CapacityRevisions = capacityRevisions
 	for _, entry := range retired {
 		if entry.Id > 0 {
 			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Updates(map[string]any{"retired_at": now, "merged_into_id": entry.MergedIntoId, "config_revision": entry.ConfigRevision + 1, "updated_time": now}).Error; err != nil {
@@ -626,6 +665,9 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 	}
 	channel.ChannelInfo.KeyEntryRevision++
 	if err := channel.applyKeyEntryProjection(entries); err != nil {
+		return err
+	}
+	if err := channel.ValidateConcurrencyGroups(); err != nil {
 		return err
 	}
 	return markChannelCapacityPolicyPendingTx(tx, channel)
@@ -726,6 +768,9 @@ func requireInactiveAllocationSchemaTx(tx *gorm.DB) error {
 	return nil
 }
 func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
+	if channel.ChannelInfo.KeyEntryRevision == 0 {
+		channel.ChannelInfo.CapacityRevisions = nil
+	}
 	if channel.ChannelInfo.KeyEntryRevision == 0 && !tx.Migrator().HasTable(&ChannelKeyEntry{}) {
 		return requireInactiveAllocationSchemaTx(tx)
 
@@ -858,8 +903,11 @@ type ChannelAllocation struct {
 	Remark                string
 	UserID                int
 	Revision              int64
+	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
+	ConcurrencyGroupID    int64
+	ConcurrencyGroupLimit *int
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -877,6 +925,15 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		return ChannelAllocation{}, false
 	}
 	entryID := channel.KeyEntryIDs[position]
+	groupID := channel.ChannelInfo.KeyConcurrencyGroups[formatKeyEntryID(entryID)]
+	var groupLimit *int
+	if groupID > 0 {
+		group, exists := channel.ConcurrencyGroup(groupID)
+		if !exists || group.MaxConcurrentRequests <= 0 {
+			return ChannelAllocation{}, false
+		}
+		groupLimit = common.GetPointer(group.MaxConcurrentRequests)
+	}
 	return ChannelAllocation{
 		ChannelID:             channel.Id,
 		EntryID:               entryID,
@@ -887,13 +944,17 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Remark:                channel.KeyEntryRemarks[entryID],
 		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
 		Revision:              channel.KeyEntryRevisions[position],
+		AuthorizationEpoch:    channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
+		ConcurrencyGroupID:    groupID,
+		ConcurrencyGroupLimit: groupLimit,
 	}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the
-// exact selected allocation and revision. Reordering does not change identity.
+// exact selected allocation, row revision and channel authorization epoch.
+// Reordering does not change identity; revoke/restore ABA invalidates evidence.
 func UpdateChannelAllocationStatus(ctx context.Context, selected ChannelAllocation, status int, reason string) bool {
 	return UpdateChannelAllocationStatusChecked(ctx, selected, status, reason, nil)
 }
@@ -902,7 +963,7 @@ func UpdateChannelAllocationStatusChecked(ctx context.Context, selected ChannelA
 	var source Channel
 	committed, _, err := mutateChannelKeyEntries(ctx, selected.ChannelID, 0, func(_ *gorm.DB, current *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
 		source = *current
-		if check != nil && !check(current) {
+		if current.ChannelInfo.AuthorizationEpoch != selected.AuthorizationEpoch || check != nil && !check(current) {
 			return nil, nil, nil
 		}
 		for i := range entries {
@@ -1083,8 +1144,12 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 			}
 			return 0
 		})
+		previous := updated
 		next, retired, err := mutate(tx, &updated, entries)
 		if err != nil {
+			return err
+		}
+		if err := updated.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
 		if next == nil && retired == nil {
@@ -1093,6 +1158,9 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 		if updated.ChannelInfo.IsMultiKey && len(next) == 0 {
 			return errors.New("Cannot delete the last key")
 		}
+		// Only explicit capacity/presentation actions attest pin-compatible
+		// revisions. An arbitrary ConfigRevision bump remains stale even when
+		// its current credential happens to match an earlier selection.
 		if err := persistKeyEntries(tx, &updated, next, retired); err != nil {
 			return err
 		}

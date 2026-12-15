@@ -103,8 +103,7 @@ func writeModelKeyRouteOrder(c *gin.Context, order model.ModelKeyRouteOrder) {
 			}
 		}
 	}
-	channelSamples := service.ReadChannelConcurrency(c.Request.Context(), channelIDs)
-	keySamples := service.ReadChannelKeyConcurrency(c.Request.Context(), channelIDs)
+	channelSamples, keySamples := service.ReadChannelAndKeyConcurrency(c.Request.Context(), channelIDs)
 	items := make([]modelKeyRouteResponseItem, 0, len(order.Items))
 	for _, item := range order.Items {
 		channelSample := channelSamples[item.ChannelID]

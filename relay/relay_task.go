@@ -230,6 +230,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PublicTaskID = model.GenerateTaskID()
 	}
 	adaptor.Init(info)
+	if releaser, ok := adaptor.(interface{ ReleaseSubmitContinuation() }); ok {
+		defer releaser.ReleaseSubmitContinuation()
+	}
 	// Plugin submit hooks run during ValidateRequestAndSetAction and cache the
 	// upstream body. OriginModelName is already seeded on that line (protocol
 	// resolved_task_model, legacy submit, or GenRelayInfo original_model), so

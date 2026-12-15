@@ -187,21 +187,22 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 			}
 		}
 		policy := struct {
-			Protocol    string
-			MappingMode string
-			Key         string
-			Owner       int
-			Scope       string
-			Models      []string
-			Mapping     map[string]string
-			Name        string
-			Remark      string
-			Concurrency *int
-			Status      int
-			Reason      string
-			Enabled     bool
-			Limit       int64
-		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, mapping, entry.Name, entry.Remark, entry.MaxConcurrentRequests, entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
+			Protocol         string
+			MappingMode      string
+			Key              string
+			Owner            int
+			Scope            string
+			Models           []string
+			Mapping          map[string]string
+			Name             string
+			Remark           string
+			Concurrency      *int
+			ConcurrencyGroup int64
+			Status           int
+			Reason           string
+			Enabled          bool
+			Limit            int64
+		}{protocol, mappingMode, entry.Key, entry.BoundUserId, entry.ScopeMode, models, mapping, entry.Name, entry.Remark, entry.MaxConcurrentRequests, ch.ChannelInfo.KeyConcurrencyGroups[strconv.FormatInt(entry.Id, 10)], entry.Status, entry.DisabledReason, account.Enabled, account.LimitQuota}
 		data, err := common.Marshal(policy)
 		if err != nil {
 			return plan, nil, err
@@ -622,6 +623,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			}
 		case "set_key_concurrency":
 			entry.MaxConcurrentRequests = concurrency
+			delete(current.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(entry.Id, 10))
 		case "set_key_name":
 			if err := entry.SetName(*request.Name); err != nil {
 				return nil, nil, err
@@ -682,7 +684,13 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			}
 			return nil, nil, nil
 		}
-		entry.ConfigRevision++
+		if request.Action == "set_key_concurrency" || request.Action == "set_key_name" || request.Action == "set_key_remark" {
+			if err := current.AdvancePinCompatibleRevision(entry); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			entry.ConfigRevision++
+		}
 		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" {
 			// persistKeyEntries advances the list revision once after this callback.
 			// The audit, catalog, scope and abilities share its transaction, so any
@@ -745,7 +753,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	} else {
 		recordManageAudit(c, "channel.multi_key_manage", map[string]any{"id": channel.Id, "action": request.Action, "entry_id": request.KeyEntryID, "revision": updated.ChannelInfo.KeyEntryRevision})
 	}
-	if request.Action != "append_keys" {
+	if request.Action != "append_keys" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "set_key_remark" {
 		closeActiveChannelWebSockets([]int{channel.Id})
 	}
 	if len(removedKeys) > 0 {

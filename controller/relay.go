@@ -366,8 +366,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			selected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 			if selected.EntryID > 0 {
-				for _, id := range channel.KeyEntryIDs {
-					if id == selected.EntryID || selected.MaxConcurrentRequests == nil && channel.KeyEntryConcurrentRequests[id] == nil {
+				for position, id := range channel.KeyEntryIDs {
+					allocation, exists := channel.ChannelAllocationByPosition(position)
+					if id == selected.EntryID || exists && allocation.CapacityPoolID() == selected.CapacityPoolID() {
 						if !slices.Contains(state.UpstreamBusyKeyEntryIDs, id) {
 							state.UpstreamBusyKeyEntryIDs = append(state.UpstreamBusyKeyEntryIDs, id)
 						}
@@ -584,8 +585,9 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					channel = snapshot
-					for _, id := range channel.KeyEntryIDs {
-						if id == selected.EntryID || selected.MaxConcurrentRequests == nil && channel.KeyEntryConcurrentRequests[id] == nil {
+					for position, id := range channel.KeyEntryIDs {
+						allocation, exists := channel.ChannelAllocationByPosition(position)
+						if id == selected.EntryID || exists && allocation.CapacityPoolID() == selected.CapacityPoolID() {
 							if !slices.Contains(excluded, id) {
 								excluded = append(excluded, id)
 							}
@@ -665,10 +667,7 @@ func rememberChannelWaitCandidate(c *gin.Context, channelID int, group string) {
 		if candidate.channelID != channelID {
 			return false
 		}
-		if allocation.MaxConcurrentRequests == nil && candidate.allocation.MaxConcurrentRequests == nil {
-			return true
-		}
-		return allocation.EntryID == candidate.allocation.EntryID
+		return allocation.CapacityPoolID() == candidate.allocation.CapacityPoolID()
 	}) {
 		selections = append(selections, channelWaitSelection{channelID: channelID, group: group, allocation: allocation})
 		c.Set(channelWaitCandidatesContextKey, selections)
@@ -714,6 +713,11 @@ func waitForChannelGrant(c *gin.Context, info *relaycommon.RelayInfo) (*service.
 			continue
 		}
 		allocation, _ := channel.ChannelAllocationByPosition(index)
+		if slices.ContainsFunc(candidates, func(candidate service.ChannelWaitCandidate) bool {
+			return candidate.ChannelID == channel.Id && candidate.Allocation.CapacityPoolID() == allocation.CapacityPoolID()
+		}) {
+			continue
+		}
 		candidates = append(candidates, service.ChannelWaitCandidate{ChannelID: channel.Id, Settings: channel.GetSetting(), Allocation: allocation})
 		groups[channel.Id] = selection.group
 	}
@@ -737,6 +741,35 @@ func waitForChannelGrant(c *gin.Context, info *relaycommon.RelayInfo) (*service.
 	for len(candidates) > 0 {
 		grant, waitErr := waiter.Wait(c.Request.Context(), candidates)
 		if waitErr != nil {
+			if errors.Is(waitErr, model.ErrChannelKeyEntryRevisionStale) {
+				// The coordinator removed the stale ticket. Revalidate stable
+				// candidates against current authorization before registering the
+				// same request again; the waiter preserves deadline and FIFO age.
+				refreshed := make([]service.ChannelWaitCandidate, 0, len(candidates))
+				for _, candidate := range candidates {
+					current, err := model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), candidate.ChannelID)
+					if err != nil || !channelWaitEligible(c, info, current, groups[candidate.ChannelID]) {
+						continue
+					}
+					position := slices.Index(current.KeyEntryIDs, candidate.Allocation.EntryID)
+					allocation, exists := current.ChannelAllocationByPosition(position)
+					if !exists || !current.KeyServesModel(position, info.OriginModelName) ||
+						allocation.UserID != 0 && allocation.UserID != c.GetInt("id") {
+						continue
+					}
+					if status, exists := current.ChannelInfo.MultiKeyStatusList[position]; exists && status != common.ChannelStatusEnabled {
+						continue
+					}
+					if slices.ContainsFunc(refreshed, func(item service.ChannelWaitCandidate) bool {
+						return item.ChannelID == current.Id && item.Allocation.CapacityPoolID() == allocation.CapacityPoolID()
+					}) {
+						continue
+					}
+					refreshed = append(refreshed, service.ChannelWaitCandidate{ChannelID: current.Id, Settings: current.GetSetting(), Allocation: allocation})
+				}
+				candidates = refreshed
+				continue
+			}
 			if waitErr.GetErrorCode() == types.ErrorCodeChannelCapacityQueueFull {
 				waitErr.SetMessage(i18n.T(c, i18n.MsgChannelCapacityQueueFull))
 			} else if waitErr.GetErrorCode() == types.ErrorCodeChannelCapacityWaitTimeout {
@@ -756,8 +789,7 @@ func waitForChannelGrant(c *gin.Context, info *relaycommon.RelayInfo) (*service.
 		if err == nil && grant.Allocation.EntryID > 0 {
 			var exists bool
 			currentAllocation, exists = channel.ChannelAllocationByPosition(slices.Index(channel.KeyEntryIDs, grant.Allocation.EntryID))
-			allocationChanged = !exists || currentAllocation.Revision != grant.Allocation.Revision || currentAllocation.Key != grant.Allocation.Key ||
-				!sameMaxConcurrentRequests(currentAllocation.MaxConcurrentRequests, grant.Allocation.MaxConcurrentRequests)
+			allocationChanged = !exists || !service.SameDiagnosticAllocation(currentAllocation, grant.Allocation)
 		}
 		if err == nil && channelWaitEligible(c, info, channel, group) && (allocationChanged || !sameCapacityLimit(channel.GetSetting(), channel.Id, candidates)) {
 			// A changed cap requires a fresh atomic reservation under that cap.
@@ -1233,7 +1265,7 @@ func executeTaskSubmissionWith(
 				break
 			}
 		}
-		defer lease.Release() // submission closes it early; guard setup panics too
+		defer lease.Release() // submission holds this owner through durable settlement; the outer defer also protects panics
 		diagnostics.attempt(retryParam.GetRetry()+1, channel, relayInfo.LockedChannel != nil)
 
 		service.AppendUsedChannel(c, channel.Id)
@@ -1259,7 +1291,12 @@ func executeTaskSubmissionWith(
 				if coordinationErr := lease.Err(); coordinationErr != nil && submitted == nil {
 					submitErr = service.TaskErrorWrapperLocal(coordinationErr, string(coordinationErr.GetErrorCode()), coordinationErr.StatusCode)
 				}
-				lease.Release()
+				// A rejected attempt releases before retry. A successful submission
+				// retains its owner through task persistence, one final settlement,
+				// logging and the outer durable response barrier.
+				if submitted == nil || submitErr != nil {
+					lease.Release()
+				}
 				// Native submission streams deliberately replace the request
 				// with a detached context so persistence/settlement can finish
 				// after the client leaves. Preserve that policy after admission.
@@ -1270,6 +1307,7 @@ func executeTaskSubmissionWith(
 			return submit(c, relayInfo)
 		}()
 		if taskErr != nil {
+			lease.Release()
 			service.ReleaseAttemptChannelBudget(c, relayInfo)
 		}
 		if requestErr := c.Request.Context().Err(); requestErr != nil {

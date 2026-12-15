@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -67,7 +68,11 @@ func DecodeBase64FileData(base64String string) (string, string, error) {
 
 // GetImageFromUrl 获取图片的类型和base64编码的数据
 func GetImageFromUrl(url string) (mimeType string, data string, err error) {
-	resp, err := DoDownloadRequest(url)
+	return GetImageFromUrlContext(context.Background(), url)
+}
+
+func GetImageFromUrlContext(ctx context.Context, url string) (mimeType string, data string, err error) {
+	resp, err := DoDownloadRequestContext(ctx, url)
 	if err != nil {
 		return "", "", fmt.Errorf("failed to download image: %w", err)
 	}
@@ -117,7 +122,11 @@ func GetImageFromUrl(url string) (mimeType string, data string, err error) {
 }
 
 func DecodeUrlImageData(imageUrl string) (image.Config, string, error) {
-	response, err := DoDownloadRequest(imageUrl)
+	return DecodeUrlImageDataContext(context.Background(), imageUrl)
+}
+
+func DecodeUrlImageDataContext(ctx context.Context, imageUrl string) (image.Config, string, error) {
+	response, err := DoDownloadRequestContext(ctx, imageUrl)
 	if err != nil {
 		common.SysLog(common.LogText("fail to get image from url: %s", err.Error()))
 		return image.Config{}, "", err
