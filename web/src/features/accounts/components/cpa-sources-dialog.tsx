@@ -31,7 +31,7 @@ import {
   testCpaSourceConnection,
   updateCpaSource,
 } from '../cpa-api'
-import type { CpaSource } from '../cpa-types'
+import type { CpaSource, CpaSourceTestInput } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import {
   cpaErrorMessageKey,
@@ -83,6 +83,7 @@ type CpaSourceFormValues = {
 export interface CpaSourcesDialogProps {
   sources: CpaSource[]
   initialSourceId?: number
+  onSourceRecovered: (source: CpaSource) => void
   onClose: () => void
 }
 
@@ -207,30 +208,32 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
   })
 
   const testMutation = useMutation({
-    mutationFn: async (input: {
-      id?: number
-      base_url?: string
-      management_key?: string
-    }) => {
+    mutationFn: async (input: CpaSourceTestInput) => {
       const owner = scope.begin()
       try {
+        const source = props.sources.find((item) => item.id === input.id)
         const result = await testCpaSourceConnection(input, owner.signal)
-        return { result, id: input.id, owner }
+        return { result, source, owner }
       } finally {
         owner.finish()
       }
     },
-    onSuccess: ({ result, id, owner }) => {
+    onSuccess: ({ result, source, owner }, input) => {
       if (!owner.isCurrent()) return
       setFormError('')
       setTestFeedback({
         kind: 'success',
-        sourceId: id,
+        sourceId: input.id,
         message: t('Connected ({{count}} credentials)', {
           count: result.items.length,
         }),
       })
-      if (id) invalidateCpa()
+      // Only the saved target can clear its stop, not a successful draft.
+      const target = input.base_url?.replace(/\/+$/, '') ?? source?.base_url
+      if (source && !input.management_key && target === source.base_url) {
+        props.onSourceRecovered(source)
+      }
+      if (input.id) invalidateCpa()
     },
     onError: (failure, variables) => {
       const parsed = AuthOperationError.from(failure)

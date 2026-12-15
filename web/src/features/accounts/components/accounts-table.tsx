@@ -98,8 +98,8 @@ function AccountsTableContent() {
     account: Account
     snapshot: AccountUsage
   } | null>(null)
-  const [runtimeStoppedSources, setRuntimeStoppedSources] = useState<
-    Record<number, string>
+  const [runtimeStops, setRuntimeStops] = useState<
+    Record<number, { revision: string; code: string }>
   >({})
   const lastAttempt = useRef(new Set<number>())
   const refreshRequest = useRef<ReturnType<typeof scope.begin> | null>(null)
@@ -130,9 +130,11 @@ function AccountsTableContent() {
     ? Number(sourceFilter.slice(4)) || undefined
     : undefined
 
+  const pageIndex = state.pagination.pageIndex
+  const pageSize = Math.min(state.pagination.pageSize, 100)
   const params = {
-    p: state.pagination.pageIndex + 1,
-    page_size: Math.min(state.pagination.pageSize, 100),
+    p: pageIndex + 1,
+    page_size: pageSize,
     keyword: state.globalFilter,
     platform: filters.platform,
     type: filters.type,
@@ -189,9 +191,15 @@ function AccountsTableContent() {
     meta: { errorToast: false },
   })
 
-  useEffect(() => {
-    setRuntimeStoppedSources({})
-  }, [cpaSourcesRevisionKey])
+  // A change to one source must not unblock other sources.
+  const runtimeStoppedSources = useMemo(() => {
+    const current = new Map<number, string>()
+    for (const source of enabledCpaSources) {
+      const stop = runtimeStops[source.id]
+      if (stop?.revision === source.revision) current.set(source.id, stop.code)
+    }
+    return current
+  }, [enabledCpaSources, runtimeStops])
 
   const accounts = includeNative
     ? (nativeQuery.data?.items ?? emptyAccounts)
@@ -222,9 +230,7 @@ function AccountsTableContent() {
         stopped.add(entry.source_id)
       }
     }
-    for (const id of Object.keys(runtimeStoppedSources)) {
-      stopped.add(Number(id))
-    }
+    for (const id of runtimeStoppedSources.keys()) stopped.add(id)
     return stopped
   }, [cpaCredentialsQuery.data?.errors, cpaSources, runtimeStoppedSources])
 
@@ -241,12 +247,11 @@ function AccountsTableContent() {
         code: entry.code,
       })
     }
-    for (const [id, code] of Object.entries(runtimeStoppedSources)) {
-      const numericId = Number(id)
-      if (!bySource.has(numericId)) {
-        bySource.set(numericId, {
-          sourceId: numericId,
-          sourceName: sourceNameMap.get(numericId) || 'CPA',
+    for (const [sourceId, code] of runtimeStoppedSources) {
+      if (!bySource.has(sourceId)) {
+        bySource.set(sourceId, {
+          sourceId,
+          sourceName: sourceNameMap.get(sourceId) || 'CPA',
           code,
         })
       }
@@ -323,6 +328,8 @@ function AccountsTableContent() {
     state.globalFilter,
   ])
 
+  const nativeTotal = includeNative ? (nativeQuery.data?.total ?? 0) : 0
+  const totalCount = nativeTotal + filteredCpaRows.length
   const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
     const nativeRows: UnifiedAccountRow[] = accounts.map((account) => ({
       kind: 'native',
@@ -335,26 +342,13 @@ function AccountsTableContent() {
       status: account.status,
       account,
     }))
-    if (!includeNative) {
-      const start = state.pagination.pageIndex * state.pagination.pageSize
-      return filteredCpaRows.slice(start, start + state.pagination.pageSize)
-    }
-    if (state.pagination.pageIndex === 0) {
-      return [...nativeRows, ...filteredCpaRows]
-    }
-    return nativeRows
-  }, [
-    accounts,
-    filteredCpaRows,
-    includeNative,
-    state.pagination.pageIndex,
-    state.pagination.pageSize,
-    t,
-  ])
-
-  const totalCount = includeNative
-    ? (nativeQuery.data?.total ?? 0) + filteredCpaRows.length
-    : filteredCpaRows.length
+    // Native rows are already paged by the server. Translate this page's
+    // window into the CPA list, which starts after the last native account.
+    const start = pageIndex * pageSize - nativeTotal
+    const end = start + pageSize
+    if (end <= 0 || filteredCpaRows.length === 0) return nativeRows
+    return [...nativeRows, ...filteredCpaRows.slice(Math.max(0, start), end)]
+  }, [accounts, filteredCpaRows, nativeTotal, pageIndex, pageSize, t])
 
   const sourceFilterOptions = useMemo(() => {
     const options: { value: string; label: string }[] = [
@@ -553,10 +547,25 @@ function AccountsTableContent() {
     meta: { errorToast: false },
   })
 
-  const handleCpaSourceStop = useCallback((sourceId: number, code: string) => {
-    setRuntimeStoppedSources((previous) =>
-      previous[sourceId] === code ? previous : { ...previous, [sourceId]: code }
-    )
+  const handleCpaSourceStop = useCallback(
+    (sourceId: number, code: string) => {
+      const revision = sourceRevisionMap.get(sourceId)
+      if (!revision) return
+      setRuntimeStops((previous) => ({
+        ...previous,
+        [sourceId]: { revision, code },
+      }))
+    },
+    [sourceRevisionMap]
+  )
+
+  const handleCpaSourceRecovered = useCallback((source: CpaSource) => {
+    setRuntimeStops((previous) => {
+      if (previous[source.id]?.revision !== source.revision) return previous
+      const next = { ...previous }
+      delete next[source.id]
+      return next
+    })
   }, [])
 
   const handleManageCpaSource = useCallback((sourceId: number) => {
@@ -573,10 +582,23 @@ function AccountsTableContent() {
     onCpaSourceStop: handleCpaSourceStop,
   })
 
+  // A partial total can redirect a valid mixed page while either query loads.
+  const nativeReady =
+    !includeNative || (nativeQuery.isSuccess && !nativeQuery.isFetching)
+  const cpaReady =
+    !includeCpa ||
+    (cpaSourcesQuery.isSuccess &&
+      !cpaSourcesQuery.isFetching &&
+      (enabledCpaSources.length === 0 ||
+        (cpaCredentialsQuery.isSuccess && !cpaCredentialsQuery.isFetching)))
+
   const { table } = useDataTable({
     data: unifiedRows,
     columns,
     ...state,
+    pagination: { pageIndex, pageSize },
+    ensurePageInRange:
+      nativeReady && cpaReady ? state.ensurePageInRange : undefined,
     rowSelection,
     onRowSelectionChange: setRowSelection,
     manualPagination: true,
@@ -612,9 +634,9 @@ function AccountsTableContent() {
 
   const isLoading =
     (includeNative && nativeQuery.isLoading) ||
-    (!includeNative &&
-      enabledCpaSources.length > 0 &&
-      cpaCredentialsQuery.isLoading)
+    (includeCpa &&
+      accounts.length === 0 &&
+      (cpaSourcesQuery.isLoading || cpaCredentialsQuery.isLoading))
   const isFetching =
     (includeNative && nativeQuery.isFetching) ||
     (includeCpa && cpaCredentialsQuery.isFetching)
@@ -858,6 +880,7 @@ function AccountsTableContent() {
         <CpaSourcesDialog
           sources={cpaSources}
           initialSourceId={cpaDialog.sourceId}
+          onSourceRecovered={handleCpaSourceRecovered}
           onClose={() => setCpaDialog({ open: false })}
         />
       )}

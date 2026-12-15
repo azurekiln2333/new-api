@@ -324,7 +324,8 @@ test('a direct mixed page waits for both counts before correcting the URL', asyn
         },
       }
     }
-    const items = options?.params.p === 1 ? [localAccount] : []
+    const params = options?.params as AccountListParams
+    const items = params.p === 1 ? [localAccount] : []
     return { data: { success: true, data: { items, total: 1 } } }
   })
   await mountAccounts('/accounts?page=2&pageSize=2')
