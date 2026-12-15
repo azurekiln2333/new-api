@@ -267,12 +267,23 @@ func validateProxyBackupTx(tx *gorm.DB, proxy *Proxy) error {
 	if proxy.BackupProxyId == nil {
 		return nil
 	}
-	var backup Proxy
-	if err := lockForUpdate(tx).First(&backup, *proxy.BackupProxyId).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// Hold every link until commit so a concurrent edit cannot close a cycle
+	// after we validate it. Reject loops already present in a legacy chain too.
+	seen := map[int]bool{proxy.Id: true}
+	for next := proxy.BackupProxyId; next != nil; {
+		id := *next
+		if id <= 0 || seen[id] {
 			return ErrProxyInvalid
 		}
-		return ErrProxyStorage
+		seen[id] = true
+		var backup Proxy
+		if err := lockForUpdate(tx).Select("id", "backup_proxy_id").First(&backup, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProxyInvalid
+			}
+			return ErrProxyStorage
+		}
+		next = backup.BackupProxyId
 	}
 	return nil
 }
