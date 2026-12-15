@@ -688,7 +688,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - wAC:p5：#167（R75）CI 红：run 49442404186 的 DB integration 1/6 与 Relay policy/request logs/database integration 两个失败 job，工作区 new-api-r75-audit-segment-20261214。
 - 任务书：E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/dispatch-20261215-audit.md
 
-## R94 CPU 队列活锁：大请求全站 429「CPU queue wait timed out」（2026-12-15，最高优先级，owner wAC 新 Pi）
+## R94 CPU 队列活锁：大请求全站 429「CPU queue wait timed out」（2026-12-15，最高优先级，交付为 #170，修复 wAC:p29，审查 wAC:p28；计划见子任务 12-15-pr-backlog-merge）
 
 用户贴出根因（已对照代码核实）：#159（67b6f17bd，R68，owner p1A）把本地 CPU 准入槽位占满整个上游响应。
 - `middleware/cpu_queue.go:176-177` 放行后 `defer q.complete(...)` 再 `c.Next()`，30–300 秒的上游流式 I/O 全程占槽。
