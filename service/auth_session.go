@@ -300,6 +300,17 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 	return bundle, currentUser, nil
 }
 
+// RevokedSessionOwner is the authoritative account of a session a logout request
+// actually revoked. A losing or repeated logout returns ok=false instead: only
+// the request that performed the active-to-revoked transition may report the
+// revocation as its own, so a duplicate logout never manufactures a second
+// success event.
+type RevokedSessionOwner struct {
+	UserID   int
+	Username string
+	Role     int
+}
+
 func RevokeByRefreshToken(rawRefreshToken, expectedSID, reason string) error {
 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
 	if !ok {
@@ -310,6 +321,27 @@ func RevokeByRefreshToken(rawRefreshToken, expectedSID, reason string) error {
 	}
 	_, err := model.RevokeUserSessionByRefreshHash(sid, hashRefreshSecret(secret), reason)
 	return err
+}
+
+// RevokeByRefreshTokenOutcome performs the same refresh-authenticated revocation
+// as RevokeByRefreshToken and additionally reports whether this call performed
+// it and which account owned the session. The stored refresh digest, the refresh
+// grace window, the deny fence and the concurrent-winner semantics stay in the
+// model layer exactly as before; this wrapper only stops discarding the outcome
+// the model already computes.
+func RevokeByRefreshTokenOutcome(rawRefreshToken, expectedSID, reason string) (RevokedSessionOwner, bool, error) {
+	sid, secret, ok := splitRefreshToken(rawRefreshToken)
+	if !ok {
+		return RevokedSessionOwner{}, false, nil
+	}
+	if expectedSID = strings.TrimSpace(expectedSID); expectedSID != "" && expectedSID != sid {
+		return RevokedSessionOwner{}, false, ErrLoginSessionMismatch
+	}
+	revoked, owner, err := model.RevokeUserSessionByRefreshHashOutcome(sid, hashRefreshSecret(secret), reason)
+	if err != nil || !revoked {
+		return RevokedSessionOwner{}, false, err
+	}
+	return RevokedSessionOwner{UserID: owner.UserID, Username: owner.Username, Role: owner.Role}, true, nil
 }
 
 func RefreshTokenSID(rawRefreshToken string) (string, bool) {

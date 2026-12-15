@@ -60,14 +60,20 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 				return
 			}
-			if _, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout"); err != nil {
-				writeAuthSessionError(c, err)
+			revoked, revokeErr := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout")
+			if revokeErr != nil {
+				writeAuthSessionError(c, revokeErr)
 				return
 			}
-			recordSecurityAuditSessionEvent(c, identity.UserID, "", "auth.session_logout", 1, "logout", true)
+			// Only the call that performed the active-to-revoked transition may
+			// record a logout event. A repeated or racing logout still clears the
+			// caller cookie below, but it must not manufacture a second success.
+			if revoked {
+				recordSecurityAuditSessionEvent(c, identity.UserID, "", "auth.session_logout", 1, "logout", true)
+			}
 			cookieCleared := false
 			if cookieErr == nil && hasCookieSID && cookieSID == identity.SessionID {
-				if err := service.RevokeByRefreshToken(rawRefreshToken, identity.SessionID, "logout"); err != nil {
+				if _, _, err := service.RevokeByRefreshTokenOutcome(rawRefreshToken, identity.SessionID, "logout"); err != nil {
 					writeAuthSessionError(c, err)
 					return
 				}
@@ -87,11 +93,17 @@ func AuthLogout(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
-	if err := service.RevokeByRefreshToken(rawRefreshToken, expectedSID, "logout"); err != nil {
+	// The public logout route has no authenticated user, so the acting account
+	// cannot come from the request. It comes from the session the refresh digest
+	// actually revoked, resolved on the revocation transaction itself.
+	owner, revoked, err := service.RevokeByRefreshTokenOutcome(rawRefreshToken, expectedSID, "logout")
+	if err != nil {
 		writeAuthSessionError(c, err)
 		return
 	}
-	recordSecurityAuditSessionEvent(c, c.GetInt("id"), c.GetString("username"), "auth.session_logout", 1, "logout", true)
+	if revoked {
+		recordSecurityAuditSessionEventAs(c, owner.UserID, owner.Username, owner.Role, "auth.session_logout", 1, "logout", true)
+	}
 	service.ClearRefreshCookie(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }

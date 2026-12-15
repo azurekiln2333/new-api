@@ -671,13 +671,37 @@ func RevokeUserSession(userID int, sid, reason string) (bool, error) {
 	return revoked, nil
 }
 
+// RevokedSessionOwner is the account that owned a session a revocation call
+// actually moved out of the active state. It carries no session identifier and
+// no refresh material: the caller records audit evidence from it, never the
+// credentials of the revocation.
+type RevokedSessionOwner struct {
+	UserID   int
+	Username string
+	Role     int
+}
+
 // RevokeUserSessionByRefreshHash is used when logout is authenticated only by
 // the HttpOnly refresh cookie. Possession of a SID alone is insufficient. The
 // immediately previous digest is accepted only inside the refresh race window.
 func RevokeUserSessionByRefreshHash(sid, presentedHash, reason string) (bool, error) {
+	revoked, _, err := RevokeUserSessionByRefreshHashOutcome(sid, presentedHash, reason)
+	return revoked, err
+}
+
+// RevokeUserSessionByRefreshHashOutcome is RevokeUserSessionByRefreshHash plus
+// the authoritative owner of the session it revoked. The owner is read on the
+// same transaction that performed the active-to-revoked update, so a caller can
+// attribute the event without trusting any value from the public request. A
+// losing or repeated call reports revoked=false with no owner.
+func RevokeUserSessionByRefreshHashOutcome(sid, presentedHash, reason string) (bool, RevokedSessionOwner, error) {
 	if sid == "" || presentedHash == "" {
-		return false, ErrUserSessionInvalid
+		return false, RevokedSessionOwner{}, ErrUserSessionInvalid
 	}
+	now := time.Now().Unix()
+	var session UserSession
+	var revoked bool
+	var owner RevokedSessionOwner
 	now := time.Now().Unix()
 	var session UserSession
 	var revoked bool
@@ -713,18 +737,34 @@ func RevokeUserSessionByRefreshHash(sid, presentedHash, reason string) (bool, er
 			session.Status = UserSessionStatusRevoked
 			session.RevokedAt = now
 			session.RevokedReason = reason
+			// The owner is resolved inside the transaction that performed the
+			// transition, so the recorded actor is the account that really owned
+			// the revoked session rather than anything the public request
+			// supplied. A missing account leaves the owner empty, so the role
+			// stays unknown instead of being guessed.
+			var account User
+			if err := tx.Select("id", "username", "role").Where("id = ?", session.UserID).First(&account).Error; err != nil {
+				if !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+			} else {
+				owner = RevokedSessionOwner{UserID: account.Id, Username: account.Username, Role: account.Role}
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return false, RevokedSessionOwner{}, err
 	}
 	if revoked {
 		if err := writeUserSessionCache(session.cacheEntry(), time.Time{}); err != nil {
 			common.SysLog(common.LogText("failed to finalize refresh-authenticated session revoke tombstone: %s", err.Error()))
 		}
 	}
-	return revoked, nil
+	if !revoked {
+		return false, RevokedSessionOwner{}, nil
+	}
+	return true, owner, nil
 }
 
 // AdvanceUserSessionAuthVersion preserves one browser session across a

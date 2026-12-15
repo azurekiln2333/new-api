@@ -484,14 +484,55 @@ func GetSecurityAuditAuthentication(ctx context.Context, now int64, filter Secur
 	for _, entry := range rows {
 		result.Events = append(result.Events, securityAuditEventView(entry, filter.ViewerRole))
 	}
-	var failures []*AuditLog
-	if err := securityAuditAuthenticationQuery(ctx, filter.ViewerRole, start, end).Where("success = ?", false).
-		Order("created_at ASC").Order("event_id ASC").Limit(securityAuditEventScanLimit).
-		Find(&failures).Error; err != nil {
+	// Aggregate every retained failure of the window, not the first page of them.
+	// A single bounded query silently dropped a later burst behind an earlier page
+	// of failures, which made a real burst invisible while the response still
+	// looked complete. The scan is keyset-paged on the same ordering it already
+	// used, so later pages cannot skip or repeat rows and a page boundary cannot
+	// split a burst.
+	bursts, err := securityAuditAuthenticationBurstsPaged(ctx, filter.ViewerRole, start, end)
+	if err != nil {
 		return result, err
 	}
-	result.Bursts = securityAuditAuthenticationBursts(failures)
+	result.Bursts = bursts
 	return result, nil
+}
+
+// securityAuditAuthenticationBurstsPaged walks every retained failure of the
+// window in (created_at, event_id) order and aggregates them into bursts. It
+// reads through the same visible-row query as the event list, so a burst never
+// mixes in an event the caller cannot open.
+//
+// The cursor is the exact (created_at, event_id) of the last row of the
+// previous page. Both halves are required: created_at alone repeats or skips
+// every row that shares a second with a page boundary, which is exactly what a
+// burst of simultaneous failures looks like.
+func securityAuditAuthenticationBurstsPaged(ctx context.Context, viewerRole int, start, end int64) ([]SecurityAuditBurst, error) {
+	failures := make([]*AuditLog, 0, 256)
+	cursorTime, cursorID := int64(0), ""
+	firstPage := true
+	for {
+		page := make([]*AuditLog, 0, securityAuditEventScanLimit)
+		query := securityAuditAuthenticationQuery(ctx, viewerRole, start, end).Where("success = ?", false)
+		if !firstPage {
+			query = query.Where("(created_at > ? OR (created_at = ? AND event_id > ?))", cursorTime, cursorTime, cursorID)
+		}
+		if err := query.Order("created_at ASC").Order("event_id ASC").Limit(securityAuditEventScanLimit).
+			Find(&page).Error; err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		failures = append(failures, page...)
+		last := page[len(page)-1]
+		cursorTime, cursorID = last.CreatedAt, last.EventId
+		firstPage = false
+		if len(page) < securityAuditEventScanLimit {
+			break
+		}
+	}
+	return securityAuditAuthenticationBursts(failures), nil
 }
 
 // securityAuditAuthenticationBursts aggregates failures per source address and
@@ -902,7 +943,10 @@ func WriteSecurityAuditAuthFailure(ctx context.Context, input SecurityAuditAuthF
 	if agent := []rune(input.UserAgent); len(agent) > 512 {
 		input.UserAgent = string(agent[:512])
 	}
-	return WriteAuditLogEntry(ctx, AuditLog{
+	// A failed sign-in is security evidence: a canceled request or an
+	// unavailable log store must not delete it, so it goes through the primary
+	// outbox and is retried until the log store accepts it.
+	return securityAuditDurableWrite(ctx, AuditLog{
 		EventId: common.NewRequestId(), UserId: input.UserID, Username: input.Username,
 		ActorRole: 0, Category: category, Action: input.Action, CreatedAt: common.GetTimestamp(),
 		Ip: input.IP, UserAgent: input.UserAgent, RequestId: input.RequestID,
@@ -949,7 +993,10 @@ func WriteSecurityAuditSessionEvent(ctx context.Context, input SecurityAuditSess
 	default:
 		role = 0
 	}
-	return WriteAuditLogEntry(ctx, AuditLog{
+	// Logout and revocation evidence follows the same durable path for the same
+	// reason: the mutation committed, so its evidence cannot depend on the
+	// request context or the log store being reachable right now.
+	return securityAuditDurableWrite(ctx, AuditLog{
 		EventId: common.NewRequestId(), UserId: input.UserID, Username: input.Username,
 		ActorRole: role, Category: AuditCategorySecurity, Action: input.Action, CreatedAt: common.GetTimestamp(),
 		Ip: input.IP, UserAgent: input.UserAgent, RequestId: input.RequestID, Status: 200, Success: true,

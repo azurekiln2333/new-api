@@ -43,6 +43,14 @@ func recordSecurityAuditAuthFailure(c *gin.Context, action, method, username str
 // the account owner. Only the acting account is recorded; the revoked session id
 // and its refresh token are credentials and stay out of the audit store.
 func recordSecurityAuditSessionEvent(c *gin.Context, userID int, username string, action string, count int, reason string, selfSession bool) {
+	recordSecurityAuditSessionEventAs(c, userID, username, c.GetInt("role"), action, count, reason, selfSession)
+}
+
+// recordSecurityAuditSessionEventAs records a session lifecycle event with an
+// actor role that the caller already resolved. The public logout route has no
+// authenticated identity, so it takes the role from the account that owned the
+// session the revocation actually performed instead of from the request.
+func recordSecurityAuditSessionEventAs(c *gin.Context, userID int, username string, actorRole int, action string, count int, reason string, selfSession bool) {
 	if c == nil || action == "" || userID <= 0 {
 		return
 	}
@@ -57,7 +65,7 @@ func recordSecurityAuditSessionEvent(c *gin.Context, userID int, username string
 		username, _ = model.GetUsernameById(userID, false)
 	}
 	if err := model.WriteSecurityAuditSessionEvent(ctx, model.SecurityAuditSessionEventInput{
-		Action: action, UserID: userID, Username: username, ActorRole: c.GetInt("role"),
+		Action: action, UserID: userID, Username: username, ActorRole: actorRole,
 		IP: c.ClientIP(), UserAgent: userAgent, RequestID: requestID,
 		Count: count, Reason: reason, SelfSession: selfSession,
 	}); err != nil {
