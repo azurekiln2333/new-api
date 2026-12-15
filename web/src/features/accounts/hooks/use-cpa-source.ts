@@ -5,8 +5,15 @@ import { AuthOperationError } from '@/lib/secure-verification'
 
 import { getCpaCredentials, getCpaSettings } from '../cpa-api'
 import type { CpaCredentialsResult, CpaSettings } from '../cpa-types'
-import { useAccounts } from '../components/accounts-provider'
+import { useAccounts, type CpaGate } from '../components/accounts-provider'
 import { useAccountRequestScope } from './use-account-request-scope'
+
+interface CpaImportGuard {
+  gate: CpaGate | null
+  reloadSettings: boolean
+}
+
+const initialImportGuard: CpaImportGuard = { gate: null, reloadSettings: false }
 
 // Query cancellation and source/revision disposal abort the exact request. A
 // transport which still resolves late cannot publish to another owner.
@@ -50,6 +57,23 @@ export function useCpaSource() {
   const sessionID = viewer.queryKey[3]
   const queryKey = useMemo(() => ['cpa', viewerID, viewerRole, sessionID] as const, [viewerID, viewerRole, sessionID])
   const settingsKey = useMemo(() => [...queryKey, 'settings'] as const, [queryKey])
+  const importGuardKey = useMemo(() => [...queryKey, 'import-guard'] as const, [queryKey])
+  // Only non-secret control state survives a CPA subtree or Accounts remount.
+  // Its exact viewer/session key never authorizes a request; the server's
+  // durable gate and security proof remain authoritative.
+  const importGuard = useQuery({
+    queryKey: importGuardKey,
+    queryFn: () => initialImportGuard,
+    initialData: initialImportGuard,
+    enabled: false,
+    staleTime: Infinity,
+    gcTime: Infinity,
+  })
+  const setImportReloadRequired = useCallback((reloadSettings: boolean) => {
+    queryClient.setQueryData<CpaImportGuard>(importGuardKey, (current) => ({
+      ...(current ?? initialImportGuard), reloadSettings,
+    }))
+  }, [importGuardKey, queryClient])
   const settings = useQuery({
     queryKey: settingsKey,
     queryFn: async ({ signal }) => {
@@ -71,10 +95,15 @@ export function useCpaSource() {
   const revision = settings.data?.revision ?? ''
   const scope = useCpaRequestScope(revision)
   const listKey = useMemo(() => [...queryKey, revision, 'credentials'] as const, [queryKey, revision])
-  const gate = accounts.cpaGate
+  const gate = importGuard.data.gate ?? accounts.cpaGate
   const stopped = gate !== null || Boolean(settings.data?.auth_failed_at)
-  const setGate = accounts.setCpaGate
-  const getGate = accounts.getCpaGate
+  const setGate = useCallback((value: CpaGate | null) => {
+    queryClient.setQueryData<CpaImportGuard>(importGuardKey, (current) => ({
+      ...(current ?? initialImportGuard), gate: value,
+    }))
+    accounts.setCpaGate(value)
+  }, [accounts.setCpaGate, importGuardKey, queryClient])
+  const getGate = useCallback(() => queryClient.getQueryData<CpaImportGuard>(importGuardKey)?.gate ?? accounts.getCpaGate(), [accounts.getCpaGate, importGuardKey, queryClient])
 
   useEffect(() => {
     if (settings.data?.auth_failed_at && !getGate()) setGate({ code: 'CPA_AUTH_FAILED', revision })
@@ -112,6 +141,17 @@ export function useCpaSource() {
     meta: { errorToast: false },
   })
 
+  const reloadImportSettings = async () => {
+    const owner = viewer.begin()
+    try {
+      const result = await settings.refetch()
+      if (!owner.isCurrent() || result.isError) return false
+      setImportReloadRequired(false)
+      if (result.data?.revision === revision) await list.refetch()
+      return owner.isCurrent()
+    } finally { owner.finish() }
+  }
+
   const updateSettings = useCallback((saved: CpaSettings, input: { management_key?: string; clear_key?: boolean }) => {
     const changed = saved.revision !== revision
     if (changed) queryClient.removeQueries({ queryKey: [...queryKey, revision] })
@@ -135,5 +175,7 @@ export function useCpaSource() {
     queryClient.setQueryData(listKey, result)
   }, [listKey, queryClient, queryKey, revision, setGate, settingsKey])
 
-  return { scope, queryKey, listKey, settingsKey, settings, list, revision, stopped, gate, getGate, captureFailure, updateSettings, applyProbe }
+  return { scope, queryKey, listKey, settingsKey, settings, list, revision, stopped, gate, getGate, captureFailure, updateSettings, applyProbe,
+    importReloadRequired: importGuard.data.reloadSettings, setImportReloadRequired, reloadImportSettings,
+  }
 }

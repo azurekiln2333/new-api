@@ -10,22 +10,38 @@ import { Button } from '@/components/ui/button'
 
 import { testCpaConnection, updateCpaSettings } from '../cpa-api'
 import type { CpaSettingsInput } from '../cpa-types'
+import { useCpaImport } from '../hooks/use-cpa-import'
 import { useCpaSource } from '../hooks/use-cpa-source'
 import { cpaUsageQueryKey, fetchCpaUsage } from '../hooks/use-cpa-usage'
 import { CpaCredentialsTable } from './cpa-credentials-table'
+import { CpaImportDialog } from './cpa-import-dialog'
 import { useAccounts } from './accounts-provider'
 import { CpaSettingsDialog, type CpaActionOwner } from './cpa-settings-dialog'
 
 export function CpaSource(props: { sourceControl?: ReactNode }) {
+  const source = useCpaSource()
+  return <CpaSourceContent key={JSON.stringify([...source.scope.queryKey, source.revision])} source={source} sourceControl={props.sourceControl} />
+}
+
+function CpaSourceContent(props: { source: ReturnType<typeof useCpaSource>; sourceControl?: ReactNode }) {
   const { t } = useTranslation()
   const accounts = useAccounts()
-  const source = useCpaSource()
+  const source = props.source
   const queryClient = useQueryClient()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [selectionEpoch, setSelectionEpoch] = useState(0)
+  const cpaImport = useCpaImport({
+    revision: source.revision,
+    scope: source.scope,
+    stopped: source.stopped || testing || saving || refreshingAll || settingsOpen || source.list.isFetching,
+    onFailure: source.captureFailure,
+    requiresSettingsReload: source.importReloadRequired,
+    onSettingsChanged: () => { source.setImportReloadRequired(true); setSelectionEpoch((epoch) => epoch + 1) },
+  })
   const actionPending = useRef(false)
   const batchRequest = useRef<CpaActionOwner | null>(null)
   const mounted = useRef(true)
@@ -69,6 +85,7 @@ export function CpaSource(props: { sourceControl?: ReactNode }) {
       const result = await testCpaConnection(source.revision, proof, owner.signal)
       if (!owner.isCurrent()) return
       await source.applyProbe(result, owner)
+      if (owner.isCurrent()) setSelectionEpoch((epoch) => epoch + 1)
     } catch (error) {
       if (owner.isCurrent()) throw handleFailure(error)
     } finally {
@@ -120,6 +137,13 @@ export function CpaSource(props: { sourceControl?: ReactNode }) {
     }
   }
 
+  const reloadImportSettings = async () => {
+    if (await source.reloadImportSettings() && mounted.current) {
+      cpaImport.close()
+      setSelectionEpoch((epoch) => epoch + 1)
+    }
+  }
+
   const configured = Boolean(source.settings.data?.key_configured && source.settings.data.base_url)
   let gateMessage = ''
   if (source.gate?.code === 'CPA_AUTH_FAILED' || source.settings.data?.auth_failed_at) gateMessage = t('CPA rejected the management key')
@@ -132,20 +156,22 @@ export function CpaSource(props: { sourceControl?: ReactNode }) {
         <SectionPageLayout.Title>{t('Accounts')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <div className='flex flex-wrap gap-2'>
-            <Button size='sm' variant='outline' disabled={!configured || source.list.isFetching || testing || saving || accounts.verificationActive} onClick={() => void probeFromHeader()}>{testing ? t('Loading...') : t('Test CPA connection')}</Button>
-            <Button size='sm' variant='outline' disabled={!configured || source.stopped || source.list.isFetching || testing || saving || refreshingAll} onClick={() => void source.list.refetch()}><RefreshCw className='size-3' aria-hidden='true' />{t('Refresh CPA credentials')}</Button>
-            <Button size='sm' variant='outline' disabled={!configured || source.stopped || supported.length === 0 || testing || saving || refreshingAll} onClick={() => void refreshAllUsage()}>{refreshingAll ? t('Loading...') : t('Refresh all usage')}</Button>
-            <Button size='sm' variant='outline' disabled={testing || saving || source.settings.isLoading || source.settings.isError} onClick={() => setSettingsOpen(true)}><Settings2 className='size-3' aria-hidden='true' />{t('CPA settings')}</Button>
+            <Button size='sm' variant='outline' disabled={!configured || source.list.isFetching || testing || saving || accounts.verificationActive || cpaImport.pending} onClick={() => void probeFromHeader()}>{testing ? t('Loading...') : t('Test CPA connection')}</Button>
+            <Button size='sm' variant='outline' disabled={!configured || source.stopped || source.list.isFetching || testing || saving || refreshingAll || cpaImport.pending} onClick={() => { cpaImport.close(); setSelectionEpoch((epoch) => epoch + 1); void source.list.refetch() }}><RefreshCw className='size-3' aria-hidden='true' />{t('Refresh CPA credentials')}</Button>
+            <Button size='sm' variant='outline' disabled={!configured || source.stopped || supported.length === 0 || testing || saving || refreshingAll || cpaImport.pending} onClick={() => void refreshAllUsage()}>{refreshingAll ? t('Loading...') : t('Refresh all usage')}</Button>
+            <Button size='sm' variant='outline' disabled={testing || saving || source.settings.isLoading || source.settings.isError || cpaImport.pending} onClick={() => { cpaImport.close(); setSettingsOpen(true) }}><Settings2 className='size-3' aria-hidden='true' />{t('CPA settings')}</Button>
           </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='flex h-full min-h-0 flex-col gap-3'>
             {gateMessage && <Alert variant='destructive'><AlertCircle className='size-4' aria-hidden='true' /><AlertDescription>{gateMessage}</AlertDescription></Alert>}
             {actionError && !gateMessage && <Alert variant='destructive'><AlertCircle className='size-4' aria-hidden='true' /><AlertDescription>{t(actionError)}</AlertDescription></Alert>}
+            {source.importReloadRequired && cpaImport.state.phase === 'idle' && <Alert><AlertCircle className='size-4' aria-hidden='true' /><AlertDescription>{t('CPA settings changed. Reload settings before importing.')} <Button size='sm' variant='outline' disabled={source.settings.isFetching} onClick={() => void reloadImportSettings()}>{t('Reload CPA settings')}</Button></AlertDescription></Alert>}
             {source.settings.isError && <ErrorState title={t('Failed to load CPA settings')} onRetry={() => void source.settings.refetch()} />}
             {!source.settings.isError && !configured && !source.settings.isLoading && <Alert><Settings2 className='size-4' aria-hidden='true' /><AlertDescription>{t('Configure CPA to view credentials and plan usage.')}</AlertDescription></Alert>}
             {source.list.isError && !gateMessage && <ErrorState title={t('Failed to load CPA credentials')} onRetry={() => void source.list.refetch()} />}
             {(configured || source.settings.isLoading) && <CpaCredentialsTable
+              key={selectionEpoch}
               items={items}
               queryKey={source.queryKey}
               revision={source.revision}
@@ -154,10 +180,15 @@ export function CpaSource(props: { sourceControl?: ReactNode }) {
               loading={source.settings.isLoading || source.list.isLoading && !source.stopped}
               fetching={source.list.isFetching}
               onFailure={source.captureFailure}
+              importPending={cpaImport.pending}
+              importDisabled={accounts.verificationActive || settingsOpen || source.importReloadRequired}
+              onSelectionChange={cpaImport.close}
+              onImport={cpaImport.start}
             />}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
+      <CpaImportDialog state={cpaImport.state} onClose={cpaImport.close} onReloadSettings={() => void reloadImportSettings()} reloading={source.settings.isFetching} />
       {settingsOpen && source.settings.data && <CpaSettingsDialog
         key={source.revision}
         settings={source.settings.data}

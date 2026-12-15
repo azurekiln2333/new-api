@@ -52,6 +52,7 @@ export type SecurityProofScope =
   | 'admin.account.manage'
   | 'cpa.settings.update'
   | 'cpa.connection.test'
+  | 'cpa.credentials.import'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -60,6 +61,7 @@ export type VerificationOperation =
   | { scope: 'admin.account.manage'; context: { action: 'create' | 'update' | 'delete' | 'update-credentials' | 'import' | 'export' | 'import-credentials' | 'export-credentials'; ids: number[] } }
   | { scope: 'cpa.settings.update'; context: { base_url: string; revision: string; key_action: 'keep' | 'replace' | 'clear' } }
   | { scope: 'cpa.connection.test'; context: { revision: string } }
+  | { scope: 'cpa.credentials.import'; context: { revision: string; auth_indexes: string[] } }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'
@@ -112,6 +114,7 @@ export type VerificationOperation =
         | 'admin.account.manage'
         | 'cpa.settings.update'
         | 'cpa.connection.test'
+        | 'cpa.credentials.import'
       >
       context?: Record<string, never>
     }

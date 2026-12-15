@@ -48,6 +48,25 @@ export interface CpaCredentialsResult {
   fetched_at: number
 }
 
+export interface CpaCredentialImportInput {
+  revision: string
+  auth_indexes: string[]
+}
+
+export interface CpaCredentialImportItem {
+  index: number
+  source: 'cliproxy-auth-files'
+  success: boolean
+  account_id?: number
+  message?: string
+}
+
+export interface CpaCredentialImportResult {
+  created: number
+  failed: number
+  items: CpaCredentialImportItem[]
+}
+
 export interface CpaUsageResult {
   auth_index: string
   usage?: AccountUsage | null
