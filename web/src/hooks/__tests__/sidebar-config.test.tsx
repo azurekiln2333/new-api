@@ -630,6 +630,22 @@ describe('log sidebar menu', () => {
     expect(titles).toContain('Usage Logs')
   })
 
+  it('hides the legacy Audit Logs link only for administrators', () => {
+    const { result } = sidebarFor(undefined, undefined, true, ROLE.SUPER_ADMIN)
+    const adminItems =
+      result.current.find((group) => group.id === 'admin')?.items ?? []
+
+    expect(logItems(result.current).map((item) => item.title)).not.toContain(
+      'Audit Logs'
+    )
+    expect(adminItems).toContainEqual(
+      expect.objectContaining({
+        title: 'Security audit',
+        url: '/security-audit',
+      })
+    )
+  })
+
   it('legacy configurations show four independent log links in one collapsible menu', () => {
     const { result } = sidebarFor(
       { console: { enabled: true, log: true } },
