@@ -706,6 +706,6 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 详见子任务 `.trellis/tasks/12-15-logic-audit/prd.md`。
 
-## R97 管理员等级与权限预设（2026-12-15，待用户确认表格后派工）
+## R97 管理员等级与权限预设（2026-12-15，用户已确认按表格执行；tab6：p2M 后端、p2N 前端，工作区 new-api-admin-roles-20261215）
 
 方案见子任务 `.trellis/tasks/12-15-admin-roles/prd.md`：L0 Root、L1 高级管理员、L2 渠道运维、L3 客服、L4 审计员，权限开箱即用。

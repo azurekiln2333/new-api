@@ -34,3 +34,7 @@
 - 合并顺序导致后合并的 PR 冲突：每次合并后让对应修复 Pi 合并 origin/main。
 - 删除分支不可恢复：删除前在 `branch-triage-20261215.md` 记下分支名和 head SHA；本地工作区移到回收站，不直接删除。
 - 发布失败：先修发布，再继续合并。
+
+## 主分支保护（2026-12-15 用户确认后开启）
+
+main：非管理员必须走 PR 且需 1 个批准，禁止强推和删除；管理员可绕过（enforce_admins=false）。root 用 `gh pr merge --admin` 合并，Trellis 文档照常直推 main。
