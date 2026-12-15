@@ -1384,6 +1384,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 			tx.Rollback()
 			return 0, err
 		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -1710,6 +1714,9 @@ func (channel *Channel) Delete() error {
 			return err
 		}
 		if err := pruneModelKeyRouteTx(tx, []int{channel.Id}); err != nil {
+			return err
+		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
@@ -2216,7 +2223,39 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	// The catalog change and its fingerprint pruning commit together. A later
+	// re-add of a dropped model must not revive a measurement this bulk edit
+	// removed, so each channel's removed pairs are deleted in the same
+	// transaction under the same publication lock the single-channel path uses.
+	// Ability rebuilds happen after commit, so the lock only covers the write.
+	err := func() error {
+		channelPublicationLock.Lock()
+		defer channelPublicationLock.Unlock()
+		return DB.Transaction(func(tx *gorm.DB) error {
+			// Only the pre-edit catalog is needed, so a narrow projection keeps
+			// the row lock cheap and skips the per-row allocation projection hook.
+			var locked []Channel
+			if err := lockForUpdate(tx).Select("id", "models").Where("tag = ?", tag).Find(&locked).Error; err != nil {
+				return err
+			}
+			if len(locked) == 0 {
+				return nil
+			}
+			if err := tx.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error; err != nil {
+				return err
+			}
+			if models == nil || *models == "" {
+				return nil
+			}
+			for i := range locked {
+				removed := removedChannelModels(locked[i].Models, *models)
+				if err := DeleteChannelModelFingerprintModelsTx(tx, locked[i].Id, removed); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}()
 	if err != nil {
 		return err
 	}
@@ -2274,6 +2313,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
 			return err
 		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
+			return err
+		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		deletedCount = result.RowsAffected
 		return result.Error
@@ -2306,6 +2348,9 @@ func DeleteDisabledChannel() (int64, error) {
 			return err
 		}
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
+			return err
+		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
 			return err
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})

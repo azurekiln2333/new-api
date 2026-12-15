@@ -176,10 +176,11 @@ func StartChannelFingerprintPreview(
 	}
 	request = preview.request
 	request.TokenBudget = fingerprintDefaultTokenBudget
-	job, err := startChannelFingerprintWithChallenges(parent, request, preview.challenges, probe, func(accepted *FingerprintJob) {
+	job, err := startChannelFingerprintWithChallenges(parent, request, preview.challenges, probe, func(accepted *FingerprintJob) error {
 		preview.jobID = accepted.ID
 		preview.expiresAt = registry.now().Add(fingerprintPreviewRunLifetime + fingerprintJobTTL)
-	})
+		return nil
+	}, nil)
 	if err != nil {
 		return nil, err
 	}

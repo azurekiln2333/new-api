@@ -190,6 +190,9 @@ func InitOptionMap() {
 	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
 	common.OptionMap["AudioCompletionRatio"] = ratio_setting.AudioCompletionRatio2JSONString()
+	// Scheduled channel fingerprints start disabled: an upgrade must never begin
+	// spending upstream quota without a root explicitly enabling it.
+	common.OptionMap[setting.ChannelFingerprintOptionKey] = setting.ChannelFingerprintDefaultJSON()
 	common.OptionMap["TopUpLink"] = common.TopUpLink
 	//common.OptionMap["ChatLink"] = common.ChatLink
 	//common.OptionMap["ChatLink2"] = common.ChatLink2
@@ -391,6 +394,9 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	}
 	if key == operation_setting.SystemTaskRetentionDaysOptionKey {
 		return operation_setting.ValidateSystemTaskRetentionDays(value)
+	}
+	if key == setting.ChannelFingerprintOptionKey {
+		return setting.ValidateChannelFingerprintSettingsJSON(value)
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)

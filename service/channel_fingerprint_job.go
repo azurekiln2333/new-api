@@ -70,6 +70,14 @@ func (registry *fingerprintRegistry) get(id string) *FingerprintJob {
 	return registry.jobs[id]
 }
 
+// remove forgets one job whose acceptance failed before any probe was
+// dispatched, so a rejected start leaves no stale handle behind.
+func (registry *fingerprintRegistry) remove(id string) {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	delete(registry.jobs, id)
+}
+
 // expireLocked drops finished runs past their TTL. Only terminal runs expire,
 // so a slow check keeps its handle until it finishes or is cancelled.
 func (registry *fingerprintRegistry) expireLocked() {
@@ -234,11 +242,31 @@ func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Ana
 	}
 	job.Analysis = analysis
 	job.FinishedAt = time.Now().UnixMilli()
-	// Publish terminal state and retry readiness together. The worker only
-	// releases its captured context after this point, never these new handles.
+	// Take the immutable projection while this terminal transition still owns
+	// the job lock; persistence happens after unlock and never blocks probes.
+	terminal := job.onTerminal
+	copyForPersistence := *job
+	copyForPersistence.Analysis = cloneFingerprintAnalysis(job.Analysis)
+	copyForPersistence.Probes = append([]FingerprintProbe(nil), job.Probes...)
+	job.mu.Unlock()
+	if terminal != nil {
+		terminal(copyForPersistence)
+	}
+	job.mu.Lock()
 	if job.done != nil {
 		close(job.done)
 	}
+}
+
+// cloneFingerprintAnalysis copies terminal scoring evidence so the async
+// persistence callback never aliases the live job's result slice.
+func cloneFingerprintAnalysis(analysis *lmfp.Analysis) *lmfp.Analysis {
+	if analysis == nil {
+		return nil
+	}
+	cloned := *analysis
+	cloned.Results = append([]lmfp.Candidate(nil), analysis.Results...)
+	return &cloned
 }
 
 // snapshot returns a copy safe to serialize while the run continues.

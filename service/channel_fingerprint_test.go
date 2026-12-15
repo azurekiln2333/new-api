@@ -1149,3 +1149,113 @@ func TestStartChannelFingerprintAdmitsOnlyActiveCap(t *testing.T) {
 		}
 	}
 }
+
+// TestChannelFingerprintRunHonorsCallerCancellation pins the scheduled-pass
+// contract with a real in-flight probe: losing the lease stops the remaining
+// paid requests, while the interactive diagnostic keeps its legacy
+// out-of-request lifetime.
+func TestChannelFingerprintRunHonorsCallerCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		honor     bool
+		wantCalls int
+	}{
+		{name: "scheduled pass stops on a lost lease", honor: true, wantCalls: 1},
+		{name: "interactive diagnostic outlives its request", honor: false, wantCalls: len(testChallenges)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fingerprintJobs.mu.Lock()
+			previous := fingerprintJobs.jobs
+			fingerprintJobs.jobs = map[string]*FingerprintJob{}
+			fingerprintJobs.mu.Unlock()
+			t.Cleanup(func() {
+				fingerprintJobs.mu.Lock()
+				fingerprintJobs.jobs = previous
+				fingerprintJobs.mu.Unlock()
+			})
+
+			var calls atomic.Int32
+			// The first probe stays in flight until the lease is cancelled and the
+			// test releases it, so the run demonstrably holds an issued request.
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			parent, cancel := context.WithCancel(t.Context())
+			job, err := startChannelFingerprintWithChallenges(parent, FingerprintRequest{
+				ChannelID: 11, ChannelName: "cancel", Model: "cancel-model", Count: len(testChallenges),
+				TokenBudget: 10_000, HonorCallerCancellation: tc.honor,
+			}, testChallenges, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+				attempt := calls.Add(1)
+				if attempt == 1 {
+					started <- struct{}{}
+				}
+				<-release
+				return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+			}, nil, nil)
+			require.NoError(t, err)
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no paid probe was issued before the lease was cancelled")
+			}
+			cancel()
+			close(release)
+			require.NoError(t, WaitChannelFingerprint(context.Background(), job.ID))
+			assert.Equal(t, int32(tc.wantCalls), calls.Load())
+			final, err := GetChannelFingerprint(job.ID)
+			require.NoError(t, err)
+			if tc.honor {
+				// The cancelled lease stops the run at the in-flight probe instead
+				// of dispatching the two still queued challenges.
+				assert.Equal(t, "cancelled", final.Probes[1].State)
+				assert.Equal(t, "cancelled", final.Probes[2].State)
+				return
+			}
+			for _, probe := range final.Probes {
+				assert.Equal(t, "complete", probe.State, "the interactive run ignores its request lifetime")
+			}
+		})
+	}
+}
+
+// TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe pins that the fixed
+// safety gate is re-evaluated per paid probe, not only when the run starts, and
+// that the same gate is carried into the attempt so the relay can re-check it
+// after a capacity wait.
+func TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe(t *testing.T) {
+	fingerprintJobs.mu.Lock()
+	previous := fingerprintJobs.jobs
+	fingerprintJobs.jobs = map[string]*FingerprintJob{}
+	fingerprintJobs.mu.Unlock()
+	t.Cleanup(func() {
+		fingerprintJobs.mu.Lock()
+		fingerprintJobs.jobs = previous
+		fingerprintJobs.mu.Unlock()
+	})
+
+	calls, checks, carried := 0, 0, 0
+	job, err := startChannelFingerprintWithChallenges(t.Context(), FingerprintRequest{
+		ChannelID: 12, ChannelName: "gate", Model: "gate-model", Count: len(testChallenges), TokenBudget: 10_000,
+		DispatchGate: func(context.Context) error {
+			checks++
+			if checks > 1 {
+				return ErrChannelFingerprintBusy
+			}
+			return nil
+		},
+	}, testChallenges, func(ctx context.Context, _ lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+		// The final pre-dispatch gate must reach the attempt through its context.
+		if FingerprintDispatchGate(ctx) != nil {
+			carried++
+		}
+		calls++
+		return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+	}, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, WaitChannelFingerprint(context.Background(), job.ID))
+	assert.Equal(t, 1, calls, "the closed gate must stop before the second paid probe")
+	assert.Equal(t, 1, carried, "the attempt carries the post-wait gate")
+	assert.GreaterOrEqual(t, checks, 2)
+	final, err := GetChannelFingerprint(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", final.Probes[1].State)
+}
