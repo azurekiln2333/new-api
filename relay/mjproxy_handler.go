@@ -228,7 +228,9 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 			c.JSON(mjResp.StatusCode, mjResp.Response)
 			return nil
 		}
-		return &mjResp.Response
+		response := mjResp.Response
+		response.StatusCode = mjResp.StatusCode
+		return &response
 	}
 	midjResponse := &mjResp.Response
 	midjourneyTask := &model.Midjourney{
@@ -302,6 +304,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
+	}
+	if !accepted {
+		response := *midjResponse
+		response.StatusCode = mjResp.StatusCode
+		return &response
 	}
 	c.Writer.WriteHeader(mjResp.StatusCode)
 	respBody, err := common.Marshal(midjResponse)
