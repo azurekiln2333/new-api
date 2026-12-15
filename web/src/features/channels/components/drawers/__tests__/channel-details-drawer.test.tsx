@@ -615,6 +615,139 @@ describe('ChannelDetailsDrawer', () => {
     expect(disabledRow.getByText('-')).toBeVisible()
   })
 
+  it('shows the five model-square status bars and their tooltip for each model without replacing the old metrics', async () => {
+    mockDetailApi(
+      detail({
+        models: [
+          {
+            ...usageWithModels.models[0],
+            success_rate_windows: {
+              '24h': 100,
+              '12h': 95,
+              '6h': 80,
+              '1h': 0,
+            },
+          },
+          {
+            ...usageWithModels.models[1],
+            success_rate_windows: { '24h': 40 },
+          },
+        ],
+      })
+    )
+    renderDrawer({ channel })
+
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const [firstRow, secondRow] = within(list).getAllByRole('listitem')
+
+    // The same fixed strip as the model square: five 3x1 bars, one per window.
+    const strip = within(firstRow).getByRole('img', { name: 'Success rate' })
+    expect(strip.children).toHaveLength(5)
+    expect([...strip.children].map((bar) => bar.className)).toEqual([
+      expect.stringContaining('bg-emerald-500'),
+      expect.stringContaining('bg-emerald-400'),
+      expect.stringContaining('bg-amber-500'),
+      expect.stringContaining('bg-red-500'),
+      expect.stringContaining('bg-muted-foreground opacity-20'),
+    ])
+    for (const bar of strip.children) {
+      expect(bar).toHaveClass('h-3', 'w-1', 'shrink-0', 'rounded-full')
+    }
+
+    const trigger = within(firstRow).getByRole('button', {
+      name: 'Success rate: 100.00%',
+    })
+    expect(trigger).toHaveAttribute('title', 'Success rate: 100.00%')
+    await userEvent.setup().hover(trigger)
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content as HTMLElement
+    })
+    expect(
+      within(tooltip)
+        .getAllByRole('term')
+        .map((term) => term.textContent)
+    ).toEqual(['24h', '12h', '6h', '1h', '10min'])
+    expect(
+      within(tooltip)
+        .getAllByRole('definition')
+        .map((value) => value.textContent)
+    ).toEqual(['100.00%', '95.00%', '80.00%', '0.00%', 'No data'])
+
+    // A sparse channel rate keeps the other four slots unknown instead of
+    // stretching one reading across them.
+    const secondStrip = within(secondRow).getByRole('img', {
+      name: 'Success rate',
+    })
+    expect(secondStrip.children[0]).toHaveClass('bg-red-500')
+    for (const slot of [...secondStrip.children].slice(1)) {
+      expect(slot).toHaveClass('bg-muted-foreground', 'opacity-20')
+    }
+
+    // The pre-existing token, request and last-used values are untouched.
+    expect(
+      within(firstRow)
+        .getAllByRole('definition')
+        .map((value) => value.textContent)
+    ).toEqual([
+      formatTokens(900_000, 'en'),
+      formatTokens(200_000, 'en'),
+      formatTokens(1_100_000, 'en'),
+      formatNumber(30, 'en'),
+      formatTimestampToDate(1_700_000_000),
+    ])
+  })
+
+  it('keeps every status slot unknown when the channel has no sampled request for the model', async () => {
+    mockDetailApi(usageWithModels)
+    renderDrawer({ channel })
+
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    for (const row of within(list).getAllByRole('listitem')) {
+      const strip = within(row).getByRole('img', {
+        name: 'No performance data available',
+      })
+      expect(strip.children).toHaveLength(5)
+      for (const slot of strip.children) {
+        expect(slot).toHaveClass('bg-muted-foreground', 'opacity-20')
+      }
+      expect(
+        within(row).getByRole('button', { name: 'Success rate: —' })
+      ).toBeVisible()
+      // The status row never replaces a usage metric.
+      expect(within(row).getByText('Last used')).toBeVisible()
+    }
+  })
+
+  it('does not widen a pinned channel status into its drawer scroller', async () => {
+    const models = Array.from({ length: 12 }, (_, index) => ({
+      model_name: `scoped-model-${index + 1}`,
+      enabled: true,
+      request_count: 1,
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      quota: 0,
+      last_used_at: 1_700_000_000,
+      success_rate_windows: { '24h': 100 },
+    }))
+    mockDetailApi(detail({ models }))
+    renderDrawer({ channel })
+
+    const list = await screen.findByRole('list', { name: 'Model status' })
+    const dialog = screen.getByRole('dialog', { name: channel.name })
+    expect(dialog.querySelectorAll('.overflow-y-auto')).toHaveLength(1)
+    expect(
+      list.querySelectorAll(
+        '.overflow-auto, .overflow-scroll, .overflow-y-auto, .overflow-y-scroll, .overflow-x-auto, .overflow-x-scroll'
+      )
+    ).toHaveLength(0)
+    expect(
+      within(list).getAllByRole('img', { name: 'Success rate' })
+    ).toHaveLength(models.length)
+  })
+
   it('keeps many model rows in the drawer scroller with the first model last-used field in a wrapping layout', async () => {
     const longModelName =
       'provider/gpt4oproductiondeployment0123456789abcdef0123456789abcdef'

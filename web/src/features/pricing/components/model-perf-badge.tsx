@@ -19,17 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { StatusRateBars } from '@/features/performance-metrics/components/status-rate-bars'
 import {
   formatLatency,
   formatThroughput,
-  formatUptimePct,
-  getSuccessRateDotClass,
 } from '@/features/performance-metrics/lib/format'
 import type {
   PerfModelSummary,
@@ -51,8 +44,6 @@ export interface ModelPerfBadgeProps extends React.HTMLAttributes<HTMLDivElement
   perf: ModelPerfBadgeData | undefined
   onDetails: () => void
 }
-
-const STATUS_WINDOWS = ['24h', '12h', '6h', '1h', '10min'] as const
 
 export const ModelPerfBadge = memo(function ModelPerfBadge(
   props: ModelPerfBadgeProps
@@ -81,24 +72,6 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
     props.perf?.success_rate_windows ?? {
       '24h': hasSuccessRate ? successRate : undefined,
     }
-  const statusSamples = STATUS_WINDOWS.map((window) => {
-    const rate = statusWindows[window]
-    if (rate == null || !Number.isFinite(rate) || rate < 0 || rate > 100) {
-      return { window, rate: undefined }
-    }
-    return { window, rate }
-  })
-  const statusLabel = statusSamples.some((sample) => sample.rate !== undefined)
-    ? t('Success rate')
-    : t('No performance data available')
-  const windowLabels = {
-    '24h': t('24h'),
-    '12h': t('12h'),
-    '6h': t('6h'),
-    '1h': t('1h'),
-    '10min': t('10min'),
-  }
-  const successRateText = hasSuccessRate ? formatUptimePct(successRate) : '—'
 
   return (
     <div
@@ -129,56 +102,11 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
           </dt>
           {/* Keep bar dimensions fixed across theme density and active states. */}
           <dd className='flex shrink-0 justify-end [--spacing:4px]'>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    aria-label={`${t('Success rate')}: ${successRateText}`}
-                    title={`${t('Success rate')}: ${successRateText}`}
-                    onClick={props.onDetails}
-                    className='h-4 w-auto shrink-0 translate-none! transform-none! rounded-sm border-0 p-0'
-                  />
-                }
-              >
-                <span
-                  role='img'
-                  aria-label={statusLabel}
-                  className='flex h-4 shrink-0 items-center justify-end gap-0.5'
-                >
-                  {statusSamples.map((sample) => (
-                    <span
-                      key={sample.window}
-                      aria-hidden
-                      className={cn(
-                        'h-3 w-1 shrink-0 rounded-full',
-                        sample.rate !== undefined
-                          ? getSuccessRateDotClass(sample.rate)
-                          : 'bg-muted-foreground opacity-20'
-                      )}
-                    />
-                  ))}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                <dl className='grid min-w-32 gap-1 tabular-nums'>
-                  {statusSamples.map((sample) => (
-                    <div
-                      key={sample.window}
-                      className='flex items-center justify-between gap-4'
-                    >
-                      <dt>{windowLabels[sample.window]}</dt>
-                      <dd className='font-mono'>
-                        {sample.rate === undefined
-                          ? t('No data')
-                          : formatUptimePct(sample.rate)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </TooltipContent>
-            </Tooltip>
+            <StatusRateBars
+              windows={statusWindows}
+              headlineRate={hasSuccessRate ? successRate : undefined}
+              onDetails={props.onDetails}
+            />
           </dd>
         </div>
       </dl>

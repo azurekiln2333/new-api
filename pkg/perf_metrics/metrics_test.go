@@ -260,6 +260,138 @@ func TestRecordImmediateTaskResultSamplesSuccessOnly(t *testing.T) {
 	}, got)
 }
 
+// A channel's status windows read the same samples as the model square, but
+// only the rows attributed to that channel. Another channel's requests and the
+// pre-channel rows must never leak into them.
+func TestChannelModelWindowsIsolateChannels(t *testing.T) {
+	testutil.UseInactiveChannelBudget(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+	hotBuckets.Clear()
+	t.Cleanup(func() { hotBuckets.Clear() })
+
+	// Hourly buckets cannot describe a ten minute window, so it stays absent for
+	// both the model square and the channel, exactly as before.
+	hourlyWindows := func(rate float64) map[string]float64 {
+		return map[string]float64{"24h": rate, "12h": rate, "6h": rate, "1h": rate}
+	}
+
+	for _, sample := range []Sample{
+		{Model: "shared-model", Group: "default", ChannelId: 11, Success: true},
+		{Model: "shared-model", Group: "default", ChannelId: 11, Success: true},
+		{Model: "shared-model", Group: "default", ChannelId: 12, Success: false},
+		{Model: "shared-model", Group: "default", Success: true},
+	} {
+		Record(sample)
+	}
+
+	windows, err := ChannelModelWindows(11)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{"shared-model": hourlyWindows(100)}, windows, "only the samples recorded against channel 11 count")
+
+	windows, err = ChannelModelWindows(12)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{"shared-model": hourlyWindows(0)}, windows, "a zero success rate stays reported instead of becoming absent")
+
+	windows, err = ChannelModelWindows(13)
+	require.NoError(t, err)
+	assert.Empty(t, windows, "a channel without samples has no windows")
+
+	windows, err = ChannelModelWindows(0)
+	require.NoError(t, err)
+	assert.Empty(t, windows, "unattributed rows never become channel status")
+
+	// The model-square aggregate is unchanged by the channel dimension: every
+	// finished request still contributes exactly one sample.
+	summary, err := QuerySummaryAll(24, nil)
+	require.NoError(t, err)
+	require.Len(t, summary.Models, 1)
+	assert.Equal(t, 75.0, summary.Models[0].SuccessRate)
+	assert.Equal(t, hourlyWindows(75), summary.Models[0].SuccessRateWindows)
+	assert.Equal(t, int64(4), summary.Models[0].RequestCount)
+
+	// Persisted rows keep the same attribution, and the flush keeps channels apart.
+	hotBuckets.Clear()
+	now := time.Now()
+	start, _ := queryWindow(now, 24)
+	hour := now.Unix() - now.Unix()%3600 - 3600
+	for _, row := range []model.PerfMetric{
+		{ModelName: "channel-scoped-model", Group: "a", ChannelId: 21, BucketTs: hour, RequestCount: 10, SuccessCount: 10},
+		{ModelName: "channel-scoped-model", Group: "a", ChannelId: 22, BucketTs: hour, RequestCount: 10, SuccessCount: 5},
+		{ModelName: "channel-scoped-model", Group: "a", ChannelId: 0, BucketTs: hour, RequestCount: 100, SuccessCount: 0},
+	} {
+		require.NoError(t, model.UpsertPerfMetric(&row))
+	}
+
+	channelRows, err := model.GetPerfMetricChannelBuckets(21, start, now.Unix())
+	require.NoError(t, err)
+	require.Len(t, channelRows, 1)
+	assert.Equal(t, model.PerfMetricSummaryBucket{ModelName: "channel-scoped-model", BucketTs: hour, RequestCount: 10, SuccessCount: 10}, channelRows[0])
+
+	// Only whole buckets at or after each window's start count, so a row in the
+	// previous complete hour cannot describe the current one-hour window. That is
+	// the model square's existing rule and the channel reuses it unchanged.
+	channelWindows, err := ChannelModelWindows(22)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{
+		"channel-scoped-model": {"24h": 50, "12h": 50, "6h": 50},
+	}, channelWindows, "channel 22 reports its own rows, never channel 21's or the unattributed ones")
+
+	siblingWindows, err := ChannelModelWindows(21)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{
+		"channel-scoped-model": {"24h": 100, "12h": 100, "6h": 100},
+	}, siblingWindows)
+
+	unattributed, err := model.GetPerfMetricChannelBuckets(0, start, now.Unix())
+	require.NoError(t, err)
+	assert.Empty(t, unattributed, "rows without a channel never become channel status")
+
+	// A live sample joins its own channel only, never a sibling's bucket. The
+	// ten minute and hourly windows follow the model-square rule: only buckets at
+	// or after the window start count, so the live current-hour bucket wins.
+	Record(Sample{Model: "channel-scoped-model", Group: "a", ChannelId: 22, Success: true})
+	liveWindows, err := ChannelModelWindows(22)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{
+		"channel-scoped-model": {"24h": 54.55, "12h": 54.55, "6h": 54.55, "1h": 100},
+	}, liveWindows)
+	siblingWindows, err = ChannelModelWindows(21)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{
+		"channel-scoped-model": {"24h": 100, "12h": 100, "6h": 100},
+	}, siblingWindows, "live work never moves into another channel's status")
+	// A flush drains only completed buckets. The current one stays hot and keeps
+	// its own channel, so a sibling still sees nothing of it.
+	flushCompletedBuckets()
+	persisted, err := model.GetPerfMetricChannelBuckets(22, start, now.Unix())
+	require.NoError(t, err)
+	var total model.PerfMetricSummaryBucket
+	for _, row := range persisted {
+		total.RequestCount += row.RequestCount
+		total.SuccessCount += row.SuccessCount
+	}
+	assert.Equal(t, int64(10), total.RequestCount)
+	assert.Equal(t, int64(5), total.SuccessCount)
+	unattributed, err = model.GetPerfMetricChannelBuckets(0, start, now.Unix())
+	require.NoError(t, err)
+	assert.Empty(t, unattributed)
+	liveSibling, err := ChannelModelWindows(21)
+	require.NoError(t, err)
+	assert.Equal(t, siblingWindows, liveSibling, "a flush changes no other channel's status")
+	liveChannel, err := ChannelModelWindows(22)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]map[string]float64{
+		"channel-scoped-model": {"24h": 54.55, "12h": 54.55, "6h": 54.55, "1h": 100},
+	}, liveChannel)
+
+	// The model-square aggregate still sums every channel's rows.
+	summary, err = QuerySummaryAll(24, nil, "channel-scoped-model")
+	require.NoError(t, err)
+	byName := lo.KeyBy(summary.Models, func(m ModelSummary) string { return m.ModelName })
+	assert.Equal(t, int64(121), byName["channel-scoped-model"].RequestCount)
+}
+
 func mergedHotBuckets() map[bucketKey]counters {
 	merged := map[bucketKey]counters{}
 	hotBuckets.Range(func(key, value any) bool {
@@ -485,6 +617,42 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 				assert.Equal(t, []SuccessRatePoint{{Ts: historyStart, SuccessRate: 100}}, history.RecentSuccessSeries["history-hot-boundary"])
 				assert.Empty(t, history.RecentSuccessSeries["history-expired"])
 				assert.Empty(t, history.RecentSuccessSeries["history-hot-expired"])
+			})
+
+			t.Run("channel windows read only that channel's rows", func(t *testing.T) {
+				hotBuckets.Clear()
+				// Two channels in the same model/group/bucket stay separate rows, and
+				// their counters still sum into the unchanged model aggregate.
+				for _, row := range []model.PerfMetric{
+					{ModelName: "channel-scoped-model", Group: "a", ChannelId: 21, BucketTs: hour, RequestCount: 10, SuccessCount: 10},
+					{ModelName: "channel-scoped-model", Group: "a", ChannelId: 22, BucketTs: hour, RequestCount: 10, SuccessCount: 5},
+					{ModelName: "channel-scoped-model", Group: "a", ChannelId: 0, BucketTs: hour, RequestCount: 100, SuccessCount: 0},
+				} {
+					require.NoError(t, model.UpsertPerfMetric(&row))
+				}
+
+				channelRows, err := model.GetPerfMetricChannelBuckets(21, start, now.Unix())
+				require.NoError(t, err)
+				require.Len(t, channelRows, 1)
+				assert.Equal(t, model.PerfMetricSummaryBucket{ModelName: "channel-scoped-model", BucketTs: hour, RequestCount: 10, SuccessCount: 10}, channelRows[0])
+
+				channelWindows, err := ChannelModelWindows(22)
+				require.NoError(t, err)
+				assert.Equal(t, map[string]map[string]float64{
+					"channel-scoped-model": {"24h": 50, "12h": 50, "6h": 50},
+				}, channelWindows, "channel 22 reports its own rows, never channel 21's or the unattributed ones")
+
+				unattributed, err := ChannelModelWindows(0)
+				require.NoError(t, err)
+				assert.Empty(t, unattributed, "rows without a channel never become channel status")
+
+				// Flushing keeps the channel rows separate and the model aggregate sums them.
+				flushCompletedBuckets()
+				persisted, err := ChannelModelWindows(21)
+				require.NoError(t, err)
+				assert.Equal(t, map[string]map[string]float64{
+					"channel-scoped-model": {"24h": 100, "12h": 100, "6h": 100},
+				}, persisted)
 			})
 		})
 	}

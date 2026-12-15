@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { StatusBadge } from '@/components/status-badge'
+import { StatusRateBars } from '@/features/performance-metrics/components/status-rate-bars'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
@@ -167,6 +168,14 @@ function ModelUsageList(props: {
                 showDot={false}
                 className='shrink-0'
               />
+            </div>
+            <div className='mt-2 flex min-w-0 items-center gap-2'>
+              <span className='text-muted-foreground text-xs'>
+                {t('Status')}
+              </span>
+              {/* The same five bars and tooltip as the model square, scoped to
+                  this channel's requests for this model. */}
+              <StatusRateBars windows={model.success_rate_windows} />
             </div>
             <dl className='mt-3 grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3'>
               {metrics.map((metric) => (

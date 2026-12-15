@@ -7,19 +7,47 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// PerfMetric stores aggregated relay performance metrics for the model square.
+// PerfMetric stores aggregated relay performance metrics for the model square
+// and for each channel's own model status.
 type PerfMetric struct {
-	Id             int    `json:"id" gorm:"primaryKey"`
-	ModelName      string `json:"model_name" gorm:"size:128;uniqueIndex:idx_perf_model_group_bucket,priority:1"`
-	Group          string `json:"group" gorm:"column:group;size:64;uniqueIndex:idx_perf_model_group_bucket,priority:2"`
-	BucketTs       int64  `json:"bucket_ts" gorm:"uniqueIndex:idx_perf_model_group_bucket,priority:3;index:idx_perf_bucket_ts"`
-	RequestCount   int64  `json:"-" gorm:"default:0"`
-	SuccessCount   int64  `json:"-" gorm:"default:0"`
-	TotalLatencyMs int64  `json:"-" gorm:"default:0"`
-	TtftSumMs      int64  `json:"-" gorm:"default:0"`
-	TtftCount      int64  `json:"-" gorm:"default:0"`
-	OutputTokens   int64  `json:"-" gorm:"default:0"`
-	GenerationMs   int64  `json:"-" gorm:"default:0"`
+	Id        int    `json:"id" gorm:"primaryKey"`
+	ModelName string `json:"model_name" gorm:"size:128;uniqueIndex:idx_perf_model_group_channel_bucket,priority:1"`
+	Group     string `json:"group" gorm:"column:group;size:64;uniqueIndex:idx_perf_model_group_channel_bucket,priority:2"`
+	// ChannelId attributes the sample to the channel that served it. Rows
+	// written before the channel dimension existed keep zero and stay excluded
+	// from every per-channel status, while still counting for the model square.
+	ChannelId      int   `json:"channel_id" gorm:"default:0;uniqueIndex:idx_perf_model_group_channel_bucket,priority:3"`
+	BucketTs       int64 `json:"bucket_ts" gorm:"uniqueIndex:idx_perf_model_group_channel_bucket,priority:4;index:idx_perf_bucket_ts"`
+	RequestCount   int64 `json:"-" gorm:"default:0"`
+	SuccessCount   int64 `json:"-" gorm:"default:0"`
+	TotalLatencyMs int64 `json:"-" gorm:"default:0"`
+	TtftSumMs      int64 `json:"-" gorm:"default:0"`
+	TtftCount      int64 `json:"-" gorm:"default:0"`
+	OutputTokens   int64 `json:"-" gorm:"default:0"`
+	GenerationMs   int64 `json:"-" gorm:"default:0"`
+}
+
+// legacyPerfMetricIndex was unique on (model_name, group, bucket_ts), which
+// rejects a second channel's row for the same model and bucket.
+const legacyPerfMetricIndex = "idx_perf_model_group_bucket"
+
+// migratePerfMetricChannelScope drops the pre-channel unique index before
+// AutoMigrate installs the channel-aware one. Historical rows keep channel_id
+// zero instead of inventing an owner.
+func migratePerfMetricChannelScope(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	if !db.Migrator().HasTable(&PerfMetric{}) {
+		return nil
+	}
+	if !db.Migrator().HasIndex(&PerfMetric{}, legacyPerfMetricIndex) {
+		return nil
+	}
+	if err := db.Migrator().DropIndex(&PerfMetric{}, legacyPerfMetricIndex); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (PerfMetric) TableName() string {
@@ -34,6 +62,7 @@ func UpsertPerfMetric(metric *PerfMetric) error {
 		Columns: []clause.Column{
 			{Name: "model_name"},
 			{Name: "group"},
+			{Name: "channel_id"},
 			{Name: "bucket_ts"},
 		},
 		DoUpdates: clause.Assignments(map[string]any{
@@ -50,13 +79,32 @@ func UpsertPerfMetric(metric *PerfMetric) error {
 
 func GetPerfMetrics(modelName string, group string, startTs int64, endTs int64) ([]PerfMetric, error) {
 	var metrics []PerfMetric
+	// The model square aggregates every channel's rows for the same bucket, so
+	// the read keeps the same shape the pre-channel schema returned.
 	query := DB.Model(&PerfMetric{}).
+		Select("model_name, "+commonGroupCol+" AS "+commonGroupCol+", bucket_ts, SUM(request_count) AS request_count, SUM(success_count) AS success_count, SUM(total_latency_ms) AS total_latency_ms, SUM(ttft_sum_ms) AS ttft_sum_ms, SUM(ttft_count) AS ttft_count, SUM(output_tokens) AS output_tokens, SUM(generation_ms) AS generation_ms").
 		Where("model_name = ? AND bucket_ts >= ? AND bucket_ts <= ?", modelName, startTs, endTs)
 	if group != "" {
 		query = query.Where(commonGroupCol+" = ?", group)
 	}
-	err := query.Order("bucket_ts ASC").Find(&metrics).Error
+	err := query.Group("model_name, " + commonGroupCol + ", bucket_ts").Order("bucket_ts ASC").Find(&metrics).Error
 	return metrics, err
+}
+
+// GetPerfMetricChannelBuckets returns one channel's own request and success
+// counters per model and bucket. It never widens to sibling channels.
+func GetPerfMetricChannelBuckets(channelId int, startTs int64, endTs int64) ([]PerfMetricSummaryBucket, error) {
+	var buckets []PerfMetricSummaryBucket
+	if channelId <= 0 {
+		return buckets, nil
+	}
+	err := DB.Model(&PerfMetric{}).
+		Select("model_name, bucket_ts, SUM(request_count) AS request_count, SUM(success_count) AS success_count").
+		Where("channel_id = ? AND bucket_ts >= ? AND bucket_ts <= ? AND request_count > 0", channelId, startTs, endTs).
+		Group("model_name, bucket_ts").
+		Order("bucket_ts ASC").
+		Find(&buckets).Error
+	return buckets, err
 }
 
 type PerfMetricSummary struct {

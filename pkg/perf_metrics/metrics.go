@@ -65,6 +65,7 @@ func RecordRelayResult(ctx context.Context, info *relaycommon.RelayInfo, apiErr 
 	Record(Sample{
 		Model:        info.OriginModelName,
 		Group:        info.UsingGroup,
+		ChannelId:    info.GetChannelID(),
 		LatencyMs:    latencyMs,
 		TtftMs:       ttftMs,
 		HasTtft:      hasTtft,
@@ -91,9 +92,10 @@ func RecordTaskResult(task *model.Task, result *relaycommon.TaskInfo) {
 		endTs = time.Now().Unix()
 	}
 	sample := Sample{
-		Model:   modelName,
-		Group:   task.Group,
-		Success: task.Status == model.TaskStatusSuccess,
+		Model:     modelName,
+		Group:     task.Group,
+		ChannelId: task.ChannelId,
+		Success:   task.Status == model.TaskStatusSuccess,
 	}
 	if task.SubmitTime > 0 && endTs > task.SubmitTime {
 		sample.LatencyMs = (endTs - task.SubmitTime) * 1000
@@ -117,6 +119,7 @@ func RecordImmediateTaskResult(info *relaycommon.RelayInfo, result *relaycommon.
 	sample := Sample{
 		Model:     info.OriginModelName,
 		Group:     info.UsingGroup,
+		ChannelId: info.GetChannelID(),
 		LatencyMs: time.Since(info.StartTime).Milliseconds(),
 		Success:   true,
 	}
@@ -138,11 +141,15 @@ func Record(sample Sample) {
 	if sample.LatencyMs < 0 {
 		sample.LatencyMs = 0
 	}
+	if sample.ChannelId < 0 {
+		sample.ChannelId = 0
+	}
 
 	key := bucketKey{
-		model:    sample.Model,
-		group:    sample.Group,
-		bucketTs: bucketStart(time.Now().Unix()),
+		model:     sample.Model,
+		group:     sample.Group,
+		channelId: sample.ChannelId,
+		bucketTs:  bucketStart(time.Now().Unix()),
 	}
 	actual, _ := hotBuckets.LoadOrStore(key, &atomicBucket{})
 	actual.(*atomicBucket).add(sample)
@@ -187,9 +194,10 @@ func Query(params QueryParams) (QueryResult, error) {
 			}
 		}
 		mergeCounters(merged, bucketKey{
-			model:    row.ModelName,
-			group:    row.Group,
-			bucketTs: row.BucketTs,
+			model:     row.ModelName,
+			group:     row.Group,
+			channelId: 0,
+			bucketTs:  row.BucketTs,
 		}, counters{
 			requestCount:   row.RequestCount,
 			successCount:   row.SuccessCount,
@@ -462,6 +470,57 @@ func modelSuccessRateWindows(buckets map[int64]counters, startTs, endTs, bucketS
 	return windows
 }
 
+// ChannelModelWindows returns the five status windows of each model as seen by
+// one channel: the same samples, buckets and rolling-window definition the
+// model square uses, restricted to the requests this channel actually served.
+// Rows without a channel stay excluded instead of being guessed.
+func ChannelModelWindows(channelId int) (map[string]map[string]float64, error) {
+	if channelId <= 0 {
+		return map[string]map[string]float64{}, nil
+	}
+	now := time.Now()
+	startTs, endTs := queryWindow(now, 24)
+	bucketSeconds := perf_metrics_setting.GetBucketSeconds()
+
+	modelBuckets := map[string]map[int64]counters{}
+	rows, err := model.GetPerfMetricChannelBuckets(channelId, startTs, endTs)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.ModelName == "" {
+			continue
+		}
+		mergeModelBucket(modelBuckets, row.ModelName, row.BucketTs, counters{
+			requestCount: row.RequestCount,
+			successCount: row.SuccessCount,
+		})
+	}
+
+	hotBuckets.Range(func(key, value any) bool {
+		k := key.(bucketKey)
+		if k.channelId != channelId || k.bucketTs < startTs || k.bucketTs > endTs {
+			return true
+		}
+		snapshot := value.(*atomicBucket).snapshot()
+		if snapshot.requestCount == 0 {
+			return true
+		}
+		mergeModelBucket(modelBuckets, k.model, k.bucketTs, snapshot)
+		return true
+	})
+
+	windows := make(map[string]map[string]float64, len(modelBuckets))
+	for name, buckets := range modelBuckets {
+		modelWindows := modelSuccessRateWindows(buckets, startTs, endTs, bucketSeconds)
+		if len(modelWindows) == 0 {
+			continue
+		}
+		windows[name] = modelWindows
+	}
+	return windows, nil
+}
+
 func allowedGroupSet(groups []string) map[string]struct{} {
 	if groups == nil {
 		return nil
@@ -497,6 +556,8 @@ func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters)
 }
 
 func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResult {
+	// Historical buckets arrive per channel. The model square reports one row per
+	// model/group/bucket, so collapse the channel dimension here.
 	groupBuckets := map[string]map[int64]counters{}
 	modelBuckets := map[string]map[int64]counters{}
 	for key, value := range merged {
@@ -506,19 +567,28 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 		if _, ok := groupBuckets[key.group]; !ok {
 			groupBuckets[key.group] = map[int64]counters{}
 		}
-		groupBuckets[key.group][key.bucketTs] = value
+		mergedBucket := groupBuckets[key.group]
+		current := mergedBucket[key.bucketTs]
+		current.requestCount += value.requestCount
+		current.successCount += value.successCount
+		current.totalLatencyMs += value.totalLatencyMs
+		current.ttftSumMs += value.ttftSumMs
+		current.ttftCount += value.ttftCount
+		current.outputTokens += value.outputTokens
+		current.generationMs += value.generationMs
+		mergedBucket[key.bucketTs] = current
 		mergeModelBucket(modelBuckets, modelName, key.bucketTs, value)
 	}
 
-	groups := make([]string, 0, len(groupBuckets))
+	groupNames := make([]string, 0, len(groupBuckets))
 	for group := range groupBuckets {
-		groups = append(groups, group)
+		groupNames = append(groupNames, group)
 	}
-	sort.Strings(groups)
+	sort.Strings(groupNames)
 
 	all := counters{}
-	results := make([]GroupResult, 0, len(groups))
-	for _, group := range groups {
+	results := make([]GroupResult, 0, len(groupNames))
+	for _, group := range groupNames {
 		buckets := groupBuckets[group]
 		timestamps := make([]int64, 0, len(buckets))
 		for ts := range buckets {
@@ -662,5 +732,8 @@ func mergeRedisActiveBuckets(merged map[bucketKey]counters, params QueryParams, 
 }
 
 func redisBucketKey(key bucketKey) string {
-	return fmt.Sprintf("perf:%s:%s:%d", key.model, key.group, key.bucketTs)
+	if key.channelId <= 0 {
+		return fmt.Sprintf("perf:%s:%s:%d", key.model, key.group, key.bucketTs)
+	}
+	return fmt.Sprintf("perf:%s:%s:%d:%d", key.model, key.group, key.channelId, key.bucketTs)
 }

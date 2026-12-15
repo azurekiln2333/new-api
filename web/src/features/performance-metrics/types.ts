@@ -55,15 +55,20 @@ export type PerformanceMetricsData = {
 
 export type SuccessRatePoint = { ts: number; success_rate: number }
 
+/** The five rolling status windows shared by the model square and channel status. */
+export const STATUS_RATE_WINDOWS = ['24h', '12h', '6h', '1h', '10min'] as const
+
+export type StatusRateWindow = (typeof STATUS_RATE_WINDOWS)[number]
+
+export type SuccessRateWindows = Partial<Record<StatusRateWindow, number>>
+
 export type PerfModelSummary = {
   model_name: string
   avg_latency_ms: number
   success_rate: number
   avg_tps: number
   recent_success_series?: SuccessRatePoint[]
-  success_rate_windows?: Partial<
-    Record<'24h' | '12h' | '6h' | '1h' | '10min', number>
-  >
+  success_rate_windows?: SuccessRateWindows
   request_count?: number
 }
 

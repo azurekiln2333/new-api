@@ -5,12 +5,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -256,6 +258,53 @@ func TestChannelUsageEndpointsReturnLifetimeCoverageForEmptyTotals(t *testing.T)
 			require.True(t, payload.Success)
 			assertChannelUsageCoverage(t, payload.Coverage)
 		})
+	}
+}
+
+func TestChannelUsageDetailAttachesOnlyItsOwnModelStatus(t *testing.T) {
+	setupFlowControllerTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.PerfMetric{}))
+	// The fixture channel declares both models, so every row the drawer shows
+	// comes from the configured model list even without consume logs.
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", 1).
+		Update("models", "gpt-a,gpt-b").Error)
+	// Both channels share the model and bucket; the drawer must not merge them.
+	hour := time.Now().Unix() - time.Now().Unix()%3600 - 3600
+	for _, row := range []model.PerfMetric{
+		{ModelName: "gpt-a", Group: "default", ChannelId: 1, BucketTs: hour, RequestCount: 4, SuccessCount: 4},
+		{ModelName: "gpt-a", Group: "default", ChannelId: 2, BucketTs: hour, RequestCount: 6, SuccessCount: 0},
+		{ModelName: "gpt-a", Group: "default", ChannelId: 0, BucketTs: hour, RequestCount: 100, SuccessCount: 0},
+	} {
+		require.NoError(t, model.UpsertPerfMetric(&row))
+	}
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/channel/1/usage", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: "1"}}
+	GetChannelUsage(ctx)
+
+	var payload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Models []model.ChannelModelUsage `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	require.True(t, payload.Success)
+	byName := make(map[string]model.ChannelModelUsage, len(payload.Data.Models))
+	for _, usage := range payload.Data.Models {
+		byName[usage.ModelName] = usage
+	}
+	assert.Equal(t, map[string]float64{"24h": 100, "12h": 100, "6h": 100}, byName["gpt-a"].SuccessRateWindows,
+		"the channel sees its own samples only, never the sibling channel or unattributed rows")
+
+	// A model without a sampled request keeps no window at all instead of zero.
+	for name, usage := range byName {
+		if name == "gpt-a" {
+			continue
+		}
+		assert.Nil(t, usage.SuccessRateWindows, name)
 	}
 }
 

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import type { SuccessRateWindows } from '@/features/performance-metrics/types'
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
 export type { StatisticsCoverage }
@@ -757,6 +758,11 @@ export interface ChannelModelUsage {
   total_tokens: number
   quota: number
   last_used_at: number
+  /**
+   * This channel's own rolling success rates for the model, keyed by
+   * 24h/12h/6h/1h/10min. Absent means the window had no sampled request.
+   */
+  success_rate_windows?: SuccessRateWindows
 }
 
 export interface ChannelUsageDetail extends ChannelUsageSummary {

@@ -85,6 +85,24 @@ type migrationUsageHourWithoutNamespace struct {
 	SemanticUnknownCount int64  `gorm:"type:bigint;not null"`
 }
 
+// migrationPerfMetricV1 is the released perf_metrics shape: one row per
+// model/group/bucket and no channel attribution.
+type migrationPerfMetricV1 struct {
+	Id             int    `gorm:"primaryKey"`
+	ModelName      string `gorm:"size:128;uniqueIndex:idx_perf_model_group_bucket,priority:1"`
+	Group          string `gorm:"column:group;size:64;uniqueIndex:idx_perf_model_group_bucket,priority:2"`
+	BucketTs       int64  `gorm:"uniqueIndex:idx_perf_model_group_bucket,priority:3;index:idx_perf_bucket_ts"`
+	RequestCount   int64  `gorm:"default:0"`
+	SuccessCount   int64  `gorm:"default:0"`
+	TotalLatencyMs int64  `gorm:"default:0"`
+	TtftSumMs      int64  `gorm:"default:0"`
+	TtftCount      int64  `gorm:"default:0"`
+	OutputTokens   int64  `gorm:"default:0"`
+	GenerationMs   int64  `gorm:"default:0"`
+}
+
+func (migrationPerfMetricV1) TableName() string { return "perf_metrics" }
+
 type migrationChannelKeyEntryV1 struct {
 	Id             int64  `gorm:"primaryKey;autoIncrement"`
 	ChannelId      int    `gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
@@ -235,6 +253,52 @@ func TestMigrationSchemaStability(t *testing.T) {
 						assert.Empty(t, empty.ModelMapping)
 						err = db.Transaction(func(tx *gorm.DB) error { return tx.Create(&rows[0]).Error })
 						assert.Error(t, err, "migration must retain primary-key uniqueness")
+					})
+				}
+			})
+
+			t.Run("perf_metric_channel_scope", func(t *testing.T) {
+				require.NoError(t, db.Migrator().DropTable(&PerfMetric{}))
+				t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&PerfMetric{})) })
+				for _, mode := range []string{"fresh", "legacy_upgrade"} {
+					t.Run(mode, func(t *testing.T) {
+						require.NoError(t, db.Migrator().DropTable(&migrationPerfMetricV1{}))
+						if mode == "legacy_upgrade" {
+							require.NoError(t, db.AutoMigrate(&migrationPerfMetricV1{}))
+							require.NoError(t, db.Create(&migrationPerfMetricV1{
+								ModelName: "legacy-model", Group: "default", BucketTs: 1_700_000_000,
+								RequestCount: 100, SuccessCount: 90, TotalLatencyMs: 5000, OutputTokens: 200, GenerationMs: 1000,
+							}).Error)
+							require.True(t, db.Migrator().HasIndex(&migrationPerfMetricV1{}, legacyPerfMetricIndex), "the released unique index is named exactly as the migration expects")
+							require.NoError(t, migratePerfMetricChannelScope(db))
+							require.False(t, db.Migrator().HasIndex(&PerfMetric{}, legacyPerfMetricIndex))
+						}
+						for pass := range 2 {
+							recorder.reset()
+							require.NoError(t, migratePerfMetricChannelScope(db))
+							require.NoError(t, db.AutoMigrate(&PerfMetric{}))
+							if pass == 1 {
+								assert.Empty(t, recorder.schemaMutations(), "the second migration must not repeat DDL")
+							}
+						}
+						// Two channels now own the same model/group/bucket independently.
+						require.NoError(t, db.Create([]PerfMetric{
+							{ModelName: "shared-model", Group: "default", ChannelId: 31, BucketTs: 1_700_000_000, RequestCount: 7, SuccessCount: 7},
+							{ModelName: "shared-model", Group: "default", ChannelId: 32, BucketTs: 1_700_000_000, RequestCount: 3, SuccessCount: 0},
+						}).Error, "the channel-aware unique key allows one row per channel")
+						assert.Error(t, db.Create(&PerfMetric{ModelName: "shared-model", Group: "default", ChannelId: 31, BucketTs: 1_700_000_000}).Error,
+							"the same channel cannot write the same bucket twice")
+						if mode == "legacy_upgrade" {
+							var legacy PerfMetric
+							require.NoError(t, db.Where("model_name = ?", "legacy-model").First(&legacy).Error)
+							assert.Zero(t, legacy.ChannelId, "historical counters stay unattributed rather than being guessed")
+							assert.Equal(t, int64(100), legacy.RequestCount)
+							assert.Equal(t, int64(90), legacy.SuccessCount)
+						}
+						var shared []PerfMetric
+						require.NoError(t, db.Where("model_name = ?", "shared-model").Order("channel_id").Find(&shared).Error)
+						require.Len(t, shared, 2)
+						assert.Equal(t, []int{31, 32}, []int{shared[0].ChannelId, shared[1].ChannelId})
 					})
 				}
 			})

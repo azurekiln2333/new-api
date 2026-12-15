@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -65,6 +66,19 @@ func GetChannelUsage(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	// The five status bars reuse the model square's sampling and window rules,
+	// restricted to this channel's own requests for each model. A missing or
+	// unreadable status table degrades to unknown rates instead of failing the
+	// usage detail the drawer needs, exactly as the model square keeps cards
+	// usable when its metrics request fails.
+	windows, err := perfmetrics.ChannelModelWindows(channelId)
+	if err != nil {
+		common.SysError(common.LogText("failed to read channel model status channel=%d: %s", channelId, err.Error()))
+		windows = nil
+	}
+	for i := range detail.Models {
+		detail.Models[i].SuccessRateWindows = windows[detail.Models[i].ModelName]
 	}
 	coverage, ok := usageStatisticsCoverage(c, model.UsageStatisticsChannels, 0, 0)
 	if !ok {

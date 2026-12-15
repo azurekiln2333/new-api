@@ -28,6 +28,10 @@ type ChannelModelUsage struct {
 	TotalTokens      int64  `json:"total_tokens"`
 	Quota            int64  `json:"quota"`
 	LastUsedAt       int64  `json:"last_used_at"`
+	// SuccessRateWindows holds this channel's own rolling success rates, keyed
+	// by 24h/12h/6h/1h/10min. It is nil when no request of this channel was
+	// sampled for the model; absent keys are unavailable, never zero.
+	SuccessRateWindows map[string]float64 `json:"success_rate_windows,omitempty"`
 }
 
 // ChannelUsageDetail is the usage of one channel with its per-model breakdown.

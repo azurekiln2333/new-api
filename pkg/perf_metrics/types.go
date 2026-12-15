@@ -8,8 +8,12 @@ type Store interface {
 }
 
 type Sample struct {
-	Model        string
-	Group        string
+	Model string
+	Group string
+	// ChannelId attributes the sample to the channel that actually served it.
+	// Zero means the caller does not know the channel; such a sample still counts
+	// for the model square but never for a per-channel status.
+	ChannelId    int
 	LatencyMs    int64
 	TtftMs       int64
 	HasTtft      bool
@@ -87,9 +91,10 @@ type SummaryAllResult struct {
 }
 
 type bucketKey struct {
-	model    string
-	group    string
-	bucketTs int64
+	model     string
+	group     string
+	channelId int
+	bucketTs  int64
 }
 
 type counters struct {
