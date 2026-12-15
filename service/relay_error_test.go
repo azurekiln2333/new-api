@@ -250,6 +250,145 @@ func TestDecideRelayRetryReasons(t *testing.T) {
 	}
 }
 
+func TestRelayLogPoolAccountUsesActualAttempt(t *testing.T) {
+	database := accountPoolFixture(t)
+	require.NoError(t, database.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.MigrateRequestErrorMonitor(database))
+	previousConsume, previousExport, previousErrors := common.LogConsumeEnabled, common.DataExportEnabled, constant.ErrorLogEnabled
+	common.LogConsumeEnabled, common.DataExportEnabled, constant.ErrorLogEnabled = true, false, true
+	t.Cleanup(func() {
+		common.LogConsumeEnabled, common.DataExportEnabled, constant.ErrorLogEnabled = previousConsume, previousExport, previousErrors
+	})
+	user := &model.User{Username: "synthetic-pool-log-owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, database.Create(user).Error)
+	accounts := make([]*model.Account, 0, 2)
+	for _, name := range []string{"Pool Alpha synthetic-log-access-A", "Pool Beta"} {
+		account, err := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: &name, Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-log-access-A"`), "refresh_token": common.RawMessage(`"synthetic-log-refresh"`)},
+		})
+		require.NoError(t, err)
+		accounts = append(accounts, account)
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Set("id", user.Id)
+	c.Set("username", user.Username)
+	c.Set("token_id", 72)
+	c.Set("token_name", "synthetic-api-token-name")
+	c.Set("original_model", "claude-opus-4-8")
+	c.Set("group", "default")
+	c.Set(common.RequestIdKey, "synthetic-pool-log-request")
+	c.Set("pool_account", "untrusted-client-account-must-not-be-used")
+	common.SetContextKey(c, constant.ContextKeyChannelId, 68)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
+	common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 68, EntryID: 901, Revision: 7})
+	c.Set("channel_key_entry_id", int64(901))
+	c.Set("channel_key_entry_revision", int64(7))
+	info := &relaycommon.RelayInfo{RequestId: "synthetic-pool-log-request", OriginModelName: "claude-opus-4-8", UserId: user.Id}
+	info.InitChannelMeta(c)
+	unselected := model.NewLogOther()
+	AppendRelayLogAdminInfo(c, info, unselected)
+	assert.NotContains(t, unselected.Snapshot()["admin_info"], "pool_account", "a binding or client context alone does not prove dispatch")
+	require.NoError(t, RecordAccountPoolAttempt(c, info, accounts[0]))
+	failure := types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, http.StatusTooManyRequests)
+	DeferRelayErrorLog(c, 68, failure, info)
+	first := TakeDeferredRelayErrorLog(c)
+	require.NotNil(t, first)
+	// Same channel, same credential bytes and a new selected allocation/account:
+	// a delayed error must retain A while the successful attempt records B.
+	info.RetryIndex++
+	common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 68, EntryID: 903, Revision: 9})
+	c.Set("channel_key_entry_id", int64(903))
+	c.Set("channel_key_entry_revision", int64(9))
+	info.InitChannelMeta(c)
+	require.NoError(t, RecordAccountPoolAttempt(c, info, accounts[1]))
+	_, err := model.UpdateAccount(t.Context(), accounts[0].Id, model.AccountInput{Name: common.GetPointer("renamed after dispatch")})
+	require.NoError(t, err)
+	_, err = model.DeleteAccounts(t.Context(), []int{accounts[1].Id})
+	require.NoError(t, err)
+	first.Write(nil)
+	other := GenerateTextOtherInfo(c, info, 1, 1, 2, 7, 0.1, 0, 1)
+	model.RecordConsumeLog(c, user.Id, model.RecordConsumeLogParams{ChannelId: 68, TokenId: 72, ModelName: "claude-opus-4-8", PromptTokens: 2, CompletionTokens: 3, Quota: 11, Other: other})
+	var stored []model.Log
+	require.NoError(t, database.Where("request_id = ?", info.RequestId).Order("type DESC").Find(&stored).Error)
+	require.Len(t, stored, 2)
+	for _, entry := range stored {
+		var metadata map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(entry.Other, &metadata))
+		admin, ok := metadata["admin_info"].(map[string]any)
+		require.True(t, ok)
+		account, ok := admin["pool_account"].(map[string]any)
+		require.True(t, ok, "both successful and failed logs retain the dispatched account")
+		if entry.Type == model.LogTypeError {
+			assert.Equal(t, map[string]any{"id": fmt.Sprint(accounts[0].Id), "name": "Pool Alpha [redacted]"}, account)
+			assert.Equal(t, "901", admin["key_entry_id"])
+		} else {
+			assert.Equal(t, map[string]any{"id": fmt.Sprint(accounts[1].Id), "name": "Pool Beta"}, account)
+			assert.Equal(t, "903", admin["key_entry_id"])
+			assert.Equal(t, 11, entry.Quota)
+			assert.Equal(t, 2, entry.PromptTokens)
+			assert.Equal(t, 3, entry.CompletionTokens)
+		}
+		assert.NotContains(t, metadata, "pool_account")
+		for _, secret := range []string{"synthetic-log-access-A", "synthetic-log-refresh", "renamed after dispatch", "untrusted-client-account"} {
+			assert.NotContains(t, entry.Other, secret)
+		}
+	}
+	self, _, err := model.GetUserLogs(user.Id, model.LogFilter{RequestId: info.RequestId}, 0, 10)
+	require.NoError(t, err)
+	token, err := model.GetLogByTokenId(72)
+	require.NoError(t, err)
+	for _, logs := range [][]*model.Log{self, token} {
+		require.Len(t, logs, 2)
+		encoded, err := common.Marshal(logs)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "pool_account")
+		assert.NotContains(t, string(encoded), "Pool Alpha")
+		assert.NotContains(t, string(encoded), "Pool Beta")
+	}
+	require.NoError(t, model.StreamUserLogs(t.Context(), user.Id, model.LogFilter{RequestId: info.RequestId}, func(entry *model.Log) error {
+		assert.NotContains(t, entry.Other, "pool_account", "ordinary exports have the same server-side privacy boundary")
+		return nil
+	}))
+}
+
+func TestRelayLogPoolAccountRejectsStaleAttribution(t *testing.T) {
+	accountPoolFixture(t)
+	account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
+	for _, mismatch := range []string{"retry", "channel", "allocation", "allocation revision", "new attempt", "failed selection"} {
+		t.Run(mismatch, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelId, 69)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeCodex)
+			common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 69, EntryID: 905, Revision: 11})
+			c.Set("channel_key_entry_id", int64(905))
+			c.Set("channel_key_entry_revision", int64(11))
+			info := &relaycommon.RelayInfo{}
+			info.InitChannelMeta(c)
+			require.NoError(t, RecordAccountPoolAttempt(c, info, account))
+			switch mismatch {
+			case "retry":
+				info.RetryIndex++
+			case "channel":
+				common.SetContextKey(c, constant.ContextKeyChannelId, 70)
+			case "allocation":
+				common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 69, EntryID: 907, Revision: 11})
+			case "allocation revision":
+				common.SetContextKey(c, constant.ContextKeyChannelAllocation, model.ChannelAllocation{ChannelID: 69, EntryID: 905, Revision: 12})
+			case "new attempt":
+				info.InitChannelMeta(c)
+			case "failed selection":
+				require.Error(t, RecordAccountPoolAttempt(c, info, nil))
+			}
+			other := model.NewLogOther()
+			AppendRelayLogAdminInfo(c, info, other)
+			assert.NotContains(t, other.Snapshot()["admin_info"], "pool_account", "a stale dispatched account cannot follow a different attempt")
+		})
+	}
+}
+
 func TestRelayLogKeyLabelUsesSelectedAllocationSnapshot(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	model.DB, model.LOG_DB = nil, nil

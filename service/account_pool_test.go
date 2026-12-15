@@ -1001,7 +1001,7 @@ func TestAccountPoolRefreshLostCommitAcknowledgementReloadsDurableState(t *testi
 }
 
 func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testing.T) {
-	for _, cause := range []string{"coordinator error", "administrative disable", "same-token reseal", "credential metadata reseal", "new owner wins", "new credential wins"} {
+	for _, cause := range []string{"coordinator error", "administrative disable", "administrative unschedulable", "administrative expiry", "administrative proxy", "same-token reseal", "credential metadata reseal", "new owner wins", "new credential wins"} {
 		t.Run(cause, func(t *testing.T) {
 			db := accountPoolFixture(t)
 			account := accountPoolTestAccount(t, "openai", time.Now().Add(2*time.Hour))
@@ -1024,6 +1024,12 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 				switch cause {
 				case "administrative disable":
 					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("status", "disabled").Error
+				case "administrative unschedulable":
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("schedulable", false).Error
+				case "administrative expiry":
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("expires_at", time.Now().Add(-time.Hour).Unix()).Error
+				case "administrative proxy":
+					injectedError = tx.Session(&gorm.Session{NewDB: true}).Model(&model.Account{}).Where("id = ?", account.Id).Update("proxy_id", 19).Error
 				case "same-token reseal", "credential metadata reseal", "new owner wins":
 					sealed, ok := values["credentials"].(string)
 					if !ok {
@@ -1114,9 +1120,20 @@ func TestAccountPoolRefreshBeforeDispatchFailureDoesNotPoisonCredential(t *testi
 			if cause != "new credential wins" {
 				require.Error(t, firstErr)
 			}
-			if cause == "administrative disable" {
-				_, err := model.UpdateAccount(t.Context(), account.Id, model.AccountInput{Status: common.GetPointer("active")})
+			if cause == "administrative disable" || cause == "administrative unschedulable" || cause == "administrative expiry" {
+				input := model.AccountInput{}
+				switch cause {
+				case "administrative disable":
+					input.Status = common.GetPointer("active")
+				case "administrative unschedulable":
+					input.Schedulable = common.GetPointer(true)
+				case "administrative expiry":
+					input.ExpiresAt = common.GetPointer(int64(0))
+				}
+				_, err := model.UpdateAccount(t.Context(), account.Id, input)
 				require.NoError(t, err)
+			} else if cause == "administrative proxy" {
+				require.NoError(t, db.WithContext(t.Context()).Model(&model.Account{}).Where("id = ?", account.Id).Update("proxy_id", nil).Error)
 			}
 			current, err := model.GetAccount(t.Context(), account.Id)
 			require.NoError(t, err)

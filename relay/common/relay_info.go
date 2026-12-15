@@ -56,7 +56,20 @@ type ResponsesUsageInfo struct {
 	BuiltInTools map[string]*BuildInToolInfo
 }
 
+// AccountPoolAttempt is a credential-free dispatch snapshot. It belongs to the
+// exact channel/allocation/retry that sent the request, not today's bindings.
+// Only its ID and redacted Name are projected into administrator log metadata.
+type AccountPoolAttempt struct {
+	ID               string
+	Name             string
+	ChannelID        int
+	KeyEntryID       int64
+	KeyRevision      int64
+	RetryIndex       int
+}
+
 type ChannelMeta struct {
+	PoolAccount          AccountPoolAttempt `json:"-"`
 	ChannelType          int
 	ChannelId            int
 	ChannelIsMultiKey    bool

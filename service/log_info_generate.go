@@ -93,6 +93,16 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		if len(relayInfo.RequestPluginSteps) > 0 {
 			other.SetAdmin("request_plugins", relayInfo.RequestPluginSteps)
 		}
+		if relayInfo.ChannelMeta != nil {
+			account := relayInfo.PoolAccount
+			allocation, selected := common.GetContextKeyType[model.ChannelAllocation](ctx, constant.ContextKeyChannelAllocation)
+			if account.ID != "" && account.ChannelID == relayInfo.ChannelId &&
+				account.ChannelID == common.GetContextKeyInt(ctx, constant.ContextKeyChannelId) && account.RetryIndex == relayInfo.RetryIndex &&
+				selected && allocation.ChannelID == account.ChannelID && allocation.EntryID == account.KeyEntryID && allocation.Revision == account.KeyRevision &&
+				relayInfo.ChannelKeyEntryID == account.KeyEntryID && relayInfo.ChannelKeyRevision == account.KeyRevision {
+				other.SetAdmin("pool_account", map[string]string{"id": account.ID, "name": account.Name})
+			}
+		}
 	}
 	if allocation, ok := common.GetContextKeyType[model.ChannelAllocation](ctx, constant.ContextKeyChannelAllocation); ok &&
 		allocation.EntryID > 0 && allocation.ChannelID > 0 && allocation.ChannelID == common.GetContextKeyInt(ctx, constant.ContextKeyChannelId) {
