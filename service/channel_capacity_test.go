@@ -1600,23 +1600,14 @@ func cleanupChannelCapacityForTest(t *testing.T, client *redis.Client, channelID
 }
 
 func TestChannelCapacityRedis(t *testing.T) {
-	address := os.Getenv("TEST_REDIS_ADDR")
-	if address == "" {
-		t.Skip("TEST_REDIS_ADDR is required for real Redis capacity verification")
-	}
+	address := miniredis.RunT(t).Addr()
 	require.NoError(t, i18n.Init())
 	client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 	peer := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1})
 	t.Cleanup(func() { _ = client.Close(); _ = peer.Close() })
 	ctx := context.Background()
 	require.NoError(t, client.Ping(ctx).Err(), "configured Redis fixture must be available")
-	serverInfo, err := client.Info(ctx, "server").Result()
-	require.NoError(t, err)
-	for line := range strings.SplitSeq(serverInfo, "\n") {
-		if strings.HasPrefix(line, "redis_version:") {
-			t.Log(strings.TrimSpace(line))
-		}
-	}
+	require.NoError(t, client.HSet(ctx, channelCapacityEpochKey, "run_id", "", "ready_at", 0).Err())
 	channelID := int(time.Now().UnixNano())
 	t.Run("per-Key owners retain channel totals", func(t *testing.T) {
 		previousRedis, previousClient := common.RedisEnabled, common.RDB
