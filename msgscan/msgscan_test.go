@@ -424,6 +424,74 @@ func TestScanMessagesWindowBoundaries(t *testing.T) {
 	}
 }
 
+// TestScanMessagesSpansStraddlingWindows pins the 32 KiB input-window refill for
+// the simple-span canonical path. A token may be split across two windows while
+// the recorded offsets stay absolute in the request body and the canonical bytes
+// stay byte-identical to the standard decoder's output.
+func TestScanMessagesSpansStraddlingWindows(t *testing.T) {
+	const (
+		boundary = 32 << 10
+		head     = `{"pad":"`
+		mid      = `","messages":[`
+		itemHead = `{"role":"user","content":"AA`
+	)
+	// partial is the non-empty byte prefix of marker that ends window A; the
+	// remaining marker bytes start window B.
+	for _, tc := range []struct {
+		name, raw, marker, partial, canonical, role string
+	}{
+		{name: "content rune straddles", raw: itemHead + "你" + `CC"}`, marker: "你", partial: "\xe4", canonical: `{"content":"AA你CC","role":"user"}`, role: "user"},
+		{name: "four byte rune straddles", raw: itemHead + "😀" + `CC"}`, marker: "😀", partial: "\xf0\x9f", canonical: `{"content":"AA😀CC","role":"user"}`, role: "user"},
+		{name: "role rune straddles", raw: `{"content":"AA","role":"x你y"}`, marker: "你", partial: "\xe4", canonical: `{"content":"AA","role":"x你y"}`, role: "x你y"},
+		{name: "content escape straddles", raw: `{"role":"user","content":"AA\nCC"}`, marker: `\n`, partial: `\`, canonical: `{"content":"AA\nCC","role":"user"}`, role: "user"},
+		{name: "closing quote straddles", raw: `{"role":"user","content":"AA"}`, marker: `"}`, partial: `"`, canonical: `{"content":"AA","role":"user"}`, role: "user"},
+		{name: "literal key straddles", raw: `{"role":"user","content":"hello"}`, marker: `"role"`, partial: `"`, canonical: `{"content":"hello","role":"user"}`, role: "user"},
+		{name: "escaped key straddles", raw: `{"r\u006fle":"user","content":"hello"}`, marker: `"r\u006fle"`, partial: `"`, canonical: `{"content":"hello","role":"user"}`, role: "user"},
+		{name: "invalid UTF8 straddles", raw: itemHead + string([]byte{0xe4, 0xbd}) + `XCC"}`, marker: string([]byte{0xe4, 0xbd}), partial: "\xe4", canonical: `{"content":"AA` + "\uFFFD\uFFFD" + `XCC","role":"user"}`, role: "user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lead := len(tc.partial)
+			require.GreaterOrEqual(t, lead, 1)
+			require.Less(t, lead, len(tc.marker), "the marker must straddle the window boundary")
+			require.Equal(t, tc.marker[:lead], tc.partial)
+			index := strings.Index(tc.raw, tc.marker)
+			require.GreaterOrEqual(t, index, 0)
+			require.Equal(t, 1, strings.Count(tc.raw, tc.marker), "the marker must be unique in the message")
+
+			padding := strings.Repeat("p", boundary-lead-len(head)-len(mid)-index)
+			body := []byte(head + padding + mid + tc.raw + "]}")
+			rawStart := len(head) + len(padding) + len(mid)
+			markerStart := rawStart + index
+			require.Equal(t, boundary-lead, markerStart)
+			require.Greater(t, markerStart+len(tc.marker), boundary)
+
+			scan, err := ScanMessages(body)
+			require.NoError(t, err)
+			assert.True(t, scan.BodyComplete)
+			assert.Equal(t, sha256.Sum256(body), scan.BodySHA256)
+			assert.Equal(t, "messages", scan.Container)
+			assert.Equal(t, ContainerArray, scan.ContainerKind)
+			require.Len(t, scan.Segments, 1)
+			reader := &sequentialReaderAt{body: body}
+			readerScan, err := ScanMessagesReaderAt(reader, int64(len(body)))
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(body)), reader.next)
+			assert.Equal(t, scan, readerScan)
+
+			segment := scan.Segments[0]
+			assert.Equal(t, rawStart, segment.Start)
+			assert.Equal(t, rawStart+len(tc.raw), segment.End)
+			assert.Equal(t, tc.raw, string(segment.Bytes(body)))
+			assert.Equal(t, sha256.Sum256([]byte(tc.raw)), segment.RawSHA256)
+			assert.Equal(t, sha256.Sum256([]byte(tc.canonical)), segment.CanonSHA256)
+			assert.True(t, segment.Canonical)
+			assert.Equal(t, tc.role, segment.Role)
+			assert.Equal(t, rawStart-1, scan.Start)
+			assert.Equal(t, rawStart+len(tc.raw)+1, scan.End)
+		})
+	}
+}
+
 func TestScanMessagesInvalidDigestDrainsOnce(t *testing.T) {
 	for _, body := range []string{
 		`{"messages":[{"content":"` + strings.Repeat("x", 32<<10) + `"},{"content":"\x"}]}`,
