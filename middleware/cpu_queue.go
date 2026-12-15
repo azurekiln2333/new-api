@@ -4,7 +4,9 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,9 +23,16 @@ const (
 	// cpuQueueOverloadPollInterval is how often only the queue head rechecks
 	// systemOverload() while CPU is overloaded.
 	cpuQueueOverloadPollInterval = time.Second
-	// cpuQueueRetryAfterSeconds aligns with the 5-second system monitor interval
-	// so rejected clients do not hammer the queue every second.
-	cpuQueueRetryAfterSeconds = "5"
+	// cpuQueueRetryAfterMinSeconds is the floor of the Retry-After hint, aligned
+	// with the 5-second system monitor interval so rejected clients do not
+	// hammer the queue every second.
+	cpuQueueRetryAfterMinSeconds = 5
+	// cpuQueueRetryAfterMaxSeconds bounds the estimate so a deep backlog does
+	// not tell clients to give up for minutes.
+	cpuQueueRetryAfterMaxSeconds = 30
+	// cpuQueueRetryAfterJitterSeconds spreads simultaneous rejections so they
+	// do not all retry on the same boundary and re-stampede the queue.
+	cpuQueueRetryAfterJitterSeconds = 2
 )
 
 // admissionQueue is a per-process FIFO gate for giant requests under CPU
@@ -64,6 +73,20 @@ func (wait *AdmissionWait) Cancel() {
 
 func (wait *AdmissionWait) Cancelled() bool {
 	return wait.cancelled.Load()
+}
+
+// retryAfterSeconds estimates how long a rejected giant request should wait
+// before trying again: the queued backlog at the admission pacing plus a
+// random jitter spread, clamped to [cpuQueueRetryAfterMinSeconds,
+// cpuQueueRetryAfterMaxSeconds]. depth is read while holding q.mu.
+func retryAfterSeconds(depth int) string {
+	seconds := int((time.Duration(depth) * cpuQueueDrainInterval).Seconds()) + 1
+	seconds = max(seconds, cpuQueueRetryAfterMinSeconds)
+	seconds = min(seconds, cpuQueueRetryAfterMaxSeconds)
+	seconds += rand.IntN(cpuQueueRetryAfterJitterSeconds+1) - cpuQueueRetryAfterJitterSeconds/2
+	seconds = max(seconds, cpuQueueRetryAfterMinSeconds)
+	seconds = min(seconds, cpuQueueRetryAfterMaxSeconds)
+	return strconv.Itoa(seconds)
 }
 
 var cpuQueue admissionQueue
@@ -116,8 +139,9 @@ func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConf
 
 	q.mu.Lock()
 	if q.waiting.Len() >= cfg.CPUQueueMaxLength {
+		retryAfter := retryAfterSeconds(q.waiting.Len())
 		q.mu.Unlock()
-		c.Header("Retry-After", cpuQueueRetryAfterSeconds)
+		c.Header("Retry-After", retryAfter)
 		abortAdmission(c, http.StatusTooManyRequests, "cpu_queue_full", errors.New("CPU queue is full"))
 		return
 	}
@@ -185,6 +209,10 @@ func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConf
 		q.waiting.Remove(entry)
 		q.lastWait = now.Sub(start)
 		admitted := !cancelled && remaining > 0 && overload == nil
+		retryAfter := ""
+		if remaining <= 0 {
+			retryAfter = retryAfterSeconds(q.waiting.Len())
+		}
 		if admitted && q.waiting.Len() > 0 {
 			q.nextAdmitAt = now.Add(cpuQueueDrainInterval)
 		}
@@ -197,7 +225,7 @@ func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConf
 		case cancelled:
 			c.Abort()
 		case remaining <= 0:
-			c.Header("Retry-After", cpuQueueRetryAfterSeconds)
+			c.Header("Retry-After", retryAfter)
 			abortAdmission(c, http.StatusTooManyRequests, "cpu_queue_timeout", errors.New("CPU queue wait timed out"))
 		case overload != nil:
 			abortForOverload(c, overload)
