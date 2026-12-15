@@ -207,6 +207,15 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/cpa/test":                          accessTokenSessionRule,
 	"GET /api/cpa/credentials":                    accessTokenSessionRule,
 	"POST /api/cpa/credentials/:auth_index/usage": accessTokenSessionRule,
+	// Multi-source endpoints manage the same upstream credential, so the same
+	// live root browser session rule applies to every one of them.
+	"GET /api/cpa/sources":                                    accessTokenSessionRule,
+	"POST /api/cpa/sources":                                   accessTokenSessionRule,
+	"PUT /api/cpa/sources/:id":                                accessTokenSessionRule,
+	"DELETE /api/cpa/sources/:id":                             accessTokenSessionRule,
+	"POST /api/cpa/sources/test":                              accessTokenSessionRule,
+	"GET /api/cpa/sources/credentials":                        accessTokenSessionRule,
+	"POST /api/cpa/sources/:id/credentials/:auth_index/usage": accessTokenSessionRule,
 
 	// router/api-router.go: /api/custom-oauth-provider, /api/ratio_sync
 	"POST /api/custom-oauth-provider/discovery": accessTokenScopeRule("option:write"),
