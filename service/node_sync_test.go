@@ -556,6 +556,37 @@ func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
 	t.Setenv("INSTANCE_PUBLIC_IP", "")
 	settings := model.InstanceDNSSettings{TraceURL: model.DefaultTraceURL}
 	assert.Empty(t, discoverInstanceAddress(t.Context(), settings, nil))
+	t.Run("configured address without rotation", func(t *testing.T) {
+		useNodeSync(t)
+		common.NodeName = "worker-static"
+		previous := instanceRotationEnabled.Swap(false)
+		cached := reportedAddress.Swap(nil)
+		t.Cleanup(func() {
+			instanceRotationEnabled.Store(previous)
+			reportedAddress.Store(cached)
+		})
+		t.Setenv("INSTANCE_PUBLIC_IP", " 8.8.4.4 ")
+		assert.Equal(t, instanceAddress{IP: "8.8.4.4", Source: "env"}, discoverInstanceAddress(t.Context(), settings, nil))
+		require.NoError(t, ReportCurrentSystemInstance())
+		instances, err := model.ListSystemInstances()
+		require.NoError(t, err)
+		require.Len(t, instances, 1)
+		output, err := common.Marshal(instances[0].ToResponse(1))
+		require.NoError(t, err)
+		assert.Contains(t, string(output), `"public_ip":"8.8.4.4"`)
+		assert.Contains(t, string(output), `"ip_source":"env"`)
+		assert.False(t, instanceRotationEnabled.Load())
+		assert.NotContains(t, instances[0].Info, instanceBootID)
+		reportedAddress.Store(&instanceAddress{IP: "8.8.8.8", Source: "trace"})
+		for _, override := range []string{"", "10.100.3.7"} {
+			t.Setenv("INSTANCE_PUBLIC_IP", override)
+			require.NoError(t, ReportCurrentSystemInstance())
+			instances, err = model.ListSystemInstances()
+			require.NoError(t, err)
+			require.Len(t, instances, 1)
+			assert.NotContains(t, instances[0].Info, `"public_ip"`)
+		}
+	})
 	settings.Enabled = true
 	for _, value := range []string{"::1", "::ffff:8.8.8.8", "127.0.0.1", "172.16.1.1", "100.64.0.1", "169.254.1.1", "192.0.2.1", "invalid"} {
 		t.Setenv("INSTANCE_PUBLIC_IP", value)
