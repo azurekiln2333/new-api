@@ -437,15 +437,20 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 			}
 
 			parked := channelWaitTestEntry(1, ChannelWaitCandidate{ChannelID: channelID, Allocation: stale})
+			defer coordinator.remove(parked)
 			// Hold the shared pool before parking so the sweep exercises the
 			// revision refresh without granting anything.
 			held, apiErr := AcquireAllocationChannelCapacity(t.Context(), survivor)
+			defer held.Release()
 			require.Nil(t, apiErr)
 			require.Nil(t, coordinator.register(parked, 10, 10))
 			dispatchChannelWaitTest(coordinator)
 			if tc.remove {
 				select {
 				case result := <-parked.result:
+					if result.grant != nil {
+						defer result.grant.Lease.Release()
+					}
 					require.Nil(t, result.grant)
 					require.NotNil(t, result.err)
 					assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, result.err.GetErrorCode())
@@ -455,6 +460,7 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 				assert.Empty(t, coordinator.entries)
 				held.Release()
 				sibling := channelWaitTestEntry(2, ChannelWaitCandidate{ChannelID: channelID, Allocation: survivor})
+				defer coordinator.remove(sibling)
 				require.Nil(t, coordinator.register(sibling, 10, 10))
 				dispatchChannelWaitTest(coordinator)
 				var admitted channelWaitResult
@@ -463,6 +469,9 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 				default:
 					require.FailNow(t, "the surviving sibling still waited behind the removed Key")
 				}
+				if admitted.grant != nil {
+					defer admitted.grant.Lease.Release()
+				}
 				require.Nil(t, admitted.err)
 				require.NotNil(t, admitted.grant)
 				assert.Equal(t, survivor.EntryID, admitted.grant.Allocation.EntryID)
@@ -470,6 +479,9 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 			} else {
 				select {
 				case result := <-parked.result:
+					if result.grant != nil {
+						defer result.grant.Lease.Release()
+					}
 					require.FailNow(t, "a revised Key must stay queued while its pool is busy, got %+v", result)
 				default:
 				}
@@ -484,6 +496,9 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 				default:
 					require.FailNow(t, "the revised Key was not admitted after the pool freed")
 				}
+				if admitted.grant != nil {
+					defer admitted.grant.Lease.Release()
+				}
 				require.Nil(t, admitted.err)
 				require.NotNil(t, admitted.grant)
 				assert.Equal(t, refreshed.EntryID, admitted.grant.Allocation.EntryID)
@@ -495,6 +510,7 @@ func TestChannelWaitDropsReconfiguredKeyCandidateFromSharedPool(t *testing.T) {
 			assert.Zero(t, localChannelPools.active[channelCapacityPool{channelID: channelID}], "the stale Key leaks no shared slot")
 			localChannelPools.Unlock()
 			replacement, apiErr := AcquireAllocationChannelCapacity(t.Context(), survivor)
+			defer replacement.Release()
 			require.Nil(t, apiErr, "a newcomer is not refused by the stale Key's ghost waiter")
 			replacement.Release()
 		})
