@@ -50,6 +50,10 @@ export interface CommonFilters {
 /**
  * Common logs specific filters
  */
+export type ReviewLogFilter = 'reviewed' | 'flagged'
+export type ReviewFilterValue = ReviewLogFilter | 'all'
+export type RequestReviewStatus = 'passed' | 'flagged' | 'failed'
+
 export interface CommonLogFilters extends CommonFilters {
   model?: string
   token?: string
@@ -58,6 +62,8 @@ export interface CommonLogFilters extends CommonFilters {
   requestId?: string
   upstreamRequestId?: string
   match?: LogTextMatchMode
+  /** The all option is represented by omitting the API filter. */
+  review?: ReviewFilterValue
 }
 
 /**
@@ -673,6 +679,7 @@ export interface GetLogsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  review?: ReviewLogFilter
 }
 
 export interface GetLogsResponse {

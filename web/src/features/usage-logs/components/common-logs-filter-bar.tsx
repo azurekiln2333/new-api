@@ -76,6 +76,7 @@ import {
   LogsFilterToolbar,
 } from './logs-filter-toolbar'
 import { LogsMatchModeToggle } from './logs-match-mode-toggle'
+import { ReviewLogFilter } from './review-log-filter'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
@@ -115,6 +116,7 @@ function buildSearchSourceKey(values: {
   requestId?: unknown
   upstreamRequestId?: unknown
   match?: unknown
+  review?: unknown
   type?: unknown
 }) {
   return [
@@ -128,6 +130,7 @@ function buildSearchSourceKey(values: {
     values.requestId,
     values.upstreamRequestId,
     values.match,
+    values.review,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
   ]
     .map((value) => String(value ?? ''))
@@ -361,6 +364,7 @@ export function CommonLogsFilterBar<TData>(
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
       match: searchParams.match,
+      review: searchParams.review,
       type: searchParams.type,
     }
     const filters: CommonLogFilters = {
@@ -376,6 +380,11 @@ export function CommonLogsFilterBar<TData>(
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
       match: searchParams.match === 'exact' ? 'exact' : 'fuzzy',
+      review:
+        isAdmin &&
+        (searchParams.review === 'reviewed' || searchParams.review === 'flagged')
+          ? searchParams.review
+          : 'all',
     }
     return {
       sourceKey: buildSearchSourceKey(sourceValues),
@@ -393,6 +402,8 @@ export function CommonLogsFilterBar<TData>(
     searchParams.requestId,
     searchParams.upstreamRequestId,
     searchParams.match,
+    searchParams.review,
+    isAdmin,
     searchParams.type,
   ])
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
@@ -478,11 +489,13 @@ export function CommonLogsFilterBar<TData>(
 
   const hasTypeFilter = logType !== LOG_TYPE_ALL_VALUE
   const hasExactMatch = filters.match === 'exact'
+  const hasReviewFilter = isAdmin && filters.review !== 'all'
   const hasAdditionalFilters =
     !!filters.model ||
     !!filters.group ||
     hasTypeFilter ||
     hasExactMatch ||
+    hasReviewFilter ||
     hasExpandedFilters
 
   const expandedFilterCount = [
@@ -713,6 +726,15 @@ export function CommonLogsFilterBar<TData>(
     </>
   )
 
+  const reviewStatusFilter = isAdmin ? (
+    <LogsFilterField>
+      <ReviewLogFilter
+        value={filters.review ?? 'all'}
+        onValueChange={(review) => handleChange('review', review)}
+      />
+    </LogsFilterField>
+  ) : null
+
   const matchModeFilter = (
     <LogsFilterField>
       <LogsMatchModeToggle
@@ -742,6 +764,7 @@ export function CommonLogsFilterBar<TData>(
           {groupFilter}
           {typeFilter}
           {matchModeFilter}
+          {reviewStatusFilter}
         </>
       }
       advancedFilters={advancedFilters}
@@ -752,12 +775,17 @@ export function CommonLogsFilterBar<TData>(
           {groupFilter}
           {typeFilter}
           {matchModeFilter}
+          {reviewStatusFilter}
           {advancedFilters}
         </>
       }
       mobileFilterCount={
-        [filters.model, filters.group, hasTypeFilter].filter(Boolean).length +
-        expandedFilterCount
+        [
+          filters.model,
+          filters.group,
+          hasTypeFilter,
+          hasReviewFilter,
+        ].filter(Boolean).length + expandedFilterCount
       }
       hasAdvancedActiveFilters={hasExpandedFilters}
       advancedFilterCount={expandedFilterCount}

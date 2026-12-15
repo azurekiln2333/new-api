@@ -283,6 +283,7 @@ export interface AnomaliesData {
 /** One interception entry, projected from the administrator request-plugin
  * step already stored on a usage log. */
 export type InterceptionKind =
+  | 'review_passed'
   | 'keyword_blocked'
   | 'keyword_observed'
   | 'review_rejected'
@@ -291,10 +292,13 @@ export type InterceptionKind =
   | 'auto_banned'
   | 'review_error'
 
-export type InterceptionOutcome = 'blocked' | 'observed' | 'error'
+export type InterceptionOutcome = 'passed' | 'blocked' | 'observed' | 'error'
+
+export type ReviewStatus = 'passed' | 'flagged' | 'failed'
 
 export interface InterceptionEntry {
   request_id: string
+  review_status?: ReviewStatus
   kind: InterceptionKind
   outcome: InterceptionOutcome
   instance: string
@@ -324,6 +328,7 @@ export interface InterceptionsData {
 }
 
 export interface InterceptionFilters {
+  review?: 'reviewed' | 'flagged'
   kind?: InterceptionKind
   /**
    * Case-insensitive substring over the step's instance, plugin and stage, so
