@@ -89,15 +89,17 @@ func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (
 	read := readStageBody(c)
 	user, token := requester(c)
 	outcome := p.Run(c.Request.Context(), Call{
-		Stage:  StageIngress,
-		Format: string(format),
-		Path:   c.Request.URL.Path,
-		Model:  model,
-		Group:  group,
-		User:   user,
-		Token:  token,
-		Body:   read.body,
-		form:   read.form,
+		Stage:                StageIngress,
+		Format:               string(format),
+		Path:                 c.Request.URL.Path,
+		Model:                model,
+		Group:                group,
+		User:                 user,
+		Token:                token,
+		Body:                 read.body,
+		messageScanContext:   c,
+		messageScanStorageID: read.snapshotID,
+		form:                 read.form,
 	})
 	steps := auditSteps(outcome)
 	if apiErr := settle(c, outcome); apiErr != nil {
@@ -154,7 +156,7 @@ func TaskAttempt(c *gin.Context, info *relaycommon.RelayInfo) (bool, *types.NewA
 		return changed, nil
 	}
 	read := readStageBody(c)
-	call.Body, call.form = read.body, read.form
+	call.Body, call.form, call.messageScanStorageID = read.body, read.form, read.snapshotID
 	outcome := plan.Run(c.Request.Context(), call)
 	info.RequestPluginSteps = append(info.RequestPluginSteps, auditSteps(outcome)...)
 	info.RequestPluginRecord = append(info.RequestPluginRecord, outcome.Record...)
@@ -225,8 +227,9 @@ func Stopped(taskErr *dto.TaskError) bool {
 
 // stageBody is the stored client body as the stage hooks read it.
 type stageBody struct {
-	storage common.BodyStorage
-	raw     []byte
+	storage    common.BodyStorage
+	raw        []byte
+	snapshotID uint64
 	// body is the JSON body, or the JSON object of the text fields of a
 	// multipart form body (form set); nil when the hooks cannot read it.
 	body []byte
@@ -246,7 +249,24 @@ func readStageBody(c *gin.Context) stageBody {
 	if err != nil {
 		return read
 	}
-	raw, err := storage.Bytes()
+	var raw []byte
+	if storage.IsDisk() {
+		if identity, ok := storage.(common.BodySnapshotIdentity); ok {
+			read.snapshotID = identity.SnapshotID()
+		}
+		if plan := planOf(c); read.snapshotID != 0 && plan != nil && plan.filterScan != nil && plan.filterScan.storageID == read.snapshotID {
+			raw = plan.filterScan.body
+		} else {
+			reader, readErr := storage.NewReader()
+			if readErr != nil {
+				return read
+			}
+			raw, err = io.ReadAll(reader)
+			_ = reader.Close()
+		}
+	} else {
+		raw, err = storage.Bytes()
+	}
 	if err != nil {
 		return read
 	}
@@ -257,6 +277,7 @@ func readStageBody(c *gin.Context) stageBody {
 		}
 		return read
 	}
+	read.snapshotID = 0
 	if form, view, err := readForm(boundary, raw); err == nil {
 		read.body, read.form = view, form
 	}
@@ -304,7 +325,13 @@ func replaceStoredBody(c *gin.Context, body []byte) error {
 			_ = storage.Close()
 		}
 	}
-	c.Set(common.KeyBodyStorage, stored)
+	common.SetBodyStorage(c, stored)
+	common.BindRequestMessageScan(c, stored, body)
+	if plan := planOf(c); plan != nil && plan.filterScan != nil && len(body) > 0 && len(plan.filterScan.body) == len(body) && &plan.filterScan.body[0] == &body[0] {
+		if identity, ok := stored.(common.BodySnapshotIdentity); ok {
+			plan.filterScan.storageID = identity.SnapshotID()
+		}
+	}
 	c.Set(common.KeyRequestBody, nil)
 	c.Request.Body = io.NopCloser(stored)
 	c.Request.ContentLength = int64(len(body))
@@ -505,8 +532,34 @@ func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.Bod
 	for _, attempt := range attemptStages {
 		call.Stage, call.Late = attempt.stage, attempt.late
 		if attempt.stage == StageEgress && storage != nil && jsonRequest(c) && len(plan.scope(StageEgress, call.Group, call.Model, call.channelType(), call.Bound)) > 0 {
-			if body, err := storage.Bytes(); err == nil && gjson.ValidBytes(body) {
+			var body []byte
+			var err error
+			var storageID uint64
+			if identity, ok := storage.(common.BodySnapshotIdentity); ok {
+				storageID = identity.SnapshotID()
+			}
+			if storage.IsDisk() {
+				if storageID != 0 && plan.filterScan != nil && plan.filterScan.storageID == storageID {
+					body = plan.filterScan.body
+				} else {
+					reader, readErr := storage.NewReader()
+					if readErr != nil {
+						err = readErr
+					} else {
+						body, err = io.ReadAll(reader)
+						_ = reader.Close()
+					}
+				}
+			} else {
+				body, err = storage.Bytes()
+			}
+			if err == nil && gjson.ValidBytes(body) {
 				call.Body = body
+				if installed, exists := c.Get(common.KeyBodyStorage); exists {
+					if identity, ok := installed.(common.BodySnapshotIdentity); ok && identity.SnapshotID() == storageID {
+						call.messageScanStorageID = storageID
+					}
+				}
 			}
 		}
 		outcome := plan.Run(c.Request.Context(), call)
@@ -521,11 +574,12 @@ func PassThrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.Bod
 
 func attemptCall(c *gin.Context, info *relaycommon.RelayInfo) Call {
 	call := Call{
-		Format:  string(info.GetFinalRequestRelayFormat()),
-		Path:    c.Request.URL.Path,
-		Model:   info.OriginModelName,
-		Group:   requestGroup(c),
-		Attempt: info.RetryIndex,
+		Format:             string(info.GetFinalRequestRelayFormat()),
+		Path:               c.Request.URL.Path,
+		Model:              info.OriginModelName,
+		Group:              requestGroup(c),
+		Attempt:            info.RetryIndex,
+		messageScanContext: c,
 	}
 	if plan := planOf(c); plan != nil && plan.submission != nil {
 		call.Format = plan.submission.format
