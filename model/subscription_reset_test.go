@@ -373,7 +373,7 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Create(sub).Error)
 			}
 
-			items, total, err := ListEffectiveUserSubscriptions(t.Context(), now, 0, 2)
+			items, total, err := ListEffectiveUserSubscriptions(t.Context(), now, 0, 0, 2)
 			require.NoError(t, err)
 			assert.EqualValues(t, 3, total, "total counts matching subscription rows, not distinct users")
 			require.Len(t, items, 2)
@@ -385,24 +385,57 @@ func TestEffectiveSubscriptionListDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, now+300, items[0].StartTime, "the existing predicate does not filter future starts")
 			assert.Equal(t, now+900, items[0].EndTime)
 
-			lastPage, lastTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, 2, 2)
+			lastPage, lastTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, 0, 2, 2)
 			require.NoError(t, err)
 			assert.EqualValues(t, 3, lastTotal)
 			require.Len(t, lastPage, 1)
 			assert.Equal(t, disabledUser.Id, lastPage[0].UserId, "account status is not an eligibility predicate")
 
-			empty, emptyTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, 3, 2)
+			empty, emptyTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, 0, 3, 2)
 			require.NoError(t, err)
 			assert.Empty(t, empty)
 			assert.EqualValues(t, 3, emptyTotal)
-			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, -1, 2)
+			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, 0, -1, 2)
 			assert.Error(t, err)
-			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, 0, 0)
+			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, 0, 0, 0)
 			assert.Error(t, err)
+			_, _, err = ListEffectiveUserSubscriptions(t.Context(), now, -1, 0, 2)
+			assert.Error(t, err)
+
+			// The plan filter narrows rows, the total and the page boundary together.
+			filtered, filteredTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, plan.Id, 0, 2)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, filteredTotal)
+			require.Len(t, filtered, 2)
+			for _, item := range filtered {
+				assert.Equal(t, plan.Id, item.PlanId)
+			}
+			beyondFiltered, beyondFilteredTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, plan.Id, 2, 2)
+			require.NoError(t, err)
+			assert.Empty(t, beyondFiltered)
+			assert.EqualValues(t, 2, beyondFilteredTotal)
+
+			// Cancellation retains the history row and removes it from the
+			// effective, plan-filtered listing instead of hard-deleting it.
+			beforeCancel := common.GetTimestamp()
+			_, err = AdminInvalidateUserSubscription(eligible[0].Id)
+			require.NoError(t, err)
+			saved, err := GetUserSubscriptionById(eligible[0].Id)
+			require.NoError(t, err)
+			assert.Equal(t, "cancelled", saved.Status)
+			assert.GreaterOrEqual(t, saved.EndTime, beforeCancel)
+			assert.LessOrEqual(t, saved.EndTime, common.GetTimestamp())
+			assert.Equal(t, eligible[0].StartTime, saved.StartTime)
+			assert.Equal(t, eligible[0].PlanId, saved.PlanId)
+			remaining, remainingTotal, err := ListEffectiveUserSubscriptions(t.Context(), now, plan.Id, 0, 2)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, remainingTotal)
+			require.Len(t, remaining, 1)
+			assert.Equal(t, disabledUser.Id, remaining[0].UserId)
 
 			cancelled, cancel := context.WithCancel(t.Context())
 			cancel()
-			_, _, err = ListEffectiveUserSubscriptions(cancelled, now, 0, 2)
+			_, _, err = ListEffectiveUserSubscriptions(cancelled, now, 0, 0, 2)
 			assert.ErrorIs(t, err, context.Canceled)
 		})
 	}

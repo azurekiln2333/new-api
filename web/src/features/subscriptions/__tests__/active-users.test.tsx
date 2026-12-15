@@ -27,12 +27,15 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
+import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
+import { cancelUserSubscriptions } from '../api'
 import { ActiveUsersTable } from '../components/active-users-table'
 import { Subscriptions } from '../index'
 import { formatTimestamp } from '../lib'
@@ -40,6 +43,7 @@ import type {
   ApiResponse,
   EffectiveSubscriptionPage,
   EffectiveSubscriptionUser,
+  PlanRecord,
 } from '../types'
 
 const clients: QueryClient[] = []
@@ -92,6 +96,24 @@ const nextPageRow: EffectiveSubscriptionUser = {
   display_name: 'Bob Example',
 }
 
+const grantPlan: PlanRecord = {
+  plan: {
+    id: 3,
+    title: 'Pro',
+    price_amount: 12.5,
+    currency: 'USD',
+    duration_unit: 'month',
+    duration_value: 1,
+    quota_reset_period: 'never',
+    enabled: true,
+    sort_order: 0,
+    allow_balance_pay: false,
+    allow_wallet_overflow: true,
+    max_purchase_per_user: 0,
+    total_amount: 1000,
+  },
+}
+
 type SubscriptionResponse = { data: ApiResponse<EffectiveSubscriptionPage> }
 
 const replacementResponse: SubscriptionResponse = {
@@ -121,6 +143,12 @@ function pendingSubscriptionResponse() {
   return { promise, resolve }
 }
 
+function activeReads() {
+  return vi.mocked(api.get).mock.calls.filter(
+    ([url]) => url === '/api/subscription/admin/active-users'
+  )
+}
+
 function renderWithClient(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -133,6 +161,7 @@ function renderWithClient(ui: ReactNode) {
 }
 
 afterEach(() => {
+  toast.dismiss()
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
@@ -291,7 +320,7 @@ describe('effective subscription users table', () => {
         queryKey: ['admin-effective-subscriptions'],
       })
     })
-    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(activeReads()).toHaveLength(1)
   })
 
   it.each(['account', 'session', 'role'] as const)(
@@ -300,7 +329,7 @@ describe('effective subscription users table', () => {
       renderWithClient(<ActiveUsersTable />)
       expect(await screen.findAllByText('alice')).toHaveLength(2)
       const pending = pendingSubscriptionResponse()
-      const get = vi.mocked(api.get).mockReturnValueOnce(pending.promise)
+      vi.mocked(api.get).mockReturnValueOnce(pending.promise)
 
       await act(async () => {
         const next = { ...adminBundle }
@@ -317,8 +346,8 @@ describe('effective subscription users table', () => {
       expect(screen.queryByText('alice')).not.toBeInTheDocument()
       expect(screen.queryByText('Pro')).not.toBeInTheDocument()
       expect(screen.queryByText('Team')).not.toBeInTheDocument()
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-      expect(get.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+      await waitFor(() => expect(activeReads()).toHaveLength(2))
+      expect(activeReads()[1]?.[1]?.signal).toBeInstanceOf(AbortSignal)
 
       await act(async () => {
         pending.resolve(replacementResponse)
@@ -334,13 +363,16 @@ describe('effective subscription users table', () => {
     'aborts an in-flight admin read on %s and fences its late result',
     async (change) => {
       const pending = pendingSubscriptionResponse()
-      const get = vi
-        .mocked(api.get)
-        .mockReturnValueOnce(pending.promise)
-        .mockResolvedValueOnce(replacementResponse)
+      const get = vi.mocked(api.get)
+      get.mockImplementation(async (url) => {
+        if (url !== '/api/subscription/admin/active-users') {
+          return { data: { success: true, data: [] } }
+        }
+        return activeReads().length === 1 ? pending.promise : replacementResponse
+      })
       const { client } = renderWithClient(<ActiveUsersTable />)
-      await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
-      const signal = get.mock.calls[0]?.[1]?.signal
+      await waitFor(() => expect(activeReads()).toHaveLength(1))
+      const signal = activeReads()[0]?.[1]?.signal
       expect(signal).toBeInstanceOf(AbortSignal)
       const oldQuery = client.getQueryCache().find({
         queryKey: ['admin-effective-subscriptions'],
@@ -388,14 +420,220 @@ describe('effective subscription users table', () => {
       ).not.toBeInTheDocument()
       if (change === 'demotion') {
         expect(screen.queryByRole('table')).not.toBeInTheDocument()
-        expect(get).toHaveBeenCalledTimes(1)
+        expect(activeReads()).toHaveLength(1)
       } else {
         expect(screen.getByText('bob')).toBeVisible()
         expect(screen.getByText('Replacement plan')).toBeVisible()
-        expect(get).toHaveBeenCalledTimes(2)
+        expect(activeReads()).toHaveLength(2)
       }
     }
   )
+
+  it.each([false, true])(
+    'grants from the active-users tab after searching a user, with deduct_balance=%s',
+    async (deductBalance) => {
+      const user = userEvent.setup()
+      const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+      const originalGet = vi.mocked(api.get).getMockImplementation()
+      if (!originalGet) throw new Error('Missing GET fixture')
+      vi.mocked(api.get).mockImplementation(async (url, config) => {
+        if (url === '/api/option/') {
+          return { data: { success: true, data: [
+            { key: 'payment_setting.compliance_confirmed', value: 'true' },
+            { key: 'payment_setting.compliance_terms_version', value: 'v1' },
+          ] } }
+        }
+        if (url === '/api/subscription/admin/plans') {
+          return { data: { success: true, data: [grantPlan] } }
+        }
+        if (String(url).startsWith('/api/user/search?')) {
+          return { data: { success: true, data: {
+            items: [{ id: 7, username: 'alice', display_name: 'Alice Example' }],
+            total: 1, page: 1, page_size: 20,
+          } } }
+        }
+        return originalGet(url, config)
+      })
+      renderWithClient(<Subscriptions />)
+      await user.click(screen.getByRole('tab', { name: 'active users' }))
+      await screen.findAllByText('alice')
+      const open = screen.getByRole('button', { name: 'Grant subscription' })
+      await waitFor(() => expect(open).toBeEnabled())
+      await user.click(open)
+      const dialog = await screen.findByRole('dialog', { name: 'Grant subscription' })
+      const confirm = within(dialog).getByRole('button', { name: 'Grant subscription' })
+      expect(confirm).toBeDisabled()
+      const userPicker = within(dialog).getByRole('combobox', { name: 'Select user' })
+      await user.type(userPicker, 'alice')
+      await user.click(await screen.findByRole('option', { name: /alice.*Alice Example/ }))
+      expect(api.get).toHaveBeenCalledWith(
+        '/api/user/search?keyword=alice&group=&p=1&page_size=20'
+      )
+      const planPicker = within(dialog).getByRole('combobox', { name: 'Select subscription plan' })
+      await waitFor(() => expect(planPicker).toBeEnabled())
+      await user.click(planPicker)
+      await user.click(await screen.findByRole('option', { name: /Pro/ }))
+      const toggle = within(dialog).getByRole('switch', { name: 'Deduct from user balance' })
+      expect(toggle).not.toBeChecked()
+      if (deductBalance) {
+        await user.click(toggle)
+        const amount = formatBillingCurrencyFromUSD(12.5, {
+          digitsLarge: 2, digitsSmall: 2, abbreviate: false, locale: 'en',
+        })
+        expect(within(dialog).getByRole('status')).toHaveTextContent(`Will charge ${amount}`)
+      }
+      const readsBeforeGrant = activeReads().length
+      await user.click(confirm)
+      await waitFor(() => expect(post).toHaveBeenCalledWith(
+        '/api/subscription/admin/users/7/subscriptions',
+        deductBalance ? { plan_id: 3, deduct_balance: true } : { plan_id: 3 }
+      ))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Grant subscription' })).toBeNull())
+      expect(activeReads().length).toBeGreaterThan(readsBeforeGrant)
+      await user.click(open)
+      const reopened = await screen.findByRole('dialog', { name: 'Grant subscription' })
+      expect(within(reopened).getByRole('combobox', { name: 'Select user' })).toHaveValue('')
+      expect(within(reopened).getByRole('switch', { name: 'Deduct from user balance' })).not.toBeChecked()
+    }
+  )
+
+  it('filters the whole result by plan, resets to page one, and clears the previous selection', async () => {
+    const user = userEvent.setup()
+    const get = vi.mocked(api.get)
+    get.mockImplementation(async (url, config) => {
+      if (url !== '/api/subscription/admin/active-users') {
+        return { data: { success: true, data: [] } }
+      }
+      const params = config?.params as { p: number; page_size: number; plan_id?: number }
+      let items = params.p === 1 ? rows : [nextPageRow]
+      if (params.plan_id) {
+        items = rows.filter((row) => row.plan_id === params.plan_id)
+      }
+      return {
+        data: { success: true, data: {
+          items, total: params.plan_id ? 1 : 21,
+          page: params.p, page_size: params.page_size,
+        } },
+      }
+    })
+    renderWithClient(<ActiveUsersTable />)
+    await screen.findAllByText('alice')
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    await screen.findByText('bob')
+    await user.click(screen.getByRole('checkbox', { name: 'Select row 1' }))
+    expect(screen.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Plan' }))
+    await user.click(await screen.findByRole('option', { name: /Pro/ }))
+    await waitFor(() => expect(activeReads().at(-1)?.[1]?.params).toEqual({
+      p: 1, page_size: 20, plan_id: 3,
+    }))
+    expect(await screen.findByText('alice')).toBeVisible()
+    expect(screen.queryByText('Team')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel selected' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Go to previous page' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
+  })
+
+  it('requires confirmation for a single cancel, invalidates rather than deletes, and refreshes the list', async () => {
+    const user = userEvent.setup()
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+    const remove = vi.spyOn(api, 'delete')
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    if (!originalGet) throw new Error('Missing GET fixture')
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/subscription/admin/active-users' && post.mock.calls.length) {
+        return { data: { success: true, data: { items: [], total: 0, page: 1, page_size: 20 } } }
+      }
+      return originalGet(url, config)
+    })
+    renderWithClient(<ActiveUsersTable />)
+    await screen.findAllByText('alice')
+    const proRow = screen.getByRole('row', { name: /alice.*Pro/ })
+    const cancel = within(proRow).getByRole('button', { name: 'Cancel subscription of alice' })
+    await user.click(cancel)
+    const confirm = await screen.findByRole('alertdialog')
+    expect(post).not.toHaveBeenCalled()
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel', exact: true }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(post).not.toHaveBeenCalled()
+
+    await user.click(cancel)
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith(
+      '/api/subscription/admin/user_subscriptions/101/invalidate'
+    ))
+    expect(await screen.findAllByText('No subscription records')).toHaveLength(2)
+    expect(remove).not.toHaveBeenCalled()
+    expect(screen.queryByText('alice')).toBeNull()
+  })
+
+  it('cancels a page selection in batches of ten and keeps failed rows selected for retry', async () => {
+    const user = userEvent.setup()
+    const bulkRows = Array.from({ length: 12 }, (_, index) => ({
+      ...rows[0], subscription_id: 200 + index,
+      username: `bulk-${index}`, display_name: '',
+    }))
+    const completed = new Set<number>()
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url !== '/api/subscription/admin/active-users') {
+        return { data: { success: true, data: [] } }
+      }
+      const remaining = bulkRows.filter((row) => !completed.has(row.subscription_id))
+      return { data: { success: true, data: { items: remaining, total: remaining.length, page: 1, page_size: 20 } } }
+    })
+    const finish = new Map<number, (response: { data: ApiResponse }) => void>()
+    const post = vi.spyOn(api, 'post').mockImplementation((url) => {
+      const id = Number(String(url).split('/').at(-2))
+      return new Promise<{ data: ApiResponse }>((resolve) => {
+        finish.set(id, resolve)
+      })
+    })
+    renderWithClient(<><ActiveUsersTable /><Toaster /></>)
+    await screen.findByText('bulk-0')
+    await user.click(screen.getByRole('checkbox', { name: 'Select all' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel selected' }))
+    expect(post).not.toHaveBeenCalled()
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm cancel' }))
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(10))
+    expect(screen.getByRole('button', { name: 'Confirm cancel' })).toBeDisabled()
+    await act(async () => {
+      for (const row of bulkRows.slice(0, 9)) {
+        completed.add(row.subscription_id)
+        finish.get(row.subscription_id)?.({ data: { success: true } })
+      }
+    })
+    expect(post).toHaveBeenCalledTimes(10)
+    await act(async () => {
+      completed.add(209)
+      finish.get(209)?.({ data: { success: true } })
+    })
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(12))
+    await act(async () => {
+      completed.add(210)
+      finish.get(210)?.({ data: { success: true } })
+      finish.get(211)?.({ data: { success: false, message: 'cancel rejected' } })
+    })
+    expect(await screen.findByText('Subscriptions not cancelled: 1: cancel rejected')).toBeVisible()
+    await waitFor(() => expect(screen.queryByText('bulk-0')).toBeNull())
+    expect(screen.getByText('bulk-11')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Select row 1' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Cancel selected' })).toBeEnabled()
+    expect(post.mock.calls.map(([url]) => url)).toEqual(bulkRows.map(
+      (row) => `/api/subscription/admin/user_subscriptions/${row.subscription_id}/invalidate`
+    ))
+  })
+
+  it('attributes transport failures to the original id and continues with the next cancel', async () => {
+    vi.spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('network failure'))
+      .mockResolvedValueOnce({ data: { success: true } })
+    await expect(cancelUserSubscriptions([101, 102])).resolves.toEqual({
+      cancelled: [102],
+      failed: [{ subscriptionId: 101, message: 'network failure' }],
+      notices: [],
+    })
+  })
 
   it('exposes a retryable error state when the read fails', async () => {
     const get = vi.mocked(api.get)

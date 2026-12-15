@@ -837,9 +837,9 @@ jobs:
             TEST_SECURITY_DIALECT=$DIALECT go test -p 1 -count=1 -v ./controller -run 'TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens|TestUpdateOptionRejectsInvalidGeminiSafetyThreshold|TestUpdateOptionsBatch|TestUpdateOptionAnnouncement'
           done
 
-      - name: Verify recorded subscription balance spending on SQLite, MySQL and PostgreSQL
+      - name: Verify subscription balance spending, effective lists and cancellation on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
-        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix)$'
+        run: go test -p 1 -count=1 -v ./model -run '^(TestSubscriptionBalanceChargedQuota|TestSubscriptionBalanceUsedQuotaDatabaseMatrix|TestAdminSubscriptionGrantBalanceDatabaseMatrix|TestEffectiveSubscriptionListDatabaseMatrix)$'
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}

@@ -17,12 +17,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import {
+  createServerError,
+  getServerErrorMessage,
+  getServerMessage,
+} from '@/lib/server-error-message'
 
 import type {
   ApiResponse,
   PlanRecord,
   PlanPayload,
   UserSubscriptionRecord,
+  UserSubscriptionCancelResult,
   EffectiveSubscriptionPage,
   CreateUserSubscriptionRequest,
   ResetUserSubscriptionsRequest,
@@ -72,7 +78,7 @@ export async function patchPlanStatus(
 // ============================================================================
 
 export async function getEffectiveSubscriptionUsers(
-  params: { p: number; page_size: number },
+  params: { p: number; page_size: number; plan_id?: number },
   signal?: AbortSignal
 ): Promise<ApiResponse<EffectiveSubscriptionPage>> {
   const res = await api.get('/api/subscription/admin/active-users', {
@@ -109,6 +115,44 @@ export async function invalidateUserSubscription(
     `/api/subscription/admin/user_subscriptions/${subId}/invalidate`
   )
   return res.data
+}
+
+// Invalidate keeps subscription history; never use the hard-delete endpoint
+// for the active-users cancellation actions. Bound writes to ten at a time.
+export async function cancelUserSubscriptions(
+  subscriptionIds: number[]
+): Promise<UserSubscriptionCancelResult> {
+  const result: UserSubscriptionCancelResult = {
+    cancelled: [],
+    failed: [],
+    notices: [],
+  }
+  for (let start = 0; start < subscriptionIds.length; start += 10) {
+    const batch = subscriptionIds.slice(start, start + 10)
+    const settled = await Promise.allSettled(
+      batch.map(async (id) => {
+        const response = await invalidateUserSubscription(id)
+        if (!response.success) throw createServerError(response)
+        return getServerMessage(response.data)
+      })
+    )
+    for (const [index, subscriptionId] of batch.entries()) {
+      const item = settled[index]
+      if (!item) continue
+      if (item.status === 'rejected') {
+        result.failed.push({
+          subscriptionId,
+          message: getServerErrorMessage(item.reason),
+        })
+        continue
+      }
+      result.cancelled.push(subscriptionId)
+      if (item.value && !result.notices.includes(item.value)) {
+        result.notices.push(item.value)
+      }
+    }
+  }
+  return result
 }
 
 export async function deleteUserSubscription(

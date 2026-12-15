@@ -1051,8 +1051,8 @@ func GetAllUserSubscriptions(userId int) ([]SubscriptionSummary, error) {
 }
 
 // ActiveUserSubscriptionListItem is the minimal joined projection used by the
-// administrator's read-only effective-subscription listing. One item represents
-// one subscription row; a user may therefore appear more than once.
+// administrator's subscription listing. One item represents one active
+// subscription row; a user may therefore appear more than once.
 type ActiveUserSubscriptionListItem struct {
 	SubscriptionId int    `json:"subscription_id"`
 	UserId         int    `json:"user_id"`
@@ -1064,23 +1064,28 @@ type ActiveUserSubscriptionListItem struct {
 	EndTime        int64  `json:"end_time"`
 }
 
-// ListEffectiveUserSubscriptions returns a bounded page of subscription rows
-// matching the same temporal predicate as GetAllActiveUserSubscriptions.
+// ListEffectiveUserSubscriptions returns a bounded page of active subscription
+// rows matching the same temporal predicate as GetAllActiveUserSubscriptions.
+// planId > 0 narrows the page to one plan; total counts the filtered set.
 // The count and data query share one application-clock snapshot.
-func ListEffectiveUserSubscriptions(ctx context.Context, now int64, offset, limit int) ([]ActiveUserSubscriptionListItem, int64, error) {
+func ListEffectiveUserSubscriptions(ctx context.Context, now int64, planId int, offset, limit int) ([]ActiveUserSubscriptionListItem, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if now <= 0 {
 		now = common.GetTimestamp()
 	}
-	if offset < 0 || limit <= 0 {
+	if offset < 0 || limit <= 0 || planId < 0 {
 		return nil, 0, errors.New("invalid effective subscription page")
 	}
 
 	query := func() *gorm.DB {
-		return DB.WithContext(ctx).Model(&UserSubscription{}).
+		filtered := DB.WithContext(ctx).Model(&UserSubscription{}).
 			Where("user_subscriptions.status = ? AND user_subscriptions.end_time > ?", "active", now)
+		if planId > 0 {
+			filtered = filtered.Where("user_subscriptions.plan_id = ?", planId)
+		}
+		return filtered
 	}
 	var total int64
 	if err := query().Count(&total).Error; err != nil {
@@ -1114,6 +1119,19 @@ func buildSubscriptionSummaries(subs []UserSubscription) []SubscriptionSummary {
 		})
 	}
 	return result
+}
+
+// GetUserSubscriptionById loads one subscription row, including cancelled ones,
+// so an admin action can record which user and plan it affected.
+func GetUserSubscriptionById(userSubscriptionId int) (*UserSubscription, error) {
+	if userSubscriptionId <= 0 {
+		return nil, errors.New("invalid userSubscriptionId")
+	}
+	var sub UserSubscription
+	if err := DB.Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+		return nil, err
+	}
+	return &sub, nil
 }
 
 // AdminInvalidateUserSubscription marks a user subscription as cancelled and ends it immediately.

@@ -74,6 +74,7 @@ var auditContentTemplates = map[string]string{
 	"subscription.user_plan_reset":  "Reset active plan ${plan_id} subscriptions for user ${target_user_id}",
 	"subscription.user_quota_reset": "Administrator reset the quota of subscription plan ${plan_title} (ID: ${plan_id})",
 	"subscription.admin_grant":      "Granted subscription plan ${plan_id} to user ${target_user_id} (deduct_balance=${deduct_balance}, charged_quota=${charged_quota})",
+	"subscription.admin_cancel":     "Cancelled subscription ${subscription_id} of user ${target_user_id} (plan ${plan_id})",
 }
 
 func recordPasskeyDomainAudit(c *gin.Context, change *model.PasskeyDomainChange, confirmed bool, err error) {

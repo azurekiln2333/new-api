@@ -376,6 +376,7 @@ func AdminBindSubscription(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+		auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, false, 0)
 		subscriptionChangeSuccess(c, msg)
 		return
 	}
@@ -384,17 +385,17 @@ func AdminBindSubscription(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, result.ChargedQuota)
+	auditAdminSubscriptionGrant(c, req.UserId, req.PlanId, true, result.ChargedQuota)
 	subscriptionChangeSuccess(c, result.Notice)
 }
 
-// auditAdminSubscriptionGrant records the admin's choice to charge the grant to
-// the user's wallet balance, together with the quota actually debited.
-func auditAdminSubscriptionGrant(c *gin.Context, userId int, planId int, chargedQuota int) {
+// auditAdminSubscriptionGrant records the admin's grant choice and the quota
+// actually debited (zero for a free grant).
+func auditAdminSubscriptionGrant(c *gin.Context, userId int, planId int, deductBalance bool, chargedQuota int) {
 	recordManageAuditFor(c, userId, "subscription.admin_grant", map[string]any{
 		"target_user_id": userId,
 		"plan_id":        planId,
-		"deduct_balance": true,
+		"deduct_balance": deductBalance,
 		"charged_quota":  chargedQuota,
 	})
 }
@@ -423,6 +424,17 @@ func AdminListEffectiveUserSubscriptions(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	planId := 0
+	if value := c.Query("plan_id"); value != "" {
+		// plan_id is optional; page/plan both reject anything below 1, so parse it
+		// on its own instead of reusing the page fallback.
+		parsed, parseErr := strconv.Atoi(value)
+		if parseErr != nil || parsed < 1 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		planId = parsed
+	}
 	pageSize, err := parseSubscriptionPageValue(c.Query("page_size"), defaultPageSize)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -434,7 +446,7 @@ func AdminListEffectiveUserSubscriptions(c *gin.Context) {
 		return
 	}
 	offset := (page - 1) * pageSize
-	items, total, err := model.ListEffectiveUserSubscriptions(c.Request.Context(), common.GetTimestamp(), offset, pageSize)
+	items, total, err := model.ListEffectiveUserSubscriptions(c.Request.Context(), common.GetTimestamp(), planId, offset, pageSize)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -522,6 +534,7 @@ func AdminCreateUserSubscription(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+		auditAdminSubscriptionGrant(c, userId, req.PlanId, false, 0)
 		subscriptionChangeSuccess(c, msg)
 		return
 	}
@@ -530,7 +543,7 @@ func AdminCreateUserSubscription(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	auditAdminSubscriptionGrant(c, userId, req.PlanId, result.ChargedQuota)
+	auditAdminSubscriptionGrant(c, userId, req.PlanId, true, result.ChargedQuota)
 	subscriptionChangeSuccess(c, result.Notice)
 }
 
@@ -597,11 +610,17 @@ func AdminResetPlanSubscriptions(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
-// AdminInvalidateUserSubscription cancels a user subscription immediately.
+// AdminInvalidateUserSubscription cancels immediately while keeping the row and
+// applying any group downgrade. AdminDeleteUserSubscription hard-deletes it.
 func AdminInvalidateUserSubscription(c *gin.Context) {
 	subId, _ := strconv.Atoi(c.Param("id"))
 	if subId <= 0 {
 		common.ApiErrorT(c, "Invalid subscription ID")
+		return
+	}
+	target, err := model.GetUserSubscriptionById(subId)
+	if err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	msg, err := model.AdminInvalidateUserSubscription(subId)
@@ -609,6 +628,11 @@ func AdminInvalidateUserSubscription(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	recordManageAuditFor(c, target.UserId, "subscription.admin_cancel", map[string]any{
+		"target_user_id":  target.UserId,
+		"subscription_id": subId,
+		"plan_id":         target.PlanId,
+	})
 	subscriptionChangeSuccess(c, msg)
 }
 

@@ -640,6 +640,12 @@ export function renderAuditContent(
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
+  if (op.action === 'subscription.admin_cancel') {
+    return t(
+      'Cancelled subscription {{subscription_id}} of user {{target_user_id}} (plan {{plan_id}})',
+      op.params
+    )
+  }
   if (
     op.action === 'redemption.delete_batch' ||
     (op.action === 'redemption.delete' &&

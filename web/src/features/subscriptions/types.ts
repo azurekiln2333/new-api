@@ -93,6 +93,13 @@ export interface EffectiveSubscriptionPage {
   page_size: number
 }
 
+/** Outcome of cancelling a selection of subscriptions one id at a time. */
+export interface UserSubscriptionCancelResult {
+  cancelled: number[]
+  failed: { subscriptionId: number; message: string }[]
+  notices: string[]
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean
   message?: string
@@ -169,3 +176,4 @@ export type SubscriptionsDialogType =
   | 'update'
   | 'toggle-status'
   | 'reset-subscriptions'
+  | 'grant-subscription'

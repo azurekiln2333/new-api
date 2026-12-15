@@ -16,13 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { GrantSubscriptionDialog } from './dialogs/grant-subscription-dialog'
 import { ResetSubscriptionsDialog } from './dialogs/reset-subscriptions-dialog'
 import { ToggleStatusDialog } from './dialogs/toggle-status-dialog'
 import { SubscriptionsMutateDrawer } from './subscriptions-mutate-drawer'
 import { useSubscriptions } from './subscriptions-provider'
 
 export function SubscriptionsDialogs() {
-  const { open, setOpen, currentRow } = useSubscriptions()
+  const { open, setOpen, currentRow, triggerRefresh } = useSubscriptions()
   const isUpdate = open === 'update'
 
   return (
@@ -34,6 +35,11 @@ export function SubscriptionsDialogs() {
       />
       <ToggleStatusDialog />
       <ResetSubscriptionsDialog />
+      <GrantSubscriptionDialog
+        open={open === 'grant-subscription'}
+        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        onSuccess={triggerRefresh}
+      />
     </>
   )
 }
