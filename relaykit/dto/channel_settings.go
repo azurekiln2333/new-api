@@ -14,6 +14,8 @@ import (
 )
 
 type ChannelSettings struct {
+	// AccountPool binds local accounts. Nil preserves the legacy credential path.
+	AccountPool *ChannelAccountPool `json:"account_pool,omitempty"`
 	// BaseURLs is an ordered upstream pool, independent of the channel's keys.
 	// Empty preserves the legacy scalar base_url and provider default.
 	BaseURLs []string `json:"base_urls,omitempty"`

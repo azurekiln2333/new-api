@@ -90,6 +90,11 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		}
 	}
 	if relayInfo != nil {
+		if relayInfo.AccountPoolAttempt != nil {
+			if identity := relayInfo.AccountPoolAttempt.LogIdentity(); identity.AccountID > 0 {
+				other.SetAdmin("account_pool", identity)
+			}
+		}
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)
 		}

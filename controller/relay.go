@@ -183,7 +183,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
-	if relayFormat == types.RelayFormatOpenAIResponses && service.RefreshResponsesEncryptedInput(c, relayInfo.OriginModelName, relayInfo.TokenGroup) {
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeAccountPool {
+		if newAPIError = validatePoolRequest(c, relayInfo); newAPIError != nil {
+			return
+		}
+	}
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) != constant.ChannelTypeAccountPool && relayFormat == types.RelayFormatOpenAIResponses && service.RefreshResponsesEncryptedInput(c, relayInfo.OriginModelName, relayInfo.TokenGroup) {
 		// Ingress may add or remove encrypted items after distributor setup.
 		// Reuse the ordinary selector for the patched input before any lease or
 		// funding reservation; no old allocation may authorize different bytes.
@@ -288,14 +293,27 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				// Report the upstream state before releasing the slot: a release
 				// wakes the next queued probe, so a late backoff would let that
 				// probe race ahead of the recorded busy state.
-				service.RecordChannel429Avoid(c, channel.Id, attemptErr, relayInfo)
-				if attemptErr != nil && service.ClassifyUpstreamRejection(attemptErr) == service.UpstreamRejectionConcurrency {
-					retryAfter := service.ParseChannelRetryAfter(helper.UpstreamRetryAfter(c), time.Now())
-					if coordinationErr := service.ReportChannelUpstreamBusy(lease.Context(), channel.Id, retryAfter); coordinationErr != nil {
-						attemptErr = coordinationErr
+				if channel.Type == constant.ChannelTypeAccountPool {
+					if attempt, ok := relayInfo.AccountPoolAttempt.(*service.AccountPoolAttempt); ok && attempt.Dispatched() && attemptErr != nil {
+						if status, received := attemptErr.GetUpstreamStatusCode(); received && (status != http.StatusUnauthorized || attempt.ForceRefreshAttempted() || common.RetryTimes-retryParam.GetRetry() <= 0) {
+							if status < 400 {
+								status = attemptErr.StatusCode
+							}
+							if err := attempt.RecordOutcome(c.Request.Context(), status, helper.UpstreamRetryAfter(c)); err != nil {
+								attemptErr = poolLocalError(c)
+							}
+						}
 					}
-				} else if completed {
-					lease.MarkUpstreamAvailable()
+				} else {
+					service.RecordChannel429Avoid(c, channel.Id, attemptErr, relayInfo)
+					if attemptErr != nil && service.ClassifyUpstreamRejection(attemptErr) == service.UpstreamRejectionConcurrency {
+						retryAfter := service.ParseChannelRetryAfter(helper.UpstreamRetryAfter(c), time.Now())
+						if coordinationErr := service.ReportChannelUpstreamBusy(lease.Context(), channel.Id, retryAfter); coordinationErr != nil {
+							attemptErr = coordinationErr
+						}
+					} else if completed {
+						lease.MarkUpstreamAvailable()
+					}
 				}
 				lease.Release()
 				c.Request = originalRequest
@@ -313,8 +331,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 				defer stopKeepAlive()
 			}
-			if recoveryErr := service.PrepareResponsesEncryptedContext(c, relayInfo); recoveryErr != nil {
-				return recoveryErr
+			if channel.Type != constant.ChannelTypeAccountPool {
+				if recoveryErr := service.PrepareResponsesEncryptedContext(c, relayInfo); recoveryErr != nil {
+					return recoveryErr
+				}
 			}
 			if !billingPrepared {
 				if billingErr := relay.PrepareRequestBilling(c, relayInfo); billingErr != nil {
@@ -376,13 +396,28 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
-			service.RecordResponsesEncryptedProducer(c)
+			if channel.Type != constant.ChannelTypeAccountPool {
+				service.RecordResponsesEncryptedProducer(c)
+			}
 			relayInfo.LastError = nil
 			return
 		}
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		if channel.Type == constant.ChannelTypeAccountPool {
+			if service.RelayErrorSource(newAPIError) == "upstream" {
+				// Protocol errors can arrive on HTTP 200. Remove provider prose
+				// before any deferred/server log while retaining type/code/status
+				// for retry and usage/output stop decisions.
+				newAPIError = safePoolAttemptError(newAPIError)
+				relayInfo.LastError = newAPIError
+			}
+			if retryAccountPoolAttempt(c, relayInfo, channel, newAPIError, retryParam) {
+				continue
+			}
+			break
+		}
 		if common.IsSiteReview(c) {
 			// One actual upstream attempt is the review contract, including a
 			// recognized busy refusal that ordinary requests wait and retry.
@@ -537,6 +572,16 @@ var upgrader = websocket.Upgrader{
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam, recheckCapacity bool) (*model.Channel, *types.NewAPIError) {
 	state := service.RequestPolicy(c)
+	if value, exists := c.Get(accountPoolRequestStateKey); exists {
+		if pool := value.(*accountPoolRequestState); pool.retryChannel != nil {
+			channel := pool.retryChannel
+			if apiErr := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName); apiErr != nil {
+				return nil, apiErr
+			}
+			state.BeginAttempt(channel, info.UsingGroup)
+			return channel, nil
+		}
+	}
 	// Preparation can fail before ChannelMeta is initialized. Preserve the
 	// selected middleware snapshot on those retries; only the final capacity
 	// recheck explicitly requires a fresh selection after clearing exclusions.
@@ -619,6 +664,9 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 		if len(state.UpstreamBusyChannelIDs) == 0 && len(state.UpstreamBusyKeyEntryIDs) == 0 || !fixedChannel {
 			channel, err := getChannel(c, info, retry, waitFailure != nil)
 			if err == nil {
+				if channel.Type == constant.ChannelTypeAccountPool {
+					return acquireAccountPoolChannel(c, info, channel)
+				}
 				var capacityErr *types.NewAPIError
 				excluded := slices.Clone(state.TriedKeyEntryIDs)
 				for {

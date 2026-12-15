@@ -31,7 +31,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
-	passThrough := passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled
+	passThrough := info.ChannelType != constant.ChannelTypeAccountPool && (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled)
 	requestCopy := *textReq
 	request := &requestCopy
 	var err error
@@ -77,7 +77,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 	prepareChatStreamOptions(info, request)
 
-	adaptor := GetAdaptor(info.ApiType)
+	adaptor := getAdaptorForRequest(info)
 	if adaptor == nil {
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}

@@ -8,6 +8,7 @@ import (
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	_ "github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/accountpool"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/ali"
 	"github.com/QuantumNous/new-api/relay/channel/aws"
@@ -45,6 +46,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/xunfei"
 	"github.com/QuantumNous/new-api/relay/channel/zhipu"
 	"github.com/QuantumNous/new-api/relay/channel/zhipu_4v"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
 
@@ -128,6 +130,28 @@ func GetAdaptor(apiType int) channel.Adaptor {
 		return &providerplugin.Adaptor{}
 	}
 	return nil
+}
+
+// getAdaptorForRequest resolves Account credentials only from the trusted host
+// attempt. Ordinary channel factories remain byte-for-byte independent of Accounts.
+func getAdaptorForRequest(info *relaycommon.RelayInfo) channel.Adaptor {
+	if info == nil || info.ChannelMeta == nil {
+		return nil
+	}
+	if info.ChannelType != constant.ChannelTypeAccountPool {
+		return GetAdaptor(info.ApiType)
+	}
+	if info.AccountPoolAttempt == nil {
+		return nil
+	}
+	switch info.AccountPoolAttempt.Platform() {
+	case "anthropic":
+		return &accountpool.ClaudeOAuthAdaptor{CredentialProvider: info.AccountPoolAttempt}
+	case "openai":
+		return &accountpool.CodexAdaptor{CredentialProvider: info.AccountPoolAttempt}
+	default:
+		return nil
+	}
 }
 
 func GetTaskPlatform(c *gin.Context) constant.TaskPlatform {

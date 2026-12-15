@@ -306,7 +306,7 @@ func credentialRefFor(key string) string {
 }
 func allocationKeyList(channel *Channel) []string {
 	if !channel.ChannelInfo.IsMultiKey {
-		if channel.Key == "" {
+		if channel.Key == "" && channel.Type != constant.ChannelTypeAccountPool {
 			return nil
 		}
 		return []string{channel.Key}
@@ -546,6 +546,9 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	return changed
 }
 func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []ChannelKeyEntry) error {
+	if channel.Type == constant.ChannelTypeAccountPool && (channel.ChannelInfo.IsMultiKey || channel.Key != "" || len(entries) != 1 || entries[0].Key != "" || entries[0].BoundUserId != 0) {
+		return errors.New("account pool requires one public empty-key allocation")
+	}
 	now := common.GetTimestamp()
 	managed := map[string]bool{}
 	for i := range entries {

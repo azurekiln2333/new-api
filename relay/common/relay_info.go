@@ -270,6 +270,10 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+
+	// AccountPoolAttempt never enters JSON, ToString, channel keys or shared
+	// credential caches. InitChannelMeta reattaches only trusted current state.
+	AccountPoolAttempt AccountPoolCredential `json:"-"`
 }
 
 // UpdateImageCount replaces the billable quantity without changing the frozen
@@ -315,6 +319,10 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.RequestPluginHeaders = nil
 	info.RequestPluginRecord = info.RequestPluginRecord[:min(info.requestPluginIngressRecord, len(info.RequestPluginRecord))]
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	info.AccountPoolAttempt = nil
+	if channelType == constant.ChannelTypeAccountPool {
+		info.AccountPoolAttempt = AccountPoolAttemptFrom(c)
+	}
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
 	apiType, _ := common.ChannelType2APIType(channelType)
@@ -382,6 +390,20 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 
 	info.ChannelMeta = channelMeta
+	if channelType == constant.ChannelTypeAccountPool {
+		channelMeta.ApiKey = ""
+		channelMeta.Organization = ""
+		channelMeta.ChannelSetting.PassThroughBodyEnabled = false
+		channelMeta.SupportStreamOptions = false
+		if info.AccountPoolAttempt != nil {
+			switch info.AccountPoolAttempt.Platform() {
+			case "anthropic":
+				channelMeta.ApiType = constant.APITypeAnthropic
+			case "openai":
+				channelMeta.ApiType = constant.APITypeCodex
+			}
+		}
+	}
 
 	// Channel identity feeds the converter options snapshot (e.g.
 	// OpenRouterDialect); drop the cache so a cross-channel retry rebuilds it.
@@ -394,7 +416,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		delete(info.ResponsesUsageInfo.BuiltInTools, info.requestInferredToolKey)
 	}
 	info.requestInferredToolKey = ""
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled {
+	if channelType != constant.ChannelTypeAccountPool && (model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled) {
 		info.ReasoningEffort = ""
 		info.ReasoningConversion = nil
 	} else {

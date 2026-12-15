@@ -832,10 +832,14 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("SGLang channel base URL cannot be empty")
 	}
 
-	// 如果是添加操作，检查 channel 和 key 是否为空
+	// A channel of a plugin that logs in may start without a key.
+	// An Account pool has no channel credential at all; it owns exactly one
+	// public empty-key allocation instead.
+	if channel.Type == constant.ChannelTypeAccountPool && (channel.ChannelInfo.IsMultiKey || strings.TrimSpace(channel.Key) != "") {
+		return common.NewMessage("Account pool channels require a single empty key")
+	}
 	if isAdd {
-		// A channel of a plugin that logs in may start without a key.
-		if channel.Key == "" && !service.ChannelSupportsPluginLogin(channel) {
+		if channel.Key == "" && channel.Type != constant.ChannelTypeAccountPool && !service.ChannelSupportsPluginLogin(channel) {
 			return fmt.Errorf("channel cannot be empty")
 		}
 		if err := service.CheckSubmittedPluginCredentials(channel.Type, channel.GetSetting().TaskPluginKey, channel.Key, ""); err != nil {
@@ -1012,6 +1016,10 @@ func AddChannel(c *gin.Context) {
 	if addChannelRequest.Channel != nil {
 		addChannelRequest.Channel.ChannelInfo.MultiKeyUpstreamProtocols = nil
 	}
+	if addChannelRequest.Channel != nil && addChannelRequest.Channel.Type == constant.ChannelTypeAccountPool && addChannelRequest.Mode != "single" {
+		common.ApiErrorT(c, "Account pool channels support single mode only")
+		return
+	}
 	baseURLFromPluginDefault := addChannelRequest.Channel != nil &&
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
 		(addChannelRequest.Channel.BaseURL == nil || strings.TrimSpace(*addChannelRequest.Channel.BaseURL) == "")
@@ -1074,7 +1082,9 @@ func AddChannel(c *gin.Context) {
 	channels := make([]model.Channel, 0, len(keys))
 	channelInputIndices := make([][]int, 0, len(keys))
 	for i, key := range keys {
-		if key == "" {
+		// The Account pool is addressed by its one public empty-key allocation,
+		// so an empty key is a real row here rather than a skipped line.
+		if key == "" && addChannelRequest.Channel.Type != constant.ChannelTypeAccountPool {
 			continue
 		}
 		localChannel := addChannelRequest.Channel
@@ -1490,7 +1500,7 @@ func UpdateChannel(c *gin.Context) {
 		if _, provided := requestData["settings"]; provided {
 			effectiveOther = channel.GetOtherSettings()
 		}
-		if effectiveType == constant.ChannelTypeCodex ||
+		if effectiveType == constant.ChannelTypeCodex || effectiveType == constant.ChannelTypeAccountPool ||
 			(effectiveType == constant.ChannelTypeVertexAi && effectiveOther.VertexKeyType == dto.VertexKeyTypeAPIKey) {
 			common.ApiErrorT(c, "This channel type does not support multiple keys")
 			return

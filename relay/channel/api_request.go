@@ -521,6 +521,12 @@ func validateAttemptUpstreamProtocol(c *gin.Context, info *common.RelayInfo, web
 	if info == nil || info.ChannelMeta == nil {
 		return nil
 	}
+	if info.ChannelType == appconstant.ChannelTypeAccountPool {
+		if websocket || info.AccountPoolAttempt == nil || info.AccountPoolAttempt.Revalidate(c.Request.Context()) != nil {
+			return types.NewErrorWithStatusCode(errors.New("Account pool is unavailable"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		return nil
+	}
 	protocol, err := dto.NormalizeChannelUpstreamProtocol(info.ChannelKeyProtocol)
 	if err != nil {
 		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointInvalid)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -695,6 +701,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	firstByteTimeout := service.EffectiveUpstreamFirstByteTimeoutSeconds(settings)
 	settings.UpstreamFirstByteTimeoutSeconds = &firstByteTimeout
 	client, err := service.GetRelayHttpClientForContext(c.Request.Context(), settings)
+	if info.ChannelType == appconstant.ChannelTypeAccountPool {
+		client, err = service.GetAccountPoolRelayHTTPClient(settings)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
@@ -729,6 +738,11 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		return nil, apiErr
 	}
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	if info.ChannelType == appconstant.ChannelTypeAccountPool {
+		if info.AccountPoolAttempt == nil || info.AccountPoolAttempt.BeforeDispatch(req.Context()) != nil {
+			return nil, types.NewErrorWithStatusCode(errors.New("Account pool is unavailable"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+	}
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
@@ -746,6 +760,15 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 	if resp == nil {
 		return nil, errors.New("resp is nil")
+	}
+	if info.ChannelType == appconstant.ChannelTypeAccountPool && resp.StatusCode != http.StatusOK {
+		// A provider can echo a usable bearer in arbitrary error prose. The
+		// host needs the received carrier/Retry-After, not that body in logs.
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		resp.Body = io.NopCloser(strings.NewReader(`{"error":{"type":"upstream_error","message":"Account upstream request failed"}}`))
+		resp.ContentLength = -1
 	}
 	if info.IsChannelTest {
 		if value, exists := c.Get(upstreamResponseCaptureContextKey); exists {

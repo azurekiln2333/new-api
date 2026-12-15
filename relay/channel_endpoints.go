@@ -21,6 +21,21 @@ import (
 // It records the declared choice on info.UpstreamTextEndpoint; an empty
 // declaration leaves that empty so adaptors keep their historical behavior.
 func resolveTextUpstreamEndpoint(c *gin.Context, info *relaycommon.RelayInfo) (types.RelayFormat, *types.NewAPIError) {
+	if info.ChannelType == constant.ChannelTypeAccountPool {
+		info.UpstreamTextEndpoint = ""
+		if info.AccountPoolAttempt == nil || c.Request.Method != http.MethodPost || info.RelayMode != relayconstant.RelayModeResponses && info.RelayMode != relayconstant.RelayModeChatCompletions && info.RelayFormat != types.RelayFormatClaude {
+			return "", types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		switch info.AccountPoolAttempt.Platform() {
+		case "anthropic":
+			info.UpstreamTextEndpoint = types.RelayFormatClaude
+		case "openai":
+			info.UpstreamTextEndpoint = types.RelayFormatOpenAIResponses
+		default:
+			return "", types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		return info.UpstreamTextEndpoint, nil
+	}
 	settings := &info.ChannelSetting
 	globalSettings := model_setting.GetGlobalSettings()
 	passthrough := globalSettings.PassThroughRequestEnabled || settings.PassThroughBodyEnabled

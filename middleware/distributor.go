@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -892,6 +893,7 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 // setSelectedChannelKey freezes the selected credential, allocation policy and
 // independently chosen address for one attempt. No transport redraws the pool.
 func setSelectedChannelKey(c *gin.Context, channel *model.Channel, key string, index int) *types.NewAPIError {
+	relaycommon.SetAccountPoolAttempt(c, nil)
 	if channel == nil {
 		return types.NewError(errors.New("channel is nil"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
@@ -945,6 +947,7 @@ func setSelectedChannelKey(c *gin.Context, channel *model.Channel, key string, i
 // applySelectedChannelContext copies the selected channel's configuration into the
 // relay context, before the key that serves the request is chosen.
 func applySelectedChannelContext(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	relaycommon.SetAccountPoolAttempt(c, nil)
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
 	if channel != nil {
@@ -1002,6 +1005,15 @@ func applySelectedChannelContext(c *gin.Context, channel *model.Channel, modelNa
 				channel.Id,
 				channel.Type,
 			)
+		}
+	}
+	if channel.Type == constant.ChannelTypeAccountPool {
+		if channel.Status != common.ChannelStatusEnabled || channel.ChannelInfo.IsMultiKey || channel.Key != "" {
+			return types.NewErrorWithStatusCode(errors.New("Account pool is unavailable"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		path := c.Request.URL.Path
+		if c.Request.Method != http.MethodPost || (path != "/v1/messages" && path != "/v1/responses" && path != "/v1/chat/completions" && path != "/pg/chat/completions") || strings.EqualFold(c.GetHeader("Upgrade"), "websocket") {
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
