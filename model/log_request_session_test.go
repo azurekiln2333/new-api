@@ -1186,3 +1186,45 @@ func TestCapacityCountsChunksAndGrace(t *testing.T) {
 		}
 	})
 }
+
+// TestRequestSessionPrefixSurvivesWholeBodyCapture covers a request whose
+// session prefix is stored as a single whole-body chunk because the bytes
+// outside its messages exceed the literal bound. The prefix comparison must
+// still see the message sequence of that earlier turn: a session must continue
+// across such a capture instead of restarting at turn one. The case exercises
+// only observable behaviour of the session view, so it fails on a hash-domain
+// mix-up rather than on any storage detail.
+func TestRequestSessionPrefixSurvivesWholeBodyCapture(t *testing.T) {
+	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
+		require.NoError(t, migrateRequestContentBinding())
+		prefix := `"payload":"` + strings.Repeat("p", 300<<10) + `"}`
+		bodies := [][]byte{
+			// Turn one carries more bytes outside its messages than a manifest keeps
+			// inline, so its whole body becomes one capture chunk.
+			[]byte(`{"messages":[{"role":"user","content":"session open"}],` + prefix),
+			// Turn two repeats that message and appends one: exactly the shape whose
+			// session identity depends on the earlier turn's messages.
+			[]byte(`{"messages":[{"role":"user","content":"session open"},{"role":"assistant","content":"session reply"}],` + prefix),
+		}
+		manifests := make([]*LogRequestManifest, len(bodies))
+		for index, body := range bodies {
+			snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1000+int64(index), "")
+			require.NoError(t, storeRequestRaw(t.Context(), snapshot.Raw, bytes.NewReader(body)))
+			manifest, err := loadRequestContentManifest(requestContentStore(LOG_DB, t.Context()), snapshot.Ref)
+			require.NoError(t, err)
+			manifests[index] = manifest
+		}
+		assert.Equal(t, int64(1), manifests[0].TurnSeq, "the first capture opens the session")
+		assert.Equal(t, manifests[0].SessionID, manifests[1].SessionID,
+			"a larger request continues the session opened by an over-literal capture")
+		assert.Equal(t, int64(2), manifests[1].TurnSeq, "the continued session must advance one turn")
+
+		window, err := ReadRequestSession(t.Context(), manifests[0].SessionID, SessionReadOptions{
+			UserID: 7, TokenID: 11, Direction: "forward",
+		})
+		require.NoError(t, err)
+		require.Len(t, window.Turns, 2, "both requests must resolve to one ordered session")
+		assert.Equal(t, int64(1), window.Turns[0].TurnSeq)
+		assert.Equal(t, int64(2), window.Turns[1].TurnSeq)
+	})
+}
