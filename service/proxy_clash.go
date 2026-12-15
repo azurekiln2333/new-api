@@ -310,6 +310,20 @@ func ClashNodeUnsupportedReason(mapping map[string]any) string {
 // Every node and the source metadata commit together; failed imports do not
 // publish a partial group inventory or invalidate an earlier valid source.
 func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport) (*ClashImportResult, error) {
+	return importClashSubscription(ctx, input, AuthIdentity{}, nil)
+}
+
+// ImportClashSubscriptionWithAudit fetches, parses and validates outside any
+// transaction, then commits the source, its nodes and its audit event in one
+// transaction. An audit failure rolls the whole import back.
+func ImportClashSubscriptionWithAudit(ctx context.Context, identity model.AuthSessionIdentity, input ClashSubscriptionImport, audit func(*ClashImportResult) model.AuditEventDraft) (*ClashImportResult, error) {
+	if audit == nil || identity.UserID <= 0 {
+		return nil, ErrClashSubscriptionInvalid
+	}
+	return importClashSubscription(ctx, input, identity, audit)
+}
+
+func importClashSubscription(ctx context.Context, input ClashSubscriptionImport, identity model.AuthSessionIdentity, audit func(*ClashImportResult) model.AuditEventDraft) (*ClashImportResult, error) {
 	if input.SubscriptionID < 0 || input.Source != "file" && input.Source != "url" {
 		return nil, ErrClashSubscriptionInvalid
 	}
@@ -342,7 +356,20 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 		groups = []byte("[]")
 	}
 	result := &ClashImportResult{Unsupported: make([]ClashUnsupportedNode, 0)}
-	err = model.ProxyTransaction(ctx, func(tx *gorm.DB) error {
+	transaction := model.ProxyTransaction
+	if audit != nil {
+		transaction = model.ProxyManagementTransaction
+	}
+	err = transaction(ctx, func(tx *gorm.DB) error {
+		if audit != nil {
+			if err := model.ValidateAuthSessionWithTx(tx, identity); err != nil {
+				return model.ErrUserSessionInactive
+			}
+			var actor model.User
+			if tx.Select("id", "role").First(&actor, identity.UserID).Error != nil || actor.Role != common.RoleRootUser {
+				return model.ErrUserSessionInactive
+			}
+		}
 		subscription, err := model.SaveProxySubscriptionTx(tx, input.SubscriptionID, model.ProxySubscriptionInput{Name: input.Name, Source: input.Source, URL: input.URL, Groups: string(groups)})
 		if err != nil {
 			return err
@@ -373,6 +400,15 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 		}
 		if tx.Model(subscription).Update("last_fetched_at", time.Now().Unix()).Error != nil {
 			return model.ErrProxyStorage
+		}
+		if audit != nil {
+			draft := audit(result)
+			if draft.EventId == "" {
+				return model.ErrProxyInvalid
+			}
+			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil {
+				return model.ErrProxyStorage
+			}
 		}
 		return nil
 	})

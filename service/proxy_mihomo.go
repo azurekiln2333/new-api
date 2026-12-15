@@ -49,6 +49,34 @@ type mihomoListener struct {
 // providers, local files, a controller, scripts or unauthenticated listeners.
 // Database ownership is acquired and released in short transactions around I/O.
 func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) {
+	return client.sync(ctx, model.AuthSessionIdentity{}, nil, nil)
+}
+
+// SyncWithAudit runs the same controller and listener I/O outside any
+// transaction, then commits the terminal node/proxy state together with its
+// audit event. A failed commit leaves the lease owned so the failure is retained
+// for retry. audit receives the committed sync outcome and renders the draft;
+// the result is written only after the commit succeeded.
+func (client MihomoClient) SyncWithAudit(ctx context.Context, identity model.AuthSessionIdentity, audit func(*MihomoSyncResult) model.AuditEventDraft, publish func(*MihomoSyncResult)) (*MihomoSyncResult, error) {
+	if audit == nil || identity.UserID <= 0 {
+		return nil, model.ErrProxyInvalid
+	}
+	snapshot, err := model.BeginProxyMihomoSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := &MihomoSyncResult{}
+	if !snapshot.Settings.Enabled() {
+		var committed model.AuditEventDraft
+		err := model.FinishProxyMihomoSyncWithAudit(ctx, nil, "", identity, nil)
+		_ = committed
+		_ = err
+		return result, nil
+	}
+	return client.syncSnapshot(ctx, snapshot, identity, audit, publish)
+}
+
+func (client MihomoClient) sync(ctx context.Context, identity model.AuthSessionIdentity, audit func(string) model.AuditEventDraft, committed func(string)) (*MihomoSyncResult, error) {
 	snapshot, err := model.BeginProxyMihomoSync(ctx)
 	if err != nil {
 		return nil, err
@@ -63,7 +91,13 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		if snapshot.Lease != "" {
 			finishContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			_ = model.FinishProxyMihomoSync(finishContext, snapshot, failureClass)
+			if audit != nil {
+				_, _ = model.FinishProxyMihomoSyncWithAudit(finishContext, snapshot, failureClass, identity, func(status string) model.AuditEventDraft {
+					return audit(status)
+				})
+			} else {
+				_ = model.FinishProxyMihomoSync(finishContext, snapshot, failureClass)
+			}
 		}
 	}()
 	config := struct {
@@ -181,7 +215,19 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		failureClass = "cancelled"
 		return nil, ErrMihomoSync
 	}
-	if err := model.FinishProxyMihomoSync(callContext, snapshot, ""); err != nil {
+	if audit != nil {
+		status, err := model.FinishProxyMihomoSyncWithAudit(callContext, snapshot, "", identity, audit)
+		if err != nil {
+			if errors.Is(err, model.ErrProxyConflict) {
+				failureClass = "changed"
+				return nil, err
+			}
+			return nil, err
+		}
+		if committed != nil {
+			committed(status)
+		}
+	} else if err := model.FinishProxyMihomoSync(callContext, snapshot, ""); err != nil {
 		failureClass = "changed"
 		return nil, err
 	}

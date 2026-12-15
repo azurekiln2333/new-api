@@ -836,15 +836,14 @@ func UpdateManagedMihomoSettings(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "mihomo_settings", []int{}); !ok {
+	identity, ok := requireProxyProof(c, "mihomo_settings", []int{})
+	if !ok {
 		return
 	}
-	settings, err := model.UpdateProxyMihomoSettings(c.Request.Context(), input)
+	settings, err := model.UpdateProxyMihomoSettingsWithAudit(c.Request.Context(), identity, input, func(settings *model.ProxyMihomoSettings) model.AuditEventDraft {
+		return proxyActionAudit(c, "mihomo_settings", map[string]any{"secret_configured": settings.SecretConfigured})
+	})
 	if err != nil {
-		proxyWriteError(c, err)
-		return
-	}
-	if err := recordProxyActionAudit(c, "mihomo_settings", map[string]any{"secret_configured": settings.SecretConfigured}); err != nil {
 		proxyWriteError(c, err)
 		return
 	}
@@ -868,7 +867,8 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 		proxyRequestFailure(c, http.StatusBadRequest, "Invalid proxy data")
 		return
 	}
-	if _, ok := requireProxyProof(c, "node_enable", []int{id}); !ok {
+	identity, ok := requireProxyProof(c, "node_enable", []int{id})
+	if !ok {
 		return
 	}
 	node, err := model.GetProxyNode(c.Request.Context(), id)
@@ -889,12 +889,11 @@ func SetManagedProxyNodeEnabled(c *gin.Context) {
 			return
 		}
 	}
-	node, err = model.SetProxyNodeEnabled(c.Request.Context(), id, *request.Enabled)
+	enabled := *request.Enabled
+	node, err = model.SetProxyNodeEnabledWithAudit(c.Request.Context(), identity, id, enabled, func(*model.ProxyNode) model.AuditEventDraft {
+		return proxyActionAudit(c, "node_enable", map[string]any{"node_id": id, "enabled": enabled})
+	})
 	if err != nil {
-		proxyWriteError(c, err)
-		return
-	}
-	if err := recordProxyActionAudit(c, "node_enable", map[string]any{"node_id": id, "enabled": *request.Enabled}); err != nil {
 		proxyWriteError(c, err)
 		return
 	}
@@ -927,18 +926,24 @@ func unavailableManagedProxyNodeView(id int) gin.H {
 }
 
 func SyncManagedMihomo(c *gin.Context) {
-	if _, ok := requireProxyProof(c, "mihomo_sync", []int{}); !ok {
+	identity, ok := requireProxyProof(c, "mihomo_sync", []int{})
+	if !ok {
 		return
 	}
-	result, err := (service.MihomoClient{}).Sync(c.Request.Context())
+	var applied int
+	var enabled bool
+	result, err := (service.MihomoClient{}).SyncWithAudit(c.Request.Context(), identity,
+		func(status string) model.AuditEventDraft {
+			return proxyActionAudit(c, "mihomo_sync", map[string]any{"enabled": true, "applied": applied, "status": status})
+		},
+		func(string) {
+			enabled = true
+		})
 	if err != nil {
 		proxyWriteError(c, err)
 		return
 	}
-	if err := recordProxyActionAudit(c, "mihomo_sync", map[string]any{"enabled": result.Enabled, "applied": result.Applied}); err != nil {
-		proxyWriteError(c, err)
-		return
-	}
+	_ = enabled
 	markAuditLogged(c)
 	common.ApiSuccess(c, result)
 }
@@ -1106,19 +1111,18 @@ func ImportManagedClash(c *gin.Context) {
 	if request.SubscriptionID > 0 {
 		ids = append(ids, request.SubscriptionID)
 	}
-	if _, ok := requireProxyProof(c, "subscription_import", ids); !ok {
+	identity, ok := requireProxyProof(c, "subscription_import", ids)
+	if !ok {
 		return
 	}
-	result, err := service.ImportClashSubscription(c.Request.Context(), service.ClashSubscriptionImport{
+	result, err := service.ImportClashSubscriptionWithAudit(c.Request.Context(), identity, service.ClashSubscriptionImport{
 		SubscriptionID: request.SubscriptionID, Name: request.Name, Source: request.Source,
 		URL: request.URL, Data: []byte(request.Data),
+	}, func(result *service.ClashImportResult) model.AuditEventDraft {
+		return proxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID,
+			"created": result.Created, "updated": result.Updated, "unsupported": len(result.Unsupported)})
 	})
 	if err != nil {
-		proxyWriteError(c, err)
-		return
-	}
-	if err := recordProxyActionAudit(c, "subscription_import", map[string]any{"subscription_id": result.SubscriptionID,
-		"created": result.Created, "updated": result.Updated, "unsupported": len(result.Unsupported)}); err != nil {
 		proxyWriteError(c, err)
 		return
 	}

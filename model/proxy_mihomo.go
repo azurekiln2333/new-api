@@ -58,7 +58,7 @@ type proxyMihomoState struct {
 }
 
 func proxyMihomoTransaction(ctx context.Context, apply func(*gorm.DB, *proxyMihomoState) error) error {
-	return ProxyTransaction(ctx, func(tx *gorm.DB) error {
+	return ProxyManagementTransaction(ctx, func(tx *gorm.DB) error {
 		if tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).
 			Create(&Option{Key: proxyMihomoStateKey, Value: `{"generation":1,"lease":"","lease_until":0,"error_class":""}`}).Error != nil {
 			return ErrProxyStorage
@@ -100,6 +100,26 @@ func proxyMihomoTransaction(ctx context.Context, apply func(*gorm.DB, *proxyMiho
 		}
 		return nil
 	})
+}
+
+// authorizeProxyBrowserMutationTx rechecks the proof-bearing browser session
+// and root role inside the business transaction, so a revocation between the
+// HTTP check and the commit cannot still write rows or their audit event.
+func authorizeProxyBrowserMutationTx(tx *gorm.DB, identity AuthSessionIdentity) error {
+	if identity.UserID <= 0 {
+		return ErrProxyInvalid
+	}
+	if _, personalToken := ParseAccessTokenSessionID(identity.SessionID); personalToken {
+		return ErrUserSessionInactive
+	}
+	if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+		return ErrUserSessionInactive
+	}
+	var actor User
+	if tx.Select("id", "role").First(&actor, identity.UserID).Error != nil || actor.Role != common.RoleRootUser {
+		return ErrUserSessionInactive
+	}
+	return nil
 }
 
 func loadProxyMihomoSettings(tx *gorm.DB) (*ProxyMihomoSettings, error) {
@@ -184,8 +204,27 @@ func GetProxyMihomoSettings(ctx context.Context) (*ProxyMihomoSettings, error) {
 }
 
 func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInput) (*ProxyMihomoSettings, error) {
+	return updateProxyMihomoSettings(ctx, input, nil, nil)
+}
+
+// UpdateProxyMihomoSettingsWithAudit commits the settings change and its audit
+// event in one transaction. The callback renders the draft from the committed
+// settings, so the audit describes exactly what was stored.
+func UpdateProxyMihomoSettingsWithAudit(ctx context.Context, identity AuthSessionIdentity, input ProxyMihomoSettingsInput, audit func(*ProxyMihomoSettings) AuditEventDraft) (*ProxyMihomoSettings, error) {
+	if audit == nil {
+		return nil, ErrProxyInvalid
+	}
+	return updateProxyMihomoSettings(ctx, input, identity, audit)
+}
+
+func updateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInput, identity AuthSessionIdentity, audit func(*ProxyMihomoSettings) AuditEventDraft) (*ProxyMihomoSettings, error) {
 	var settings *ProxyMihomoSettings
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if audit != nil {
+			if err := authorizeProxyBrowserMutationTx(tx, identity); err != nil {
+				return err
+			}
+		}
 		if state.Lease != "" && state.LeaseUntil > time.Now().Unix() {
 			return ErrProxyMihomoBusy
 		}
@@ -237,6 +276,15 @@ func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInp
 			tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Updates(map[string]any{"host": settings.ListenHost, "status": "disabled"}).Error != nil {
 			return ErrProxyStorage
 		}
+		if audit != nil {
+			draft := audit(settings)
+			if draft.EventId == "" {
+				return ErrProxyInvalid
+			}
+			if _, err := EnqueueAuditEventTx(tx, draft); err != nil {
+				return ErrProxyStorage
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -246,11 +294,29 @@ func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInp
 }
 
 func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode, error) {
+	return setProxyNodeEnabled(ctx, id, enabled, nil, nil)
+}
+
+// SetProxyNodeEnabledWithAudit commits the node toggle (and its listener/port
+// side effects) together with its audit event in one transaction.
+func SetProxyNodeEnabledWithAudit(ctx context.Context, identity AuthSessionIdentity, id int, enabled bool, audit func(*ProxyNode) AuditEventDraft) (*ProxyNode, error) {
+	if audit == nil {
+		return nil, ErrProxyInvalid
+	}
+	return setProxyNodeEnabled(ctx, id, enabled, identity, audit)
+}
+
+func setProxyNodeEnabled(ctx context.Context, id int, enabled bool, identity AuthSessionIdentity, audit func(*ProxyNode) AuditEventDraft) (*ProxyNode, error) {
 	if id <= 0 {
 		return nil, ErrProxyInvalid
 	}
 	var node ProxyNode
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if audit != nil {
+			if err := authorizeProxyBrowserMutationTx(tx, identity); err != nil {
+				return err
+			}
+		}
 		if state.Lease != "" && state.LeaseUntil > time.Now().Unix() {
 			return ErrProxyMihomoBusy
 		}
@@ -344,6 +410,15 @@ func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode,
 			return ErrProxyStorage
 		}
 		state.Generation++
+		if audit != nil {
+			draft := audit(&node)
+			if draft.EventId == "" {
+				return ErrProxyInvalid
+			}
+			if _, err := EnqueueAuditEventTx(tx, draft); err != nil {
+				return ErrProxyStorage
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -442,11 +517,34 @@ func BeginProxyMihomoSync(ctx context.Context) (*ProxyMihomoSnapshot, error) {
 }
 
 func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, failureClass string) error {
+	_, err := finishProxyMihomoSync(ctx, snapshot, failureClass, nil, nil)
+	return err
+}
+
+// FinishProxyMihomoSyncWithAudit releases the sync lease, publishes the node and
+// proxy terminal state and enqueues the audit event in one transaction. An
+// audit failure rolls everything back, so the lease stays owned and the nodes
+// stay pending for a retry. status is empty when the snapshot was already
+// superseded (conflict); the caller still receives ErrProxyConflict.
+func FinishProxyMihomoSyncWithAudit(ctx context.Context, snapshot *ProxyMihomoSnapshot, failureClass string, identity AuthSessionIdentity, audit func(status string) AuditEventDraft) (string, error) {
+	if audit == nil {
+		return "", ErrProxyInvalid
+	}
+	return finishProxyMihomoSync(ctx, snapshot, failureClass, identity, audit)
+}
+
+func finishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, failureClass string, identity AuthSessionIdentity, audit func(status string) AuditEventDraft) (string, error) {
 	if snapshot == nil || snapshot.Lease == "" || !slices.Contains([]string{"", "configuration", "controller", "listener", "cancelled", "changed", "timeout", "dns", "tls", "network", "response", "unavailable"}, failureClass) {
-		return ErrProxyInvalid
+		return "", ErrProxyInvalid
 	}
 	conflict := false
+	committedStatus := ""
 	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if audit != nil {
+			if err := authorizeProxyBrowserMutationTx(tx, identity); err != nil {
+				return err
+			}
+		}
 		// Expiry permits a takeover; the locked lease and generation identify
 		// whether one actually happened while the listener checks ran.
 		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation {
@@ -498,13 +596,23 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 			tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Update("status", proxyStatus).Error != nil {
 			return ErrProxyStorage
 		}
+		if audit != nil {
+			draft := audit(status)
+			if draft.EventId == "" {
+				return ErrProxyInvalid
+			}
+			if _, err := EnqueueAuditEventTx(tx, draft); err != nil {
+				return ErrProxyStorage
+			}
+		}
+		committedStatus = status
 		return nil
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if conflict {
-		return ErrProxyConflict
+		return "", ErrProxyConflict
 	}
-	return nil
+	return committedStatus, nil
 }
