@@ -857,9 +857,7 @@ test('Auto on a Responses-only channel leaves endpoint resolution to the server'
   )
   const options = await endpointOptions()
   expect(options).toContain('OpenAI Responses (/v1/responses)')
-  expect(options).not.toContain(
-    'Gemini (/v1beta/models/{model}:generateContent)'
-  )
+  expect(options).toContain('Gemini (/v1beta/models/{model}:generateContent)')
 })
 
 test('a Chat-only channel does not offer explicit Responses overrides', async () => {
@@ -882,7 +880,7 @@ test('a Chat-only channel does not offer explicit Responses overrides', async ()
 })
 
 test.each([
-  { endpoints: ['messages'], responses: true, compact: false, gemini: false },
+  { endpoints: ['messages'], responses: true, compact: false, gemini: true },
   {
     endpoints: ['chat', 'messages'],
     responses: true,
@@ -893,7 +891,7 @@ test.each([
     endpoints: ['responses', 'messages'],
     responses: true,
     compact: true,
-    gemini: false,
+    gemini: true,
   },
   {
     endpoints: ['chat', 'responses', 'messages'],

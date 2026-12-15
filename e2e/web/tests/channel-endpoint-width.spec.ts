@@ -11,7 +11,7 @@ const locales = ['en', 'zh', 'zh-TW', 'fr', 'ru', 'ja', 'vi']
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark']) {
     test(`upstream endpoint options fit the viewport at ${width}px in ${theme}`, async ({ page: setupPage }, testInfo) => {
-      test.setTimeout(120_000)
+      test.setTimeout(240_000)
       await loginAsRoot(setupPage)
       const name = `endpoint-width-${randomUUID().slice(0, 8)}`
       const created = await apiRequest<{ ids: number[] }>(setupPage, '/api/channel/', {
@@ -50,7 +50,7 @@ for (const width of [1440, 375]) {
           await trigger.click()
           const menu = page.locator('[data-slot="select-content"]:visible')
           const options = menu.getByRole('option')
-          await expect(options).toHaveCount(8)
+          await expect(options).toHaveCount(16)
           await testInfo.attach(`endpoints-${locale}-${width}-${theme}`, {
             body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png',
           })

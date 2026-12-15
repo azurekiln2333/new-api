@@ -980,6 +980,7 @@ func TestChannelEndpointDeclarationsRejectUnsupportedAdaptors(t *testing.T) {
 		assert.NoError(t, common.ValidateChannelSupportedEndpoints(channelType, &dto.ChannelSettings{}))
 		assert.ErrorContains(t, common.ValidateChannelSupportedEndpoints(channelType, &dto.ChannelSettings{SupportedEndpoints: []string{"responses"}}), "not supported for this channel type")
 	}
+	assert.NoError(t, common.ValidateChannelSupportedEndpoints(constant.ChannelTypeOpenAI, &dto.ChannelSettings{SupportedEndpoints: []string{"gemini"}}))
 }
 
 func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *testing.T) {
@@ -995,7 +996,7 @@ func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *
 			wantError bool
 		}{
 			{name: "legacy"},
-			{name: "chat only", endpoints: []string{"chat"}, wantError: true},
+			{name: "chat only", endpoints: []string{"chat"}, wantError: transport != "http"},
 			{name: "responses only", endpoints: []string{"responses"}},
 			{name: "messages only", endpoints: []string{"messages"}, wantError: transport != "http"},
 			{name: "responses and messages", endpoints: []string{"responses", "messages"}},
@@ -1027,7 +1028,7 @@ func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *
 						require.Nil(t, apiErr)
 						payload, err := io.ReadAll(body)
 						require.NoError(t, err)
-						if tc.name == "messages only" {
+						if tc.name == "messages only" || tc.name == "chat only" {
 							assert.Contains(t, string(payload), `"messages"`)
 						} else {
 							assert.Contains(t, string(payload), `"input"`)
@@ -1092,27 +1093,53 @@ func TestResponsesRefusalRetainsRetryAfter(t *testing.T) {
 	}
 }
 
-func TestChannelEndpointResponsesOnlyRejectsGeminiBeforeSending(t *testing.T) {
+func TestChannelEndpointGeminiRoutesToDeclaredEndpoint(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	for _, endpoint := range []string{"responses", "messages"} {
-		t.Run(endpoint, func(t *testing.T) {
-			var calls atomic.Int32
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusTeapot) }))
-			defer upstream.Close()
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-4o:generateContent", nil)
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
-			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
-			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
-			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{SupportedEndpoints: []string{endpoint}})
-			request := &dto.GeminiChatRequest{}
-			info := relaycommon.GenRelayInfoGemini(c, request)
-			apiErr := GeminiHelper(c, info)
-			require.NotNil(t, apiErr)
-			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-			assert.True(t, relaytypes.IsSkipRetryError(apiErr))
-			assert.Zero(t, calls.Load())
-		})
+	testutil.UseInactiveChannelBudget(t)
+	service.InitHttpClient()
+	for _, endpoint := range []string{"responses", "messages", "chat"} {
+		for _, pin := range []bool{false, true} {
+			t.Run(endpoint+"/key="+strconv.FormatBool(pin), func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					path := "/v1/" + endpoint
+					if endpoint == "chat" {
+						path = "/v1/chat/completions"
+					}
+					assert.Equal(t, path, r.URL.Path)
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					var data map[string]any
+					assert.NoError(t, common.Unmarshal(body, &data))
+					assert.Equal(t, "gpt-4o", data["model"])
+					if endpoint == "responses" {
+						assert.Contains(t, data, "input")
+					} else {
+						assert.Contains(t, data, "messages")
+					}
+					assert.Contains(t, string(body), "hello")
+					w.WriteHeader(http.StatusTeapot)
+					_, _ = io.WriteString(w, `{"error":{"message":"upstream reached"}}`)
+				}))
+				defer upstream.Close()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-4o:generateContent", nil)
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{SupportedEndpoints: []string{endpoint}})
+				if pin {
+					common.SetContextKey(c, constant.ContextKeyChannelKeyProtocol, endpoint)
+				}
+				request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}}}}
+				info := relaycommon.GenRelayInfoGemini(c, request)
+				apiErr := GeminiHelper(c, info)
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusTeapot, apiErr.StatusCode, apiErr.Error())
+				assert.Equal(t, int32(1), calls.Load())
+			})
+		}
 	}
 }
 
