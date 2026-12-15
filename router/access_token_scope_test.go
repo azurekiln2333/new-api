@@ -423,7 +423,8 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	tempDB = database
 	model.LOG_DB = database
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.Option{},
-		&model.CasbinRule{}, &model.AuthzRole{}, &model.Channel{}, &model.Ability{}, &model.AuditLog{}, &model.Log{}, &model.Token{}))
+		&model.CasbinRule{}, &model.AuthzRole{}, &model.Channel{}, &model.Ability{}, &model.AuditLog{}, &model.AuditEventOutbox{},
+		&model.Log{}, &model.Token{}, &model.Proxy{}, &model.ProxyNode{}, &model.ProxySubscription{}, &model.Account{}))
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	require.NoError(t, authz.Init(database))
 
@@ -491,7 +492,7 @@ func TestManagedProxyRootOnlyRoutesRejectAnonymousUserAdminAndPAT(t *testing.T) 
 		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-root-aff", AuthVersion: 1}
 	require.NoError(t, fixture.database.Create(root).Error)
 	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
-	for _, route := range []struct{method, path string}{
+	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/api/proxy/"}, {http.MethodGet, "/api/proxy/1"}, {http.MethodGet, "/api/proxy/1/accounts"},
 		{http.MethodGet, "/api/proxy/1/stats"}, {http.MethodPost, "/api/proxy/"}, {http.MethodPut, "/api/proxy/1"},
 		{http.MethodDelete, "/api/proxy/1"}, {http.MethodPost, "/api/proxy/batch/create"}, {http.MethodPost, "/api/proxy/batch/delete"},
@@ -504,7 +505,9 @@ func TestManagedProxyRootOnlyRoutesRejectAnonymousUserAdminAndPAT(t *testing.T) 
 		for _, credential := range []string{"", fixture.ordinarySession, fixture.adminSession, rootPAT} {
 			response := fixture.request(route.method, route.path, credential, `{"password":"synthetic-never-echo","url":"https://subscription.invalid/?token=synthetic-never-echo"}`)
 			status := http.StatusForbidden
-			if credential == "" { status = http.StatusUnauthorized }
+			if credential == "" {
+				status = http.StatusUnauthorized
+			}
 			assert.Equal(t, status, response.Code, route.method+" "+route.path+": "+response.Body.String())
 			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store", route.path)
 			assert.NotContains(t, response.Body.String(), "synthetic-never-echo")
@@ -517,7 +520,9 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	t.Setenv("CRYPTO_SECRET", "synthetic-proxy-router-key")
 	previousLogin, previousEncryption := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
 	common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
-	t.Cleanup(func() { common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption })
+	t.Cleanup(func() {
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption
+	})
 	password, err := common.Password2Hash("Synthetic-Proxy-Root-Password!")
 	require.NoError(t, err)
 	root := &model.User{Username: "proxy-crud-root", Password: password, Role: common.RoleRootUser,
@@ -532,7 +537,12 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	proofResponse := fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
 		`{"scope":"proxy.manage","context":{"action":"create","ids":[]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
 	require.Equal(t, http.StatusOK, proofResponse.Code, proofResponse.Body.String())
-	var proof struct {Success bool `json:"success"`; Data struct{Token string `json:"proof_token"`} `json:"data"`}
+	var proof struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Token string `json:"proof_token"`
+		} `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
 	require.True(t, proof.Success, proofResponse.Body.String())
 	require.NotEmpty(t, proof.Data.Token)
@@ -542,13 +552,19 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	response = httptest.NewRecorder()
 	fixture.engine.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var created struct{Success bool `json:"success"`; Data struct{ID int `json:"id"`; PasswordConfigured bool `json:"password_configured"`} `json:"data"`}
+	var created struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID                 int  `json:"id"`
+			PasswordConfigured bool `json:"password_configured"`
+		} `json:"data"`
+	}
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &created))
 	require.True(t, created.Success, response.Body.String())
 	require.Positive(t, created.Data.ID)
 	assert.True(t, created.Data.PasswordConfigured)
 	assert.NotContains(t, response.Body.String(), "synthetic-router-password")
-	for _, path := range []string{"/api/proxy/", "/api/proxy/"+strconv.Itoa(created.Data.ID)} {
+	for _, path := range []string{"/api/proxy/", "/api/proxy/" + strconv.Itoa(created.Data.ID)} {
 		read := fixture.request(http.MethodGet, path, bundle.AccessToken, "")
 		require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 		assert.NotContains(t, read.Body.String(), "synthetic-router-password")
@@ -568,6 +584,134 @@ func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly
 	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "synthetic-router-password")
 	assert.NotContains(t, string(encoded), proof.Data.Token)
+	assert.NotContains(t, response.Body.String(), "synthetic-user", "proxy usernames are also write-only outside export")
+
+	// A proof for create cannot update a row or be replayed for another action.
+	request = httptest.NewRequest(http.MethodPut, "/api/proxy/"+strconv.Itoa(created.Data.ID), strings.NewReader(`{"name":"must not change"}`))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+
+	proofResponse = fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
+		`{"scope":"proxy.manage","context":{"action":"update","ids":[`+strconv.Itoa(created.Data.ID)+`]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
+	require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
+	require.True(t, proof.Success, proofResponse.Body.String())
+	request = httptest.NewRequest(http.MethodPut, "/api/proxy/"+strconv.Itoa(created.Data.ID), strings.NewReader(`{"name":"Updated synthetic proxy","expiry_warn_days":0,"password":""}`))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "Updated synthetic proxy")
+	assert.Contains(t, response.Body.String(), `"expiry_warn_days":0`)
+	assert.Contains(t, response.Body.String(), `"selectable":true`)
+	assert.Contains(t, response.Body.String(), `"availability":"ready"`)
+	assert.Contains(t, response.Body.String(), `"credentials_masked":{"password":"set","username":"set"}`)
+	assert.NotContains(t, response.Body.String(), "synthetic-user")
+	saved, err := model.GetProxy(t.Context(), created.Data.ID)
+	require.NoError(t, err)
+	plain, err := saved.OpenPassword()
+	require.NoError(t, err)
+	assert.Equal(t, "synthetic-router-password", string(plain), "blank edit keeps the actual saved password")
+	clear(plain)
+
+	listed := fixture.request(http.MethodGet, "/api/proxy/?p=1&page_size=1&keyword=Updated&protocol=http&status=active", bundle.AccessToken, "")
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+	var page struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items    []map[string]common.RawMessage `json:"items"`
+			Total    int                            `json:"total"`
+			Page     int                            `json:"page"`
+			PageSize int                            `json:"page_size"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listed.Body.Bytes(), &page))
+	require.True(t, page.Success)
+	require.Len(t, page.Data.Items, 1)
+	assert.Equal(t, 1, page.Data.Total)
+	assert.Equal(t, 1, page.Data.Page)
+	assert.Equal(t, 1, page.Data.PageSize)
+	assert.NotContains(t, page.Data.Items[0], "username")
+	assert.NotContains(t, page.Data.Items[0], "password")
+	assert.NotContains(t, page.Data.Items[0], "proxy_key")
+	for _, query := range []string{"p=0", "page_size=101", "status=unknown", "protocol=direct"} {
+		invalid := fixture.request(http.MethodGet, "/api/proxy/?"+query, bundle.AccessToken, "")
+		assert.Equal(t, http.StatusBadRequest, invalid.Code, query)
+	}
+
+	// A durable audit failure rolls back the secret mutation; the already
+	// consumed proof remains burned rather than being available for retry.
+	proofResponse = fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
+		`{"scope":"proxy.manage","context":{"action":"update","ids":[`+strconv.Itoa(created.Data.ID)+`]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
+	require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
+	require.True(t, proof.Success, proofResponse.Body.String())
+	const failAudit = "managed-proxy:fail-audit"
+	require.NoError(t, fixture.database.Callback().Create().Before("gorm:create").Register(failAudit, func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*model.AuditEventOutbox); ok && row.Action == "proxy.update" {
+			tx.AddError(fmt.Errorf("synthetic-secret-audit-error"))
+		}
+	}))
+	request = httptest.NewRequest(http.MethodPut, "/api/proxy/"+strconv.Itoa(created.Data.ID), strings.NewReader(`{"password":"synthetic-new-password"}`))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	require.NoError(t, fixture.database.Callback().Create().Remove(failAudit))
+	assert.Equal(t, http.StatusInternalServerError, response.Code)
+	assert.NotContains(t, response.Body.String(), "synthetic-secret")
+	afterFailure, err := model.GetProxy(t.Context(), created.Data.ID)
+	require.NoError(t, err)
+	assert.Equal(t, saved.Password, afterFailure.Password, "secret and audit must share one commit")
+	request = httptest.NewRequest(http.MethodPut, "/api/proxy/"+strconv.Itoa(created.Data.ID), strings.NewReader(`{"password":"synthetic-new-password"}`))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+}
+
+func TestManagedProxyProbeAndQualityProofsBindActionAndProxyID(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	previousLogin, previousEncryption := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
+	common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
+	t.Cleanup(func() {
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption
+	})
+	password, err := common.Password2Hash("Synthetic-Proxy-Root-Password!")
+	require.NoError(t, err)
+	root := &model.User{Username: "proxy-action-root", Password: password, Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-action-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "proxy-action-proof")
+	require.NoError(t, err)
+
+	for _, action := range []string{"test", "quality"} {
+		proofResponse := fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
+			`{"scope":"proxy.manage","context":{"action":"`+action+`","ids":[7]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
+		require.Equal(t, http.StatusOK, proofResponse.Code, action+": "+proofResponse.Body.String())
+		var proof struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Token string `json:"proof_token"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
+		require.True(t, proof.Success, action+": "+proofResponse.Body.String())
+		require.NotEmpty(t, proof.Data.Token, action)
+
+		request := httptest.NewRequest(http.MethodPost, "/api/proxy/7/"+action, strings.NewReader(`{}`))
+		request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+		request.Header.Set("X-Security-Proof", proof.Data.Token)
+		response := httptest.NewRecorder()
+		fixture.engine.ServeHTTP(response, request)
+		assert.NotEqual(t, http.StatusNotFound, response.Code, action+" route must be registered")
+		assert.NotEqual(t, http.StatusUnauthorized, response.Code, action+" proof must authenticate the root session")
+	}
 }
 
 func TestMonitoringAndUsageVerificationRequireAuthorizedSessions(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 var passkeyOptionMutex sync.Mutex
@@ -228,7 +229,13 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 		values["ServerAddress"] = serverAddress
 		keys := slices.Sorted(maps.Keys(values))
 		for _, key := range keys {
-			if err := writeNonProxyMihomoOption(tx, Option{Key: key, Value: values[key]}); err != nil {
+			if err := rejectProxyMihomoOption(tx, key); err != nil {
+				return err
+			}
+			// Retain the specialized update path and its update hooks. The
+			// private-key guard must not turn a domain update into a Create
+			// callback or bypass rollback checks around existing credentials.
+			if err := tx.Session(&gorm.Session{Logger: logger.Discard}).Save(&Option{Key: key, Value: values[key]}).Error; err != nil {
 				return err
 			}
 		}

@@ -26,14 +26,20 @@ func ReadyManagedProxy(ctx context.Context, expected *Proxy) error {
 			return ErrProxyConflict
 		}
 		settings, err := loadProxyMihomoSettings(tx)
-		if err != nil { return err }
-		if !settings.Enabled() { return ErrProxyMihomoDisabled }
+		if err != nil {
+			return err
+		}
+		if !settings.Enabled() {
+			return ErrProxyMihomoDisabled
+		}
 		var node ProxyNode
 		if lockForUpdate(tx).First(&node, *expected.NodeId).Error != nil || !node.Enabled || !node.Supported || node.SyncStatus != "synced" || node.SyncError != "" || node.ListenerPort == nil {
 			return ErrProxyConflict
 		}
 		var current Proxy
-		if lockForUpdate(tx).First(&current, expected.Id).Error != nil { return ErrProxyConflict }
+		if lockForUpdate(tx).First(&current, expected.Id).Error != nil {
+			return ErrProxyConflict
+		}
 		if current.NodeId == nil || *current.NodeId != node.Id || current.Password != expected.Password || current.Protocol != expected.Protocol ||
 			current.Host != expected.Host || current.Port != expected.Port || current.Username != expected.Username ||
 			current.Status != "active" || current.IsExpired(time.Now().Unix()) || current.Host != settings.ListenHost || current.Port != *node.ListenerPort || current.Protocol != "socks5" {

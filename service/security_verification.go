@@ -21,6 +21,7 @@ const (
 	VerificationMethodPassword              = "password"
 	VerificationMethodOAuth                 = "oauth"
 	VerificationMethodSession               = "session"
+	VerificationScopeProxyManage            = "proxy.manage"
 	VerificationScopeChannelKeyRead         = "channel.key.read"
 	VerificationScopePasskeyRegister        = "passkey.register"
 	VerificationScopePasskeyDelete          = "passkey.delete"
@@ -69,6 +70,11 @@ var (
 type VerificationOperation struct {
 	Scope   string          `json:"scope"`
 	Context json.RawMessage `json:"context,omitempty"`
+}
+
+type ProxyManagementContext struct {
+	Action string `json:"action"`
+	IDs    []int  `json:"ids"`
 }
 
 type ChannelKeyReadContext struct {
@@ -176,6 +182,16 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
+	case VerificationScopeProxyManage:
+		var context ProxyManagementContext
+		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil || context.IDs == nil || len(context.IDs) > 1000 ||
+			!slices.Contains([]string{"create", "update", "delete", "batch_create", "batch_delete", "import", "export", "subscription_import", "node_enable", "mihomo_settings", "mihomo_sync", "test", "quality"}, context.Action) ||
+			slices.ContainsFunc(context.IDs, func(id int) bool { return id <= 0 }) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		slices.Sort(context.IDs)
+		context.IDs = slices.Compact(context.IDs)
+		normalized = context
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
 		if len(fields) != 1 || common.Unmarshal(fields["channel_id"], &context.ChannelID) != nil || context.ChannelID <= 0 {
@@ -357,7 +373,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
+	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup, VerificationScopeProxyManage,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeTokenKeyRotate,
 		VerificationScopeTokenKeyCustomCreate,
@@ -410,7 +426,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if scope == VerificationScopeChannelKeyRead && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -427,7 +443,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
-			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+			case VerificationScopeProxyManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:

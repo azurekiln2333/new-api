@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -84,8 +85,17 @@ func buildCompletionRatioMetaValue(optionValues map[string]string) string {
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
 	optionValues := make(map[string]string)
-	common.OptionMapRWMutex.Lock()
-	for k, v := range common.OptionMap {
+	common.OptionMapRWMutex.RLock()
+	storedValues := maps.Clone(common.OptionMap)
+	common.OptionMapRWMutex.RUnlock()
+	// Old process snapshots can already contain restored private aliases. Do
+	// the database-collation check outside the map lock and before any output.
+	publicValues, err := model.FilterProxyMihomoOptions(storedValues)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load settings"))
+		return
+	}
+	for k, v := range publicValues {
 		if model.IsLoginVerificationUserOption(k) {
 			continue
 		}
@@ -111,9 +121,8 @@ func GetOptions(c *gin.Context) {
 		}
 	}
 	options = append(options, &model.Option{
-		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
+		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(publicValues["ResendApiKey"]) != ""),
 	})
-	common.OptionMapRWMutex.Unlock()
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{

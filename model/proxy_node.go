@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -170,6 +171,26 @@ func GetProxyNode(ctx context.Context, id int) (*ProxyNode, error) {
 		return nil, ErrProxyStorage
 	}
 	return &node, nil
+}
+
+// GetProxyNodes loads the nodes referenced by one response page in a single
+// query. Missing rows are simply absent, so the caller reports those proxies as
+// unavailable instead of failing the whole projection.
+func GetProxyNodes(ctx context.Context, ids []int) ([]ProxyNode, error) {
+	if len(ids) == 0 {
+		return []ProxyNode{}, nil
+	}
+	if len(ids) > 1000 || slices.ContainsFunc(ids, func(id int) bool { return id <= 0 }) {
+		return nil, ErrProxyInvalid
+	}
+	if DB == nil {
+		return nil, ErrProxyStorage
+	}
+	rows := make([]ProxyNode, 0, len(ids))
+	if DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Where("id IN ?", slices.Compact(slices.Sorted(slices.Values(ids)))).Find(&rows).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	return rows, nil
 }
 
 func ListProxyNodes(ctx context.Context, subscriptionId, offset, limit int) ([]ProxyNode, int64, error) {

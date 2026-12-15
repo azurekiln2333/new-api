@@ -36,7 +36,7 @@ type Proxy struct {
 	Protocol        string         `gorm:"type:varchar(20);not null;index" json:"protocol"`
 	Host            string         `gorm:"type:varchar(255);not null" json:"host"`
 	Port            int            `json:"port"`
-	Username        string         `gorm:"type:varchar(100)" json:"username"`
+	Username        string         `gorm:"type:text" json:"-"`
 	Password        string         `gorm:"type:text" json:"-"`
 	Status          string         `gorm:"type:varchar(20);index" json:"status"`
 	ExpiresAt       int64          `gorm:"index" json:"expires_at"`
@@ -64,6 +64,7 @@ type ProxyInput struct {
 	Host           *string `json:"host"`
 	Port           *int    `json:"port"`
 	Username       *string `json:"username"`
+	ClearUsername  bool    `json:"clear_username"`
 	Password       *string `json:"password"`
 	ClearPassword  bool    `json:"clear_password"`
 	Status         *string `json:"status"`
@@ -77,6 +78,16 @@ type ProxyFilter struct {
 	Keyword  string
 	Protocol string
 	Status   string
+}
+
+func (proxy *Proxy) OpenUsername() ([]byte, error) {
+	if proxy.Id <= 0 {
+		return nil, common.ErrSecretBoxInvalid
+	}
+	if proxy.Username == "" {
+		return []byte{}, nil
+	}
+	return common.OpenSecret(proxy.Username, "proxies/username/"+strconv.Itoa(proxy.Id))
 }
 
 func (proxy *Proxy) OpenPassword() ([]byte, error) {
@@ -109,6 +120,8 @@ func (proxy *Proxy) applyInput(input ProxyInput) error {
 	}
 	if input.Username != nil {
 		proxy.Username = *input.Username
+	} else if input.ClearUsername {
+		proxy.Username = ""
 	}
 	if input.Status != nil {
 		proxy.Status = *input.Status
@@ -133,7 +146,7 @@ func (proxy *Proxy) applyInput(input ProxyInput) error {
 	}
 	if proxy.Name == "" || utf8.RuneCountInString(proxy.Name) > 100 || !utf8.ValidString(proxy.Name) || strings.ContainsRune(proxy.Name, '\x00') ||
 		!slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Protocol) || !validProxyHost(proxy.Host) ||
-		proxy.Port < 1 || proxy.Port > 65535 || utf8.RuneCountInString(proxy.Username) > 100 || !utf8.ValidString(proxy.Username) || strings.ContainsRune(proxy.Username, '\x00') ||
+		proxy.Port < 1 || proxy.Port > 65535 || len(proxy.Username) > 8192 || !utf8.ValidString(proxy.Username) || strings.ContainsRune(proxy.Username, '\x00') ||
 		!slices.Contains([]string{"active", "disabled"}, proxy.Status) || proxy.ExpiresAt < 0 || proxy.ExpiresAt > 253402300799 ||
 		!slices.Contains([]string{"none", "direct", "proxy"}, proxy.FallbackMode) || proxy.ExpiryWarnDays < 0 || proxy.ExpiryWarnDays > 36500 ||
 		proxy.FallbackMode == "proxy" && proxy.BackupProxyId == nil || proxy.BackupProxyId != nil && *proxy.BackupProxyId == proxy.Id {
@@ -142,9 +155,23 @@ func (proxy *Proxy) applyInput(input ProxyInput) error {
 	if input.Password != nil && (len(*input.Password) > 8192 || !utf8.ValidString(*input.Password) || strings.ContainsRune(*input.Password, '\x00')) {
 		return ErrProxyInvalid
 	}
+	if input.Username != nil && (len(*input.Username) > 8192 || !utf8.ValidString(*input.Username)) {
+		return ErrProxyInvalid
+	}
 	if proxy.Protocol == "socks5" || proxy.Protocol == "socks5h" {
-		if len(proxy.Username) > 255 || !input.ClearPassword && input.Password != nil && len(*input.Password) > 255 {
+		if input.Username != nil && len(*input.Username) > 255 || !input.ClearPassword && input.Password != nil && len(*input.Password) > 255 {
 			return ErrProxyInvalid
+		}
+		if proxy.Id > 0 && input.Username == nil && !input.ClearUsername {
+			username, err := proxy.OpenUsername()
+			if err != nil {
+				return err
+			}
+			length := len(username)
+			clear(username)
+			if length > 255 {
+				return ErrProxyInvalid
+			}
 		}
 		if proxy.Id > 0 && !input.ClearPassword && (input.Password == nil || *input.Password == "") {
 			password, err := proxy.OpenPassword()
@@ -201,7 +228,7 @@ func ProxyTransaction(ctx context.Context, apply func(*gorm.DB) error) error {
 	})
 	switch {
 	case err == nil, errors.Is(err, ErrProxyInvalid), errors.Is(err, ErrProxyStorage), errors.Is(err, ErrProxyInUse),
-		errors.Is(err, ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound),
+		errors.Is(err, ErrProxyNodeNotFound), errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, ErrUserSessionInactive),
 		errors.Is(err, ErrProxyMihomoDisabled), errors.Is(err, ErrProxyMihomoBusy), errors.Is(err, ErrProxyConflict),
 		errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, common.ErrSecretBoxUnconfigured),
 		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -239,6 +266,8 @@ func CreateProxyTx(tx *gorm.DB, input ProxyInput) (*Proxy, error) {
 	if err := validateProxyBackupTx(tx, proxy); err != nil {
 		return nil, err
 	}
+	username := []byte(proxy.Username)
+	defer clear(username)
 	password := []byte{}
 	if input.Password != nil && !input.ClearPassword {
 		password = []byte(*input.Password)
@@ -252,14 +281,18 @@ func CreateProxyTx(tx *gorm.DB, input ProxyInput) (*Proxy, error) {
 	if tx.Create(proxy).Error != nil {
 		return nil, ErrProxyStorage
 	}
-	envelope, err := common.SealSecret(password, "proxies/password/"+strconv.Itoa(proxy.Id))
+	usernameEnvelope, err := common.SealSecret(username, "proxies/username/"+strconv.Itoa(proxy.Id))
 	if err != nil {
 		return nil, err
 	}
-	if tx.Model(proxy).Update("password", envelope).Error != nil {
+	passwordEnvelope, err := common.SealSecret(password, "proxies/password/"+strconv.Itoa(proxy.Id))
+	if err != nil {
+		return nil, err
+	}
+	if tx.Model(proxy).Updates(map[string]any{"username": usernameEnvelope, "password": passwordEnvelope}).Error != nil {
 		return nil, ErrProxyStorage
 	}
-	proxy.Password = envelope
+	proxy.Username, proxy.Password = usernameEnvelope, passwordEnvelope
 	return proxy, nil
 }
 
@@ -324,45 +357,63 @@ func UpdateProxy(ctx context.Context, id int, input ProxyInput) (*Proxy, error) 
 	if id <= 0 {
 		return nil, ErrProxyInvalid
 	}
-	var proxy Proxy
+	var proxy *Proxy
 	err := ProxyTransaction(ctx, func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).First(&proxy, id).Error; err != nil {
-			return err
-		}
-		if proxy.NodeId != nil {
-			return ErrProxyInvalid // Listener configuration is owned by mihomo sync.
-		}
-		before := proxy
-		if err := proxy.applyInput(input); err != nil {
-			return err
-		}
-		if err := validateProxyBackupTx(tx, &proxy); err != nil {
-			return err
-		}
-		if input.ClearPassword || input.Password != nil && *input.Password != "" {
-			password := []byte{}
-			if !input.ClearPassword {
-				password = []byte(*input.Password)
-			}
-			defer clear(password)
-			var err error
-			proxy.Password, err = common.SealSecret(password, "proxies/password/"+strconv.Itoa(id))
-			if err != nil {
-				return err
-			}
-		}
-		if proxy.Protocol != before.Protocol || proxy.Host != before.Host || proxy.Port != before.Port || proxy.Username != before.Username || proxy.Password != before.Password {
-			proxy.LastLatencyMs, proxy.LastCheckedAt = nil, 0
-			proxy.LastExitIp, proxy.LastCountry, proxy.LastCountryCode, proxy.LastRegion, proxy.LastCity, proxy.LastProbeStatus, proxy.LastQuality = "", "", "", "", "", "", ""
-		}
-		proxy.UpdatedTime = time.Now().Unix()
-		if tx.Save(&proxy).Error != nil {
-			return ErrProxyStorage
-		}
-		return nil
+		var err error
+		proxy, err = UpdateProxyTx(tx, id, input)
+		return err
 	})
-	if err != nil {
+	return proxy, err
+}
+
+// UpdateProxyTx shares the same locked edit with audited management batches.
+func UpdateProxyTx(tx *gorm.DB, id int, input ProxyInput) (*Proxy, error) {
+	if tx == nil || id <= 0 {
+		return nil, ErrProxyInvalid
+	}
+	tx = tx.Session(&gorm.Session{Logger: logger.Discard})
+	var proxy Proxy
+	if err := lockForUpdate(tx).First(&proxy, id).Error; err != nil {
 		return nil, err
+	}
+	if proxy.NodeId != nil {
+		return nil, ErrProxyInvalid // Listener configuration is owned by mihomo sync.
+	}
+	before := proxy
+	if err := proxy.applyInput(input); err != nil {
+		return nil, err
+	}
+	if err := validateProxyBackupTx(tx, &proxy); err != nil {
+		return nil, err
+	}
+	if input.Username != nil || input.ClearUsername {
+		username := []byte(proxy.Username)
+		defer clear(username)
+		var err error
+		proxy.Username, err = common.SealSecret(username, "proxies/username/"+strconv.Itoa(id))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if input.ClearPassword || input.Password != nil && *input.Password != "" {
+		password := []byte{}
+		if !input.ClearPassword {
+			password = []byte(*input.Password)
+		}
+		defer clear(password)
+		var err error
+		proxy.Password, err = common.SealSecret(password, "proxies/password/"+strconv.Itoa(id))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if proxy.Protocol != before.Protocol || proxy.Host != before.Host || proxy.Port != before.Port || proxy.Username != before.Username || proxy.Password != before.Password {
+		proxy.LastLatencyMs, proxy.LastCheckedAt = nil, 0
+		proxy.LastExitIp, proxy.LastCountry, proxy.LastCountryCode, proxy.LastRegion, proxy.LastCity, proxy.LastProbeStatus, proxy.LastQuality = "", "", "", "", "", "", ""
+	}
+	proxy.UpdatedTime = time.Now().Unix()
+	if tx.Save(&proxy).Error != nil {
+		return nil, ErrProxyStorage
 	}
 	return &proxy, nil
 }
@@ -372,29 +423,38 @@ func DeleteProxy(ctx context.Context, id int) error {
 		return ErrProxyInvalid
 	}
 	return ProxyTransaction(ctx, func(tx *gorm.DB) error {
-		var proxy Proxy
-		if err := lockForUpdate(tx).First(&proxy, id).Error; err != nil {
-			return err
-		}
-		var backups int64
-		if tx.Model(&Proxy{}).Where("backup_proxy_id = ?", id).Count(&backups).Error != nil {
+		return DeleteProxyTx(tx, id)
+	})
+}
+
+// DeleteProxyTx keeps references, erasure and retirement on the caller's tx.
+func DeleteProxyTx(tx *gorm.DB, id int) error {
+	if tx == nil || id <= 0 {
+		return ErrProxyInvalid
+	}
+	tx = tx.Session(&gorm.Session{Logger: logger.Discard})
+	var proxy Proxy
+	if err := lockForUpdate(tx).First(&proxy, id).Error; err != nil {
+		return err
+	}
+	var backups int64
+	if tx.Model(&Proxy{}).Where("backup_proxy_id = ?", id).Count(&backups).Error != nil {
+		return ErrProxyStorage
+	}
+	if backups > 0 || proxy.NodeId != nil {
+		return ErrProxyInUse
+	}
+	if tx.Migrator().HasTable("accounts") {
+		var accounts int64
+		if tx.Table("accounts").Where("proxy_id = ? AND deleted_at IS NULL", id).Count(&accounts).Error != nil {
 			return ErrProxyStorage
 		}
-		if backups > 0 || proxy.NodeId != nil {
+		if accounts > 0 {
 			return ErrProxyInUse
 		}
-		if tx.Migrator().HasTable("accounts") {
-			var accounts int64
-			if tx.Table("accounts").Where("proxy_id = ? AND deleted_at IS NULL", id).Count(&accounts).Error != nil {
-				return ErrProxyStorage
-			}
-			if accounts > 0 {
-				return ErrProxyInUse
-			}
-		}
-		if tx.Model(&proxy).Updates(map[string]any{"password": "", "last_quality": "", "name_key": nil}).Error != nil || tx.Delete(&proxy).Error != nil {
-			return ErrProxyStorage
-		}
-		return nil
-	})
+	}
+	if tx.Model(&proxy).Updates(map[string]any{"username": "", "password": "", "last_quality": "", "name_key": nil}).Error != nil || tx.Delete(&proxy).Error != nil {
+		return ErrProxyStorage
+	}
+	return nil
 }

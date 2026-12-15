@@ -67,13 +67,13 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		}
 	}()
 	config := struct {
-		AllowLAN        bool              `yaml:"allow-lan"`
-		LogLevel        string            `yaml:"log-level"`
-		Mode            string            `yaml:"mode"`
-		FindProcessMode string            `yaml:"find-process-mode"`
-		Proxies         []map[string]any  `yaml:"proxies"`
+		AllowLAN        bool             `yaml:"allow-lan"`
+		LogLevel        string           `yaml:"log-level"`
+		Mode            string           `yaml:"mode"`
+		FindProcessMode string           `yaml:"find-process-mode"`
+		Proxies         []map[string]any `yaml:"proxies"`
 		Listeners       []mihomoListener `yaml:"listeners"`
-		Rules           []string          `yaml:"rules"`
+		Rules           []string         `yaml:"rules"`
 	}{AllowLAN: true, LogLevel: "error", Mode: "rule", FindProcessMode: "off", Proxies: make([]map[string]any, 0, len(snapshot.Nodes)), Listeners: make([]mihomoListener, 0, len(snapshot.Nodes)), Rules: []string{"MATCH,REJECT"}}
 	byNode := make(map[int]*model.Proxy, len(snapshot.Proxies))
 	for i := range snapshot.Proxies {
@@ -103,14 +103,21 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		mapping["name"] = name
 		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
 		config.Proxies = append(config.Proxies, mapping)
+		username, err := proxy.OpenUsername()
+		if err != nil || len(username) == 0 || len(username) > 255 {
+			clear(username)
+			return nil, ErrMihomoSync
+		}
 		password, err := proxy.OpenPassword()
-		if err != nil || len(password) == 0 || len(password) > 255 || len(proxy.Username) == 0 || len(proxy.Username) > 255 {
+		if err != nil || len(password) == 0 || len(password) > 255 {
+			clear(username)
 			clear(password)
 			return nil, ErrMihomoSync
 		}
 		config.Listeners = append(config.Listeners, mihomoListener{Name: "managed-listener-" + strconv.Itoa(node.Id) + "-" + generationSuffix,
 			Type: "socks", Listen: "0.0.0.0", Port: *node.ListenerPort, Proxy: name,
-			Users: []mihomoListenerUser{{Username: proxy.Username, Password: string(password)}}})
+			Users: []mihomoListenerUser{{Username: string(username), Password: string(password)}}})
+		clear(username)
 		clear(password)
 	}
 	payload, err := yaml.Marshal(config)
@@ -196,8 +203,14 @@ func CheckMihomoListener(ctx context.Context, proxy *model.Proxy) error {
 	if proxy == nil || proxy.NodeId == nil || proxy.Protocol != "socks5" || proxy.Port < 1 || proxy.Port > 65535 {
 		return ErrManagedProxyUnavailable
 	}
+	username, err := proxy.OpenUsername()
+	if err != nil || len(username) == 0 || len(username) > 255 {
+		clear(username)
+		return ErrManagedProxyUnavailable
+	}
+	defer clear(username)
 	password, err := proxy.OpenPassword()
-	if err != nil || len(password) == 0 || len(password) > 255 || len(proxy.Username) == 0 || len(proxy.Username) > 255 {
+	if err != nil || len(password) == 0 || len(password) > 255 {
 		clear(password)
 		return ErrManagedProxyUnavailable
 	}
@@ -222,7 +235,7 @@ func CheckMihomoListener(ctx context.Context, proxy *model.Proxy) error {
 	if _, err := io.ReadFull(connection, reply[:]); err != nil || reply != [2]byte{5, 2} {
 		return ErrManagedProxyUnavailable
 	}
-	auth := append([]byte{1, byte(len(proxy.Username))}, []byte(proxy.Username)...)
+	auth := append([]byte{1, byte(len(username))}, username...)
 	auth = append(auth, byte(len(password)))
 	auth = append(auth, password...)
 	defer clear(auth)
