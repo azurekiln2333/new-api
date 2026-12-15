@@ -41,3 +41,6 @@ for job in backend frontend e2e_web db; do
     exit 1
   fi
 done
+
+# Run the actual publication decision offline. Never call the GitHub CLI here.
+bash .github/scripts/test-fork-release.sh

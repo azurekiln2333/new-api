@@ -25,6 +25,7 @@ var systemInstanceReporterOnce sync.Once
 var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
+	BootID        string                    `json:"boot_id,omitempty"`
 	SchemaVersion int                       `json:"schema_version"`
 	Node          common.NodeIdentity       `json:"node"`
 	Role          SystemInstanceRoleInfo    `json:"role"`
@@ -48,6 +49,7 @@ type SystemInstanceRuntimeInfo struct {
 }
 
 type SystemInstanceHostInfo struct {
+	instanceAddress
 	Hostname string `json:"hostname"`
 }
 
@@ -85,6 +87,7 @@ type SystemInstanceStorageMetrics struct {
 
 func StartSystemInstanceReporter() {
 	systemInstanceReporterOnce.Do(func() {
+		gopool.Go(watchInstanceAddress)
 		reportSystemInstanceWithLog()
 		gopool.Go(func() {
 			ticker := time.NewTicker(systemInstanceReportInterval)
@@ -157,6 +160,12 @@ func ReportCurrentSystemInstance() error {
 			Monitoring: monitoring,
 		},
 		Sync: NodeSyncStates(),
+	}
+	if address := reportedAddress.Load(); address != nil {
+		info.Host.instanceAddress = *address
+	}
+	if instanceRotationEnabled.Load() && strings.TrimSpace(os.Getenv("SESSION_SECRET")) != "" {
+		info.BootID = instanceBootID
 	}
 	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
 }

@@ -193,7 +193,13 @@ test('channel-test success shows the captured upstream status and sanitized resp
   await probeDefaultModel(user)
   expect(await screen.findByText('HTTP 200')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 200')).toBeVisible()
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  // The result cell itself carries the response text and opens the details.
+  const resultCell = await screen.findByTestId('channel-test-result-model-a')
+  expect(resultCell).toHaveTextContent('{"result":"safe"}')
+  expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
   const details = await screen.findByRole('dialog', {
     name: 'Response details',
   })
@@ -218,10 +224,112 @@ test('channel-test callback normalizes omitted diagnostic response fields', asyn
     upstreamStatus: null,
     responseBody: '',
     responseBodyTruncated: false,
+    upstreamError: null,
   })
   expect(api.get).toHaveBeenCalledWith(
     '/api/channel/test/9',
     expect.objectContaining({ params: { model: 'model-a' } })
+  )
+})
+
+test('channel-test callback keeps the R64 upstream error without re-deriving it', async () => {
+  const onTestComplete = vi.fn()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    time: 0.012,
+    upstream_status: 400,
+    response_body: '',
+    response_body_truncated: false,
+    upstream_error: {
+      status: 400,
+      code: 'invalid_request_error',
+      type: 'invalid_request_error',
+      message: 'model is not supported',
+      body: '{"error":{"message":"model is not supported"}}',
+    },
+  }
+
+  await handleTestChannel(
+    9,
+    { testModel: 'model-a', silent: true },
+    onTestComplete
+  )
+
+  expect(onTestComplete).toHaveBeenCalledWith(
+    false,
+    12,
+    'Request failed',
+    'bad_response_status_code',
+    {
+      upstreamStatus: 400,
+      responseBody: '',
+      responseBodyTruncated: false,
+      upstreamError: {
+        status: 400,
+        code: 'invalid_request_error',
+        type: 'invalid_request_error',
+        message: 'model is not supported',
+        body: '{"error":{"message":"model is not supported"}}',
+      },
+    }
+  )
+})
+
+test('channel-test callback drops an unusable upstream error instead of inventing a status', async () => {
+  const onTestComplete = vi.fn()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    time: 0.012,
+    upstream_error: { status: 999, code: 42 as unknown as string },
+  }
+
+  await handleTestChannel(
+    9,
+    { testModel: 'model-a', silent: true },
+    onTestComplete
+  )
+
+  expect(onTestComplete).toHaveBeenCalledWith(
+    false,
+    12,
+    'Request failed',
+    undefined,
+    {
+      upstreamStatus: null,
+      responseBody: '',
+      responseBodyTruncated: false,
+      upstreamError: null,
+    }
+  )
+})
+
+test('channel-test callback mirrors the R64 4 KiB body bound instead of rendering an unbounded block', async () => {
+  const onTestComplete = vi.fn()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    time: 0.012,
+    upstream_error: {
+      status: 502,
+      code: 'upstream_invalid_response',
+      body: `${'x'.repeat(4096)}overflow`,
+    },
+  }
+
+  await handleTestChannel(
+    9,
+    { testModel: 'model-a', silent: true },
+    onTestComplete
+  )
+
+  const diagnostic = onTestComplete.mock.calls[0]?.[4] as
+    | { upstreamError: { body: string } | null }
+    | undefined
+  expect(new TextEncoder().encode(diagnostic?.upstreamError?.body).length).toBe(
+    4096
   )
 })
 
@@ -240,12 +348,299 @@ test('channel-test failure shows upstream status and a bounded truncated respons
   await probeDefaultModel(user)
   expect(await screen.findByText('HTTP 429')).toBeVisible()
   expect(screen.getByLabelText('Upstream HTTP status: 429')).toBeVisible()
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
   const details = await screen.findByRole('dialog', {
     name: 'Response details',
   })
   const responseText = details.querySelector('pre code')?.textContent ?? ''
   expect(responseText.length).toBeLessThanOrEqual(16 * 1024)
+  expect(within(details).getByRole('status')).toHaveTextContent(
+    'Response details were truncated'
+  )
+})
+
+test('channel-test result stays a single line and opens details from the cell', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    upstream_status: 400,
+    response_body: 'first line of the upstream body\nsecond line',
+    response_body_truncated: false,
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  const resultCell = await screen.findByTestId('channel-test-result-model-a')
+  // One printed line only: the newline-joined body must not wrap the row.
+  expect(resultCell).toHaveTextContent(/^first line of the upstream body$/)
+  expect(resultCell).toHaveClass('truncate')
+  expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
+  expect(
+    await screen.findByRole('dialog', { name: 'Response details' })
+  ).toBeVisible()
+})
+
+test('channel-test result cell is keyboard reachable and Enter opens the details', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+    upstream_status: 200,
+    response_body: 'keyboard response body',
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  await screen.findByTestId('channel-test-result-model-a')
+  const openDetails = screen.getByRole('button', {
+    name: 'Response details: model-a',
+  })
+  openDetails.focus()
+  expect(openDetails).toHaveFocus()
+  await user.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(details).toBeVisible()
+  expect(
+    within(details).getByText('keyboard response body', { selector: 'code' })
+  ).toBeVisible()
+})
+
+test('channel-test result cell is reachable by Tab and activates with Enter and Space', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: true,
+    message: '',
+    time: 0.012,
+    upstream_status: 200,
+    response_body: 'tab response body',
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  const openDetails = await screen.findByRole('button', {
+    name: 'Response details: model-a',
+  })
+  // jsdom's tab simulation skips an absolutely positioned overlay, so the
+  // traversal itself is proved in the real browser
+  // (e2e channel-test-result-cell). Here the cell must still expose the native
+  // contract Tab depends on: a real enabled button that is focusable, enabled,
+  // and not hidden from the accessibility tree.
+  expect(openDetails.tagName).toBe('BUTTON')
+  expect(openDetails).toHaveAttribute('type', 'button')
+  expect(openDetails.tabIndex).toBe(0)
+  expect(openDetails).toBeEnabled()
+  expect(openDetails).toHaveAttribute('aria-haspopup', 'dialog')
+  expect(openDetails.closest('[inert]')).toBeNull()
+  expect(openDetails.closest('[aria-hidden="true"]')).toBeNull()
+  const row = screen.getByRole('row', { name: /model-a/ })
+  expect(
+    within(row).getAllByRole('button', { name: 'Response details: model-a' })
+  ).toHaveLength(1)
+
+  openDetails.focus()
+  expect(openDetails).toHaveFocus()
+  await user.keyboard('{Enter}')
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(
+    within(details).getByText('tab response body', { selector: 'code' })
+  ).toBeVisible()
+
+  // Space is the other native activation key. Escape is not used here: in this
+  // nesting it also closes the parent test dialog. The sheet close re-renders
+  // the row, so the overlay button is re-queried instead of reusing a stale
+  // node reference.
+  await user.click(within(details).getByRole('button', { name: 'Close' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Response details' })
+    ).toBeNull()
+  )
+  const reopenedCell = await screen.findByRole('button', {
+    name: 'Response details: model-a',
+  })
+  reopenedCell.focus()
+  expect(reopenedCell).toHaveFocus()
+  await user.keyboard(' ')
+  expect(
+    await screen.findByRole('dialog', { name: 'Response details' })
+  ).toBeVisible()
+})
+
+test('channel-test failures print the upstream error text in the result column', async () => {
+  const user = userEvent.setup()
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    // R64 evidence alone: no legacy `upstream_status`/`response_body` fields.
+    upstream_error: {
+      status: 400,
+      code: 'model_not_found',
+      type: 'invalid_request_error',
+      message: 'model is not supported',
+      body: '{"error":{"message":"model is not supported"}}',
+    },
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  expect(await screen.findByText('HTTP 400')).toBeVisible()
+  expect(screen.getByLabelText('Upstream HTTP status: 400')).toBeVisible()
+  const resultCell = await screen.findByTestId('channel-test-result-model-a')
+  expect(resultCell).toHaveTextContent('model is not supported')
+
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(within(details).getByText('Upstream error')).toBeVisible()
+  expect(within(details).getByText('Error code')).toBeVisible()
+  expect(within(details).getByText('model_not_found')).toBeVisible()
+  expect(within(details).getByText('invalid_request_error')).toBeVisible()
+  expect(within(details).getByText('model is not supported')).toBeVisible()
+  // The 4 KiB R64 body excerpt is the response body when no capture exists.
+  expect(
+    within(details).getByText('{"error":{"message":"model is not supported"}}')
+  ).toBeVisible()
+  // With no legacy capture the excerpt is the primary body, so the separate
+  // upstream-error-body block must not repeat it.
+  expect(
+    details.querySelector('[data-testid="channel-test-upstream-error-body"]')
+  ).toBeNull()
+})
+
+test('channel-test details keep both sanitized bodies when the capture and the R64 excerpt differ', async () => {
+  const user = userEvent.setup()
+  // Real path: the 16 KiB capture sanitizes provider JSON by credential key and
+  // keeps its own 16 KiB bound, while the R64 capture re-sanitizes the full body
+  // with a different sanitizer and a 4 KiB bound, so the same failure can carry
+  // two non-empty, different excerpts. Neither may be swallowed.
+  const capturedBody = '{"error":{"message":"capture body"}}'
+  const upstreamErrorBody =
+    '{"error":{"message":"r64 body","code":"model_not_found"}}'
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    upstream_status: 400,
+    response_body: capturedBody,
+    response_body_truncated: false,
+    upstream_error: {
+      status: 400,
+      code: 'model_not_found',
+      message: 'r64 body',
+      body: upstreamErrorBody,
+    },
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  await user.click(
+    await screen.findByRole('button', { name: 'Response details: model-a' })
+  )
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  const captured = within(details).getByTestId('channel-test-response-body')
+  const excerpt = within(details).getByTestId(
+    'channel-test-upstream-error-body'
+  )
+  expect(captured).toHaveTextContent(capturedBody)
+  expect(captured).not.toHaveTextContent('r64 body')
+  expect(excerpt).toHaveTextContent(upstreamErrorBody)
+  expect(within(details).getByText('Upstream error body')).toBeVisible()
+  expect(
+    within(details).getByRole('button', { name: 'Copy upstream error body' })
+  ).toBeVisible()
+  expect(within(details).getByRole('button', { name: 'Copy' })).toBeVisible()
+})
+
+test('channel-test details never repeat an identical capture and R64 excerpt', async () => {
+  const user = userEvent.setup()
+  const sameBody = '{"error":{"message":"identical body"}}'
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    upstream_status: 400,
+    response_body: sameBody,
+    response_body_truncated: false,
+    upstream_error: {
+      status: 400,
+      code: 'model_not_found',
+      message: 'identical body',
+      body: sameBody,
+    },
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  await user.click(
+    await screen.findByRole('button', { name: 'Response details: model-a' })
+  )
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(
+    within(details).getByTestId('channel-test-response-body')
+  ).toHaveTextContent(sameBody)
+  expect(
+    details.querySelector('[data-testid="channel-test-upstream-error-body"]')
+  ).toBeNull()
+  expect(within(details).getAllByText(sameBody)).toHaveLength(1)
+})
+
+test('channel-test details keep the legacy 16 KiB capture before the R64 excerpt', async () => {
+  const user = userEvent.setup()
+  // A 16 KiB capture is still the primary body: the R64 excerpt must not
+  // replace it or shorten it back to 4 KiB.
+  const longBody = 'capture-'.repeat(2048)
+  testResponse = {
+    success: false,
+    message: 'Request failed',
+    error_code: 'bad_response_status_code',
+    upstream_status: 502,
+    response_body: longBody,
+    response_body_truncated: true,
+    upstream_error: {
+      status: 502,
+      code: 'upstream_invalid_response',
+      message: 'bad gateway',
+      body: '{"error":{"message":"short r64 excerpt"}}',
+    },
+  }
+  render(<DialogHarness channel={channel(1)} />)
+
+  await probeDefaultModel(user)
+  await user.click(
+    await screen.findByRole('button', { name: 'Response details: model-a' })
+  )
+  const details = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  const captured = within(details).getByTestId('channel-test-response-body')
+  expect(new TextEncoder().encode(captured.textContent ?? '').length).toBe(
+    new TextEncoder().encode(longBody).length
+  )
+  expect(captured).not.toHaveTextContent('short r64 excerpt')
+  expect(
+    within(details).getByTestId('channel-test-upstream-error-body')
+  ).toHaveTextContent('short r64 excerpt')
   expect(within(details).getByRole('status')).toHaveTextContent(
     'Response details were truncated'
   )
@@ -262,7 +657,9 @@ test('channel-test legacy failures keep their full explanation in response detai
 
   await probeDefaultModel(user)
   expect(await screen.findByText('Provider rejected the request')).toBeVisible()
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
   const details = await screen.findByRole('dialog', {
     name: 'Response details',
   })
@@ -287,7 +684,9 @@ test('channel-test local failures show no invented upstream status or response b
   await probeDefaultModel(user)
   expect(await screen.findByText('No upstream response')).toBeVisible()
   expect(screen.queryByText(/^HTTP \d{3}$/)).not.toBeInTheDocument()
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
   const details = await screen.findByRole('dialog', {
     name: 'Response details',
   })
@@ -308,24 +707,38 @@ test('channel and Key identity changes clear earlier diagnostic details', async 
   const view = render(<DialogHarness channel={channel(1, '', 9, 1)} />)
 
   await probeDefaultModel(user)
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
-  expect(await screen.findByText('old-channel-detail')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
+  const firstDetails = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(
+    within(firstDetails).getByText('old-channel-detail', { selector: 'code' })
+  ).toBeVisible()
 
   view.rerender(<DialogHarness channel={channel(1, '', 10, 1)} />)
   await waitFor(() =>
-    expect(screen.queryByText('old-channel-detail')).not.toBeInTheDocument()
+    expect(screen.queryAllByText('old-channel-detail')).toHaveLength(0)
   )
   testResponse = {
     ...testResponse,
     response_body: 'old-key-detail',
   }
   await probeDefaultModel(user)
-  await user.click(await screen.findByRole('button', { name: 'Details' }))
-  expect(await screen.findByText('old-key-detail')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Response details: model-a' })
+  )
+  const secondDetails = await screen.findByRole('dialog', {
+    name: 'Response details',
+  })
+  expect(
+    within(secondDetails).getByText('old-key-detail', { selector: 'code' })
+  ).toBeVisible()
 
   view.rerender(<DialogHarness channel={channel(1, '', 10, 2)} />)
   await waitFor(() =>
-    expect(screen.queryByText('old-key-detail')).not.toBeInTheDocument()
+    expect(screen.queryAllByText('old-key-detail')).toHaveLength(0)
   )
 })
 

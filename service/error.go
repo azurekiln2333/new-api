@@ -421,6 +421,25 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+type upstreamErrorCaptureKey struct{}
+
+// WithUpstreamErrorCapture observes a refusal before status mapping or client
+// projection. The callback must only retain sanitized, bounded diagnostics.
+func WithUpstreamErrorCapture(ctx context.Context, capture func(int, http.Header, []byte)) context.Context {
+	return context.WithValue(ctx, upstreamErrorCaptureKey{}, capture)
+}
+
+// CaptureUpstreamError is called only after a handler identifies a refusal.
+// A protocol error can arrive in a successful HTTP response or an SSE frame.
+func CaptureUpstreamError(ctx context.Context, resp *http.Response, body []byte) {
+	if ctx == nil || resp == nil || common.IsSiteReview(ctx) {
+		return
+	}
+	if capture, ok := ctx.Value(upstreamErrorCaptureKey{}).(func(int, http.Header, []byte)); ok && capture != nil {
+		capture(resp.StatusCode, resp.Header, body)
+	}
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	if common.IsSiteReview(ctx) {
 		if resp.Body != nil {
@@ -437,10 +456,12 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
+	CloseResponseBodyGracefully(resp)
+	// A reset can leave a useful diagnostic prefix even when decoding must stop.
+	CaptureUpstreamError(ctx, resp, responseBody)
 	if err != nil {
 		return
 	}
-	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)

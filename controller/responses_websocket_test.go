@@ -260,6 +260,7 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 			runner, _ := newResponsesWSTestRunner(t, token)
 			require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "before", func(*gin.Context) *types.NewAPIError { return nil }))
 			tc.update(t, user, token)
+			before := middleware.GetAdmissionStats().Rejections["access_denied"]
 			called := false
 			apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "after", func(*gin.Context) *types.NewAPIError {
 				called = true
@@ -268,6 +269,7 @@ func TestResponsesWSRequestRunnerRejectsRevokedCredentials(t *testing.T) {
 			require.NotNil(t, apiError)
 			assert.Equal(t, tc.status, apiError.StatusCode)
 			assert.False(t, called)
+			assert.Equal(t, before+1, middleware.GetAdmissionStats().Rejections["access_denied"])
 			assert.NotContains(t, apiError.Error(), token.Key)
 		})
 	}
@@ -284,7 +286,12 @@ func TestResponsesWSRequestRunnerUsesExistingMemoryRateLimit(t *testing.T) {
 	called := 0
 	handle := func(*gin.Context) *types.NewAPIError { called++; return nil }
 	require.Nil(t, runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "first", handle))
+	consume, errorLogs := common.LogConsumeEnabled, constant.ErrorLogEnabled
+	t.Cleanup(func() { common.LogConsumeEnabled, constant.ErrorLogEnabled = consume, errorLogs })
+	common.LogConsumeEnabled, constant.ErrorLogEnabled = false, false
+	before := middleware.GetAdmissionStats().Rejections["rate_limit"]
 	apiError := runner(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), "limited", handle)
+	assert.Equal(t, before+1, middleware.GetAdmissionStats().Rejections["rate_limit"])
 	require.NotNil(t, apiError)
 	assert.Equal(t, http.StatusTooManyRequests, apiError.StatusCode)
 	message := i18n.Translate("", i18n.MsgRateLimitTotalReached, map[string]any{"Minutes": 1, "Max": 1})

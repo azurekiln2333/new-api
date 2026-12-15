@@ -151,10 +151,6 @@ export type RequestPluginInstance = {
   groups: string[]
   models: string[]
   config: Record<string, unknown>
-  /** Read-only write-only-secret state; responses never contain the key. */
-  review_key_configured?: boolean
-  /** Explicit removal, applied only when the instance list is saved. */
-  clear_review_key?: boolean
   /** Set when the instance runs where its plugin's scope says. */
   plugin_scope?: RequestPluginScope | null
 }

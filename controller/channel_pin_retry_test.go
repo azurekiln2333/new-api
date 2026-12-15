@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -24,6 +25,8 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -1232,7 +1235,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 						w.Header().Set("Content-Type", "application/json")
 						if index == 0 && !tc.capacity {
 							w.WriteHeader(http.StatusTooManyRequests)
-							_, _ = io.WriteString(w, `{"error":{"message":"r33-private-provider-prose","type":"rate_limit_error","code":"rate_limit_exceeded"}}`)
+							_, _ = io.WriteString(w, `{"error":{"message":"r33-private-provider-prose","type":"rate_limit_error","code":"rate_limit_exceeded","api_key":"r33-private-channel-key-0"}}`)
 							return
 						}
 						_, _ = fmt.Fprintf(w, `{"id":"r33-%d-success","object":"response","status":"completed","model":"r33-http-routing","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`, index)
@@ -1281,6 +1284,8 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 					response := httptest.NewRecorder()
 					engine.ServeHTTP(response, request)
 					if want == "A-error" {
+						assert.NotContains(t, response.Body.String(), "r33-private-provider-prose")
+						assert.NotContains(t, response.Body.String(), "r33-private-channel-key")
 						assert.Equal(t, http.StatusTooManyRequests, response.Code, response.Body.String())
 					} else {
 						charged++
@@ -1308,7 +1313,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 				consumeCount := 0
 				var recorded, skipped bool
 				for _, entry := range logs {
-					assert.NotContains(t, entry.Other, "r33-private-provider-prose")
+					assert.NotContains(t, entry.Content, "r33-private-provider-prose")
 					assert.NotContains(t, entry.Other, "r33-private-channel-key")
 					if entry.Type == model.LogTypeConsume {
 						consumeCount++
@@ -1316,10 +1321,24 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 					}
 					var other struct {
 						AdminInfo struct {
+							UpstreamError map[string]any        `json:"upstream_error"`
 							RequestPolicy []service.PolicyEvent `json:"request_policy"`
 						} `json:"admin_info"`
 					}
 					require.NoError(t, common.UnmarshalJsonStr(entry.Other, &other))
+					upstream := other.AdminInfo.UpstreamError
+					if entry.Type == model.LogTypeError {
+						require.NotNil(t, upstream)
+						assert.Equal(t, float64(http.StatusTooManyRequests), upstream["status"])
+						assert.Equal(t, "r33-private-provider-prose", upstream["message"])
+						assert.Equal(t, "rate_limit_error", upstream["type"])
+						assert.Equal(t, "rate_limit_exceeded", upstream["code"])
+						assert.Contains(t, upstream["body"], "r33-private-provider-prose")
+						assert.Contains(t, upstream["body"], "***")
+					} else {
+						assert.Nil(t, upstream)
+						assert.NotContains(t, entry.Other, "r33-private-provider-prose")
+					}
 					for _, event := range other.AdminInfo.RequestPolicy {
 						recorded = recorded || event.Decision.Reason == "channel_429_recorded"
 						skipped = skipped || event.Decision.Reason == "channel_429_cooldown"
@@ -1334,6 +1353,7 @@ func TestChannel429AvoidHTTPRoutingAcrossRequests(t *testing.T) {
 				tokenLogs, err := model.GetLogByTokenId(token.Id)
 				require.NoError(t, err)
 				for _, projected := range append(selfLogs, tokenLogs...) {
+					assert.NotContains(t, projected.Other, "r33-private-provider-prose")
 					assert.NotContains(t, projected.Other, "channel_429")
 					assert.NotContains(t, projected.Other, "admin_info")
 				}
@@ -1669,6 +1689,7 @@ func TestChannelWaitRouting(t *testing.T) {
 func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, model.MigrateRequestErrorMonitor(model.DB))
 	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
 	previousRetries, previousLogs, previousErrors := common.RetryTimes, common.LogConsumeEnabled, constant.ErrorLogEnabled
 	previousCount, previousBatch := constant.CountToken, common.BatchUpdateEnabled
@@ -1697,18 +1718,19 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 	})
 	service.InitHttpClient()
 	for _, tc := range []struct {
-		name       string
-		status     int
-		body       string
-		streamBody string
-		retries    int
-		secondFail bool
-		firstByte  bool
-		pinned     bool
-		strict     bool
-		wantStatus int
-		wantSecond int32
-		wantReason string
+		name        string
+		status      int
+		body        string
+		streamBody  string
+		consumeOnly bool
+		retries     int
+		secondFail  bool
+		firstByte   bool
+		pinned      bool
+		strict      bool
+		wantStatus  int
+		wantSecond  int32
+		wantReason  string
 	}{
 		{name: "structured removed model", status: 404, body: `{"error":{"message":"Model gpt-6-astra is not supported by any configured account in this group","type":"invalid_request_error","code":"model_not_found"}}`, retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "structured disabled upstream group", status: 403, body: `{"error":{"message":"API Key 所属分组已停用","type":"invalid_request_error","code":"group_disabled"}}`, retries: 2, wantStatus: 200, wantSecond: 1},
@@ -1724,10 +1746,13 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 		{name: "stream failed before any output", status: 200, streamBody: "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "stream truncated before any output", status: 200, streamBody: "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_A\",\"status\":\"in_progress\"}}\n\n", retries: 2, wantStatus: 200, wantSecond: 1},
 		{name: "stream failure after output is not replayed", status: 200, streamBody: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 0},
+		{name: "stream failure retained with consume logging alone", consumeOnly: true, status: 200, streamBody: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_A\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n", retries: 2, wantStatus: 200, wantSecond: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			common.RetryTimes = tc.retries
 			var initialUserQuota, initialTokenQuota int
+			checkRefusal := strings.Contains(tc.streamBody, "response.failed")
+			constant.ErrorLogEnabled = checkRefusal && !tc.consumeOnly
 			reservedQuotas := make(chan int, 2)
 			if tc.firstByte || tc.streamBody != "" {
 				previousPrices := ratio_setting.ModelPrice2JSONString()
@@ -1842,6 +1867,33 @@ func TestRequestPolicyUpstreamHTTPFailover(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, recorder.Code, recorder.Body.String())
 			assert.Equal(t, int32(1), firstCalls.Load(), "a failed channel is not retried after eligible channels are exhausted")
 			assert.Equal(t, tc.wantSecond, secondCalls.Load())
+			if checkRefusal {
+				var samples []model.RequestErrorMonitorOccurrence
+				require.NoError(t, model.DB.Where("channel_id = ?", channels[0].Id).Find(&samples).Error)
+				var errors []model.Log
+				require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeError).Find(&errors).Error)
+				var refusal model.Log
+				if tc.consumeOnly {
+					assert.Empty(t, samples)
+					assert.Empty(t, errors)
+					require.NoError(t, model.LOG_DB.Where("channel_id = ? AND type = ?", channels[0].Id, model.LogTypeConsume).First(&refusal).Error)
+				} else {
+					assert.Len(t, samples, 1)
+					require.Len(t, errors, 1)
+					refusal = errors[0]
+				}
+				var other struct {
+					Admin struct {
+						Upstream upstreamErrorDetail `json:"upstream_error"`
+					} `json:"admin_info"`
+				}
+				require.NoError(t, common.UnmarshalJsonStr(refusal.Other, &other))
+				assert.Equal(t, http.StatusOK, other.Admin.Upstream.Status)
+				assert.Equal(t, "server_error", other.Admin.Upstream.Code)
+				assert.Equal(t, "upstream crashed", other.Admin.Upstream.Message)
+				assert.Contains(t, other.Admin.Upstream.Body, "response.failed")
+				assert.NotContains(t, recorder.Body.String(), "upstream crashed")
+			}
 			if tc.wantStatus == http.StatusOK && tc.wantSecond > 0 {
 				assert.Contains(t, recorder.Body.String(), "response-from-B")
 			}
@@ -2796,5 +2848,79 @@ func TestGoalTurnPolicyRouting(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+	const refusal = `{"type":"error","error":{"type":"api_error","code":"provider_refusal","message":"private refusal"},"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`
+	for _, tc := range []struct {
+		name   string
+		stream bool
+	}{
+		{"chat", true}, {"image", false}, {"image fallback", false}, {"image stream", true},
+		{"claude", false}, {"claude stream", true}, {"claude responses stream", true}, {"interrupted HTTP", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+				IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, DisablePing: true}
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(refusal))}
+			if tc.stream {
+				resp.Header.Set("Content-Type", "text/event-stream")
+				resp.Body = io.NopCloser(strings.NewReader("data: " + refusal + "\n\ndata: [DONE]\n\n"))
+			}
+			ctx := service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, body []byte) {
+				detail := upstreamErrorFromResponse(status, body, headers, &model.Channel{}, info)
+				common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
+			})
+			c.Request = c.Request.WithContext(ctx)
+			var apiErr *types.NewAPIError
+			switch tc.name {
+			case "chat":
+				usage, err := openai.OaiStreamHandler(c, info, resp)
+				require.Nil(t, err)
+				require.NotNil(t, usage)
+				assert.Equal(t, 14, usage.TotalTokens)
+			case "image":
+				_, apiErr = openai.OpenaiImageHandler(c, info, resp)
+			case "image fallback", "image stream":
+				_, apiErr = openai.OpenaiImageStreamHandler(c, info, resp)
+			case "claude":
+				_, apiErr = claude.ClaudeHandler(c, resp, info)
+			case "claude stream":
+				_, apiErr = claude.ClaudeStreamHandler(c, resp, info)
+			case "claude responses stream":
+				info.RelayFormat = types.RelayFormatOpenAIResponses
+				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
+				require.Nil(t, apiErr)
+				assert.Contains(t, recorder.Body.String(), "response.failed")
+				assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+			case "interrupted HTTP":
+				resp.StatusCode = http.StatusBadGateway
+				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))
+				apiErr = service.RelayErrorHandler(ctx, resp, false)
+			}
+			if tc.name != "chat" && tc.name != "image stream" && tc.name != "claude responses stream" {
+				require.NotNil(t, apiErr)
+			}
+			assert.NotContains(t, recorder.Body.String(), "private refusal")
+			other := model.NewLogOther()
+			service.AppendRelayLogAdminInfo(c, info, other)
+			fields := other.Snapshot()
+			admin := fields["admin_info"].(map[string]any)
+			got, ok := admin["upstream_error"].(upstreamErrorDetail)
+			require.True(t, ok)
+			assert.Equal(t, resp.StatusCode, got.Status)
+			assert.Equal(t, "provider_refusal", got.Code)
+			assert.Equal(t, "private refusal", got.Message)
+			assert.Contains(t, got.Body, "private refusal")
+			assert.NotContains(t, fields, "upstream_error")
+		})
 	}
 }

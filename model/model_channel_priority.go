@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -187,20 +188,92 @@ func loadModelChannelPriorityScopeRows(db *gorm.DB, modelName, group string, loc
 	return allGroups, groupOverrides, nil
 }
 
+// routingCatalogSources intersects current channel lists with enabled public
+// allocations. Abilities deliberately outlive temporary Key disablement.
+func routingCatalogSources(tx *gorm.DB) (map[int]map[string]bool, error) {
+	var channels []*Channel
+	ctx := tx.Statement.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = WithBatchedChannelKeyEntries(ctx)
+	if err := tx.WithContext(ctx).Select("id", "models", "model_mapping", "channel_info").
+		Where("status = ? AND (hidden = ? OR hidden IS NULL)", common.ChannelStatusEnabled, false).
+		Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]int, 0, len(channels))
+	for _, channel := range channels {
+		if channel.ChannelInfo.KeyEntryRevision != 0 {
+			ids = append(ids, channel.Id)
+		}
+	}
+	// Only scope and mapping data are needed. Do not load credentials.
+	byChannel := make(map[int][]ChannelKeyEntry)
+	for chunk := range slices.Chunk(ids, channelKeyEntryProjectionChunk) {
+		var entries []ChannelKeyEntry
+		if err := tx.Select("id", "channel_id", "position", "status", "scope_mode", "models", "model_mapping", "model_mapping_mode").
+			Where("channel_id IN ? AND retired_at = 0 AND bound_user_id = 0 AND status = ?", chunk, common.ChannelStatusEnabled).
+			Order("channel_id, position, id").Find(&entries).Error; err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			byChannel[entry.ChannelId] = append(byChannel[entry.ChannelId], entry)
+		}
+	}
+	sources := make(map[int]map[string]bool, len(channels))
+	for _, channel := range channels {
+		var indexes []int
+		if channel.ChannelInfo.KeyEntryRevision != 0 {
+			entries := byChannel[channel.Id]
+			if err := channel.applyKeyEntryProjection(entries); err != nil {
+				return nil, err
+			}
+			for i := range entries {
+				indexes = append(indexes, i)
+			}
+		} else {
+			// Pre-migration channels keep their Key configuration in channel_info.
+			count := 1
+			if channel.ChannelInfo.IsMultiKey {
+				count = channel.ChannelInfo.MultiKeySize
+			}
+			for i := range count {
+				if channel.keyEnabled(i) && channel.ChannelInfo.MultiKeyUsers[i] == 0 {
+					indexes = append(indexes, i)
+				}
+			}
+		}
+		models := channel.modelsServedByKeys(indexes, channel.GetModels())
+		sources[channel.Id] = make(map[string]bool, len(models))
+		for _, name := range models {
+			sources[channel.Id][name] = true
+		}
+	}
+	return sources, nil
+}
+
 // GetModelChannelPriorityModels returns the abilities-derived management catalog.
 // Group labels reflect current configuration without changing saved routing data.
 func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 	configuredGroups := ratio_setting.GetGroupRatioCopy()
 	var result []ModelChannelPriorityModel
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		sources, err := routingCatalogSources(tx)
+		if err != nil {
+			return err
+		}
 		var abilities []Ability
 		visibleChannels := tx.Model(&Channel{}).Select("id").Where("hidden = ? OR hidden IS NULL", false)
-		if err := tx.Where("channel_id IN (?)", visibleChannels).Find(&abilities).Error; err != nil {
+		if err := tx.Where("enabled = ? AND channel_id IN (?)", true, visibleChannels).Find(&abilities).Error; err != nil {
 			return err
 		}
 		channelIDs := make(map[string]map[int]struct{})
 		groups := make(map[string]map[string]struct{})
 		for _, ability := range abilities {
+			if !sources[ability.ChannelId][ability.Model] {
+				continue
+			}
 			if channelIDs[ability.Model] == nil {
 				channelIDs[ability.Model] = make(map[int]struct{})
 				groups[ability.Model] = make(map[string]struct{})

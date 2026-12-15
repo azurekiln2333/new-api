@@ -389,6 +389,8 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&InstanceDNSSettings{},
+		&InstanceDNSState{},
 		&SessionSigningKeyEpoch{},
 		&SystemTask{},
 		&SystemTaskLock{},

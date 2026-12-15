@@ -1051,6 +1051,8 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 		wantTruncated bool
 	}{
 		{name: "successful response", upstream: http.StatusOK, wantSuccess: true},
+		{name: "JSON refusal over HTTP 200", upstream: http.StatusOK},
+		{name: "redirect refusal without location", upstream: http.StatusFound},
 		{name: "400 mapped to 503", upstream: http.StatusBadRequest, mapped: http.StatusServiceUnavailable},
 		{name: "401 mapped to 429", upstream: http.StatusUnauthorized, mapped: http.StatusTooManyRequests},
 		{name: "402 mapped to 500", upstream: http.StatusPaymentRequired, mapped: http.StatusInternalServerError},
@@ -1105,7 +1107,7 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 			if tc.stream {
 				payload = map[string]any{
 					"type": "response.failed", "diagnostic": secrets,
-					"response": map[string]any{"id": "diagnostic-upstream", "status": "failed", "error": map[string]any{"code": "provider_refusal", "message": refusal}},
+					"response": map[string]any{"id": "diagnostic-upstream", "status": "failed", "error": map[string]any{"code": "provider_refusal", "message": refusal, "type": "api_error"}},
 				}
 			}
 			body, err := common.Marshal(payload)
@@ -1188,6 +1190,26 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 				BodyTruncated bool            `json:"response_body_truncated"`
 			}
 			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			if !tc.wantSuccess && !tc.local && !tc.disconnect {
+				require.Contains(t, fields, "upstream_error")
+				var upstreamError struct {
+					Status  int    `json:"status"`
+					Code    string `json:"code"`
+					Type    string `json:"type"`
+					Message string `json:"message"`
+					Body    string `json:"body"`
+				}
+				require.NoError(t, common.Unmarshal(fields["upstream_error"], &upstreamError))
+				assert.Equal(t, tc.upstream, upstreamError.Status)
+				assert.LessOrEqual(t, len(upstreamError.Body), 4<<10)
+				if !tc.empty && !tc.incomplete {
+					assert.Equal(t, "provider_refusal", upstreamError.Code)
+					assert.Equal(t, "api_error", upstreamError.Type)
+					assert.Contains(t, upstreamError.Message, visible)
+				}
+			} else {
+				assert.NotContains(t, fields, "upstream_error")
+			}
 			assert.Equal(t, tc.wantSuccess, response.Success, w.Body.String())
 			assert.GreaterOrEqual(t, response.Time, 0.0)
 			assert.Equal(t, tc.wantTruncated, response.BodyTruncated)

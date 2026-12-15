@@ -277,7 +277,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// Retry-After belongs to this attempt, never a previous channel.
 			helper.ClearUpstreamRetryAfter(c)
 			originalRequest := c.Request
-			c.Request = originalRequest.WithContext(lease.Context())
+			attemptCtx := lease.Context()
+			// The deferred log snapshots Gin values after the original request is restored.
+			common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, nil)
+			if (constant.ErrorLogEnabled || common.LogConsumeEnabled) && !common.IsSiteReview(c) {
+				attemptCtx = service.WithUpstreamErrorCapture(attemptCtx, func(status int, headers http.Header, body []byte) {
+					detail := upstreamErrorFromResponse(status, body, headers, channel, relayInfo)
+					common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
+				})
+			}
+			c.Request = originalRequest.WithContext(attemptCtx)
 			defer func() {
 				completed := attemptErr == nil && (relayInfo.StreamStatus == nil || relayInfo.StreamStatus.IsNormalEnd() && !relayInfo.StreamStatus.HasErrors())
 				// A nil handler error may carry settled partial usage. A lease
@@ -375,6 +384,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}()
 
 		if newAPIError == nil {
+			// A provider may terminate a stream with a failure after sending
+			// billable output. Log that failure once without retrying or
+			// turning the settled usage into a refundable handler error.
+			if detail, ok := common.GetContextKeyType[upstreamErrorDetail](c, constant.ContextKeyUpstreamErrorDetail); ok && constant.ErrorLogEnabled && relayInfo.IsStream {
+				status := relayInfo.StreamStatus.OutcomeSnapshot().ErrorStatus
+				if status < http.StatusBadRequest || status > 599 {
+					status = http.StatusBadGateway
+				}
+				failure := types.NewErrorWithStatusCode(errors.New("upstream stream failed"), types.ErrorCodeBadResponse, status, types.ErrOptionWithUpstreamStatusCode(detail.Status))
+				service.RecordRelayErrorLog(c, channel.Id, failure, relayInfo)
+			}
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			service.RecordResponsesEncryptedProducer(c)
 			relayInfo.LastError = nil
