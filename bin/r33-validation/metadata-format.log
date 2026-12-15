@@ -1,0 +1,2 @@
+$ node scripts/format-with-protected-headers.mjs --write src/features/system-settings/request-policies/decision-record.tsx
+Finished in 901ms on 1 files using 24 threads.

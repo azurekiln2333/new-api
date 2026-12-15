@@ -1,0 +1,2 @@
+$ bun check -b
+✓ No type errors in 1,679 files across 2 projects [2.31s]

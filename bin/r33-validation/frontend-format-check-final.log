@@ -1,0 +1,2 @@
+$ node scripts/format-with-protected-headers.mjs --check src/features/channels/types.ts src/features/channels/lib/channel-form.ts src/features/channels/lib/channel-configuration.ts src/features/channels/lib/channel-form-errors.ts src/features/channels/components/drawers/channel-mutate-drawer.tsx src/features/system-settings/request-policies/api.ts src/features/system-settings/request-policies/policy-label.ts src/features/system-settings/request-policies/decision-record.tsx
+Finished in 1060ms on 8 files using 24 threads.

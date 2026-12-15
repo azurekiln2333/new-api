@@ -1,0 +1,2 @@
+$ node scripts/sync-i18n.mjs
+i18n sync done. Report: E:\MyNewProjects\Temp\new-api-channel-429-avoid-20261210\web\src\i18n\locales\_reports\_sync-report.json

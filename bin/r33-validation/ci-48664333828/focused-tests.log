@@ -1,0 +1,10 @@
+$ vitest run src/features/channels/components/__tests__/channel-configuration.test.tsx -t "429 avoidance"
+
+ RUN  v5.0.4 E:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/web
+
+
+ Test Files  1 passed (1)
+      Tests  11 passed | 197 skipped (208)
+   Start at  07:06:55
+   Duration  13.41s (import 53%, tests 27%, environment 10%, transform 6%, setup 3%)
+

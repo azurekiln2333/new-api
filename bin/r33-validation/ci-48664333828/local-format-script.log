@@ -1,0 +1,2 @@
+$ node scripts/format-with-protected-headers.mjs --write scripts/add-missing-keys.mjs
+Finished in 31ms on 1 files using 24 threads.

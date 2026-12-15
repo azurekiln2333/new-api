@@ -1,0 +1,728 @@
+﻿2026-12-10T23:14:38.6576647Z Current runner version: '2.338.2'
+2026-12-10T23:14:38.6601200Z ##[group]Runner Image Provisioner
+2026-12-10T23:14:38.6602113Z Hosted Compute Agent
+2026-12-10T23:14:38.6602651Z Version: 20261111.635
+2026-12-10T23:14:38.6603219Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-10T23:14:38.6603911Z Build Date: 2026-11-11T01:49:01Z
+2026-12-10T23:14:38.6604515Z Worker ID: {6f24a33d-3443-4d5c-a117-ad5782d834c7}
+2026-12-10T23:14:38.6605180Z Region: westus2
+2026-12-10T23:14:38.6605682Z Cloud: Azure
+2026-12-10T23:14:38.6606168Z ##[endgroup]
+2026-12-10T23:14:38.6607814Z ##[group]Operating System
+2026-12-10T23:14:38.6608374Z Ubuntu
+2026-12-10T23:14:38.6608905Z 26.04.1
+2026-12-10T23:14:38.6609374Z LTS
+2026-12-10T23:14:38.6609839Z ##[endgroup]
+2026-12-10T23:14:38.6610355Z ##[group]Runner Image
+2026-12-10T23:14:38.6610895Z Image: ubuntu-26.04
+2026-12-10T23:14:38.6611418Z Version: 20261129.15.1
+2026-12-10T23:14:38.6612575Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-10T23:14:38.6613948Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-10T23:14:38.6614794Z ##[endgroup]
+2026-12-10T23:14:38.6615851Z ##[group]GITHUB_TOKEN Permissions
+2026-12-10T23:14:38.6618072Z Contents: read
+2026-12-10T23:14:38.6618601Z Metadata: read
+2026-12-10T23:14:38.6619215Z ##[endgroup]
+2026-12-10T23:14:38.6621214Z Secret source: Actions
+2026-12-10T23:14:38.6622098Z Cache mode: write
+2026-12-10T23:14:38.6622723Z Prepare workflow directory
+2026-12-10T23:14:38.7130805Z Prepare all required actions
+2026-12-10T23:14:38.7202520Z Getting action download info
+2026-12-10T23:14:39.1653097Z Download action repository 'actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0' (SHA:9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0)
+2026-12-10T23:14:39.2617957Z Download action repository 'actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16' (SHA:924ae3a1cded613372ab5595356fb5720e22ba16)
+2026-12-10T23:14:39.4646993Z Download action repository 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' (SHA:043fb46d1a93c77aae656e7c1c64a875d1fc6a0a)
+2026-12-10T23:14:39.6033522Z Complete job name: Backend vet, build, and test
+2026-12-10T23:14:39.6938163Z ##[group]Run actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+2026-12-10T23:14:39.6939323Z with:
+2026-12-10T23:14:39.6939841Z   repository: azurekiln2333/new-api
+2026-12-10T23:14:39.6940473Z   ref: 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:39.6941106Z   fetch-depth: 0
+2026-12-10T23:14:39.6945207Z   token: ***
+2026-12-10T23:14:39.6945685Z   ssh-strict: true
+2026-12-10T23:14:39.6946161Z   ssh-user: git
+2026-12-10T23:14:39.6946796Z   persist-credentials: true
+2026-12-10T23:14:39.6947369Z   clean: true
+2026-12-10T23:14:39.6947874Z   sparse-checkout-cone-mode: true
+2026-12-10T23:14:39.6948452Z   fetch-tags: false
+2026-12-10T23:14:39.6948936Z   show-progress: true
+2026-12-10T23:14:39.6949430Z   lfs: false
+2026-12-10T23:14:39.6949885Z   submodules: false
+2026-12-10T23:14:39.6950422Z   set-safe-directory: true
+2026-12-10T23:14:39.6950995Z   allow-unsafe-pr-checkout: false
+2026-12-10T23:14:39.6951847Z env:
+2026-12-10T23:14:39.6952314Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:14:39.6952964Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:14:39.6953705Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:14:39.6954355Z   GOWORK: off
+2026-12-10T23:14:39.6954805Z ##[endgroup]
+2026-12-10T23:14:39.9755841Z Syncing repository: azurekiln2333/new-api
+2026-12-10T23:14:39.9758668Z ##[group]Getting Git version info
+2026-12-10T23:14:39.9760064Z Working directory is '/home/runner/work/new-api/new-api'
+2026-12-10T23:14:39.9762501Z [command]/usr/bin/git version
+2026-12-10T23:14:39.9764003Z git version 2.56.1
+2026-12-10T23:14:39.9774877Z ##[endgroup]
+2026-12-10T23:14:39.9794846Z Temporarily overriding HOME='/home/runner/work/_temp/236c11ea-2e5f-40c1-bb70-fef5ada690cc' before making global git config changes
+2026-12-10T23:14:39.9800173Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-10T23:14:39.9804559Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/new-api/new-api
+2026-12-10T23:14:39.9863528Z Deleting the contents of '/home/runner/work/new-api/new-api'
+2026-12-10T23:14:39.9866816Z ##[group]Determining repository object format
+2026-12-10T23:14:39.9869261Z ##[endgroup]
+2026-12-10T23:14:39.9870827Z ##[group]Initializing the repository
+2026-12-10T23:14:39.9873182Z [command]/usr/bin/git init /home/runner/work/new-api/new-api
+2026-12-10T23:14:39.9979167Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-10T23:14:39.9981471Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-10T23:14:39.9983677Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-10T23:14:39.9985406Z hint: call:
+2026-12-10T23:14:39.9986585Z hint:
+2026-12-10T23:14:39.9988092Z hint: 	git config --global init.defaultBranch <name>
+2026-12-10T23:14:39.9990056Z hint:
+2026-12-10T23:14:39.9991648Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-10T23:14:39.9994022Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-10T23:14:39.9995600Z hint:
+2026-12-10T23:14:39.9996576Z hint: 	git branch -m <name>
+2026-12-10T23:14:39.9997537Z hint:
+2026-12-10T23:14:39.9999234Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-10T23:14:40.0002354Z Initialized empty Git repository in /home/runner/work/new-api/new-api/.git/
+2026-12-10T23:14:40.0007216Z [command]/usr/bin/git remote add origin https://github.com/azurekiln2333/new-api
+2026-12-10T23:14:40.0050656Z ##[endgroup]
+2026-12-10T23:14:40.0052271Z ##[group]Disabling automatic garbage collection
+2026-12-10T23:14:40.0054327Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-10T23:14:40.0082978Z ##[endgroup]
+2026-12-10T23:14:40.0084619Z ##[group]Setting up auth
+2026-12-10T23:14:40.0089087Z Removing SSH command configuration
+2026-12-10T23:14:40.0098180Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-10T23:14:40.0129166Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-10T23:14:40.0581204Z Removing HTTP extra header
+2026-12-10T23:14:40.0584322Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-10T23:14:40.0614800Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-10T23:14:40.0833305Z Removing includeIf entries pointing to credentials config files
+2026-12-10T23:14:40.0838472Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-10T23:14:40.0868769Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-10T23:14:40.1074909Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-10T23:14:40.1105915Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/new-api/new-api/.git.path /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:14:40.1133234Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/new-api/new-api/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:14:40.1161034Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:14:40.1185861Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:14:40.1208526Z ##[endgroup]
+2026-12-10T23:14:40.1209963Z ##[group]Fetching the repository
+2026-12-10T23:14:40.1214932Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-12-10T23:14:48.9907532Z From https://github.com/azurekiln2333/new-api
+2026-12-10T23:14:48.9912889Z  * [new branch]          archive/d-checkout-dirty-20261207 -> origin/archive/d-checkout-dirty-20261207
+2026-12-10T23:14:48.9914225Z  * [new branch]          archive/e-checkout-dirty-20261207 -> origin/archive/e-checkout-dirty-20261207
+2026-12-10T23:14:48.9915278Z  * [new branch]          archive/recycler-channel-runtime-20261127 -> origin/archive/recycler-channel-runtime-20261127
+2026-12-10T23:14:48.9916719Z  * [new branch]          archive/recycler-console-followups-20261126 -> origin/archive/recycler-console-followups-20261126
+2026-12-10T23:14:48.9918420Z  * [new branch]          archive/recycler-coordinator-hotfix-20261127 -> origin/archive/recycler-coordinator-hotfix-20261127
+2026-12-10T23:14:48.9920104Z  * [new branch]          archive/recycler-duplicate-key-hotfix-20261127 -> origin/archive/recycler-duplicate-key-hotfix-20261127
+2026-12-10T23:14:48.9921640Z  * [new branch]          archive/recycler-key-discovery-20261127 -> origin/archive/recycler-key-discovery-20261127
+2026-12-10T23:14:48.9922436Z  * [new branch]          archive/recycler-key-mapping-20261127 -> origin/archive/recycler-key-mapping-20261127
+2026-12-10T23:14:48.9923222Z  * [new branch]          archive/recycler-relay-safety-20261127 -> origin/archive/recycler-relay-safety-20261127
+2026-12-10T23:14:48.9923928Z  * [new branch]          feat/channel-429-avoid-20261210 -> origin/feat/channel-429-avoid-20261210
+2026-12-10T23:14:48.9924666Z  * [new branch]          feat/channel-probe-disable-20261210 -> origin/feat/channel-probe-disable-20261210
+2026-12-10T23:14:48.9925449Z  * [new branch]          feat/fingerprint-retry-result-20261207 -> origin/feat/fingerprint-retry-result-20261207
+2026-12-10T23:14:48.9926620Z  * [new branch]          feat/key-concurrency-20261208 -> origin/feat/key-concurrency-20261208
+2026-12-10T23:14:48.9927407Z  * [new branch]          feat/key-cost-ratio-20261207 -> origin/feat/key-cost-ratio-20261207
+2026-12-10T23:14:48.9928051Z  * [new branch]          feat/key-name-group-20261207 -> origin/feat/key-name-group-20261207
+2026-12-10T23:14:48.9928730Z  * [new branch]          feat/model-mapping-prefix-20261208 -> origin/feat/model-mapping-prefix-20261208
+2026-12-10T23:14:48.9929471Z  * [new branch]          feat/models-routing-filters-20261210 -> origin/feat/models-routing-filters-20261210
+2026-12-10T23:14:48.9930211Z  * [new branch]          feat/multi-key-manager-r35-20261211 -> origin/feat/multi-key-manager-r35-20261211
+2026-12-10T23:14:48.9930936Z  * [new branch]          feat/routing-merge-priority-20261207 -> origin/feat/routing-merge-priority-20261207
+2026-12-10T23:14:48.9931742Z  * [new branch]          feat/subscription-redeem-codes-20261208 -> origin/feat/subscription-redeem-codes-20261208
+2026-12-10T23:14:48.9932682Z  * [new branch]          fix/channel-group-models-20261209 -> origin/fix/channel-group-models-20261209
+2026-12-10T23:14:48.9933460Z  * [new branch]          fix/channel-hidden-filter-20261210 -> origin/fix/channel-hidden-filter-20261210
+2026-12-10T23:14:48.9934178Z  * [new branch]          fix/channel-models-optional-20261209 -> origin/fix/channel-models-optional-20261209
+2026-12-10T23:14:48.9934900Z  * [new branch]          fix/channel-test-prompt-20261209 -> origin/fix/channel-test-prompt-20261209
+2026-12-10T23:14:48.9935637Z  * [new branch]          fix/channel-visibility-loading-20261209 -> origin/fix/channel-visibility-loading-20261209
+2026-12-10T23:14:48.9936512Z  * [new branch]          fix/log-key-labels-20261209 -> origin/fix/log-key-labels-20261209
+2026-12-10T23:14:48.9937265Z  * [new branch]          fix/model-list-json-20261209 -> origin/fix/model-list-json-20261209
+2026-12-10T23:14:48.9937934Z  * [new branch]          fix/r25-mobile-card-test-20261211 -> origin/fix/r25-mobile-card-test-20261211
+2026-12-10T23:14:48.9938682Z  * [new branch]          fix/subscription-admin-20261209 -> origin/fix/subscription-admin-20261209
+2026-12-10T23:14:48.9939282Z  * [new branch]          main                    -> origin/main
+2026-12-10T23:14:48.9939843Z  * [new tag]             archive/feat/channel-runtime-20261127 -> archive/feat/channel-runtime-20261127
+2026-12-10T23:14:48.9940537Z  * [new tag]             archive/feat/console-followups-20261126 -> archive/feat/console-followups-20261126
+2026-12-10T23:14:48.9941348Z  * [new tag]             archive/feat/multikey-discovery-diagnostics-20261127 -> archive/feat/multikey-discovery-diagnostics-20261127
+2026-12-10T23:14:48.9942194Z  * [new tag]             archive/feat/per-key-model-mapping-20261127 -> archive/feat/per-key-model-mapping-20261127
+2026-12-10T23:14:48.9942834Z  * [new tag]             custom-20261110-2a1df8a -> custom-20261110-2a1df8a
+2026-12-10T23:14:48.9943337Z  * [new tag]             custom-20261110-5afc5e2 -> custom-20261110-5afc5e2
+2026-12-10T23:14:48.9943795Z  * [new tag]             custom-20261111-b23bc56 -> custom-20261111-b23bc56
+2026-12-10T23:14:48.9944251Z  * [new tag]             custom-20261112-7cf22ef -> custom-20261112-7cf22ef
+2026-12-10T23:14:48.9944711Z  * [new tag]             custom-20261113-f24cf12 -> custom-20261113-f24cf12
+2026-12-10T23:14:48.9945160Z  * [new tag]             custom-20261116-43bf1a5 -> custom-20261116-43bf1a5
+2026-12-10T23:14:48.9945616Z  * [new tag]             custom-20261116-d9987dc -> custom-20261116-d9987dc
+2026-12-10T23:14:48.9946079Z  * [new tag]             custom-20261118-8052607 -> custom-20261118-8052607
+2026-12-10T23:14:48.9946733Z  * [new tag]             custom-20261118-8b59387 -> custom-20261118-8b59387
+2026-12-10T23:14:48.9947206Z  * [new tag]             custom-20261118-9b21c12 -> custom-20261118-9b21c12
+2026-12-10T23:14:48.9947697Z  * [new tag]             custom-20261120-3254adb -> custom-20261120-3254adb
+2026-12-10T23:14:48.9948262Z  * [new tag]             custom-20261120-a9b37b4 -> custom-20261120-a9b37b4
+2026-12-10T23:14:48.9948734Z  * [new tag]             custom-20261121-de5c967 -> custom-20261121-de5c967
+2026-12-10T23:14:48.9949202Z  * [new tag]             custom-20261124-53a71f8 -> custom-20261124-53a71f8
+2026-12-10T23:14:48.9949665Z  * [new tag]             custom-20261125-271b89f -> custom-20261125-271b89f
+2026-12-10T23:14:48.9950131Z  * [new tag]             custom-20261125-370bd08 -> custom-20261125-370bd08
+2026-12-10T23:14:48.9950602Z  * [new tag]             custom-20261126-37a4174 -> custom-20261126-37a4174
+2026-12-10T23:14:48.9951057Z  * [new tag]             custom-20261126-60928d8 -> custom-20261126-60928d8
+2026-12-10T23:14:48.9951519Z  * [new tag]             custom-20261127-2ac114d -> custom-20261127-2ac114d
+2026-12-10T23:14:48.9951979Z  * [new tag]             custom-20261127-642b2ba -> custom-20261127-642b2ba
+2026-12-10T23:14:48.9952596Z  * [new tag]             custom-20261127-8d8f5e2 -> custom-20261127-8d8f5e2
+2026-12-10T23:14:48.9953422Z  * [new tag]             custom-20261127-8eed259 -> custom-20261127-8eed259
+2026-12-10T23:14:48.9953954Z  * [new tag]             custom-20261127-a625669 -> custom-20261127-a625669
+2026-12-10T23:14:48.9954424Z  * [new tag]             custom-20261128-56eba29 -> custom-20261128-56eba29
+2026-12-10T23:14:48.9954881Z  * [new tag]             custom-20261128-71d7761 -> custom-20261128-71d7761
+2026-12-10T23:14:48.9955351Z  * [new tag]             custom-20261128-765a847 -> custom-20261128-765a847
+2026-12-10T23:14:48.9955846Z  * [new tag]             custom-20261129-4a9a2d9 -> custom-20261129-4a9a2d9
+2026-12-10T23:14:48.9956503Z  * [new tag]             custom-20261129-84f8536 -> custom-20261129-84f8536
+2026-12-10T23:14:48.9957066Z  * [new tag]             custom-20261130-b1de3ac -> custom-20261130-b1de3ac
+2026-12-10T23:14:48.9957851Z  * [new tag]             custom-20261201-7a1013a -> custom-20261201-7a1013a
+2026-12-10T23:14:48.9958394Z  * [new tag]             custom-20261201-cfa467f -> custom-20261201-cfa467f
+2026-12-10T23:14:48.9959109Z  * [new tag]             custom-20261202-05dcbef -> custom-20261202-05dcbef
+2026-12-10T23:14:48.9959696Z  * [new tag]             custom-20261202-68eee71 -> custom-20261202-68eee71
+2026-12-10T23:14:48.9960191Z  * [new tag]             custom-20261204-365f7b7 -> custom-20261204-365f7b7
+2026-12-10T23:14:48.9960669Z  * [new tag]             custom-20261205-6b5348c -> custom-20261205-6b5348c
+2026-12-10T23:14:48.9961144Z  * [new tag]             custom-20261206-174a3de -> custom-20261206-174a3de
+2026-12-10T23:14:48.9961619Z  * [new tag]             custom-20261206-b6e83be -> custom-20261206-b6e83be
+2026-12-10T23:14:48.9962095Z  * [new tag]             custom-20261207-0029006 -> custom-20261207-0029006
+2026-12-10T23:14:48.9962569Z  * [new tag]             custom-20261207-05b31fc -> custom-20261207-05b31fc
+2026-12-10T23:14:48.9963318Z  * [new tag]             custom-20261207-2bb713e -> custom-20261207-2bb713e
+2026-12-10T23:14:48.9963892Z  * [new tag]             custom-20261207-787db7d -> custom-20261207-787db7d
+2026-12-10T23:14:48.9964451Z  * [new tag]             custom-20261207-81981f8 -> custom-20261207-81981f8
+2026-12-10T23:14:48.9964967Z  * [new tag]             custom-20261207-8ded55a -> custom-20261207-8ded55a
+2026-12-10T23:14:48.9965464Z  * [new tag]             custom-20261207-8edec11 -> custom-20261207-8edec11
+2026-12-10T23:14:48.9965942Z  * [new tag]             custom-20261207-9fdbdc7 -> custom-20261207-9fdbdc7
+2026-12-10T23:14:48.9966685Z  * [new tag]             custom-20261207-aca84e1 -> custom-20261207-aca84e1
+2026-12-10T23:14:48.9967168Z  * [new tag]             custom-20261208-2405c53 -> custom-20261208-2405c53
+2026-12-10T23:14:48.9967641Z  * [new tag]             custom-20261208-2c5a798 -> custom-20261208-2c5a798
+2026-12-10T23:14:48.9968116Z  * [new tag]             custom-20261208-3daac17 -> custom-20261208-3daac17
+2026-12-10T23:14:48.9968603Z  * [new tag]             custom-20261208-4e05238 -> custom-20261208-4e05238
+2026-12-10T23:14:48.9969378Z  * [new tag]             custom-20261208-5956651 -> custom-20261208-5956651
+2026-12-10T23:14:48.9969929Z  * [new tag]             custom-20261208-64ed4c9 -> custom-20261208-64ed4c9
+2026-12-10T23:14:48.9970405Z  * [new tag]             custom-20261208-7950709 -> custom-20261208-7950709
+2026-12-10T23:14:48.9970879Z  * [new tag]             custom-20261208-92db693 -> custom-20261208-92db693
+2026-12-10T23:14:48.9971360Z  * [new tag]             custom-20261208-a9de731 -> custom-20261208-a9de731
+2026-12-10T23:14:48.9971831Z  * [new tag]             custom-20261208-bb52c37 -> custom-20261208-bb52c37
+2026-12-10T23:14:48.9972304Z  * [new tag]             custom-20261208-bfce72b -> custom-20261208-bfce72b
+2026-12-10T23:14:48.9972779Z  * [new tag]             custom-20261208-ca3c7a3 -> custom-20261208-ca3c7a3
+2026-12-10T23:14:48.9973258Z  * [new tag]             custom-20261209-1b00bfc -> custom-20261209-1b00bfc
+2026-12-10T23:14:48.9973739Z  * [new tag]             custom-20261209-34eee39 -> custom-20261209-34eee39
+2026-12-10T23:14:48.9974213Z  * [new tag]             custom-20261209-9117d4e -> custom-20261209-9117d4e
+2026-12-10T23:14:48.9974695Z  * [new tag]             custom-20261209-a274c62 -> custom-20261209-a274c62
+2026-12-10T23:14:48.9975166Z  * [new tag]             custom-20261209-a340d00 -> custom-20261209-a340d00
+2026-12-10T23:14:48.9975630Z  * [new tag]             custom-20261209-b0aa9ee -> custom-20261209-b0aa9ee
+2026-12-10T23:14:48.9976113Z  * [new tag]             custom-20261209-cebcf40 -> custom-20261209-cebcf40
+2026-12-10T23:14:48.9976924Z  * [new tag]             custom-20261209-d819a6a -> custom-20261209-d819a6a
+2026-12-10T23:14:48.9977397Z  * [new tag]             custom-20261209-f5c177b -> custom-20261209-f5c177b
+2026-12-10T23:14:48.9977862Z  * [new tag]             custom-20261209-f96d4a2 -> custom-20261209-f96d4a2
+2026-12-10T23:14:48.9978430Z  * [new tag]             custom-20261209-fbe1c87 -> custom-20261209-fbe1c87
+2026-12-10T23:14:48.9978911Z  * [new tag]             custom-20261210-e91c9bf -> custom-20261210-e91c9bf
+2026-12-10T23:14:48.9979374Z  * [new tag]             custom-20261211-2951efa -> custom-20261211-2951efa
+2026-12-10T23:14:48.9979846Z  * [new tag]             custom-20261211-2fada0e -> custom-20261211-2fada0e
+2026-12-10T23:14:48.9981319Z [command]/usr/bin/git rev-parse --verify --quiet 893a4c03380ea75f810bc3de73e9a79febbc2def^{object}
+2026-12-10T23:14:48.9982601Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules origin 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:49.6809326Z From https://github.com/azurekiln2333/new-api
+2026-12-10T23:14:49.6809810Z  * branch                893a4c03380ea75f810bc3de73e9a79febbc2def -> FETCH_HEAD
+2026-12-10T23:14:49.6821084Z [command]/usr/bin/git rev-parse --verify --quiet 893a4c03380ea75f810bc3de73e9a79febbc2def^{object}
+2026-12-10T23:14:49.6845255Z 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:49.6848369Z ##[endgroup]
+2026-12-10T23:14:49.6848774Z ##[group]Determining the checkout info
+2026-12-10T23:14:49.6849492Z ##[endgroup]
+2026-12-10T23:14:49.6854275Z [command]/usr/bin/git sparse-checkout disable
+2026-12-10T23:14:49.6902849Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-10T23:14:49.6928835Z ##[group]Checking out the ref
+2026-12-10T23:14:49.6932303Z [command]/usr/bin/git checkout --progress --force 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:49.9848037Z Note: switching to '893a4c03380ea75f810bc3de73e9a79febbc2def'.
+2026-12-10T23:14:49.9848596Z 
+2026-12-10T23:14:49.9848843Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-10T23:14:49.9849298Z changes and commit them, and you can discard any commits you make in this
+2026-12-10T23:14:49.9849788Z state without impacting any branches by switching back to a branch.
+2026-12-10T23:14:49.9850085Z 
+2026-12-10T23:14:49.9850307Z If you want to create a new branch to retain commits you create, you may
+2026-12-10T23:14:49.9851383Z do so (now or later) by using -c with the switch command. Example:
+2026-12-10T23:14:49.9851869Z 
+2026-12-10T23:14:49.9852072Z   git switch -c <new-branch-name>
+2026-12-10T23:14:49.9852438Z 
+2026-12-10T23:14:49.9852594Z Or undo this operation with:
+2026-12-10T23:14:49.9852826Z 
+2026-12-10T23:14:49.9852978Z   git switch -
+2026-12-10T23:14:49.9853169Z 
+2026-12-10T23:14:49.9853512Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-10T23:14:49.9854015Z 
+2026-12-10T23:14:49.9854603Z HEAD is now at 893a4c033 Merge 0afb01ba37f801aa35f42372328c179384e9541a into d8f009d3b56630694074ceb3a30d4344ddeab36f
+2026-12-10T23:14:49.9873860Z ##[endgroup]
+2026-12-10T23:14:49.9937156Z [command]/usr/bin/git log -1 --format=%H
+2026-12-10T23:14:49.9955712Z 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:50.0175657Z ##[group]Run bash .github/scripts/check-scope.sh
+2026-12-10T23:14:50.0176143Z [36;1mbash .github/scripts/check-scope.sh[0m
+2026-12-10T23:14:50.0202218Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:14:50.0202480Z env:
+2026-12-10T23:14:50.0202674Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:14:50.0202967Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:14:50.0203327Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:14:50.0203620Z   GOWORK: off
+2026-12-10T23:14:50.0203811Z ##[endgroup]
+2026-12-10T23:14:50.0322275Z Checking changes from 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca to 893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:14:50.0407043Z ##[group]Run actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+2026-12-10T23:14:50.0407407Z with:
+2026-12-10T23:14:50.0407609Z   go-version-file: go.mod
+2026-12-10T23:14:50.0407930Z   cache-dependency-path: go.sum
+relaykit/go.sum
+tokenkit/go.sum
+
+2026-12-10T23:14:50.0408289Z   check-latest: false
+2026-12-10T23:14:50.0410823Z   token: ***
+2026-12-10T23:14:50.0411156Z   cache: true
+2026-12-10T23:14:50.0411353Z env:
+2026-12-10T23:14:50.0411561Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:14:50.0411853Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:14:50.0412224Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:14:50.0412519Z   GOWORK: off
+2026-12-10T23:14:50.0412775Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:14:50.0413072Z ##[endgroup]
+2026-12-10T23:14:50.1642962Z Setup go version spec 1.26.10
+2026-12-10T23:14:50.1654970Z Attempting to download 1.26.10...
+2026-12-10T23:14:50.6744950Z matching 1.26.10...
+2026-12-10T23:14:50.6785895Z Acquiring 1.26.10 from https://github.com/actions/go-versions/releases/download/1.26.10-39437851726/go-1.26.10-linux-x64.tar.gz
+2026-12-10T23:14:51.2315925Z Extracting Go...
+2026-12-10T23:14:51.2414164Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/fe5049c7-a511-475d-ba43-394a8167f07b -f /home/runner/work/_temp/eb69956a-91c6-43b1-b9dc-102438aba0e6
+2026-12-10T23:14:52.1365721Z Successfully extracted go to /home/runner/work/_temp/fe5049c7-a511-475d-ba43-394a8167f07b
+2026-12-10T23:14:52.1366519Z Adding to the cache ...
+2026-12-10T23:14:55.4330522Z Successfully cached go to /opt/hostedtoolcache/go/1.26.10/x64
+2026-12-10T23:14:55.4331423Z Added go to the path
+2026-12-10T23:14:55.4334458Z Successfully set up Go version 1.26.10
+2026-12-10T23:14:55.4506910Z [command]/opt/hostedtoolcache/go/1.26.10/x64/bin/go env GOMODCACHE
+2026-12-10T23:14:55.4531821Z [command]/opt/hostedtoolcache/go/1.26.10/x64/bin/go env GOCACHE
+2026-12-10T23:14:55.4558281Z /home/runner/go/pkg/mod
+2026-12-10T23:14:55.4575099Z /home/runner/.cache/go-build
+2026-12-10T23:14:55.6839310Z Cache hit for: setup-go-Linux-x64-ubuntu26-go-1.26.10-d7f470c7dcf90b77b2f6155d83f7d32bf42d08b355070f824747f92645b04eb0
+2026-12-10T23:14:56.9702801Z Received 29360128 of 777039291 (3.8%), 28.0 MBs/sec
+2026-12-10T23:14:57.9703167Z Received 171966464 of 777039291 (22.1%), 82.0 MBs/sec
+2026-12-10T23:14:58.9713846Z Received 339738624 of 777039291 (43.7%), 108.0 MBs/sec
+2026-12-10T23:14:59.9712674Z Received 511705088 of 777039291 (65.9%), 121.9 MBs/sec
+2026-12-10T23:15:00.9719185Z Received 645922816 of 777039291 (83.1%), 123.2 MBs/sec
+2026-12-10T23:15:01.9731359Z Received 750780416 of 777039291 (96.6%), 119.3 MBs/sec
+2026-12-10T23:15:02.1851968Z Received 777039291 of 777039291 (100.0%), 119.2 MBs/sec
+2026-12-10T23:15:02.1853177Z Cache Size: ~741 MB (777039291 B)
+2026-12-10T23:15:02.1884821Z [command]/usr/bin/tar -xf /home/runner/work/_temp/fc4a5545-133c-4dff-8b24-f4b81f348290/cache.tzst -P -C /home/runner/work/new-api/new-api --use-compress-program unzstd
+2026-12-10T23:15:06.5370771Z Cache restored successfully
+2026-12-10T23:15:06.6160290Z Cache restored from key: setup-go-Linux-x64-ubuntu26-go-1.26.10-d7f470c7dcf90b77b2f6155d83f7d32bf42d08b355070f824747f92645b04eb0
+2026-12-10T23:15:06.6183414Z go version go1.26.10 linux/amd64
+2026-12-10T23:15:06.6183634Z 
+2026-12-10T23:15:06.6183948Z ##[group]go env
+2026-12-10T23:15:06.7127852Z AR='ar'
+2026-12-10T23:15:06.7128467Z CC='gcc'
+2026-12-10T23:15:06.7129347Z CGO_CFLAGS='-O2 -g'
+2026-12-10T23:15:06.7129833Z CGO_CPPFLAGS=''
+2026-12-10T23:15:06.7130260Z CGO_CXXFLAGS='-O2 -g'
+2026-12-10T23:15:06.7130703Z CGO_ENABLED='1'
+2026-12-10T23:15:06.7131128Z CGO_FFLAGS='-O2 -g'
+2026-12-10T23:15:06.7131554Z CGO_LDFLAGS='-O2 -g'
+2026-12-10T23:15:06.7131976Z CXX='g++'
+2026-12-10T23:15:06.7132359Z GCCGO='gccgo'
+2026-12-10T23:15:06.7132750Z GO111MODULE=''
+2026-12-10T23:15:06.7133157Z GOAMD64='v1'
+2026-12-10T23:15:06.7133537Z GOARCH='amd64'
+2026-12-10T23:15:06.7133934Z GOAUTH='netrc'
+2026-12-10T23:15:06.7134592Z GOBIN=''
+2026-12-10T23:15:06.7135036Z GOCACHE='/home/runner/.cache/go-build'
+2026-12-10T23:15:06.7135587Z GOCACHEPROG=''
+2026-12-10T23:15:06.7135983Z GODEBUG=''
+2026-12-10T23:15:06.7136586Z GOENV='/home/runner/.config/go/env'
+2026-12-10T23:15:06.7137115Z GOEXE=''
+2026-12-10T23:15:06.7137501Z GOEXPERIMENT=''
+2026-12-10T23:15:06.7137917Z GOFIPS140='off'
+2026-12-10T23:15:06.7138458Z GOFLAGS=''
+2026-12-10T23:15:06.7139746Z GOGCCFLAGS='-fPIC -m64 -pthread -Wl,--no-gc-sections -fmessage-length=0 -ffile-prefix-map=/tmp/go-build2688519052=/tmp/go-build -gno-record-gcc-switches'
+2026-12-10T23:15:06.7141078Z GOHOSTARCH='amd64'
+2026-12-10T23:15:06.7141497Z GOHOSTOS='linux'
+2026-12-10T23:15:06.7141913Z GOINSECURE=''
+2026-12-10T23:15:06.7142396Z GOMOD='/home/runner/work/new-api/new-api/go.mod'
+2026-12-10T23:15:06.7143050Z GOMODCACHE='/home/runner/go/pkg/mod'
+2026-12-10T23:15:06.7143648Z GONOPROXY=''
+2026-12-10T23:15:06.7144025Z GONOSUMDB=''
+2026-12-10T23:15:06.7144416Z GOOS='linux'
+2026-12-10T23:15:06.7144852Z GOPATH='/home/runner/go'
+2026-12-10T23:15:06.7145304Z GOPRIVATE=''
+2026-12-10T23:15:06.7145814Z GOPROXY='https://proxy.golang.org,direct'
+2026-12-10T23:15:06.7146558Z GOROOT='/opt/hostedtoolcache/go/1.26.10/x64'
+2026-12-10T23:15:06.7147206Z GOSUMDB='sum.golang.org'
+2026-12-10T23:15:06.7147677Z GOTELEMETRY='local'
+2026-12-10T23:15:06.7148237Z GOTELEMETRYDIR='/home/runner/.config/go/telemetry'
+2026-12-10T23:15:06.7148847Z GOTMPDIR=''
+2026-12-10T23:15:06.7149267Z GOTOOLCHAIN='local'
+2026-12-10T23:15:06.7149905Z GOTOOLDIR='/opt/hostedtoolcache/go/1.26.10/x64/pkg/tool/linux_amd64'
+2026-12-10T23:15:06.7150607Z GOVCS=''
+2026-12-10T23:15:06.7150987Z GOVERSION='go1.26.10'
+2026-12-10T23:15:06.7151421Z GOWORK='off'
+2026-12-10T23:15:06.7151848Z PKG_CONFIG='pkg-config'
+2026-12-10T23:15:06.7152140Z 
+2026-12-10T23:15:06.7152699Z ##[endgroup]
+2026-12-10T23:15:06.8183745Z ##[group]Run mkdir -p web/dist
+2026-12-10T23:15:06.8184328Z [36;1mmkdir -p web/dist[0m
+2026-12-10T23:15:06.8184822Z [36;1mtouch web/dist/index.html[0m
+2026-12-10T23:15:06.8219819Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:15:06.8220323Z env:
+2026-12-10T23:15:06.8220717Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:15:06.8221275Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:06.8221980Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:15:06.8222577Z   GOWORK: off
+2026-12-10T23:15:06.8223088Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:06.8223709Z   GOTOOLCHAIN: local
+2026-12-10T23:15:06.8224121Z ##[endgroup]
+2026-12-10T23:15:06.9139183Z ##[group]Run FILES=$(git diff --name-only --diff-filter=ACMR -z "$CI_DIFF_BASE" "$GITHUB_SHA" -- '*.go' | sort -zu | xargs -0 -r gofmt -l)
+2026-12-10T23:15:06.9140089Z [36;1mFILES=$(git diff --name-only --diff-filter=ACMR -z "$CI_DIFF_BASE" "$GITHUB_SHA" -- '*.go' | sort -zu | xargs -0 -r gofmt -l)[0m
+2026-12-10T23:15:06.9140621Z [36;1mif [ -n "$FILES" ]; then[0m
+2026-12-10T23:15:06.9140921Z [36;1m  mkdir -p "$RUNNER_TEMP/go-format"[0m
+2026-12-10T23:15:06.9141354Z [36;1m  git rev-parse HEAD > "$RUNNER_TEMP/go-format/source-sha.txt"[0m
+2026-12-10T23:15:06.9141950Z [36;1m  while IFS= read -r FILE; do[0m
+2026-12-10T23:15:06.9142526Z [36;1m    printf '::error file=%s::Go file requires gofmt\n' "$FILE"[0m
+2026-12-10T23:15:06.9143276Z [36;1m    gofmt -d "$FILE" >> "$RUNNER_TEMP/go-format/format.patch" || true[0m
+2026-12-10T23:15:06.9144081Z [36;1m    # The check has already failed; collect any diff before exiting.[0m
+2026-12-10T23:15:06.9144827Z [36;1m    FORMAT_DIFF=$(gofmt -d "$FILE") || true[0m
+2026-12-10T23:15:06.9145408Z [36;1m    if [ "${#FORMAT_DIFF}" -gt 5000 ]; then[0m
+2026-12-10T23:15:06.9146315Z [36;1m      FORMAT_DIFF="${FORMAT_DIFF:0:5000}"$'\n[Formatter diff truncated after 5000 characters]'[0m
+2026-12-10T23:15:06.9147066Z [36;1m    fi[0m
+2026-12-10T23:15:06.9147462Z [36;1m    FORMAT_DIFF="${FORMAT_DIFF//%/%25}"[0m
+2026-12-10T23:15:06.9148017Z [36;1m    FORMAT_DIFF="${FORMAT_DIFF//$'\r'/%0D}"[0m
+2026-12-10T23:15:06.9148568Z [36;1m    FORMAT_DIFF="${FORMAT_DIFF//$'\n'/%0A}"[0m
+2026-12-10T23:15:06.9149325Z [36;1m    printf '::notice file=%s,title=Go formatter diff::%s\n' "$FILE" "$FORMAT_DIFF"[0m
+2026-12-10T23:15:06.9149755Z [36;1m  done <<< "$FILES"[0m
+2026-12-10T23:15:06.9149987Z [36;1m  exit 1[0m
+2026-12-10T23:15:06.9150190Z [36;1mfi[0m
+2026-12-10T23:15:06.9172728Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:15:06.9173134Z env:
+2026-12-10T23:15:06.9173348Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:15:06.9173651Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:06.9174012Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:15:06.9174302Z   GOWORK: off
+2026-12-10T23:15:06.9174562Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:06.9174864Z   GOTOOLCHAIN: local
+2026-12-10T23:15:06.9175077Z ##[endgroup]
+2026-12-10T23:15:07.1730716Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-10T23:15:07.1731119Z with:
+2026-12-10T23:15:07.1731408Z   name: go-format-893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:15:07.1731760Z   path: /home/runner/work/_temp/go-format/
+2026-12-10T23:15:07.1732051Z   if-no-files-found: ignore
+2026-12-10T23:15:07.1732296Z   compression-level: 6
+2026-12-10T23:15:07.1732519Z   overwrite: false
+2026-12-10T23:15:07.1732739Z   include-hidden-files: false
+2026-12-10T23:15:07.1732986Z   archive: true
+2026-12-10T23:15:07.1733177Z env:
+2026-12-10T23:15:07.1733369Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:15:07.1733652Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:07.1733997Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:15:07.1734285Z   GOWORK: off
+2026-12-10T23:15:07.1734529Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:07.1734835Z   GOTOOLCHAIN: local
+2026-12-10T23:15:07.1735084Z ##[endgroup]
+2026-12-10T23:15:07.3151915Z No files were found with the provided path: /home/runner/work/_temp/go-format/. No artifacts will be uploaded.
+2026-12-10T23:15:07.3711938Z ##[group]Run go vet ./...
+2026-12-10T23:15:07.3712458Z [36;1mgo vet ./...[0m
+2026-12-10T23:15:07.3743297Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:15:07.3743801Z env:
+2026-12-10T23:15:07.3744256Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:15:07.3744821Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:07.3745541Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:15:07.3746161Z   GOWORK: off
+2026-12-10T23:15:07.3746755Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:15:07.3747393Z   GOTOOLCHAIN: local
+2026-12-10T23:15:07.3747835Z ##[endgroup]
+2026-12-10T23:16:16.8250327Z ##[group]Run go vet ./...
+2026-12-10T23:16:16.8250599Z [36;1mgo vet ./...[0m
+2026-12-10T23:16:16.8269944Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:16.8270199Z env:
+2026-12-10T23:16:16.8270399Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:16.8270688Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:16.8271060Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:16.8271360Z   GOWORK: off
+2026-12-10T23:16:16.8271618Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:16.8271927Z   GOTOOLCHAIN: local
+2026-12-10T23:16:16.8272150Z ##[endgroup]
+2026-12-10T23:16:17.9949463Z ##[group]Run go vet ./...
+2026-12-10T23:16:17.9949748Z [36;1mgo vet ./...[0m
+2026-12-10T23:16:17.9969271Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:17.9969536Z env:
+2026-12-10T23:16:17.9969746Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:17.9970041Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:17.9970411Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:17.9970706Z   GOWORK: off
+2026-12-10T23:16:17.9970962Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:17.9971267Z   GOTOOLCHAIN: local
+2026-12-10T23:16:17.9971496Z ##[endgroup]
+2026-12-10T23:16:18.1003018Z ##[group]Run go build ./...
+2026-12-10T23:16:18.1003304Z [36;1mgo build ./...[0m
+2026-12-10T23:16:18.1022614Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:18.1022923Z env:
+2026-12-10T23:16:18.1023135Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:18.1023432Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:18.1023817Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:18.1024126Z   GOWORK: off
+2026-12-10T23:16:18.1024546Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:18.1024868Z   GOTOOLCHAIN: local
+2026-12-10T23:16:18.1025112Z ##[endgroup]
+2026-12-10T23:16:21.9551892Z ##[group]Run go build -o "$RUNNER_TEMP/usage-statistics" ./cmd/usage-statistics
+2026-12-10T23:16:21.9552432Z [36;1mgo build -o "$RUNNER_TEMP/usage-statistics" ./cmd/usage-statistics[0m
+2026-12-10T23:16:21.9552791Z [36;1mset +e[0m
+2026-12-10T23:16:21.9553195Z [36;1m"$RUNNER_TEMP/usage-statistics" activate -h > "$RUNNER_TEMP/usage-statistics-help.txt" 2>&1[0m
+2026-12-10T23:16:21.9553666Z [36;1mCOMMAND_STATUS=$?[0m
+2026-12-10T23:16:21.9553901Z [36;1mset -e[0m
+2026-12-10T23:16:21.9554122Z [36;1mtest "$COMMAND_STATUS" -eq 1[0m
+2026-12-10T23:16:21.9554508Z [36;1mgrep -F -- 'Usage of activate:' "$RUNNER_TEMP/usage-statistics-help.txt"[0m
+2026-12-10T23:16:21.9555033Z [36;1mgrep -F -- '-namespace string' "$RUNNER_TEMP/usage-statistics-help.txt"[0m
+2026-12-10T23:16:21.9555531Z [36;1mgrep -F -- 'flag: help requested' "$RUNNER_TEMP/usage-statistics-help.txt"[0m
+2026-12-10T23:16:21.9577200Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-10T23:16:21.9577596Z env:
+2026-12-10T23:16:21.9577811Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:21.9578100Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:21.9578455Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:21.9578743Z   GOWORK: off
+2026-12-10T23:16:21.9579006Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:21.9579307Z   GOTOOLCHAIN: local
+2026-12-10T23:16:21.9579515Z ##[endgroup]
+2026-12-10T23:16:23.8803897Z Usage of activate:
+2026-12-10T23:16:23.8814132Z   -namespace string
+2026-12-10T23:16:23.8823414Z flag: help requested
+2026-12-10T23:16:23.8859992Z ##[group]Run go build ./...
+2026-12-10T23:16:23.8860266Z [36;1mgo build ./...[0m
+2026-12-10T23:16:23.8879745Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:23.8880021Z env:
+2026-12-10T23:16:23.8880223Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:23.8880536Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:23.8880915Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:23.8881213Z   GOWORK: off
+2026-12-10T23:16:23.8881465Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:23.8881771Z   GOTOOLCHAIN: local
+2026-12-10T23:16:23.8881994Z ##[endgroup]
+2026-12-10T23:16:23.9780743Z ##[group]Run go build ./...
+2026-12-10T23:16:23.9781030Z [36;1mgo build ./...[0m
+2026-12-10T23:16:23.9800748Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:23.9801021Z env:
+2026-12-10T23:16:23.9801235Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:23.9801529Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:23.9801906Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:23.9802205Z   GOWORK: off
+2026-12-10T23:16:23.9802461Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:23.9802772Z   GOTOOLCHAIN: local
+2026-12-10T23:16:23.9802998Z ##[endgroup]
+2026-12-10T23:16:24.0421612Z ##[group]Run LOG_FILE="$RUNNER_TEMP/backend-tests.log"
+2026-12-10T23:16:24.0422062Z [36;1mLOG_FILE="$RUNNER_TEMP/backend-tests.log"[0m
+2026-12-10T23:16:24.0422362Z [36;1mset +e[0m
+2026-12-10T23:16:24.0422594Z [36;1mmake test 2>&1 | tee "$LOG_FILE"[0m
+2026-12-10T23:16:24.0422895Z [36;1mCOMMAND_STATUS=("${PIPESTATUS[@]}")[0m
+2026-12-10T23:16:24.0423175Z [36;1mset -e[0m
+2026-12-10T23:16:24.0423406Z [36;1mif [ "${COMMAND_STATUS[0]}" -ne 0 ]; then[0m
+2026-12-10T23:16:24.0423726Z [36;1m  python3 - "$LOG_FILE" <<'PY' || true[0m
+2026-12-10T23:16:24.0424019Z [36;1mimport pathlib[0m
+2026-12-10T23:16:24.0424252Z [36;1mimport re[0m
+2026-12-10T23:16:24.0424459Z [36;1mimport sys[0m
+2026-12-10T23:16:24.0424677Z [36;1m[0m
+2026-12-10T23:16:24.0425000Z [36;1mlines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()[0m
+2026-12-10T23:16:24.0425397Z [36;1mif not lines:[0m
+2026-12-10T23:16:24.0425798Z [36;1m    lines = ["Test command failed without output; inspect the step exit code."][0m
+2026-12-10T23:16:24.0426821Z [36;1mdetail_pattern = re.compile(r"^\s*Error:|panic:|fatal error:|\.go:\d+:\d+:")[0m
+2026-12-10T23:16:24.0427444Z [36;1mpattern = re.compile(r"--- FAIL:|^FAIL(?:\s|$)|panic:|fatal error:|\.go:\d+:\d+:|^\s*(?:Error Trace|Error|Messages):")[0m
+2026-12-10T23:16:24.0428049Z [36;1mmatches = [i for i, line in enumerate(lines) if pattern.search(line)][0m
+2026-12-10T23:16:24.0428424Z [36;1mif not matches:[0m
+2026-12-10T23:16:24.0428692Z [36;1m    matches = [max(0, len(lines) - 12)][0m
+2026-12-10T23:16:24.0429088Z [36;1mmatches.sort(key=lambda i: not bool(detail_pattern.search(lines[i])))[0m
+2026-12-10T23:16:24.0429470Z [36;1mcontexts = [][0m
+2026-12-10T23:16:24.0429700Z [36;1mfor i in matches:[0m
+2026-12-10T23:16:24.0430000Z [36;1m    if any(start <= i < end for start, end in contexts):[0m
+2026-12-10T23:16:24.0430318Z [36;1m        continue[0m
+2026-12-10T23:16:24.0430562Z [36;1m    start = max(0, i - 3)[0m
+2026-12-10T23:16:24.0430844Z [36;1m    end = min(len(lines), i + 18)[0m
+2026-12-10T23:16:24.0431136Z [36;1m    contexts.append((start, end))[0m
+2026-12-10T23:16:24.0431431Z [36;1mfor start, end in contexts[:30]:[0m
+2026-12-10T23:16:24.0431817Z [36;1m    message = f"Log lines {start + 1}-{end}:\n" + "\n".join(lines[start:end])[0m
+2026-12-10T23:16:24.0432335Z [36;1m    message = message[:2500].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[0m
+2026-12-10T23:16:24.0432818Z [36;1m    print(f"::error title=Backend test failure::{message}")[0m
+2026-12-10T23:16:24.0433168Z [36;1mif len(contexts) > 30:[0m
+2026-12-10T23:16:24.0433632Z [36;1m    print(f"::error::{len(contexts) - 30} additional failure contexts are in the backend-test-logs artifact")[0m
+2026-12-10T23:16:24.0434112Z [36;1mPY[0m
+2026-12-10T23:16:24.0434299Z [36;1mfi[0m
+2026-12-10T23:16:24.0434535Z [36;1mif [ "${COMMAND_STATUS[0]}" -ne 0 ]; then[0m
+2026-12-10T23:16:24.0434833Z [36;1m  exit "${COMMAND_STATUS[0]}"[0m
+2026-12-10T23:16:24.0435094Z [36;1mfi[0m
+2026-12-10T23:16:24.0435299Z [36;1mexit "${COMMAND_STATUS[1]}"[0m
+2026-12-10T23:16:24.0454591Z shell: /usr/bin/bash -e {0}
+2026-12-10T23:16:24.0454854Z env:
+2026-12-10T23:16:24.0455053Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:16:24.0455344Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:24.0455701Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:16:24.0455994Z   GOWORK: off
+2026-12-10T23:16:24.0456520Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:16:24.0456836Z   GOTOOLCHAIN: local
+2026-12-10T23:16:24.0457053Z ##[endgroup]
+2026-12-10T23:16:24.0527326Z Testing root Go module...
+2026-12-10T23:16:27.0078156Z ?   	github.com/QuantumNous/new-api/cmd/usage-statistics	[no test files]
+2026-12-10T23:16:28.3048079Z ok  	github.com/QuantumNous/new-api/common	1.174s
+2026-12-10T23:16:28.3048996Z ok  	github.com/QuantumNous/new-api/common/limiter	0.024s
+2026-12-10T23:16:28.3049926Z ok  	github.com/QuantumNous/new-api/constant	(cached)
+2026-12-10T23:19:44.5917288Z ok  	github.com/QuantumNous/new-api/controller	189.697s
+2026-12-10T23:19:44.5918200Z ok  	github.com/QuantumNous/new-api/dto	(cached)
+2026-12-10T23:19:44.5919014Z ok  	github.com/QuantumNous/new-api/e2e	0.214s
+2026-12-10T23:19:44.5919802Z ok  	github.com/QuantumNous/new-api/i18n	0.041s
+2026-12-10T23:19:44.5920867Z ?   	github.com/QuantumNous/new-api/internal/testutil	[no test files]
+2026-12-10T23:19:44.5921694Z ?   	github.com/QuantumNous/new-api/logger	[no test files]
+2026-12-10T23:19:44.5922541Z ok  	github.com/QuantumNous/new-api/middleware	5.354s
+2026-12-10T23:19:44.5923331Z ok  	github.com/QuantumNous/new-api/model	64.660s
+2026-12-10T23:19:44.5924099Z ok  	github.com/QuantumNous/new-api/oauth	0.042s
+2026-12-10T23:19:44.5924901Z ok  	github.com/QuantumNous/new-api/pkg/billingexpr	0.046s
+2026-12-10T23:19:44.5925766Z ?   	github.com/QuantumNous/new-api/pkg/cachex	[no test files]
+2026-12-10T23:19:44.5926843Z ?   	github.com/QuantumNous/new-api/pkg/ionet	[no test files]
+2026-12-10T23:19:44.5927914Z ok  	github.com/QuantumNous/new-api/pkg/jsplugin	6.917s
+2026-12-10T23:19:44.5928308Z ok  	github.com/QuantumNous/new-api/pkg/lmfp	(cached)
+2026-12-10T23:19:44.5928750Z ok  	github.com/QuantumNous/new-api/pkg/perf_metrics	0.205s
+2026-12-10T23:19:44.5929460Z ok  	github.com/QuantumNous/new-api/pkg/requestpatch	0.067s
+2026-12-10T23:19:44.5929993Z ok  	github.com/QuantumNous/new-api/pkg/wsmanager	0.021s
+2026-12-10T23:19:44.5930489Z ok  	github.com/QuantumNous/new-api/plugins	1.625s
+2026-12-10T23:19:44.5930824Z ok  	github.com/QuantumNous/new-api/relay	1.269s
+2026-12-10T23:19:44.5931359Z ok  	github.com/QuantumNous/new-api/relay/channel	0.036s
+2026-12-10T23:19:44.5932062Z ok  	github.com/QuantumNous/new-api/relay/channel/advancedcustom	0.126s
+2026-12-10T23:19:44.5932847Z ?   	github.com/QuantumNous/new-api/relay/channel/ai360	[no test files]
+2026-12-10T23:19:44.5933598Z ok  	github.com/QuantumNous/new-api/relay/channel/ali	0.033s
+2026-12-10T23:19:44.5934100Z ok  	github.com/QuantumNous/new-api/relay/channel/aws	0.076s
+2026-12-10T23:19:44.5934525Z ?   	github.com/QuantumNous/new-api/relay/channel/baidu	[no test files]
+2026-12-10T23:19:44.5934990Z ?   	github.com/QuantumNous/new-api/relay/channel/baidu_v2	[no test files]
+2026-12-10T23:19:44.5935426Z ok  	github.com/QuantumNous/new-api/relay/channel/claude	0.025s
+2026-12-10T23:19:44.5935870Z ?   	github.com/QuantumNous/new-api/relay/channel/cloudflare	[no test files]
+2026-12-10T23:19:44.5936539Z ok  	github.com/QuantumNous/new-api/relay/channel/codex	0.023s
+2026-12-10T23:19:44.5937015Z ?   	github.com/QuantumNous/new-api/relay/channel/cohere	[no test files]
+2026-12-10T23:19:44.5937470Z ?   	github.com/QuantumNous/new-api/relay/channel/coze	[no test files]
+2026-12-10T23:19:44.5937905Z ok  	github.com/QuantumNous/new-api/relay/channel/deepseek	0.032s
+2026-12-10T23:19:44.5938349Z ?   	github.com/QuantumNous/new-api/relay/channel/dify	[no test files]
+2026-12-10T23:19:44.5938772Z ok  	github.com/QuantumNous/new-api/relay/channel/gemini	0.043s
+2026-12-10T23:19:44.5939219Z ?   	github.com/QuantumNous/new-api/relay/channel/jimeng	[no test files]
+2026-12-10T23:19:44.5939668Z ?   	github.com/QuantumNous/new-api/relay/channel/jina	[no test files]
+2026-12-10T23:19:44.5940143Z ?   	github.com/QuantumNous/new-api/relay/channel/lingyiwanwu	[no test files]
+2026-12-10T23:19:44.5940599Z ok  	github.com/QuantumNous/new-api/relay/channel/minimax	0.024s
+2026-12-10T23:19:44.5941034Z ?   	github.com/QuantumNous/new-api/relay/channel/mistral	[no test files]
+2026-12-10T23:19:44.5941497Z ?   	github.com/QuantumNous/new-api/relay/channel/mokaai	[no test files]
+2026-12-10T23:19:44.5941934Z ok  	github.com/QuantumNous/new-api/relay/channel/moonshot	0.023s
+2026-12-10T23:19:44.5942381Z ?   	github.com/QuantumNous/new-api/relay/channel/newapi	[no test files]
+2026-12-10T23:19:44.5942809Z ok  	github.com/QuantumNous/new-api/relay/channel/ollama	0.045s
+2026-12-10T23:19:44.5943226Z ok  	github.com/QuantumNous/new-api/relay/channel/openai	0.093s
+2026-12-10T23:19:44.5943836Z ?   	github.com/QuantumNous/new-api/relay/channel/openrouter	[no test files]
+2026-12-10T23:19:44.5944313Z ?   	github.com/QuantumNous/new-api/relay/channel/palm	[no test files]
+2026-12-10T23:19:44.5944781Z ?   	github.com/QuantumNous/new-api/relay/channel/perplexity	[no test files]
+2026-12-10T23:19:44.5945264Z ok  	github.com/QuantumNous/new-api/relay/channel/providerplugin	0.027s
+2026-12-10T23:19:44.5945736Z ?   	github.com/QuantumNous/new-api/relay/channel/replicate	[no test files]
+2026-12-10T23:19:44.5946371Z ?   	github.com/QuantumNous/new-api/relay/channel/siliconflow	[no test files]
+2026-12-10T23:19:44.5947164Z ok  	github.com/QuantumNous/new-api/relay/channel/sub2api	0.022s
+2026-12-10T23:19:44.5947623Z ?   	github.com/QuantumNous/new-api/relay/channel/submodel	[no test files]
+2026-12-10T23:19:44.5948092Z ok  	github.com/QuantumNous/new-api/relay/channel/task/jsplugin	1.537s
+2026-12-10T23:19:44.5948591Z ?   	github.com/QuantumNous/new-api/relay/channel/task/taskcommon	[no test files]
+2026-12-10T23:19:44.5949078Z ok  	github.com/QuantumNous/new-api/relay/channel/tencent	0.019s
+2026-12-10T23:19:44.5949588Z ok  	github.com/QuantumNous/new-api/relay/channel/vertex	0.083s
+2026-12-10T23:19:44.5950027Z ?   	github.com/QuantumNous/new-api/relay/channel/volcengine	[no test files]
+2026-12-10T23:19:44.5950492Z ?   	github.com/QuantumNous/new-api/relay/channel/xai	[no test files]
+2026-12-10T23:19:44.5950964Z ?   	github.com/QuantumNous/new-api/relay/channel/xinference	[no test files]
+2026-12-10T23:19:44.5951430Z ?   	github.com/QuantumNous/new-api/relay/channel/xunfei	[no test files]
+2026-12-10T23:19:44.5951878Z ?   	github.com/QuantumNous/new-api/relay/channel/zhipu	[no test files]
+2026-12-10T23:19:44.5952333Z ?   	github.com/QuantumNous/new-api/relay/channel/zhipu_4v	[no test files]
+2026-12-10T23:19:44.5952761Z ok  	github.com/QuantumNous/new-api/relay/common	0.030s
+2026-12-10T23:19:44.5953165Z ?   	github.com/QuantumNous/new-api/relay/common_handler	[no test files]
+2026-12-10T23:19:44.5953587Z ok  	github.com/QuantumNous/new-api/relay/constant	(cached)
+2026-12-10T23:19:44.5953959Z ok  	github.com/QuantumNous/new-api/relay/helper	2.677s
+2026-12-10T23:19:44.5954344Z ok  	github.com/QuantumNous/new-api/relay/requestplugin	2.660s
+2026-12-10T23:19:44.5954718Z ok  	github.com/QuantumNous/new-api/router	18.243s
+2026-12-10T23:19:44.5955065Z ok  	github.com/QuantumNous/new-api/service	18.444s
+2026-12-10T23:19:44.5955422Z ok  	github.com/QuantumNous/new-api/service/authz	0.049s
+2026-12-10T23:19:44.5955801Z ok  	github.com/QuantumNous/new-api/service/passkey	0.016s
+2026-12-10T23:19:44.5956149Z ok  	github.com/QuantumNous/new-api/setting	0.012s
+2026-12-10T23:19:44.5956714Z ok  	github.com/QuantumNous/new-api/setting/billing_setting	0.090s
+2026-12-10T23:19:44.5957119Z ok  	github.com/QuantumNous/new-api/setting/config	0.013s
+2026-12-10T23:19:44.5957526Z ok  	github.com/QuantumNous/new-api/setting/console_setting	0.012s
+2026-12-10T23:19:44.5957943Z ok  	github.com/QuantumNous/new-api/setting/model_setting	0.017s
+2026-12-10T23:19:44.5958371Z ok  	github.com/QuantumNous/new-api/setting/operation_setting	0.018s
+2026-12-10T23:19:44.5958852Z ?   	github.com/QuantumNous/new-api/setting/perf_metrics_setting	[no test files]
+2026-12-10T23:19:44.5959374Z ?   	github.com/QuantumNous/new-api/setting/performance_setting	[no test files]
+2026-12-10T23:19:44.5959836Z ok  	github.com/QuantumNous/new-api/setting/ratio_setting	0.019s
+2026-12-10T23:19:44.5960237Z ok  	github.com/QuantumNous/new-api/setting/reasoning	0.020s
+2026-12-10T23:19:44.5960695Z ?   	github.com/QuantumNous/new-api/setting/request_plugin_setting	[no test files]
+2026-12-10T23:19:44.5961164Z ok  	github.com/QuantumNous/new-api/setting/system_setting	0.025s
+2026-12-10T23:19:44.5961603Z ok  	github.com/QuantumNous/new-api/setting/task_pricing_setting	0.012s
+2026-12-10T23:19:44.5962020Z ?   	github.com/QuantumNous/new-api/types	[no test files]
+2026-12-10T23:19:44.6655056Z Testing relaykit Go module...
+2026-12-10T23:19:46.2207480Z ok  	github.com/QuantumNous/new-api/relaykit/dto	0.015s
+2026-12-10T23:19:46.2208703Z ?   	github.com/QuantumNous/new-api/relaykit/reasonmap	[no test files]
+2026-12-10T23:19:46.2699857Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert	0.044s
+2026-12-10T23:19:46.2754176Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta	0.004s
+2026-12-10T23:19:46.3143196Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/claude_messages	0.007s
+2026-12-10T23:19:46.3167201Z ?   	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag	[no test files]
+2026-12-10T23:19:46.5227604Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/gemini_chat	0.008s
+2026-12-10T23:19:46.5282560Z ?   	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/jsonutil	[no test files]
+2026-12-10T23:19:46.5299694Z ?   	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media	[no test files]
+2026-12-10T23:19:47.5705037Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat	0.013s
+2026-12-10T23:19:47.6756307Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses	0.006s
+2026-12-10T23:19:47.6757754Z ?   	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/claude	[no test files]
+2026-12-10T23:19:47.6758885Z ?   	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini	[no test files]
+2026-12-10T23:19:47.7827381Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/internal/toolconv	0.005s
+2026-12-10T23:19:47.7828060Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil	(cached)
+2026-12-10T23:19:47.7828551Z ok  	github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning	0.005s
+2026-12-10T23:19:47.7829166Z ?   	github.com/QuantumNous/new-api/relaykit/types	[no test files]
+2026-12-10T23:19:47.7913721Z Testing tokenkit Go module...
+2026-12-10T23:19:47.8799100Z ok  	github.com/QuantumNous/new-api/tokenkit	(cached)
+2026-12-10T23:19:47.8911563Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-10T23:19:47.8911951Z with:
+2026-12-10T23:19:47.8912274Z   name: backend-test-logs-893a4c03380ea75f810bc3de73e9a79febbc2def
+2026-12-10T23:19:47.8912683Z   path: /home/runner/work/_temp/backend-tests.log
+2026-12-10T23:19:47.8912989Z   if-no-files-found: warn
+2026-12-10T23:19:47.8913226Z   compression-level: 6
+2026-12-10T23:19:47.8913451Z   overwrite: false
+2026-12-10T23:19:47.8913674Z   include-hidden-files: false
+2026-12-10T23:19:47.8913916Z   archive: true
+2026-12-10T23:19:47.8914108Z env:
+2026-12-10T23:19:47.8914295Z   CI_DEFAULT_BRANCH: main
+2026-12-10T23:19:47.8914568Z   CI_PR_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:19:47.8914920Z   CI_PUSH_BASE: c96b205784e0292485e43685d75d0e75c0100fbe
+2026-12-10T23:19:47.8915202Z   GOWORK: off
+2026-12-10T23:19:47.8915447Z   CI_DIFF_BASE: 2fada0eecc69f4eb655ec4aaf35ffd21b2db9cca
+2026-12-10T23:19:47.8915745Z   GOTOOLCHAIN: local
+2026-12-10T23:19:47.8915987Z ##[endgroup]
+2026-12-10T23:19:48.0297268Z With the provided path, there will be 1 file uploaded
+2026-12-10T23:19:48.0318435Z Artifact name is valid!
+2026-12-10T23:19:48.0327534Z Root directory input is valid!
+2026-12-10T23:19:48.4234137Z Uploading artifact: backend-test-logs-893a4c03380ea75f810bc3de73e9a79febbc2def.zip
+2026-12-10T23:19:48.4273502Z Beginning upload of artifact content to blob storage
+2026-12-10T23:19:48.7545323Z Uploaded bytes 1255
+2026-12-10T23:19:48.8322307Z Finished uploading artifact content to blob storage!
+2026-12-10T23:19:48.8323654Z SHA256 digest of uploaded artifact is ef25217b1c2959d13f98f31f6af959d0771d7f5d7c7bd8b2320611f5ab3a914e
+2026-12-10T23:19:48.8324526Z Finalizing artifact upload
+2026-12-10T23:19:49.3593706Z Artifact backend-test-logs-893a4c03380ea75f810bc3de73e9a79febbc2def successfully finalized. Artifact ID 16465824667
+2026-12-10T23:19:49.3595345Z Artifact backend-test-logs-893a4c03380ea75f810bc3de73e9a79febbc2def has been successfully uploaded! Final size is 1255 bytes. Artifact ID is 16465824667
+2026-12-10T23:19:49.3597700Z Artifact download URL: https://github.com/azurekiln2333/new-api/actions/runs/48670387055/artifacts/16465824667
+2026-12-10T23:19:49.3763296Z Post job cleanup.
+2026-12-10T23:19:49.4968229Z [command]/opt/hostedtoolcache/go/1.26.10/x64/bin/go env GOMODCACHE
+2026-12-10T23:19:49.5011263Z [command]/opt/hostedtoolcache/go/1.26.10/x64/bin/go env GOCACHE
+2026-12-10T23:19:49.5042341Z /home/runner/go/pkg/mod
+2026-12-10T23:19:49.5067686Z /home/runner/.cache/go-build
+2026-12-10T23:19:49.5075206Z Cache hit occurred on the primary key setup-go-Linux-x64-ubuntu26-go-1.26.10-d7f470c7dcf90b77b2f6155d83f7d32bf42d08b355070f824747f92645b04eb0, not saving cache.
+2026-12-10T23:19:49.5231021Z Post job cleanup.
+2026-12-10T23:19:49.6174499Z [command]/usr/bin/git version
+2026-12-10T23:19:49.6229189Z git version 2.56.1
+2026-12-10T23:19:49.6279340Z Temporarily overriding HOME='/home/runner/work/_temp/1e685ee8-502c-42ab-b4ae-068263fb8fa5' before making global git config changes
+2026-12-10T23:19:49.6281071Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-10T23:19:49.6288551Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/new-api/new-api
+2026-12-10T23:19:49.6333390Z Removing SSH command configuration
+2026-12-10T23:19:49.6343414Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-10T23:19:49.6388402Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-10T23:19:49.6655712Z Removing HTTP extra header
+2026-12-10T23:19:49.6668769Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-10T23:19:49.6703840Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-10T23:19:49.6977668Z Removing includeIf entries pointing to credentials config files
+2026-12-10T23:19:49.6984970Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-10T23:19:49.7018102Z includeif.gitdir:/home/runner/work/new-api/new-api/.git.path
+2026-12-10T23:19:49.7020277Z includeif.gitdir:/home/runner/work/new-api/new-api/.git/worktrees/*.path
+2026-12-10T23:19:49.7021119Z includeif.gitdir:/github/workspace/.git.path
+2026-12-10T23:19:49.7021996Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-10T23:19:49.7024046Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/new-api/new-api/.git.path
+2026-12-10T23:19:49.7054059Z /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7060993Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/new-api/new-api/.git.path /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7114911Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/new-api/new-api/.git/worktrees/*.path
+2026-12-10T23:19:49.7137642Z /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7147165Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/new-api/new-api/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7177752Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-10T23:19:49.7196406Z /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7202506Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7229534Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-10T23:19:49.7247620Z /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7255174Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config
+2026-12-10T23:19:49.7284882Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-10T23:19:49.7499304Z Removing credentials config '/home/runner/work/_temp/git-credentials-33145156-c728-4617-ad21-e4c7143fc236.config'
+2026-12-10T23:19:49.7628622Z Cleaning up orphan processes

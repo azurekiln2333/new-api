@@ -1,0 +1,403 @@
+[SYS] 2026/12/11 - 05:37:53 | SQL_DSN not set, using SQLite as database 
+[SYS] 2026/12/11 - 05:37:54 | channels synced from database 
+[ERR] 2026/12/11 - 05:37:54 | SYSTEM | channel error (channel #1, status code: 429): status_code=429, private provider detail 
+[SYS] 2026/12/11 - 05:37:54 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:37:55 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:55 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:37:55 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:55 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:37:55 | SYSTEM | user 5062001 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:37:55 | SYSTEM | channel error (channel #50620010, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:37:55 | SYSTEM | user 5062001 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:37:55 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:37:55 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:37:55 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:37:55 | SYSTEM | record error log: userId=5062001, channelId=50620010, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:37:55 | SYSTEM | user 5062001 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:37:55 | 202612102137555126237008268d9d6JqVCKbbr | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:37:55 | 202612102137555126237008268d9d6JqVCKbbr | record consume log: userId=5062001, params={"channel_id":50620011,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620010,"elapsed_ms":2,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620010,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938735454,"shared_store":"local"}},{"attempt":1,"channel_id":50620011,"group":"default","elapsed_ms":2,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620011,"group":"default","elapsed_ms":75,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620011"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:37:55 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[1.001ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:55 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:37:55 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[1.001ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:55 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:37:57 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:37:57 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:57 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:37:57 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:57 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | user 5062002 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:37:57 | SYSTEM | channel error (channel #50620020, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | user 5062002 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:37:57 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:37:57 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:37:57 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | record error log: userId=5062002, channelId=50620020, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | user 5062002 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:37:57 | SYSTEM | channel error (channel #50620020, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | user 5062002 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:37:57 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:37:57 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:37:57 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:37:57 | SYSTEM | record error log: userId=5062002, channelId=50620020, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:37:58 | SYSTEM | user 5062002 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:37:58 | 202612102137580269277008268d9d6ABh8GD4Y | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:37:58 | 202612102137580269277008268d9d6ABh8GD4Y | record consume log: userId=5062002, params={"channel_id":50620021,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":1,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620020,"elapsed_ms":1,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620020,"action":"channel_429_cooldown","threshold":2,"cooldown_seconds":60,"cooldown_until":1796938737967,"shared_store":"local"}},{"attempt":1,"channel_id":50620021,"group":"default","elapsed_ms":2,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620021,"group":"default","elapsed_ms":82,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620021"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:37:58 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:58 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:37:58 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:37:58 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:00 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[1.001ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:00 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:00 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | user 5062003 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:00 | SYSTEM | channel error (channel #50620030, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | user 5062003 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:00 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:00 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | record error log: userId=5062003, channelId=50620030, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | user 5062003 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:00 | SYSTEM | channel error (channel #50620030, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | user 5062003 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:00 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:00 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:00 | SYSTEM | record error log: userId=5062003, channelId=50620030, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:00 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:00 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:00 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:02 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:03 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.999ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:03 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:03 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:03 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:38:03 | SYSTEM | user 5062004 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:03 | SYSTEM | channel error (channel #50620040, status code: 503): status_code=503, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:03 | SYSTEM | user 5062004 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:03 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:03 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.514ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:03 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:03 | SYSTEM | record error log: userId=5062004, channelId=50620040, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:03 | SYSTEM | user 5062004 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:03 | 202612102138031443362008268d9d6ZrrxKFDG | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:03 | 202612102138031443362008268d9d6ZrrxKFDG | record consume log: userId=5062004, params={"channel_id":50620041,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620040,"elapsed_ms":1,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620040,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938743091,"shared_store":"local"}},{"attempt":1,"channel_id":50620041,"group":"default","elapsed_ms":2,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620041,"group":"default","elapsed_ms":70,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620041"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:03 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:03 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:03 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:03 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:04 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:05 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.583ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:05 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:05 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:05 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:38:05 | SYSTEM | user 5062005 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:05 | SYSTEM | channel error (channel #50620050, status code: 429): status_code=429, r33-private-provider-prose 
+
+2026/12/11 05:38:05 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:05 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:05 | SYSTEM | record error log: userId=5062005, channelId=50620050, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:05 | 202612102138053344861008268d9d6leqGruxD | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:05 | 202612102138053344861008268d9d6leqGruxD | record consume log: userId=5062005, params={"channel_id":50620051,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620050,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620050,"group":"default","error_source":"upstream","elapsed_ms":34,"decision":{"action":"record","reason":"channel_429_recorded","source":"upstream"},"health":"unchanged","channel_429_avoid":{"channel_id":50620050,"action":"record","count":1,"threshold":1,"cooldown_seconds":60,"cooldown_until":1796938745313,"shared_store":"local"}},{"attempt":1,"channel_id":50620050,"group":"default","status":429,"error_code":"rate_limit_exceeded","error_source":"upstream","elapsed_ms":34,"decision":{"action":"failure","reason":"upstream_failure","source":"upstream"}},{"attempt":1,"channel_id":50620050,"group":"default","status":429,"error_code":"rate_limit_exceeded","error_source":"upstream","elapsed_ms":34,"decision":{"action":"retry","reason":"upstream_rate_limit","source":"upstream"},"health":"unchanged"},{"attempt":1,"channel_id":50620050,"group":"default","elapsed_ms":35,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620050,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938745313,"shared_store":"local"}},{"attempt":2,"channel_id":50620051,"group":"default","elapsed_ms":36,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":2,"channel_id":50620051,"group":"default","elapsed_ms":98,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620050","50620051"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+[INFO] 2026/12/11 - 05:38:05 | SYSTEM | user 5062005 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:05 | 202612102138054196138008268d9d61RcrUclV | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:05 | 202612102138054196138008268d9d61RcrUclV | record consume log: userId=5062005, params={"channel_id":50620051,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620050,"elapsed_ms":1,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620050,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938745313,"shared_store":"local"}},{"attempt":1,"channel_id":50620051,"group":"default","elapsed_ms":2,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620051,"group":"default","elapsed_ms":70,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620051"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:05 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:05 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:05 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:05 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:07 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:08 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.527ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:08 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:08 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:08 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[INFO] 2026/12/11 - 05:38:08 | SYSTEM | user 5062006 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:08 | 202612102138083537879008268d9d6DRsFLT3V | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:08 | 202612102138083537879008268d9d6DRsFLT3V | record consume log: userId=5062006, params={"channel_id":50620061,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620060,"group":"default","elapsed_ms":1,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620060,"group":"default","status":429,"error_code":"channel_capacity_saturated","error_source":"local","elapsed_ms":2,"decision":{"action":"select","reason":"channel_capacity_saturated","source":"capacity"},"health":"unchanged"},{"attempt":1,"channel_id":50620061,"group":"default","elapsed_ms":3,"decision":{"action":"select","reason":"avoid_failed_channels","source":"routing"}},{"attempt":2,"channel_id":50620061,"group":"default","elapsed_ms":3,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":2,"channel_id":50620061,"group":"default","elapsed_ms":78,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620061"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+[INFO] 2026/12/11 - 05:38:08 | SYSTEM | user 5062006 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:08 | 202612102138084498334008268d9d67A4CApeW | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:08 | 202612102138084498334008268d9d67A4CApeW | record consume log: userId=5062006, params={"channel_id":50620060,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"1","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620060,"group":"default","elapsed_ms":2,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620060,"group":"default","elapsed_ms":71,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620060"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:08 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:08 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:08 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:08 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:10 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:11 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:11 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:11 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:11 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:11 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:11 | SYSTEM | user 5062007 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:11 | SYSTEM | channel error (channel #50620070, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:11 | SYSTEM | user 5062007 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:11 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:11 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.552ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:11 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:11 | SYSTEM | record error log: userId=5062007, channelId=50620070, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:11 | SYSTEM | user 5062007 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:11 | 202612102138111119036008268d9d6ZF71D6CX | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:11 | 202612102138111119036008268d9d6ZF71D6CX | record consume log: userId=5062007, params={"channel_id":50620071,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620070,"elapsed_ms":0,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620070,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938751060,"shared_store":"local"}},{"attempt":1,"channel_id":50620071,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620071,"group":"default","elapsed_ms":65,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620071"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:11 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:11 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:11 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:11 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:13 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:14 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:14 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:14 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | user 5062008 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:14 | SYSTEM | channel error (channel #50620080, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | user 5062008 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:14 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.621ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:14 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | record error log: userId=5062008, channelId=50620080, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | user 5062008 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:14 | SYSTEM | channel error (channel #50620080, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | user 5062008 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:14 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:14 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | record error log: userId=5062008, channelId=50620080, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:14 | SYSTEM | user 5062008 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:14 | 202612102138141496446008268d9d6ErC5exQ0 | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:14 | 202612102138141496446008268d9d6ErC5exQ0 | record consume log: userId=5062008, params={"channel_id":50620081,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620080,"elapsed_ms":0,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620080,"action":"channel_429_cooldown","threshold":2,"cooldown_seconds":60,"cooldown_until":1796938754093,"shared_store":"local"}},{"attempt":1,"channel_id":50620081,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620081,"group":"default","elapsed_ms":69,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620081"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:14 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:14 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:14 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:15 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.559ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:16 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:16 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:16 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | user 5062009 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:16 | SYSTEM | channel error (channel #50620090, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | user 5062009 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:16 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:16 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | record error log: userId=5062009, channelId=50620090, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | user 5062009 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:16 | SYSTEM | channel error (channel #50620090, status code: 429): status_code=429, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | user 5062009 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:16 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:16 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:16 | SYSTEM | record error log: userId=5062009, channelId=50620090, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.504ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:16 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:16 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.518ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:16 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:18 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:19 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.524ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:19 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:19 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[1.072ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:19 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:19 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:19 | SYSTEM | user 5062010 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:19 | SYSTEM | channel error (channel #50620100, status code: 503): status_code=503, r33-private-provider-prose 
+[INFO] 2026/12/11 - 05:38:19 | SYSTEM | user 5062010 request failed, refunding the pre-consumed quota (token_quota=＄0.000002, funding=wallet) 
+[ERR] 2026/12/11 - 05:38:19 | SYSTEM | relay error: r33-private-provider-prose 
+
+2026/12/11 05:38:19 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:19 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:19 | SYSTEM | record error log: userId=5062010, channelId=50620100, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:19 | SYSTEM | user 5062010 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:19 | 202612102138192131053008268d9d6ClSWuTSR | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:19 | 202612102138192131053008268d9d6ClSWuTSR | record consume log: userId=5062010, params={"channel_id":50620101,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620100,"elapsed_ms":0,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620100,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938759161,"shared_store":"local"}},{"attempt":1,"channel_id":50620101,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620101,"group":"default","elapsed_ms":71,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620101"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:19 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.530ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:19 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:19 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:19 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:21 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:21 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:21 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:21 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:21 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:21 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:21 | SYSTEM | user 5062011 needs pre-consume ＄0.000002 (funding=wallet) 
+[ERR] 2026/12/11 - 05:38:21 | SYSTEM | channel error (channel #50620110, status code: 429): status_code=429, r33-private-provider-prose 
+
+2026/12/11 05:38:21 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/request_error_monitor.go:214 [35;1msqlite error 1
+[0m[33m[1.000ms] [34;1m[rows:0][0m UPDATE `request_error_monitor_states` SET `id`=id WHERE id = ?
+[WARN] 2026/12/11 - 05:38:21 | SYSTEM | request error monitor capture failed 
+[INFO] 2026/12/11 - 05:38:21 | SYSTEM | record error log: userId=5062011, channelId=50620110, modelName=r33-http-routing, tokenName=, content=status_code=429, The upstream provider is rate limiting requests. 
+[INFO] 2026/12/11 - 05:38:21 | 202612102138216897638008268d9d6MJC1IPA5 | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:21 | 202612102138216897638008268d9d6MJC1IPA5 | record consume log: userId=5062011, params={"channel_id":50620111,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620110,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620110,"group":"default","error_source":"upstream","elapsed_ms":26,"decision":{"action":"record","reason":"channel_429_recorded","source":"upstream"},"health":"unchanged","channel_429_avoid":{"channel_id":50620110,"action":"record","count":1,"threshold":1,"cooldown_seconds":60,"cooldown_until":1796938761670,"shared_store":"local"}},{"attempt":1,"channel_id":50620110,"group":"default","status":429,"error_code":"rate_limit_exceeded","error_source":"upstream","elapsed_ms":26,"decision":{"action":"failure","reason":"upstream_failure","source":"upstream"}},{"attempt":1,"channel_id":50620110,"group":"default","status":429,"error_code":"rate_limit_exceeded","error_source":"upstream","elapsed_ms":26,"decision":{"action":"retry","reason":"upstream_rate_limit","source":"upstream"},"health":"unchanged"},{"attempt":1,"channel_id":50620110,"group":"default","elapsed_ms":26,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620110,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938761670,"shared_store":"local"}},{"attempt":2,"channel_id":50620111,"group":"default","elapsed_ms":26,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":2,"channel_id":50620111,"group":"default","elapsed_ms":88,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620110","50620111"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+[INFO] 2026/12/11 - 05:38:21 | SYSTEM | user 5062011 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:21 | 202612102138217700717008268d9d6N1XsGxqU | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:21 | 202612102138217700717008268d9d6N1XsGxqU | record consume log: userId=5062011, params={"channel_id":50620111,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":0,"channel_id":50620110,"elapsed_ms":0,"decision":{"action":"select","reason":"channel_429_cooldown","source":"routing"},"health":"unchanged","channel_429_avoid":{"channel_id":50620110,"action":"channel_429_cooldown","threshold":1,"cooldown_seconds":60,"cooldown_until":1796938761670,"shared_store":"local"}},{"attempt":1,"channel_id":50620111,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620111,"group":"default","elapsed_ms":61,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620111"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:21 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.514ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:21 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:21 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:21 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:23 | SQL_DSN not set, using SQLite as database 
+
+2026/12/11 05:38:24 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.517ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:24 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:24 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:24 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+[SYS] 2026/12/11 - 05:38:24 | channels synced from database 
+[INFO] 2026/12/11 - 05:38:24 | SYSTEM | user 5062012 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:24 | 202612102138242693814008268d9d6EfJJlZS2 | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:24 | 202612102138242693814008268d9d6EfJJlZS2 | record consume log: userId=5062012, params={"channel_id":50620121,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"2","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620120,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620120,"group":"default","status":429,"error_code":"channel_capacity_saturated","error_source":"local","elapsed_ms":1,"decision":{"action":"select","reason":"channel_capacity_saturated","source":"capacity"},"health":"unchanged"},{"attempt":1,"channel_id":50620121,"group":"default","elapsed_ms":1,"decision":{"action":"select","reason":"avoid_failed_channels","source":"routing"}},{"attempt":2,"channel_id":50620121,"group":"default","elapsed_ms":1,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":2,"channel_id":50620121,"group":"default","elapsed_ms":71,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620121"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+[INFO] 2026/12/11 - 05:38:24 | SYSTEM | user 5062012 needs pre-consume ＄0.000002 (funding=wallet) 
+[INFO] 2026/12/11 - 05:38:24 | 202612102138243562078008268d9d6siBtCc8l | pre-consumed quota matches the actual quota, no adjustment: ＄0.000002 (per-request billing) 
+[INFO] 2026/12/11 - 05:38:24 | 202612102138243562078008268d9d6siBtCc8l | record consume log: userId=5062012, params={"channel_id":50620120,"prompt_tokens":1,"completion_tokens":1,"model_name":"r33-http-routing","token_name":"","quota":1,"content":null,"token_id":1,"use_time_seconds":0,"is_stream":false,"group":"default","other":{"admin_info":{"key_entry_id":"1","key_name":"","key_remark":"","request_policy":[{"attempt":1,"channel_id":50620120,"group":"default","elapsed_ms":0,"decision":{"action":"attempt","reason":"channel_selected","source":"routing"}},{"attempt":1,"channel_id":50620120,"group":"default","elapsed_ms":62,"decision":{"action":"success","reason":"request_completed","source":"upstream"}}],"usage_billing_path":"upstream","use_channel":["50620120"]},"billing_preference":"wallet_only","billing_source":"wallet","cache_ratio":0,"cache_tokens":0,"completion_ratio":0,"frt":-1000,"group_ratio":1,"model_price":0.000002,"model_ratio":0,"request_conversion":["OpenAI Responses"],"request_path":"/v1/responses","user_group_ratio":-1}} 
+
+2026/12/11 05:38:24 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:24 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+
+2026/12/11 05:38:24 [31;1mE:/MyNewProjects/Temp/new-api-channel-429-avoid-20261210/model/system_sync_task.go:101 [35;1msqlite error 1
+[0m[33m[0.000ms] [34;1m[rows:0][0m INSERT INTO `system_tasks` (`task_id`,`type`,`status`,`active_key`,`payload`,`state`,`result`,`error`,`locked_by`,`created_at`,`updated_at`) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING `id`
+[SYS] 2026/12/11 - 05:38:24 | failed to bump sync topic channels: SQL logic error: no such table: system_tasks (1) 
+--- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests (31.64s)
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/threshold_one_avoids_highest_priority_on_the_next_request (2.47s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falsethresho877283466\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/threshold_two_needs_two_real_upstream_attempts (2.66s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falsethresho809966126\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/switch_off_preserves_repeated_highest-priority_routing (2.49s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falseswitch_3992248439\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/received_429_still_counts_after_status_mapping (2.23s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falsereceive145284086\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/same_request_retry_avoids_the_recorded_channel_without_extra_retry_budget (3.03s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falsesame_re347165254\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=false/capacity_429_never_records_cooldown (2.73s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=falsecapacit2411646826\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/threshold_one_avoids_highest_priority_on_the_next_request (2.98s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=truethreshol3501990242\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/threshold_two_needs_two_real_upstream_attempts (2.32s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=truethreshol3185976135\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/switch_off_preserves_repeated_highest-priority_routing (2.79s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=trueswitch_o2762176583\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/received_429_still_counts_after_status_mapping (2.51s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=truereceived3328070365\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/same_request_retry_avoids_the_recorded_channel_without_extra_retry_budget (2.60s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=truesame_req2360181150\001\responses.db: The process cannot access the file because it is being used by another process.
+    --- FAIL: TestChannel429AvoidHTTPRoutingAcrossRequests/cache=true/capacity_429_never_records_cooldown (2.84s)
+        testing.go:1464: TempDir RemoveAll cleanup: unlinkat D:\AppData\Local\Temp\TestChannel429AvoidHTTPRoutingAcrossRequestscache=truecapacity3181994067\001\responses.db: The process cannot access the file because it is being used by another process.
+FAIL
+FAIL	github.com/QuantumNous/new-api/controller	33.088s
+FAIL

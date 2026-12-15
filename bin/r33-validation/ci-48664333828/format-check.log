@@ -1,0 +1,2 @@
+$ node scripts/format-with-protected-headers.mjs --check scripts/add-missing-keys.mjs src/features/channels/components/__tests__/channel-configuration.test.tsx
+Finished in 16ms on 2 files using 24 threads.

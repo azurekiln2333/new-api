@@ -1,0 +1,162 @@
+[
+  {
+    "path": ".trellis/spec/backend/node-coordination.md",
+    "sha256": "ACAAFCCE46FF3A095A68DE00E47B47D590F06C764CA264392898A07BB5F3AFAC",
+    "bytes": 10384
+  },
+  {
+    "path": "controller/channel.go",
+    "sha256": "E0F8F74EC81479874ECC260052C1DE378DFF8FCB0926E3239913D658A60F5DCA",
+    "bytes": 123490
+  },
+  {
+    "path": "controller/relay.go",
+    "sha256": "377BCA328C2CE8FFF62F9AC4C5B23D117F826F7AB78CF418119EAE23EC008288",
+    "bytes": 73369
+  },
+  {
+    "path": "model/ability.go",
+    "sha256": "7B8B8FE7AEAEAB08049865FD14668C3BFFEE2B4E0825D4D385386E3DD733ED1A",
+    "bytes": 16100
+  },
+  {
+    "path": "model/channel_cache.go",
+    "sha256": "E10FBB3D4D599210A6B77D6A203DB8D753D81911CF951808F10D498D359197F0",
+    "bytes": 25151
+  },
+  {
+    "path": "model/channel_constraint.go",
+    "sha256": "B6AF770740B52F65745696A6DF62EEA6C00B958663A5F3C8D7199150ADB8E0D7",
+    "bytes": 11294
+  },
+  {
+    "path": "relay/relay_task.go",
+    "sha256": "A268AF24F48C6BE3EAD88B9ABCA552CA2F3B3AC1A4DB27A3CB358F76B5081794",
+    "bytes": 28552
+  },
+  {
+    "path": "relaykit/dto/channel_429_avoid.go",
+    "sha256": "ABAD136DA5C430CF1716A1EE3B4BF7B880F053F428F07B902C31353E525FF04B",
+    "bytes": 1696
+  },
+  {
+    "path": "relaykit/dto/channel_429_avoid.json",
+    "sha256": "78ED589190E7384A381946AD8ECC87F05082022AA02EB84B2A031232C8C72DC7",
+    "bytes": 145
+  },
+  {
+    "path": "relaykit/dto/channel_settings.go",
+    "sha256": "000498EE2423CB9EE2E9CD53E78339EB0B26153823F10ECBE89C6B7AAB26D3E4",
+    "bytes": 36989
+  },
+  {
+    "path": "service/channel_429_avoid.go",
+    "sha256": "872D98AAA43D1F42BD67191ABE63EC81532BAE35B377C596E304ACCEFC359713",
+    "bytes": 10187
+  },
+  {
+    "path": "service/channel_429_selection.go",
+    "sha256": "8C52537FCE1FCECEA9C0F272CA50605CFF8EAAA3A7DE7F342C1F7DC536239FDD",
+    "bytes": 5029
+  },
+  {
+    "path": "service/channel_select.go",
+    "sha256": "9B2ED3E35BB6A66CADC44C89C7FF0670F9EF3A199D0EB671EED0352CCF4E9949",
+    "bytes": 28906
+  },
+  {
+    "path": "service/relay_error.go",
+    "sha256": "E0FD7A5872557CDF73E6FE4B6F0D1D276887A938221DC64FD3BE90BAE65BDC77",
+    "bytes": 15294
+  },
+  {
+    "path": "service/request_policy.go",
+    "sha256": "322CD8D6DC4350E370E78AD8536A36A09232BDC2DC57A79131F8ED693D3F1B88",
+    "bytes": 9879
+  },
+  {
+    "path": "web/scripts/add-missing-keys.mjs",
+    "sha256": "8F1D7890063BA114447E214504C39DC0AE81468EC8903AD74387C2EE3D8B8BEE",
+    "bytes": 241899
+  },
+  {
+    "path": "web/src/features/channels/components/__tests__/channel-configuration.test.tsx",
+    "sha256": "5F35F3E5A7384EEBE3296F4DF73103AC643DE18ED89774E333FE897A66629C3A",
+    "bytes": 198270
+  },
+  {
+    "path": "web/src/features/channels/components/drawers/channel-mutate-drawer.tsx",
+    "sha256": "7337B6B302D59A850F3C9B1471402D0DA127F922ADF320BB3D16A1B995DCFBC9",
+    "bytes": 227956
+  },
+  {
+    "path": "web/src/features/channels/lib/channel-configuration.ts",
+    "sha256": "C6CF4FE7FE3F637E627AE79E88F818A344C46F2EADDDF55A9FE5E6A04B3183E8",
+    "bytes": 8741
+  },
+  {
+    "path": "web/src/features/channels/lib/channel-form-errors.ts",
+    "sha256": "1A3583BFC14AA7B5D3E681018D359D219B6F989E26F8CE79ED5C0BF282C28FD0",
+    "bytes": 2241
+  },
+  {
+    "path": "web/src/features/channels/lib/channel-form.ts",
+    "sha256": "D98FC4F67D584F9DD461779FB100C45F8A91295478863E4AABA8A5ED5DC4A6C6",
+    "bytes": 47165
+  },
+  {
+    "path": "web/src/features/channels/types.ts",
+    "sha256": "6B5266059044CB68C9A861155486B5FA8B82B9A20B2851A0E4D6B50F51E939ED",
+    "bytes": 23204
+  },
+  {
+    "path": "web/src/features/system-settings/request-policies/api.ts",
+    "sha256": "F3DC2DCC3093318C4FAF6AAAF9C8B470AAC58F1738A95922EBA718F11E2E58CB",
+    "bytes": 2931
+  },
+  {
+    "path": "web/src/features/system-settings/request-policies/decision-record.tsx",
+    "sha256": "41511BFA614D535BF85334BF4729CC8C837E490BA4E904E340B5F3403C241952",
+    "bytes": 3367
+  },
+  {
+    "path": "web/src/features/system-settings/request-policies/policy-label.ts",
+    "sha256": "0D80917B8BDAE9499F1F595E58B5FC23EDCEA34511F561359079BCCE15EF8ACD",
+    "bytes": 3363
+  },
+  {
+    "path": "web/src/i18n/locales/en.json",
+    "sha256": "CFF97F5E1BF3F71D8E1CE1218CBB5D0E657BD189EEF98A9905DEEBEFAA79AAB8",
+    "bytes": 675440
+  },
+  {
+    "path": "web/src/i18n/locales/fr.json",
+    "sha256": "76F4AC0D666DD1A8257923E1D110A333561638AF4F0FDD756ADE849E2306F584",
+    "bytes": 762244
+  },
+  {
+    "path": "web/src/i18n/locales/ja.json",
+    "sha256": "A1C9ACCCDEE88BC59ADC5EBB4F688E11094AB4394D9DFEB7D8572838E513C2D8",
+    "bytes": 816518
+  },
+  {
+    "path": "web/src/i18n/locales/ru.json",
+    "sha256": "23AF3BF125696104C646AD04DE17765C4959C2A9C6E72DEE1FB4576A3A8B9B8B",
+    "bytes": 978247
+  },
+  {
+    "path": "web/src/i18n/locales/vi.json",
+    "sha256": "D0C1D243A55F25D3000083BBDEF8FC407E30522ABF9B90BF5E9459DB8C0E94DC",
+    "bytes": 785471
+  },
+  {
+    "path": "web/src/i18n/locales/zh-TW.json",
+    "sha256": "E3A4668487412A4DA7E226FD3446131B57795AC5FE92182DD7E3BBC86B845118",
+    "bytes": 654488
+  },
+  {
+    "path": "web/src/i18n/locales/zh.json",
+    "sha256": "169F93D60D559F5F1817C9A7383112E855EB56E57FC38C2687AB3FB3E1B5838E",
+    "bytes": 652459
+  }
+]
