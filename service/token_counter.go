@@ -1,11 +1,14 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -131,7 +134,7 @@ func PrepareRequestTokenEstimate(c *gin.Context, info *relaycommon.RelayInfo) (i
 		}
 		textMeta := *exactMeta
 		textMeta.Files = nil
-		tokens, countErr := CountRequestToken(c, &textMeta, &frozen)
+		tokens, countErr := countRequestToken(c, &textMeta, &frozen, &fallbackPromptPrefixes)
 		if countErr != nil {
 			logger.LogWarn(c, common.LogText("request token fallback failed"))
 			return 0
@@ -146,6 +149,10 @@ func PrepareRequestTokenEstimate(c *gin.Context, info *relaycommon.RelayInfo) (i
 // switch. Utility endpoints such as Claude's messages/count_tokens must remain
 // available even when operators disable request-token estimation for relays.
 func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
+	return countRequestToken(c, meta, info, nil)
+}
+
+func countRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo, prefixes *promptPrefixCache) (int, error) {
 	if meta == nil {
 		return 0, errors.New("token count meta is nil")
 	}
@@ -191,6 +198,8 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 
 	if meta.TokenType == types.TokenTypeTextNumber {
 		tkm += utf8.RuneCountInString(meta.CombineText)
+	} else if prefixes != nil {
+		tkm = prefixes.count(info, model, meta.CombineText, tokenkit.Count)
 	} else {
 		tkm += tokenkit.Count(model, meta.CombineText)
 	}
@@ -376,4 +385,84 @@ func CountAudioTokenOutput(audioBase64 string, audioFormat string) (int, error) 
 	}
 	// duration 来自上游返回的音频元数据，饱和转换防止 int 回绕
 	return common.QuotaFromFloat(duration / 60 * 200 / 0.24), nil
+}
+
+// One fixed-size entry per slot. Collisions evict a count, never an identity
+// check. No prompt, model string or conversation identifier is retained.
+var fallbackPromptPrefixes promptPrefixCache
+
+type promptPrefixCache struct {
+	mu      sync.Mutex
+	entries [2048]promptPrefix
+}
+
+type promptPrefix struct {
+	user, token   int
+	model, digest [sha256.Size]byte
+	end, tokens   int
+}
+
+// Both cl100k and o200k end a piece after LF followed by an ASCII letter.
+// This also resets tokenkit's long-run splitting. Other families round a
+// fractional estimate once over the entire text and cannot be split here.
+func (cache *promptPrefixCache) count(info *relaycommon.RelayInfo, model, text string, count func(string, string) int) int {
+	const minimum = 16 << 10
+	if len(text) <= minimum || tokenkit.ModelFamily(model) != tokenkit.FamilyOpenAI {
+		return count(model, text)
+	}
+	end := len(text) - 1
+	for end >= minimum {
+		next := text[end]
+		if text[end-1] == '\n' && (next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z') {
+			break
+		}
+		end--
+	}
+	if end < minimum {
+		return count(model, text)
+	}
+	current := promptPrefix{user: info.UserId, token: info.TokenId, model: sha256.Sum256([]byte(model)), end: end}
+	// Shared system prompts should not funnel unrelated owners into one slot.
+	var key [16 + sha256.Size + 1024]byte
+	binary.LittleEndian.PutUint64(key[:8], uint64(current.user))
+	binary.LittleEndian.PutUint64(key[8:16], uint64(current.token))
+	copy(key[16:], current.model[:])
+	copy(key[16+sha256.Size:], text[:1024])
+	lead := sha256.Sum256(key[:])
+	index := int(binary.LittleEndian.Uint16(lead[:])) % len(cache.entries)
+	cache.mu.Lock()
+	previous := cache.entries[index]
+	cache.mu.Unlock()
+	// Stream the prefix through one bounded scratch buffer. When history
+	// grows, continue the same hash past the previously cached boundary.
+	digest := sha256.New()
+	var scratch [8192]byte
+	start, hashed := 0, 0
+	hashThrough := func(limit int) {
+		for hashed < limit {
+			n := copy(scratch[:], text[hashed:limit])
+			_, _ = digest.Write(scratch[:n])
+			hashed += n
+		}
+		digest.Sum(current.digest[:0])
+	}
+	if previous.end >= minimum && previous.end <= end &&
+		previous.user == current.user && previous.token == current.token && previous.model == current.model {
+		next := text[previous.end]
+		if next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z' {
+			hashThrough(previous.end)
+			if current.digest == previous.digest {
+				current.tokens = previous.tokens
+				start = previous.end
+			}
+		}
+	}
+	if start < end {
+		current.tokens += count(model, text[start:end])
+		hashThrough(end)
+		cache.mu.Lock()
+		cache.entries[index] = current
+		cache.mu.Unlock()
+	}
+	return current.tokens + count(model, text[end:])
 }

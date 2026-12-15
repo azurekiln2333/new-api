@@ -31,12 +31,13 @@ type SystemInstance struct {
 }
 
 type SystemInstanceResponse struct {
-	NodeName          string `json:"node_name"`
-	Status            string `json:"status"`
-	StaleAfterSeconds int64  `json:"stale_after_seconds"`
-	StartedAt         int64  `json:"started_at"`
-	LastSeenAt        int64  `json:"last_seen_at"`
-	Info              any    `json:"info"`
+	Rotation          *InstanceRotation `json:"rotation,omitempty"`
+	NodeName          string            `json:"node_name"`
+	Status            string            `json:"status"`
+	StaleAfterSeconds int64             `json:"stale_after_seconds"`
+	StartedAt         int64             `json:"started_at"`
+	LastSeenAt        int64             `json:"last_seen_at"`
+	Info              any               `json:"info"`
 }
 
 func (instance *SystemInstance) BeforeCreate(_ *gorm.DB) error {
@@ -179,13 +180,17 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 	if now-instance.LastSeenAt > SystemInstanceStaleAfterSeconds {
 		status = SystemInstanceStatusStale
 	}
+	info := decodeSystemInstanceInfo(instance.Info)
+	if fields, ok := info.(map[string]any); ok {
+		delete(fields, "boot_id")
+	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,
 		Status:            status,
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
 		LastSeenAt:        instance.LastSeenAt,
-		Info:              decodeSystemInstanceInfo(instance.Info),
+		Info:              info,
 	}
 }
 

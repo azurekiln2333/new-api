@@ -277,6 +277,7 @@ func main() {
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
+	verifyInstanceDNSMigration(phase)
 	verifySessionSigningKeyMigration(phase)
 	verifyNoticeInteractionMigration(phase, shared, logTables)
 
@@ -308,6 +309,62 @@ func main() {
 	}
 	verifyAuditLogMigration(phase, shared, logTables)
 	verifyAuditOutboxMigration(phase)
+}
+
+// The probe also runs in the previous release. Avoid new model symbols and
+// keep the binding disabled throughout both startups.
+func verifyInstanceDNSMigration(phase string) {
+	manifest := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".instance-dns.json"
+	var previous map[string]migrationTableSnapshot
+	if phase != "seed" && phase != "fresh-first" {
+		data, err := os.ReadFile(manifest)
+		if err != nil || common.Unmarshal(data, &previous) != nil {
+			fail("read instance DNS migration manifest")
+		}
+	}
+	current := make(map[string]migrationTableSnapshot)
+	for _, fixture := range []struct {
+		table, primary string
+		row            map[string]any
+	}{
+		{"instance_dns_settings", "id", map[string]any{
+			"id": 1, "enabled": false, "binding_id": "migration", "record_name": "node.example.org",
+			"revision": "before-restart", "sealed_token": "fixture",
+		}},
+		{"instance_dns_states", "node_name", map[string]any{
+			"node_name": "migration-node", "binding_id": "migration", "manual_out": true, "version": 3,
+			"pending_id": "retained-intent", "pending_action": "create", "pending_ip": "192.0.2.1",
+		}},
+	} {
+		if phase == "seed" && !model.DB.Migrator().HasTable(fixture.table) {
+			continue
+		}
+		baseline, exists := previous[fixture.table]
+		if !exists {
+			if strings.HasSuffix(phase, "-second") {
+				fail("missing first instance DNS startup snapshot for %s", fixture.table)
+			}
+			if err := model.DB.Table(fixture.table).Create(fixture.row).Error; err != nil {
+				fail("seed %s: %v", fixture.table, err)
+			}
+		}
+		snapshot := readMigrationTable(fixture.table, fixture.primary)
+		if exists {
+			assertMigrationTable(baseline, snapshot, 0)
+			if strings.HasSuffix(phase, "-second") && !reflect.DeepEqual(baseline, snapshot) {
+				fail("second startup changed %s", fixture.table)
+			}
+		}
+		assertMigrationConstraints(snapshot)
+		current[fixture.table] = snapshot
+	}
+	if phase == "seed" || strings.HasSuffix(phase, "-first") {
+		data, err := common.Marshal(current)
+		if err != nil || os.WriteFile(manifest, data, 0o600) != nil {
+			fail("write instance DNS migration manifest")
+		}
+	}
+	fmt.Printf("verified instance DNS phase=%s database=%s tables=%d\n", phase, model.DB.Dialector.Name(), len(current))
 }
 
 func verifySessionSigningKeyMigration(phase string) {

@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
+import { LoadingState } from '@/components/loading-state'
 import { RichContent } from '@/components/rich-content'
 import { useTheme } from '@/context/theme-provider'
 import { useSystemConfig } from '@/hooks/use-system-config'
@@ -37,8 +38,9 @@ export function Home() {
   const { resolvedTheme } = useTheme()
   const { siteStartedAt } = useSystemConfig()
   const { auth } = useAuthStore()
-  const isAuthenticated = !!auth.user
-  const { content, isLoaded, isUrl } = useHomePageContent()
+  // The dashboard guard resolves the same pending session before granting access.
+  const showGuestActions = !auth.user && auth.bootstrapState !== 'checking'
+  const { content, isUrl, isLoaded } = useHomePageContent()
 
   const syncIframePreferences = useCallback(() => {
     try {
@@ -61,17 +63,18 @@ export function Home() {
     }
   }, [isUrl, syncIframePreferences])
 
-  if (!isLoaded) {
+  if (
+    !isLoaded &&
+    document.documentElement.dataset.customHomePage !== 'false'
+  ) {
     return (
-      <PublicLayout showMainContainer={false}>
-        <main className='flex min-h-screen items-center justify-center'>
-          <div className='text-muted-foreground'>{t('Loading...')}</div>
-        </main>
-      </PublicLayout>
+      <main data-home-pending>
+        <LoadingState className='min-h-screen' />
+      </main>
     )
   }
 
-  if (content) {
+  if (isLoaded && content) {
     if (isUrl) {
       return (
         <PublicLayout showMainContainer={false}>
@@ -127,7 +130,7 @@ export function Home() {
     <div className='kiln-public-home'>
       <PublicLayout showMainContainer={false}>
         <div className='kiln-shell'>
-          <KilnHome isAuthenticated={isAuthenticated} />
+          <KilnHome showGuestActions={showGuestActions} />
           <Footer
             className='kiln-footer'
             footerAddon={<SiteAge startedAt={siteStartedAt} compact />}

@@ -40,6 +40,8 @@ export type SystemInstanceInfo = {
   }
   host?: {
     hostname?: string
+    public_ip?: string
+    ip_source?: string
     [key: string]: unknown
   }
   resources?: {
@@ -73,6 +75,43 @@ export type SystemInstanceInfo = {
   [key: string]: unknown
 }
 
+export type InstanceHealthStatus =
+  | 'healthy'
+  | 'unhealthy'
+  | 'stale'
+  | 'unconfigured'
+  | 'duplicate'
+  | 'unknown'
+  | 'tls_failed'
+  | 'identity_failed'
+  | 'unreachable'
+
+export type InstanceDNSStatus =
+  | 'active'
+  | 'pending'
+  | 'removed'
+  | 'conflict'
+  | 'last_healthy'
+  | 'error'
+  | 'disabled'
+
+export type InstanceDNSState = {
+  node_name: string
+  managed_ip: string
+  health: InstanceHealthStatus
+  dns: InstanceDNSStatus
+  last_check: number
+  manual_out: boolean
+  version: number
+}
+
+export type InstanceRotation = InstanceDNSState & {
+  enabled: boolean
+  probe_mode: 'origin_ca' | 'public' | 'direct'
+  port: number
+  revision: string
+}
+
 export type SystemInstance = {
   node_name: string
   status: SystemInstanceStatus
@@ -80,6 +119,7 @@ export type SystemInstance = {
   started_at: number
   last_seen_at: number
   info?: SystemInstanceInfo
+  rotation?: InstanceRotation
 }
 
 export type SystemInstanceListResponse = {

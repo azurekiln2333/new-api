@@ -40,7 +40,7 @@ export default defineConfig({
     {
       name: 'webkit-homepage-touch',
       testMatch: 'homepage.spec.ts',
-      grep: /touch homepage/,
+      grep: /touch homepage|homepage (?:stays painted|load timings)/,
       use: { browserName: 'webkit' },
     },
   ],

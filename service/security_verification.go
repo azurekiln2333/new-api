@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -48,9 +49,12 @@ const (
 	// Security audit operations are root-only and always need a fresh proof.
 	// clear and export bind to the action and session only; retention binds to
 	// the exact day value it will write.
-	VerificationScopeAuditClear     = "audit.clear"
-	VerificationScopeAuditExport    = "audit.export"
-	VerificationScopeAuditRetention = "audit.retention"
+	VerificationScopeInstanceDNSUpdate   = "instance_dns.update"
+	VerificationScopeInstanceDNSTest     = "instance_dns.test"
+	VerificationScopeInstanceDNSRotation = "instance_dns.rotation"
+	VerificationScopeAuditClear          = "audit.clear"
+	VerificationScopeAuditExport         = "audit.export"
+	VerificationScopeAuditRetention      = "audit.retention"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -379,6 +383,15 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
+		var digest string
+		if len(fields) != 1 || common.Unmarshal(fields["digest"], &digest) != nil || len(digest) != 64 || strings.ToLower(digest) != digest {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = map[string]string{"digest": digest}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport:
 		if len(fields) != 0 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -480,7 +493,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
+	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -569,7 +583,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention:
+				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

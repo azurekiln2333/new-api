@@ -262,10 +262,13 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeLogin:                "",
 	// The security audit writes are root-only browser actions: a personal
 	// access token must never obtain their proof.
-	VerificationScopeAuditClear:     "",
-	VerificationScopeAuditExport:    "",
-	VerificationScopeAuditRetention: "",
-	VerificationScopeAccountManage:  "",
+	VerificationScopeInstanceDNSUpdate:   "",
+	VerificationScopeInstanceDNSTest:     "",
+	VerificationScopeInstanceDNSRotation: "",
+	VerificationScopeAuditClear:          "",
+	VerificationScopeAuditExport:         "",
+	VerificationScopeAuditRetention:      "",
+	VerificationScopeAccountManage:       "",
 	// Managed proxy writes are root-only browser actions. A personal access
 	// token must never obtain their proof, because the same token could then
 	// mint write-only proxy credentials it cannot otherwise read.

@@ -1208,20 +1208,21 @@ jobs:
             TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -v ./model -run '^TestRepairChannelMappedKeyAbilitiesUpgrade$'
           done
 
-      - name: Verify channel sync acknowledgement on SQLite, MySQL and PostgreSQL
+      - name: Verify channel sync acknowledgement and DNS rotation on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './service'))) }}
         run: |
           for DIALECT in sqlite mysql postgres; do
-            TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -json ./service -run '^TestNodeSyncChannelReloadFailureKeepsRevisionUntilPublication$' | tee "node-sync-$DIALECT.jsonl"
+            TEST_TASK_DB_DIALECT=$DIALECT go test -p 1 -count=1 -json ./service -run '^(TestNodeSyncChannelReloadFailureKeepsRevisionUntilPublication|TestInstanceDNSRotation)$' | tee "node-sync-$DIALECT.jsonl"
           done
           python3 - <<'PY'
           import json
           from pathlib import Path
 
-          target = "TestNodeSyncChannelReloadFailureKeepsRevisionUntilPublication"
+          targets = ("TestNodeSyncChannelReloadFailureKeepsRevisionUntilPublication", "TestInstanceDNSRotation")
           for dialect in ("sqlite", "mysql", "postgres"):
               events = [json.loads(line) for line in Path(f"node-sync-{dialect}.jsonl").read_text().splitlines() if line.strip()]
-              assert any(event.get("Test") == target and event.get("Action") == "pass" for event in events), f"missing passed {dialect} node-sync regression"
+              for target in targets:
+                  assert any(event.get("Test") == target and event.get("Action") == "pass" for event in events), f"missing passed {dialect} {target}"
               assert not any(event.get("Action") == "skip" for event in events), f"skipped {dialect} node-sync regression"
           PY
 
@@ -2587,6 +2588,8 @@ jobs:
 
       - name: Build embedded frontend
         working-directory: web
+        env:
+          VITE_REACT_APP_VERSION: ${{ github.sha }}
         run: bun run build
 
       - name: Configure isolated application paths
@@ -2598,6 +2601,7 @@ jobs:
         run: go build -o "$E2E_APP_BINARY" .
 
       - name: Install E2E dependencies
+        id: e2e_dependencies
         working-directory: e2e/web
         run: bun install
 
@@ -2609,27 +2613,104 @@ jobs:
           if-no-files-found: error
 
       - name: Typecheck E2E helpers and specs
+        id: e2e_typecheck
         working-directory: e2e/web
         run: bun run typecheck
 
       - name: Install Chromium and mobile homepage WebKit
+        id: homepage_browsers
+        if: ${{ !cancelled() && steps.e2e_dependencies.outcome == 'success' }}
         working-directory: e2e/web
-        run: bunx playwright install --with-deps chromium webkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-server0 ffmpeg
+          bunx playwright install --with-deps chromium webkit
 
-      - name: Capture public production homepage on mobile browsers
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 94 }}
+      - name: Verify homepage browsers launch
+        id: homepage_browser_smoke
+        if: ${{ !cancelled() && steps.homepage_browsers.outcome == 'success' }}
+        working-directory: e2e/web
+        run: |
+          node --input-type=module <<'NODE'
+          import { chromium, webkit } from '@playwright/test'
+          for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
+            const browser = await type.launch()
+            console.log(`${name} launch ok (${browser.version()})`)
+            await browser.close()
+          }
+          NODE
+
+      - name: Start candidate app for homepage capture
+        id: homepage_candidate_server
+        if: ${{ !cancelled() && steps.homepage_browser_smoke.outcome == 'success' && github.event_name == 'pull_request' && github.head_ref == 'perf/homepage-loading-r62-20261213' }}
         working-directory: e2e/web
         env:
-          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/pr94-production-mobile
+          PORT: '3001'
+          E2E_APP_BINARY: ${{ runner.temp }}/new-api-e2e
+          E2E_SQLITE_PATH: ${{ runner.temp }}/new-api-e2e-homepage.sqlite
+        run: |
+          bun run start-server.ts > "$RUNNER_TEMP/homepage-candidate-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/homepage-candidate-server.pid"
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:3001/api/setup > "$RUNNER_TEMP/homepage-candidate-setup.json"; then
+              break
+            fi
+            sleep 1
+          done
+          test -s "$RUNNER_TEMP/homepage-candidate-setup.json"
+          if grep -q '"status":false' "$RUNNER_TEMP/homepage-candidate-setup.json"; then
+            curl --fail --silent --show-error -X POST http://127.0.0.1:3001/api/setup \
+              -H 'content-type: application/json' \
+              --data '{"username":"root","password":"E2e-Root-Passw0rd!","confirmPassword":"E2e-Root-Passw0rd!","SelfUseModeEnabled":false,"DemoSiteEnabled":false}'
+          fi
+          curl --fail --silent --show-error http://127.0.0.1:3001/api/setup | grep -q '"status":true'
+
+      - name: Capture public production homepage loading
+        if: ${{ !cancelled() && steps.homepage_browser_smoke.outcome == 'success' && github.event_name == 'pull_request' && github.head_ref == 'perf/homepage-loading-r62-20261213' }}
+        working-directory: e2e/web
+        env:
+          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/homepage-production
+          HOMEPAGE_CAPTURE_KIND: production-baseline
         run: bun run capture-production-homepage.ts
 
+      - name: Capture candidate homepage loading
+        if: ${{ !cancelled() && steps.homepage_candidate_server.outcome == 'success' }}
+        working-directory: e2e/web
+        env:
+          HOMEPAGE_CAPTURE_URL: http://127.0.0.1:3001/
+          HOMEPAGE_CAPTURE_DIR: ${{ runner.temp }}/homepage-candidate
+          HOMEPAGE_CAPTURE_KIND: candidate
+          HOMEPAGE_CAPTURE_SOURCE_SHA: ${{ github.sha }}
+          HOMEPAGE_BASELINE_DIR: ${{ runner.temp }}/homepage-production
+        run: bun run capture-production-homepage.ts
+
+      - name: Extract homepage browser frame sequences
+        if: ${{ !cancelled() && steps.homepage_candidate_server.outcome == 'success' && github.event_name == 'pull_request' && github.head_ref == 'perf/homepage-loading-r62-20261213' }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          videos=("$RUNNER_TEMP"/homepage-production/*.webm "$RUNNER_TEMP"/homepage-candidate/*.webm)
+          test "${#videos[@]}" -eq 12
+          for video in "${videos[@]}"; do
+            test -s "$video"
+            ffmpeg -hide_banner -loglevel error -i "$video" -t 15 -vf fps=30 "${video%.webm}-video-frame-%04d.jpg"
+          done
+
+      - name: Stop candidate homepage app
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/homepage-candidate-server.pid"; then
+            kill "$(cat "$RUNNER_TEMP/homepage-candidate-server.pid")" 2>/dev/null || true
+          fi
+
       - name: Run subscription codes real-browser acceptance
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.e2e_typecheck.outcome == 'success' && steps.homepage_browser_smoke.outcome == 'success' }}
         working-directory: e2e/web
         run: bun run test tests/subscription-codes.spec.ts
 
       - name: Run Playwright smoke suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.e2e_typecheck.outcome == 'success' && steps.homepage_browser_smoke.outcome == 'success' }}
         working-directory: e2e/web
         run: bun run test
 
@@ -2641,7 +2722,9 @@ jobs:
           path: |
             e2e/web/playwright-report/
             e2e/web/test-results/
-            ${{ runner.temp }}/pr94-production-mobile/
+            ${{ runner.temp }}/homepage-production/
+            ${{ runner.temp }}/homepage-candidate/
+            ${{ runner.temp }}/homepage-candidate-server.log
           if-no-files-found: warn
 
   backend_reused:
