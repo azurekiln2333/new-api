@@ -42,6 +42,7 @@ export type SecurityProofScope =
   | 'account.password.set'
   | 'account.password.change'
   | 'account.delete'
+  | 'admin.account.manage'
   | 'admin.user.create'
   | 'admin.user.update'
   | 'admin.user.delete'
@@ -55,6 +56,13 @@ export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
   | { scope: 'channel.key.read'; context: { channel_id: number } }
+  | {
+      scope: 'admin.account.manage'
+      context: {
+        action: 'create' | 'update' | 'delete' | 'update-credentials' | 'import' | 'export'
+        ids: number[]
+      }
+    }
   | {
       scope: 'account.binding.bind'
       context: { provider: string; email?: string; code?: string }
@@ -96,6 +104,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
+        | 'admin.account.manage'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'

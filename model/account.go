@@ -4,6 +4,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -349,6 +350,20 @@ func ListAccounts(ctx context.Context, filter AccountFilter, offset, limit int) 
 }
 
 func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, error) {
+	// Refresh ownership is model/service-internal. Public patches cannot create,
+	// replace or clear the marker, even when its null/blank form looks empty.
+	if _, exists := input.Credentials["_new_api_refresh"]; exists || slices.Contains(input.ClearCredentials, "_new_api_refresh") {
+		return nil, ErrAccountInvalid
+	}
+	// Public patches retain their original capacity even when a persisted
+	// internal refresh intent has its own bounded storage allowance.
+	if input.Credentials != nil {
+		raw, err := common.Marshal(input.Credentials)
+		defer clear(raw)
+		if err != nil || len(raw) > 24000 {
+			return nil, ErrAccountInvalid
+		}
+	}
 	var account Account
 	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
@@ -371,6 +386,7 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			if err != nil {
 				return err
 			}
+			previousIntent := values["_new_api_refresh"]
 			for key, value := range input.Credentials {
 				var text string
 				if common.Unmarshal(value, &text) == nil && text == "" {
@@ -381,11 +397,23 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			for _, key := range input.ClearCredentials {
 				delete(values, key)
 			}
-			raw, err := common.Marshal(values)
-			if err != nil || len(raw) > 24000 {
+			// Size reduction is not evidence that a rotating token was unused.
+			// Public edits cannot clear or transfer an existing owner's intent;
+			// the refresh lifecycle resolves it through exact-envelope CAS.
+			if len(previousIntent) > 0 && !bytes.Equal(previousIntent, values["_new_api_refresh"]) {
 				return ErrAccountInvalid
 			}
+			raw, err := common.Marshal(values)
 			defer clear(raw)
+			if err != nil {
+				return ErrAccountInvalid
+			}
+			if len(raw) > 24000 && (len(previousIntent) == 0 || !bytes.Equal(previousIntent, values["_new_api_refresh"]) ||
+				validateAccountCredentialStorageBudget(values, raw) != nil) {
+				return ErrAccountInvalid
+			}
+			// Preserve the owner's exact intent through metadata edits and manual
+			// token replacement. Only the refresh service resolves token lifetime.
 			account.Credentials, err = common.SealSecret(raw, "accounts/credentials/"+strconv.Itoa(id))
 			if err != nil {
 				return err
@@ -426,6 +454,43 @@ func ClearAccountErrors(ctx context.Context, ids []int) (int64, error) {
 	return result.RowsAffected, result.Error
 }
 
+// validateAccountCredentialStorageBudget separates public credential capacity
+// from the bounded internal intent. Create/import never use this allowance;
+// Update uses it only for an unchanged intent already owned by the locked row.
+func validateAccountCredentialStorageBudget(credentials map[string]common.RawMessage, raw []byte) error {
+	if len(raw) <= 24000 {
+		return nil
+	}
+	intentRaw := credentials["_new_api_refresh"]
+	var fields map[string]common.RawMessage
+	var intent struct {
+		Owner       string `json:"owner"`
+		Fingerprint string `json:"token_fingerprint"`
+	}
+	if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
+		common.Unmarshal(intentRaw, &fields) != nil || len(fields) != 2 || fields["owner"] == nil || fields["token_fingerprint"] == nil ||
+		common.Unmarshal(intentRaw, &intent) != nil || intent.Owner == "" || len(intent.Owner) > 128 || len(intent.Fingerprint) != 64 {
+		return ErrAccountInvalid
+	}
+	fingerprint, decodeErr := hex.DecodeString(intent.Fingerprint)
+	if decodeErr != nil || len(fingerprint) != 32 {
+		return ErrAccountInvalid
+	}
+	public := make(map[string]common.RawMessage, len(credentials)-1)
+	for key, value := range credentials {
+		if key != "_new_api_refresh" {
+			public[key] = value
+		}
+	}
+	publicRaw, marshalErr := common.Marshal(public)
+	publicSize := len(publicRaw)
+	clear(publicRaw)
+	if marshalErr != nil || publicSize > 24000 {
+		return ErrAccountInvalid
+	}
+	return nil
+}
+
 // CompareAndSwapAccountCredentials persists the complete replacement object only
 // for the exact credential identity which authorized an upstream token refresh.
 // Callers retain a pre-request snapshot and serialize network refresh separately.
@@ -434,40 +499,9 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 		return nil, ErrAccountInvalid
 	}
 	raw, err := common.Marshal(credentials)
-	if err != nil {
-		return nil, ErrAccountInvalid
-	}
 	defer clear(raw)
-	if len(raw) > 24000 {
-		// Internal refresh ownership is not user credential capacity. Reserve a
-		// small typed intent budget while retaining every public credential byte.
-		intentRaw := credentials["_new_api_refresh"]
-		var fields map[string]common.RawMessage
-		var intent struct {
-			Owner       string `json:"owner"`
-			Fingerprint string `json:"token_fingerprint"`
-		}
-		if len(raw) > 24576 || len(intentRaw) == 0 || len(intentRaw) > 512 ||
-			common.Unmarshal(intentRaw, &fields) != nil || len(fields) != 2 || fields["owner"] == nil || fields["token_fingerprint"] == nil ||
-			common.Unmarshal(intentRaw, &intent) != nil || intent.Owner == "" || len(intent.Owner) > 128 || len(intent.Fingerprint) != 64 {
-			return nil, ErrAccountInvalid
-		}
-		fingerprint, decodeErr := hex.DecodeString(intent.Fingerprint)
-		if decodeErr != nil || len(fingerprint) != 32 {
-			return nil, ErrAccountInvalid
-		}
-		public := make(map[string]common.RawMessage, len(credentials)-1)
-		for key, value := range credentials {
-			if key != "_new_api_refresh" {
-				public[key] = value
-			}
-		}
-		publicRaw, marshalErr := common.Marshal(public)
-		publicSize := len(publicRaw)
-		clear(publicRaw)
-		if marshalErr != nil || publicSize > 24000 {
-			return nil, ErrAccountInvalid
-		}
+	if err != nil || validateAccountCredentialStorageBudget(credentials, raw) != nil {
+		return nil, ErrAccountInvalid
 	}
 	var current Account
 	err = DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {

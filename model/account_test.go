@@ -286,6 +286,106 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, rotated.Credentials, stored.Credentials, "every rejected budget/intent attempt preserves the committed row")
 			})
+			t.Run("pending intent preserves the full public budget during manual credential recovery", func(t *testing.T) {
+				public := map[string]common.RawMessage{
+					"access_token": common.RawMessage(`"synthetic-recovery-old-access"`),
+					"refresh_token": common.RawMessage(`"synthetic-recovery-old-refresh"`),
+					"retained": common.RawMessage(`{"large":9007199254740993,"enabled":false}`),
+					"padding": common.RawMessage(`""`),
+				}
+				raw, err := common.Marshal(public)
+				require.NoError(t, err)
+				public["padding"] = common.RawMessage(`"` + strings.Repeat("x", 24000-len(raw)) + `"`)
+				raw, err = common.Marshal(public)
+				require.NoError(t, err)
+				require.Len(t, raw, 24000)
+				clear(raw)
+				account, err := CreateAccount(t.Context(), AccountInput{
+					Name: common.GetPointer("manual intent recovery"), Platform: common.GetPointer("openai"), Type: common.GetPointer("oauth"), Credentials: public,
+				})
+				require.NoError(t, err)
+				pending := maps.Clone(public)
+				pending["_new_api_refresh"] = common.RawMessage(`{"owner":"synthetic-pending-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`)
+				claimed, err := CompareAndSwapAccountCredentials(t.Context(), account, pending)
+				require.NoError(t, err)
+
+				for _, input := range []AccountInput{
+					{ClearCredentials: []string{"_new_api_refresh"}},
+					{Credentials: map[string]common.RawMessage{"padding": common.RawMessage(`""`)}, ClearCredentials: []string{"_new_api_refresh"}},
+					{Credentials: map[string]common.RawMessage{"padding": common.RawMessage(`""`), "_new_api_refresh": common.RawMessage(`null`)}},
+					{Credentials: map[string]common.RawMessage{"padding": common.RawMessage(`""`), "_new_api_refresh": common.RawMessage(`{"owner":"synthetic-other-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`)}},
+					{Credentials: map[string]common.RawMessage{"padding": common.RawMessage(`""`), "_new_api_refresh": common.RawMessage(`{"owner":"synthetic-pending-owner","token_fingerprint":"` + strings.Repeat("b", 64) + `"}`)}},
+				} {
+					input.Notes = common.GetPointer("must not erase uncertain ownership")
+					_, err = UpdateAccount(t.Context(), account.Id, input)
+					assert.ErrorIs(t, err, ErrAccountInvalid, "public edits cannot remove or replace an existing refresh intent at any size")
+					stored, err := GetAccount(t.Context(), account.Id)
+					require.NoError(t, err)
+					assert.Equal(t, *claimed, *stored)
+				}
+
+				for _, patch := range []map[string]common.RawMessage{
+					{"padding": common.RawMessage(`"` + strings.Repeat("x", len(public["padding"])-1) + `"`)},
+					{"_new_api_refresh": common.RawMessage(`{"owner":"synthetic-different-owner","token_fingerprint":"` + strings.Repeat("a", 64) + `"}`)},
+					{"_new_api_refresh": common.RawMessage(`{"owner":"synthetic-pending-owner","token_fingerprint":"` + strings.Repeat("b", 64) + `"}`)},
+					pending,
+				} {
+					_, err = UpdateAccount(t.Context(), account.Id, AccountInput{Credentials: patch, Notes: common.GetPointer("must not commit")})
+					assert.ErrorIs(t, err, ErrAccountInvalid, "neither public fields nor a supplied replacement intent gain storage capacity")
+					stored, err := GetAccount(t.Context(), account.Id)
+					require.NoError(t, err)
+					assert.Equal(t, *claimed, *stored, "invalid recovery remains atomic")
+				}
+
+				resealed, err := UpdateAccount(t.Context(), account.Id, AccountInput{
+					Credentials: map[string]common.RawMessage{"refresh_token": public["refresh_token"], "access_token": common.RawMessage(`""`)},
+					ClearCredentials: []string{"absent-user-field"}, Notes: common.GetPointer("keep manual recovery settings"), Priority: common.GetPointer(0),
+				})
+				require.NoError(t, err, "same-token edits must fit without clearing uncertain refresh ownership")
+				opened, err := resealed.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, pending, opened, "same token, blank input and missing clear target preserve every public field and the exact intent")
+				_, err = CompareAndSwapAccountCredentials(t.Context(), claimed, public)
+				assert.ErrorIs(t, err, ErrAccountConflict, "an obsolete owner still cannot clear a resealed intent")
+				require.NoError(t, StoreAccountUsage(t.Context(), resealed, `{"rate_limit":{"primary_window":{"used_percent":12}},"fetched_at":100}`, 100))
+
+				replacement := map[string]common.RawMessage{
+					"access_token": common.RawMessage(`"synthetic-recovery-new-access"`),
+					"refresh_token": common.RawMessage(`"synthetic-recovery-new-refresh"`),
+				}
+				recovered, err := UpdateAccount(t.Context(), account.Id, AccountInput{Credentials: replacement})
+				require.NoError(t, err, "a genuine token replacement retains the complete accepted public capacity")
+				opened, err = recovered.OpenCredentials()
+				require.NoError(t, err)
+				want := maps.Clone(pending)
+				maps.Copy(want, replacement)
+				assert.Equal(t, want, opened, "recovery preserves owner/fingerprint for the refresh service to interpret")
+				assert.Equal(t, "keep manual recovery settings", recovered.Notes)
+				assert.Zero(t, recovered.Priority)
+				assert.Empty(t, recovered.UsageSnapshot)
+				assert.Zero(t, recovered.UsageFetchedAt)
+				assert.NotContains(t, replacement, "_new_api_refresh", "the input patch remains caller-owned")
+				assert.NotContains(t, recovered.Credentials, "synthetic-recovery-new-refresh")
+
+				// The refresh service, not UpdateAccount, claims the new token and
+				// resolves its intent through the same exact-envelope CAS lifecycle.
+				next := maps.Clone(want)
+				next["_new_api_refresh"] = common.RawMessage(`{"owner":"synthetic-successor-owner","token_fingerprint":"` + strings.Repeat("b", 64) + `"}`)
+				successor, err := CompareAndSwapAccountCredentials(t.Context(), recovered, next)
+				require.NoError(t, err)
+				delete(next, "_new_api_refresh")
+				resolved, err := CompareAndSwapAccountCredentials(t.Context(), successor, next)
+				require.NoError(t, err)
+				opened, err = resolved.OpenCredentials()
+				require.NoError(t, err)
+				assert.Equal(t, next, opened)
+				assert.Equal(t, public["retained"], opened["retained"])
+				assert.Equal(t, public["padding"], opened["padding"])
+				raw, err = common.Marshal(opened)
+				require.NoError(t, err)
+				assert.Len(t, raw, 24000, "no imported public field was dropped to make room")
+				clear(raw)
+			})
 			t.Run("usage cache rejects an older response for unchanged credentials", func(t *testing.T) {
 				older, err := GetAccount(t.Context(), zero.Id)
 				require.NoError(t, err)
