@@ -90,6 +90,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPut, path: "/", permission: authz.ChannelWrite, handler: controller.UpdateChannel},
 	{method: http.MethodPost, path: "/status/batch", permission: authz.ChannelOperate, handler: controller.BatchUpdateChannelStatus},
 	{method: http.MethodPost, path: "/:id/status", permission: authz.ChannelOperate, handler: controller.UpdateChannelStatus},
+	{method: http.MethodPost, path: "/:id/hidden", permission: authz.ChannelOperate, handler: controller.UpdateChannelHidden},
 	// Clearing a remembered upstream model refusal restores routing only; no
 	// key, model or status changes, so the operate permission is enough.
 	{method: http.MethodPost, path: "/:id/model_unavailable/restore", permission: authz.ChannelOperate, handler: controller.RestoreChannelModelUnavailability},
@@ -108,6 +109,8 @@ var channelPermissionRoutes = []permissionRoute{
 	// upstream quota and needs the channel operate permission.
 	{method: http.MethodGet, path: "/:id/fingerprint/options", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprintOptions},
 	{method: http.MethodPost, path: "/:id/fingerprint/preview", permission: authz.ChannelOperate, handler: controller.PreviewChannelFingerprint},
+	{method: http.MethodGet, path: "/:id/fingerprint/preview/:preview_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprintPreview},
+	{method: http.MethodPost, path: "/:id/fingerprint/reply", permission: authz.ChannelOperate, handler: controller.SubmitChannelFingerprintReply},
 	{method: http.MethodPost, path: "/:id/fingerprint", permission: authz.ChannelOperate, handler: controller.StartChannelFingerprint},
 	{method: http.MethodGet, path: "/:id/fingerprint/:job_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint/:job_id/cancel", permission: authz.ChannelOperate, handler: controller.CancelChannelFingerprint},

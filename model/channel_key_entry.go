@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -82,25 +83,28 @@ func ProjectChannelKeyEntries(tx *gorm.DB, ctx context.Context, channels []*Chan
 // A credential is not an allocation identity; duplicate static credentials have
 // distinct rows, permissions, revisions and retained budget history.
 type ChannelKeyEntry struct {
-	Id               int64  `json:"id,string" gorm:"primaryKey;autoIncrement"`
-	ChannelId        int    `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
-	Position         int    `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
-	Key              string `json:"-" gorm:"type:text;not null"`
-	CredentialRef    string `json:"-" gorm:"type:varchar(255);not null;default:''"`
-	BoundUserId      int    `json:"bound_user_id" gorm:"not null;default:0"`
-	ScopeMode        string `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
-	UpstreamProtocol string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
-	Models           string `json:"-" gorm:"type:text;not null"`
-	ModelMapping     string `json:"-" gorm:"type:text"`
-	Remark           string `json:"remark" gorm:"type:text"`
-	Status           int    `json:"status" gorm:"not null;default:1"`
-	DisabledReason   string `json:"disabled_reason,omitempty" gorm:"type:text"`
-	DisabledTime     int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
-	ConfigRevision   int64  `json:"config_revision" gorm:"not null;default:1"`
-	RetiredAt        int64  `json:"retired_at" gorm:"not null;default:0"`
-	MergedIntoId     int64  `json:"merged_into_id,string" gorm:"not null;default:0"`
-	CreatedTime      int64  `json:"created_time" gorm:"not null;default:0"`
-	UpdatedTime      int64  `json:"updated_time" gorm:"not null;default:0"`
+	Id                    int64  `json:"id,string" gorm:"primaryKey;autoIncrement"`
+	ChannelId             int    `json:"channel_id" gorm:"not null;index:idx_channel_key_entries_order,priority:1"`
+	Position              int    `json:"position" gorm:"not null;index:idx_channel_key_entries_order,priority:2"`
+	Key                   string `json:"-" gorm:"type:text;not null"`
+	CredentialRef         string `json:"-" gorm:"type:varchar(255);not null;default:''"`
+	BoundUserId           int    `json:"bound_user_id" gorm:"not null;default:0"`
+	ScopeMode             string `json:"scope_mode" gorm:"type:varchar(16);not null;default:'all'"`
+	UpstreamProtocol      string `json:"upstream_protocol" gorm:"type:varchar(16);not null;default:'inherit'"`
+	Models                string `json:"-" gorm:"type:text;not null"`
+	ModelMapping          string `json:"-" gorm:"type:text"`
+	ModelMappingMode      string `json:"model_mapping_mode" gorm:"type:varchar(16)"`
+	Name                  string `json:"name" gorm:"type:text"`
+	Remark                string `json:"remark" gorm:"type:text"`
+	MaxConcurrentRequests *int   `json:"max_concurrent_requests"`
+	Status                int    `json:"status" gorm:"not null;default:1"`
+	DisabledReason        string `json:"disabled_reason,omitempty" gorm:"type:text"`
+	DisabledTime          int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
+	ConfigRevision        int64  `json:"config_revision" gorm:"not null;default:1"`
+	RetiredAt             int64  `json:"retired_at" gorm:"not null;default:0"`
+	MergedIntoId          int64  `json:"merged_into_id,string" gorm:"not null;default:0"`
+	CreatedTime           int64  `json:"created_time" gorm:"not null;default:0"`
+	UpdatedTime           int64  `json:"updated_time" gorm:"not null;default:0"`
 }
 
 func (ChannelKeyEntry) TableName() string { return "channel_key_entries" }
@@ -113,6 +117,16 @@ var (
 	ErrChannelKeyEntryRevisionStale = errors.New("channel key allocation revision is stale")
 	ErrChannelAllocationsInactive   = errors.New("channel allocation budgets are not activated")
 )
+
+// SetName preserves an independent display name under the same portable text
+// constraints as Remark, including intentional whitespace and empty strings.
+func (entry *ChannelKeyEntry) SetName(name string) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > 255 || strings.ContainsRune(name, '\x00') {
+		return common.NewMessage("Invalid parameters")
+	}
+	entry.Name = name
+	return nil
+}
 
 // SetRemark uses the channel memo's 255-character limit without trimming away
 // intentional whitespace. NUL is not portable to PostgreSQL text columns.
@@ -152,8 +166,34 @@ func (entry *ChannelKeyEntry) SetKeyModels(models []string) error {
 	return nil
 }
 
-// Key mappings overlay exact source rules on the channel mapping. Empty input
-// clears the override; bounded JSON objects retain exact model-ID spelling.
+const (
+	KeyModelMappingInherit = "inherit"
+	KeyModelMappingOverlay = "overlay"
+	KeyModelMappingReplace = "replace"
+)
+
+// NormalizeKeyModelMappingMode derives only legacy missing modes. Unknown modes
+// never fall back to inheritance or overlay.
+func NormalizeKeyModelMappingMode(mode, raw string) (string, error) {
+	switch mode {
+	case KeyModelMappingInherit, KeyModelMappingOverlay, KeyModelMappingReplace:
+		return mode, nil
+	case "":
+		normalized, err := normalizeKeyModelMapping(raw)
+		if err != nil {
+			return "", err
+		}
+		if normalized == "" {
+			return KeyModelMappingInherit, nil
+		}
+		return KeyModelMappingOverlay, nil
+	default:
+		return "", errors.New("Invalid key model mapping")
+	}
+}
+
+// Bounded JSON objects retain exact model-ID spelling. Empty input represents
+// an empty map; the mode determines whether it inherits or disables mapping.
 func normalizeKeyModelMapping(raw string) (string, error) {
 	invalid := errors.New("Invalid key model mapping")
 	raw = strings.TrimSpace(raw)
@@ -177,19 +217,69 @@ func normalizeKeyModelMapping(raw string) (string, error) {
 	if len(mapping) == 0 {
 		return "", nil
 	}
-	encoded, err := common.Marshal(mapping)
-	return string(encoded), err
+	// Mapping row order is administrator-authored (including explicit A-Z).
+	// Validate with the shared codec above, then retain that order while using
+	// common.Marshal for JSON string encoding and canonical values. Duplicate
+	// object keys collapse to the same last value as the decoded mapping.
+	var encoded strings.Builder
+	encoded.WriteByte('{')
+	seen := make(map[string]bool, len(mapping))
+	var encodeErr error
+	gjson.Parse(raw).ForEach(func(key, _ gjson.Result) bool {
+		source := key.String()
+		if seen[source] {
+			return true
+		}
+		keyJSON, err := common.Marshal(source)
+		if err != nil {
+			encodeErr = err
+			return false
+		}
+		valueJSON, err := common.Marshal(mapping[source])
+		if err != nil {
+			encodeErr = err
+			return false
+		}
+		if len(seen) > 0 {
+			encoded.WriteByte(',')
+		}
+		seen[source] = true
+		encoded.Write(keyJSON)
+		encoded.WriteByte(':')
+		encoded.Write(valueJSON)
+		return true
+	})
+	if encodeErr != nil {
+		return "", encodeErr
+	}
+	encoded.WriteByte('}')
+	return encoded.String(), nil
 }
 
-// SetModelMapping rejects cycles introduced by the override plus inherited
-// rules before anything is persisted. Runtime resolution uses the same overlay.
-func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel) error {
+// SetModelMapping validates the map actually used. Omitting mode preserves the
+// legacy overlay / clear-to-inherit mutation contract.
+func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel, modes ...string) error {
 	normalized, err := normalizeKeyModelMapping(raw)
 	if err != nil {
 		return err
 	}
+	mode := ""
+	if len(modes) > 0 {
+		mode = modes[0]
+		if mode == "" {
+			return errors.New("Invalid key model mapping")
+		}
+	}
+	mode, err = NormalizeKeyModelMappingMode(mode, normalized)
+	if err != nil {
+		return err
+	}
+	if mode == KeyModelMappingInherit {
+		normalized = ""
+	}
 	candidate := *channel
 	candidate.ChannelInfo.MultiKeyModelMappings = map[int]string{0: normalized}
+	candidate.ChannelInfo.MultiKeyModelMappingModes = map[int]string{0: mode}
 	merged, err := candidate.GetModelMappingForKey(0)
 	if err != nil {
 		return errors.New("Invalid key model mapping")
@@ -204,6 +294,7 @@ func (entry *ChannelKeyEntry) SetModelMapping(raw string, channel *Channel) erro
 		}
 	}
 	entry.ModelMapping = normalized
+	entry.ModelMappingMode = mode
 	return nil
 }
 
@@ -288,10 +379,13 @@ func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 // applyKeyEntryProjection never changes a revision or writes the database.
 func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error {
 	keys := make([]string, 0, len(entries))
+	channel.KeyEntryNames = make(map[int64]string, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
+	channel.KeyEntryConcurrentRequests = make(map[int64]*int, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
+	info.MultiKeyModelMappingModes = nil
 	info.MultiKeyScopeModes = nil
 	info.MultiKeyUpstreamProtocols = nil
 	info.MultiKeyUsers = nil
@@ -301,7 +395,12 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	for i := range entries {
 		entry := &entries[i]
 		if entry.Id > 0 {
+			channel.KeyEntryNames[entry.Id] = entry.Name
 			channel.KeyEntryRemarks[entry.Id] = entry.Remark
+			if entry.MaxConcurrentRequests != nil {
+				limit := *entry.MaxConcurrentRequests
+				channel.KeyEntryConcurrentRequests[entry.Id] = &limit
+			}
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
 		if err != nil {
@@ -313,6 +412,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			}
 			info.MultiKeyUpstreamProtocols[i] = protocol
 		}
+		mode, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, entry.ModelMapping)
+		if err != nil {
+			return err
+		}
+		if info.MultiKeyModelMappingModes == nil {
+			info.MultiKeyModelMappingModes = make(map[int]string)
+		}
+		info.MultiKeyModelMappingModes[i] = mode
 		keys = append(keys, entry.Key)
 		if entry.ModelMapping != "" {
 			if info.MultiKeyModelMappings == nil {
@@ -414,6 +521,8 @@ func syncKeyEntryAttributesFromProjection(entries []ChannelKeyEntry, channel *Ch
 	for i := range entries {
 		entry := &entries[i]
 		before := *entry
+		// Mapping and its mode stay on the stable row, like protocol, Name
+		// and Remark; legacy index projections cannot overwrite those policies.
 		entry.BoundUserId = channel.ChannelInfo.MultiKeyUsers[i]
 		_ = entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i])
 		if mode := channel.ChannelInfo.MultiKeyScopeModes[i]; mode != "" {
@@ -471,8 +580,20 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			return err
 		}
 		entry.ModelMapping = normalizedMapping
+		// Validate without storing the derived mode: an empty legacy mode keeps
+		// deriving from the saved mapping, so only an explicit mapping action
+		// freezes inherit/overlay/replace on the row.
+		if _, err := NormalizeKeyModelMappingMode(entry.ModelMappingMode, normalizedMapping); err != nil {
+			return err
+		}
+		if err := entry.SetName(entry.Name); err != nil {
+			return err
+		}
 		if err := entry.SetRemark(entry.Remark); err != nil {
 			return err
+		}
+		if entry.MaxConcurrentRequests != nil && (*entry.MaxConcurrentRequests < 0 || *entry.MaxConcurrentRequests > dto.MaxChannelConcurrentRequests) {
+			return common.NewMessage("Invalid parameters")
 		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
@@ -491,7 +612,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "remark", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -504,7 +625,10 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		}
 	}
 	channel.ChannelInfo.KeyEntryRevision++
-	return channel.applyKeyEntryProjection(entries)
+	if err := channel.applyKeyEntryProjection(entries); err != nil {
+		return err
+	}
+	return markChannelCapacityPolicyPendingTx(tx, channel)
 }
 
 type KeyEdit struct{ Replace bool }
@@ -615,7 +739,14 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 		if value, ok := channel.ChannelInfo.MultiKeyStatusList[i]; ok {
 			status = value
 		}
-		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		entry := ChannelKeyEntry{Key: key, BoundUserId: channel.ChannelInfo.MultiKeyUsers[i], ModelMapping: channel.ChannelInfo.MultiKeyModelMappings[i], ModelMappingMode: channel.ChannelInfo.MultiKeyModelMappingModes[i], Status: status, DisabledReason: channel.ChannelInfo.MultiKeyDisabledReason[i], DisabledTime: channel.ChannelInfo.MultiKeyDisabledTime[i], UpstreamProtocol: channel.KeyUpstreamProtocol(i)}
+		// Internal channel copies retain source IDs until new rows are created.
+		// Legacy rows have no Name projection and therefore start empty.
+		entry.Name = channel.KeyEntryNames[channel.ChannelKeyEntryID(i)]
+		if limit := channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)]; limit != nil {
+			value := *limit
+			entry.MaxConcurrentRequests = &value
+		}
 		if err := entry.SetKeyModels(channel.ChannelInfo.MultiKeyModels[i]); err != nil {
 			return err
 		}
@@ -655,7 +786,7 @@ func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel
 	}
 	// Only a legacy row needs the existing migration transaction, which reloads
 	// under its own lock before creating entries. Never migrate a stale snapshot.
-	if channel.ChannelInfo.IsMultiKey && channel.ChannelInfo.KeyEntryRevision == 0 {
+	if channel.ChannelInfo.KeyEntryRevision == 0 {
 		if err := ensureChannelKeyEntries(ctx, &channel); err != nil {
 			return nil, err
 		}
@@ -718,14 +849,17 @@ func (channel *Channel) ChannelKeyEntryIDsByPosition() []int64 {
 }
 
 type ChannelAllocation struct {
-	ChannelID        int
-	EntryID          int64
-	Position         int
-	Key              string
-	CredentialRef    string
-	UserID           int
-	Revision         int64
-	UpstreamProtocol string
+	ChannelID             int
+	EntryID               int64
+	Position              int
+	Key                   string
+	CredentialRef         string
+	Name                  string
+	Remark                string
+	UserID                int
+	Revision              int64
+	UpstreamProtocol      string
+	MaxConcurrentRequests *int
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -742,7 +876,20 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 	if position < 0 || position >= len(keys) || position >= len(channel.KeyEntryRevisions) {
 		return ChannelAllocation{}, false
 	}
-	return ChannelAllocation{ChannelID: channel.Id, EntryID: channel.KeyEntryIDs[position], Position: position, Key: keys[position], CredentialRef: credentialRefFor(keys[position]), UserID: channel.ChannelInfo.MultiKeyUsers[position], Revision: channel.KeyEntryRevisions[position], UpstreamProtocol: channel.KeyUpstreamProtocol(position)}, true
+	entryID := channel.KeyEntryIDs[position]
+	return ChannelAllocation{
+		ChannelID:             channel.Id,
+		EntryID:               entryID,
+		Position:              position,
+		Key:                   keys[position],
+		CredentialRef:         credentialRefFor(keys[position]),
+		Name:                  channel.KeyEntryNames[entryID],
+		Remark:                channel.KeyEntryRemarks[entryID],
+		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
+		Revision:              channel.KeyEntryRevisions[position],
+		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
+		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
+	}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the

@@ -25,11 +25,19 @@ import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
+  DataTableRow,
   useDataTable,
 } from '@/components/data-table'
+import { getAdminPlans } from '@/features/subscriptions/api'
 import { useMediaQuery } from '@/hooks'
+import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  requireServerSuccess,
+  createServerError,
+} from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getRedemptions, searchRedemptions } from '../api'
 import {
@@ -38,9 +46,10 @@ import {
   getRedemptionStatusOptions,
 } from '../constants'
 import { isRedemptionExpired } from '../lib'
-import type { Redemption } from '../types'
+import type { GetRedemptionsParams, Redemption } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useRedemptionsColumns } from './redemptions-columns'
+import { RedemptionsDetailsDialog } from './redemptions-details-dialog'
 import { RedemptionsMobileList } from './redemptions-mobile-list'
 import { useRedemptions } from './redemptions-provider'
 
@@ -56,6 +65,12 @@ function isDisabledRedemptionRow(redemption: Redemption) {
 export function RedemptionsTable() {
   const { t } = useTranslation()
   const columns = useRedemptionsColumns()
+  const actor = useAuthStore((state) => state.auth.user)
+  const { data: plans = [] } = useQuery({
+    queryKey: ['redemption-filter-plans', actor?.id, actor?.role],
+    queryFn: async () => requireServerSuccess(await getAdminPlans()).data ?? [],
+    enabled: (actor?.role ?? 0) >= 10,
+  })
   const { refreshTrigger } = useRedemptions()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
@@ -72,13 +87,41 @@ export function RedemptionsTable() {
     navigate: route.useNavigate(),
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 10 : 20 },
     globalFilter: { enabled: true, key: 'filter' },
-    columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
+    columnFilters: [
+      { columnId: 'status', searchKey: 'status', type: 'array' },
+      { columnId: 'kind', searchKey: 'kind', type: 'array' },
+      {
+        columnId: 'subscription_plan_id',
+        searchKey: 'subscription_plan_id',
+        type: 'array',
+      },
+    ],
   })
   const statusFilter =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
       | string[]
       | undefined) ?? []
   const statusFilterValue = statusFilter[0] ?? ''
+  const kind = (
+    columnFilters.find((filter) => filter.id === 'kind')?.value as
+      | string[]
+      | undefined
+  )?.[0]
+  const planId = (
+    columnFilters.find((filter) => filter.id === 'subscription_plan_id')
+      ?.value as string[] | undefined
+  )?.[0]
+  const kindFilter =
+    kind === 'quota' || kind === 'subscription' ? kind : undefined
+  const planFilter = planId ? Number(planId) : undefined
+  const planOptions = useMemo(
+    () =>
+      plans.map((entry) => ({
+        value: String(entry.plan.id),
+        label: entry.plan.title,
+      })),
+    [plans]
+  )
 
   // Fetch data with React Query
   const { data, isLoading, isFetching } = useQuery({
@@ -88,14 +131,18 @@ export function RedemptionsTable() {
       pagination.pageSize,
       globalFilter,
       statusFilterValue,
+      kindFilter,
+      planFilter,
       refreshTrigger,
     ],
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
       const hasStatusFilter = statusFilterValue !== ''
-      const params = {
+      const params: GetRedemptionsParams = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
+        kind: kindFilter,
+        subscription_plan_id: planFilter,
       }
 
       const result =
@@ -127,6 +174,16 @@ export function RedemptionsTable() {
   })
 
   const redemptions = data?.items || []
+  const details = useRowDetails(
+    redemptions,
+    JSON.stringify([
+      pagination,
+      globalFilter,
+      statusFilterValue,
+      kindFilter,
+      planFilter,
+    ])
+  )
 
   const { table } = useDataTable({
     data: redemptions,
@@ -158,35 +215,93 @@ export function RedemptionsTable() {
   )
 
   return (
-    <DataTablePage
-      table={table}
-      columns={columns}
-      isLoading={isLoading}
-      isFetching={isFetching}
-      emptyTitle={t('No Redemption Codes Found')}
-      emptyDescription={t(
-        'No redemption codes available. Create your first redemption code to get started.'
+    <>
+      <div
+        className='h-full min-h-0'
+        onClick={details.onClick}
+        onKeyDown={details.onKeyDown}
+      >
+        <DataTablePage
+          table={table}
+          columns={columns}
+          isLoading={isLoading}
+          isFetching={isFetching}
+          emptyTitle={t('No Redemption Codes Found')}
+          emptyDescription={t(
+            'No redemption codes available. Create your first redemption code to get started.'
+          )}
+          skeletonKeyPrefix='redemptions-skeleton'
+          applyHeaderSize
+          toolbarProps={{
+            searchPlaceholder: t('Filter by name or ID...'),
+            searchDebounceMs: 500,
+            filters: [
+              {
+                columnId: 'status',
+                title: t('Status'),
+                options: redemptionStatusOptions,
+                singleSelect: true,
+              },
+              {
+                columnId: 'kind',
+                title: t('Type'),
+                options: [
+                  { value: 'quota', label: t('Quota') },
+                  { value: 'subscription', label: t('Subscription') },
+                ],
+                singleSelect: true,
+              },
+              {
+                columnId: 'subscription_plan_id',
+                title: t('Subscription plan'),
+                options: planOptions,
+                singleSelect: true,
+              },
+            ],
+          }}
+          mobile={
+            <RedemptionsMobileList
+              table={table}
+              isLoading={isLoading}
+              getRowProps={(row) =>
+                details.getRowProps(
+                  row.original,
+                  `${t('Details')} #${row.original.id}: ${row.original.name}`
+                )
+              }
+            />
+          }
+          renderRow={(row, helpers) => (
+            <DataTableRow
+              key={row.id}
+              row={row}
+              {...details.getRowProps(
+                row.original,
+                `${t('Details')} #${row.original.id}: ${row.original.name}`
+              )}
+              className={cn(
+                'focus-visible:ring-ring cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none',
+                isDisabledRedemptionRow(row.original) && DISABLED_ROW_DESKTOP
+              )}
+              getColumnClassName={(columnId) =>
+                helpers.getCellClassName(columnId)
+              }
+              cellRenderColumns={table.options.columns}
+            />
+          )}
+          getRowClassName={(row, { isMobile }) => {
+            if (!isDisabledRedemptionRow(row.original)) return undefined
+            return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
+          }}
+          bulkActions={<DataTableBulkActions table={table} />}
+        />
+      </div>
+      {details.detail && (
+        <RedemptionsDetailsDialog
+          redemption={details.detail}
+          onClose={details.close}
+        />
       )}
-      skeletonKeyPrefix='redemptions-skeleton'
-      applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by name or ID...'),
-        searchDebounceMs: 500,
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: redemptionStatusOptions,
-            singleSelect: true,
-          },
-        ],
-      }}
-      mobile={<RedemptionsMobileList table={table} isLoading={isLoading} />}
-      getRowClassName={(row, { isMobile }) => {
-        if (!isDisabledRedemptionRow(row.original)) return undefined
-        return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
-      }}
-      bulkActions={<DataTableBulkActions table={table} />}
-    />
+    </>
   )
 }

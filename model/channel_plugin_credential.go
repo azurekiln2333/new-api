@@ -328,6 +328,13 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 	// Failed SQL must not include a credential, including in debug mode.
 	db := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard})
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// Reserve SQLite's writer before reading the snapshot. A deferred read
+		// cannot upgrade while another channel mutation owns the writer lock.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
 		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return err
 		}

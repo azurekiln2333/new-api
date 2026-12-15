@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -19,6 +20,40 @@ import (
 )
 
 const UserNameMaxLength = 20
+
+var siteStartedAtCache struct {
+	sync.Mutex
+	database  *gorm.DB
+	startedAt int64
+}
+
+// GetSiteStartedAt returns the first known administrator creation time, including
+// historical soft-deleted administrators. Only a positive date is cached, so
+// pre-setup requests and temporary database errors can recover on a later request.
+func GetSiteStartedAt(ctx context.Context) int64 {
+	database := DB
+	if database == nil {
+		return 0
+	}
+	siteStartedAtCache.Lock()
+	defer siteStartedAtCache.Unlock()
+	if siteStartedAtCache.database != database {
+		siteStartedAtCache.database = database
+		siteStartedAtCache.startedAt = 0
+	}
+	if siteStartedAtCache.startedAt > 0 {
+		return siteStartedAtCache.startedAt
+	}
+	var first struct{ CreatedAt int64 }
+	err := database.WithContext(ctx).Unscoped().Model(&User{}).
+		Select("created_at").Where("role >= ? AND created_at > ?", common.RoleAdminUser, 0).
+		Order("created_at ASC").Take(&first).Error
+	if err != nil {
+		return 0
+	}
+	siteStartedAtCache.startedAt = first.CreatedAt
+	return first.CreatedAt
+}
 
 var userSortColumns = map[string]string{
 	"id":            "id",
@@ -475,6 +510,31 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	return users, total, nil
 }
 
+// UserCounts combines the current list's matching total with instance-wide
+// account totals. Deleted accounts remain in Total, matching the unscoped list,
+// but are not classified as normal or banned.
+type UserCounts struct {
+	Filtered int64 `json:"filtered"`
+	Total    int64 `json:"total"`
+	Enabled  int64 `json:"enabled"`
+	Disabled int64 `json:"disabled"`
+}
+
+// GetUserCounts reads global totals in one aggregate statement. Reuse the list's
+// filtered total so its keyword/group/role/status and pagination contract have
+// one owner rather than running the same filtered count a second time.
+func GetUserCounts(ctx context.Context, filtered int64) (UserCounts, error) {
+	var counts UserCounts
+	err := DB.WithContext(ctx).Unscoped().Model(&User{}).
+		Select(`COUNT(*) AS total,
+			COUNT(CASE WHEN deleted_at IS NULL AND status = ? THEN 1 END) AS enabled,
+			COUNT(CASE WHEN deleted_at IS NULL AND status = ? THEN 1 END) AS disabled`,
+			common.UserStatusEnabled, common.UserStatusDisabled).
+		Scan(&counts).Error
+	counts.Filtered = filtered
+	return counts, err
+}
+
 func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) ([]*User, int64, error) {
 	var users []*User
 	var total int64
@@ -508,7 +568,7 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 
 	query = query.Where("("+likeCondition+")", likeArgs...)
 	if group != "" {
-		query = query.Where(commonGroupCol+" = ?", group)
+		query = query.Where(clause.Eq{Column: clause.Column{Name: "group"}, Value: group})
 	}
 	if role != nil {
 		query = query.Where("role = ?", *role)

@@ -1,79 +1,153 @@
-# Implement: per-model channel routing priority
+# Implementation and ownership plan: model + Key route priorities
 
-## 0. Order relative to other work
+Status: planning. The user confirmed this task's product scope in the 2026-12-04 brief, sections 2.1 and 4. The PRD and design now define allocation-level routing. This file authorizes **no production source edit** by itself. Root `w5D:pV` owns repository/index/commit/push and releases each exact source slice only after the affected-file owner confirms it is safe. Current concurrent work remains authoritative; no worker restores or replaces a whole file to match an older branch.
 
-Codex does these first, in this order. They are not part of this task's diff.
+## 1. Hard boundaries
 
-1. **Wrap up D:.** Commit, push and open a PR to the fork main for the remaining dirty work on `D:\My2KProjects\new-api`. Wait for CI green, then merge. Check every D: worktree branch: either it is merged into main, or it is reported with its reason.
-2. **E: equals main.** `E:\MyNewProjects\My2KProjects\new-api` pulls main and equals the fork main SHA. It must not contain build output, `node_modules`, `dist`, caches or temp files.
-3. **D: inventory and authorized cleanup.** List every `D:\My2KProjects\new-api*` directory, every worktree, and `D:\My2KProjects\新-api`. Move merged clean linked worktrees to `E:\MyNewProjects\Temp\ARecyclerBin\<basename>` with `git worktree move`; if cross-volume movement fails, use the user's approved `robocopy /E /MOVE` followed by `git worktree repair`. Preserve dirty trees, the main D: checkout, and non-worktree directories. Delete only merged local/fork branches, or obsolete branches after their original SHA is preserved by an `archive/<branch>` tag verified on the fork. Never modify upstream refs, force removal, or manually delete Git worktree metadata. Record paths, branch and capture/merge SHA, archive tags, and outcomes. No file deletion or backups.
-4. **AGENTS.md rule + UI wording audit.** See section 5. Ship it as its own small PR.
+- While this document is being completed, only `.trellis/tasks/12-02-model-channel-priority/{prd.md,design.md,implement.md}` are in scope. No production code, test, locale, generator, workflow, task JSON/log, research report, or other task document is authorized.
+- Future implementation is root-scheduled against the live checkout. Before a source slice starts, root checks the current working tree and asks its current owner for handoff. A peer's staged, unstaged or untracked work is preserved. A file shared with another active task is not edited until that owner releases an exact slice; absent release, report a blocker and keep the change in an interface proposal.
+- No `git checkout`/restore/reset, whole-file replacement, index write, branch switch, commit, push, production DB probe, local build/test/lint/format/typecheck/install/generator or cleanup. Root performs repository operations and all validation in hosted GitHub Actions.
+- Every source owner reads root `AGENTS.md`, these three task docs and the relevant existing code before work. Any frontend owner also reads `web/AGENTS.md`, shadcn-ui, i18n-translate, and inspects reusable components/call sites. Any owner touching billing paths, quota preconsume/settlement/refund, budget accounting fields or billable request multipliers reads `.agents/rules/billing.md` in full before planning/review. Do not change billing/cost semantics in this feature.
+- Keep channel-priority and Key-policy compatibility. No unrelated UI/copy/default/entry-point changes, feature removal, or catalog filtering beyond the confirmed runtime/model/group eligibility contract.
 
-Only after steps 1–2 does this task start, on one branch in E:: `feat/model-channel-priority-20261202`. No worktrees, copies or backups. Pis work only in E: and never write to D:.
+## 2. Ownership model: one file, one active owner
 
-## 1. Rules for every worker
+Root maintains the live owner table and exact handoff record. Names are responsibilities, not the old A/B/C/D/E/F/G/H letter assignments; the earlier letter table is superseded. No two owners edit a common file concurrently. A request to change a peer's file is a small proposal; the file's current owner applies it or root grants a sequential transfer.
 
-- Read `AGENTS.md`, `web/AGENTS.md` (frontend owners), this task's `prd.md`, `design.md` and this file before editing.
-- No local build, test, lint, format, typecheck or DB probe. All checks run on GitHub Actions.
-- Edit only the files you own. To change a peer's file, send a message to codex.
-- Report results as plain conclusions: what changed, file:line, and whether it is done. No hedging.
-- No AI attribution in commits. Only codex commits.
+### Slice 0 — root baseline and source interfaces
 
-## 2. Ownership split (8 Pis)
+**Owner:** root `w5D:pV` (read-only inventory and coordination; source write ownership only when explicitly released).
 
-| Pi | Owns | Deliverable |
-| --- | --- | --- |
-| A | new `model/model_channel_priority.go`, `model/main.go` (AutoMigrate entry only) | table, index load/publish helper, effective-priority helper, order/reorder/reset, delete-prune helper. Publish exported signatures early for B, C and D. |
-| B | `model/channel_cache.go`, `model/channel_constraint.go`, `model/ability.go` (`GetChannel` only), `model/channel.go` (four delete paths only) | routing uses the effective priority; index loaded in `InitChannelCache`; prune on delete |
-| C | new `controller/model_channel_priority.go`, `router/channel-router.go`, existing `router/channel_router_test.go` (four permission rows only); `.github/scripts/released_migration_probe.go` (new table coverage only, reassigned from D after the API freeze) | 4 endpoints, permissions, console error mapping; released-compatible new-table migration and preservation probe |
-| D | `model/channel_priority_test.go`, `model/task_cas_test.go` (shared schema/cleanup entry only), `.github/workflows/ci.yml` (selector line only) | routing tests, DB matrix test, shared fixture coherence, CI selector |
-| E | `web/src/features/models/` API + types files for priority, including the `types.ts` category union | typed API client, query keys |
-| F | `web/src/features/models/section-registry.tsx`, `web/src/features/models/index.tsx` + new priority section component(s); compatible shared presentation/gesture extraction if needed, excluding the guide file | the tab UI |
-| G | 7 frontend locales through the existing translation script and hosted generation, `web/src/features/channels/components/channel-priority-guide.tsx`, new `web/src/features/models/__tests__/model-priority.test.tsx` | 7 locales, FE test |
-| H | read-only reviewer | the review checklist in section 4 |
+- Record the live branch/SHA and `git status` attribution without touching the index or cleaning any file.
+- Resolve in writing the current owner/handoff for any shared file affected by upstream-response controls or other active tasks. In particular, do not assume the current tree matches the obsolete task branch.
+- Ask the capacity owner for a bounded allocation target/lease/grant contract and the existing endpoint owner for a bounded stable-ID concurrency sample contract. Ask the route-metric owner to settle the mergeable TTFT distribution/retention contract. Freeze these signatures before consumers depend on them.
+- Freeze API wire contracts: int64 allocation IDs as canonical decimal strings; exact model/group scope; candidate revision; explicit mode; route/tier/disable states; sample unknown/unlimited/stale semantics; error/conflict responses.
+- Root reviews compatibility and assigns the following non-overlapping slices. If current concurrent changes occupy a listed file, phase moves behind a recorded handoff; no parallel edits.
 
-Dependencies: B, C and D wait for A's frozen signatures. F waits for E. G waits for the string list from C, E and F. H reviews each slice as it freezes, then the whole diff.
+### Slice 1 — route-policy persistence and CAS
 
-## 3. Steps
+**Owner:** one backend route-policy owner; exclusively owns the new route-policy implementation files and its selected migration registration file after release.
 
-- [ ] A: table + helpers, signatures frozen and posted.
-- [ ] B: routing integration (memory + DB + untried) and delete pruning.
-- [ ] C: controller + routes + backend i18n.
-- [ ] D: tests + CI selector.
-- [ ] E/F/G: frontend tab, locales and FE test.
-- [ ] H: review passes and findings are fixed.
-- [ ] Codex: one commit series on `feat/model-channel-priority-20261202`, push, PR to the fork main.
-- [ ] GitHub Actions green on the final SHA: Go tests, the three-DB matrix including `TestModelChannelPriorityDatabaseMatrix`, the released-migration probe, and the frontend checks/tests. Record run URLs in this file.
-- [ ] Merge. Update the spec (`.trellis/spec/backend/database-guidelines.md` or a new `model-priority` section) with the resolution rule and the `""` zero-value pitfall.
+- New files for route policy: stable channel+allocation plan DTOs, explicit inherit/custom scope state, ordered candidate persistence, per-model channel/Key disable state, inherited within-channel Key order, revisions, transaction/CAS/undo/reset and exact scope digests.
+- Existing `model/main.go`: root grants a narrow, sequential migration-registration hunk after inspecting current peer edits; the owner must not rewrite or reformat unrelated migration entries. If that hunk cannot be isolated safely, root's designated model-file owner applies the patch.
+- Existing `model/model_channel_priority.go`: current channel-only model-priority API/storage remains intact. Do not replace or rename its contract. Add a separate Key-aware layer and a compatibility adapter only where an exact accepted API requires it; root resolves whether extension is a separate file or a small sequential change after the existing owner releases the file.
+- Lock candidate rows deterministically where supported; update all affected policy rows atomically. CAS revision includes exact candidate identity/revision and relevant scope/order/disable state. Stale writes do not write. Undo uses nullable/presence state, reset touches one scope.
+- Deliver saved transaction/API signatures and migration model to runtime, controller and test owners. No locale or router edits in this slice.
 
-## 4. Review checklist (H)
+### Slice 2 — route catalog and eligibility resolution
 
-- With no override rows, routing is byte-for-byte the same as before (memory, DB, untried, retry tiers, weights).
-- If the override table/read is unavailable, channel-cache reload still publishes channels while retaining the old index (empty on first load); DB readers log the failure and use channel priority. Cover the missing-table case in D's hosted tests.
-- `channelSyncLock` is held whenever the index is read. The reload generation check also covers the index. No new lock-order inversion with `updatePricingLock` (pricing invalidation must stay outside `channelSyncLock`).
-- No query uses a struct condition with `group_name = ""`. `commonGroupCol` is used for abilities. `lockForUpdate` is skipped on preview.
-- Revision covers channel priority + both override levels. Restore handles nil.
-- All four delete paths prune. Id reuse cannot inherit rows.
-- Disabled/status deletion locks the selected IDs inside the transaction and uses that same ID set for both override and channel deletion.
-- `group2model2channels` slice order: confirm no consumer relies on it.
-- Confirm that pricing and task-alias invalidation are not needed for model priority (compare with `publishChannelPriorityOrder`).
-- No secrets in API responses. Permissions: ChannelRead for GET, ChannelWrite for POST.
-- Frontend reuses the shared components, adds no new route file, and has all 7 locales.
+**Owner:** one routing/model owner; receives only the individual files root releases. Do not overlap slice 1's new persistence files.
 
-## 5. AGENTS.md rule + UI wording audit (separate small PR, before this task)
+- Define one server-side candidate resolver for `(exact routed model, concrete group)` returning stable allocation IDs and the existing channel/Key data needed for eligibility, priority, weight and status. Reuse existing group/model/mapping and bound-user checks; do not duplicate weaker frontend-only rules.
+- Existing likely integration files include `model/channel_cache.go`, `model/channel_constraint.go`, `model/ability.go`, `model/channel.go`, `model/channel_key_entry.go`, `service/channel_select.go`, and `middleware/distributor.go`. These files are currently shared/high-collision surfaces. Root assigns each file to one owner only after a file-level handoff. No broad rewrites or ownership-by-hunk concurrency.
+- Keep exact-name-first/model-alias fallback, auto-group order, pins, affinity, model scope, mapping, per-Key groups, channel/Key status, budget eligibility, and user-bound allocation. Do not use priority to expand authorization.
+- In inherit mode, use live channel priority/weight plus optional independent within-channel Key order. In custom mode, use the saved allocation candidate plan. Append missing current candidates in stable ID order as New draft entries, not implicit writes.
+- Return disabled/ineligible historical entries for display/order preservation where safe, while ensuring the runtime dispatch set excludes them. Never return credentials in catalog/order DTOs.
 
-- Add a rule under "Project Governance" in `AGENTS.md`: agents give direct conclusions. A user question gets yes/no first, then the evidence (file:line, command output, CI link). No hedging or defensive phrasing ("可能", "暂时无法确认", "不能直接…但可以…", stacked caveats). Unknowns are stated once, as a concrete next check.
-- Audit UI strings in all 7 locales for defensive or hedging wording and replace it with plain statements. Example: "Totals are partial and may not include all usage." / "当前总计为部分数据，可能未包含全部用量。" becomes a plain statement of what the number covers, e.g. "统计从 {date} 开始" or "Totals start from {date}". Only change wording and keys; do not change any logic, coverage calculation or data. Update the tests that assert the old strings.
+### Slice 3 — allocation admission and request lifetimes
 
-## 6. Rollback
+**Owner:** current capacity-coordinator owner, then one relay integration owner after coordinator signatures freeze. This is a sequential handoff, not concurrent shared-file work.
 
-Revert the PR. The table stays, unused and harmless. No data migration to undo.
+**Coordinator owner** owns the capacity implementation file(s) root releases (likely `service/channel_capacity.go`, `service/channel_wait.go`, `service/channel_capacity_metrics.go` and the concurrency controller DTO file only if released). The owner must retain existing lease guarantees and coordinate with `12-03-key-capacity-accounting`:
 
-## 7. User clarification: routing view and priority are one deliverable
+- Null Key cap -> channel shared pool; N=0 unlimited. K>0 -> stable allocation's independent pool; explicit K=0 -> unlimited and bypass shared cap. Aggregate finite limit is `N + ΣK`; any eligible unlimited pool yields unlimited aggregate.
+- Redis pool scope is all nodes; absent Redis scope is the process/instance. Never silently treat finite coordinator failure as an available slot.
+- Admission and queue grant identify `(channel ID, stable allocation ID, pool kind, policy generation)`. Immediate acquire and queued grant share one atomic admission rule. A grant already owns capacity and MUST NOT be acquired a second time.
+- Recheck allocation ID/revision, model/group access, disable state and policy generation after wait. Release raced invalid grants exactly once. Safe transitions/recovery cannot reset live owner counts or admit uncounted work.
+- Return bounded allocation-level samples with decimal-string IDs and explicit current unknown/limit unlimited/stale/scope semantics. No credentials; no unbounded fan-out from channel batch size.
 
-Confirmed on 2026-12-02: group selector -> model rows -> expanded channel cards (name, ID, current concurrency / limit). No applicable override means ordinary channel-priority tiers; an override means the effective model-priority tiers. Equal priorities remain weighted peers. This is included in PR #22, which must remain open until this view and hosted gates pass.
+**Relay integration owner** then owns each specific caller file only after its current file owner releases it. Candidate files include `controller/relay.go`, `middleware/distributor.go`, `relay/responses_websocket.go`, `service/midjourney.go`, diagnostic/channel-test, balance/model-discovery and other management request callers. Active upstream-response-controls work has overlapping controller/relay files: do not modify them concurrently or erase its work. Root orders the handoffs by exact file and freezes each change before the next owner.
 
-- [ ] UI continuation owner: existing `components/model-priority-section.tsx`, `components/model-priority-list.tsx`, `hooks/use-model-priority-order.ts` only if needed, and existing `__tests__/model-priority.test.tsx` under `web/src/features/models/`. Reuse the existing concurrency hook/components read-only. New strings are handed to the translation owner; do not overlap the active response task's shared channel API/types or generator.
-- [ ] Root: retain original backend semantics and provide hosted formatting/locale artifacts. Known hosted compile/fixture fixes are separate from user-visible completion.
-- [ ] Independent review: verify group/catalog identity, actual priority tiers, finite batch polling, unknown/unlimited semantics and preserved editable scope/reset contract.
-- [ ] Root: push the updated priority branch, inspect all PR checks, and merge only after the latest user-facing scope passes.
+- Select an allocation before admission. Independent Key saturation tries another eligible Key, including same-channel siblings, without spending upstream retry budget; shared saturation leaves independent pools available. Respect pin/affinity/bound-user constraints.
+- After a grant, attach the exact selected allocation to request context; dispatch using that allocation. When trying another candidate, release the prior attempt's lease before acquiring the next. No outer shared-channel lease plus inner Key lease for one attempt.
+- Keep HTTP/SSE leases through body/plugin cleanup and release on success/failure/cancel/disconnect. Handle each Responses WS response turn according to the actual upstream connection and request boundary so idle downstream sessions are not miscounted as upstream work; coordinate with its active task owner. Task submit exchange ends its lease when submission completes, not during remote polling. Diagnostics hold only for the diagnostic upstream exchange. Test all setup/revalidation failure paths and exact-once release.
+- Existing capability pinning, channel capacity queue deadline, upstream retries, response status and health behavior are preserved. Local capacity refusal is not an upstream health failure.
+
+### Slice 4 — durable route performance
+
+**Owner:** one performance-metric owner on new per-route model/metric files; request-boundary instrumentation files are sequentially released by their current owners.
+
+- Existing `pkg/perf_metrics` and `model/perf_metric.go` store model/group aggregates, with existing activation/flush behavior. Do not claim these are per-channel/Key metrics. Add bounded hourly route observations keyed by exact model/group/channel/stable allocation ID and use actual selected allocation identity.
+- Capture per-upstream-attempt TTFT where observable, elapsed duration, and outcome. Preserve attempt vs outer request semantics; define handling of retries so each actual selected allocation has the intended observation and avoid duplicate request-level records. No first response means no TTFT sample, not zero latency.
+- Store a bounded mergeable distribution sufficient for p50/p95 (document histogram boundaries and deterministic percentile estimate); sum/count alone cannot implement percentiles. Respect existing metric activation/retention. Persistence failure/missing table cannot block routing; do not use request logs as the source.
+- Add bounded range query for 1h/24h/7d and visible sample count. UI sorting from TTFT is a local draft; persist only on explicit plan save under current CAS revision. No sampled candidate is dropped; unmeasured entries remain ordered at the end.
+- Instrumentation changes to `relay/common/relay_info.go`, request finalization, `controller/relay.go`, task completion or stream paths require separate sequential ownership of each file; do not combine them under the new-store owner by implication.
+
+### Slice 5 — controller/API
+
+**Owner:** one route controller/router owner with exclusive ownership of released files.
+
+- Add/read route catalog and order endpoints, explicit inherit/custom/save/preview, disable/un-disable, inherited Key-order changes, undo/reset, and bounded route stats. Preserve current channel-priority endpoints. Return no secrets.
+- Admin channel-read gates reads; channel-write gates mutations. Validate exact scope, decimal-string ID, duplicates, candidate membership and full current revision server-side. Preview is non-mutating. Stale revision has a stable translatable conflict response; no partial write.
+- Existing `router/channel-router.go` is a shared registration file. Root releases one sequential route hunk; no broad router rewrite. Do not change route registration from another owner concurrently.
+- Existing JSON paths use `common` wrappers in root module business logic. Use project console response/error conventions and keep permission tests in an already suitable controller/router test file, with no scattered test file creation.
+
+### Slice 6 — frontend route view and localization
+
+**Owner:** one frontend owner for route view/API/types; a separate locale owner only after UI keys freeze. Work is on released paths only.
+
+- Existing model priority UI/API/order-hook paths are the natural composition point: `web/src/features/models/model-priority-api.ts`, `types.ts`, `hooks/use-model-priority-order.ts`, `components/model-priority-section.tsx`, `model-priority-list.tsx` and existing `__tests__/model-priority.test.tsx`. The implementation files are not all present in every earlier branch; inspect live tree. Keep one owner for the overlapping existing model priority files; do not split adjacent hunks among workers.
+- Extend the current full-width expandable model-card layout to show one route row per channel+Key, stable decimal-string IDs, New/disabled/ineligible states, inherited/custom mode, group constraints, explicit save, undo/reset and stale conflicts. The top search and group selector stay. Preserve the existing channel-priority page/API and current model catalog behaviors.
+- Reuse current drag/keyboard/drop helper, ConfirmDialog, status/channel components, `useChannelConcurrency`, concurrency context and existing shared UI primitives after inspecting behavior and call sites. Add a compatible opt-in tie/ID behavior only if necessary; default channel page behavior cannot change. Do not start per-row polling. Only expanded visible candidates request bounded allocation samples; unknown, unlimited, stale and scope remain distinct.
+- Stats windows display 1h/24h/7d. TTFT sort changes an unsaved draft and labels its source window; explicit save is required. Cancel/switch group/model/user/session clears draft and old expansion, cancels reads and prevents stale response publication.
+- Before changing UI read `web/AGENTS.md` and the shadcn-ui skill, inspect relevant components, plus the i18n-translate skill before any UI text or locale work. Put strings through approved seven-locale workflow; do not write locale JSON manually or locally run its generator.
+- Keep tests in existing `web/src/features/models/__tests__/model-priority.test.tsx` where fit. A proposed additional test file requires root approval and must cover a distinct contract rather than split this feature across files.
+
+### Slice 7 — hosted regression and compatibility
+
+**Owner:** one backend test/migration owner on existing test files and released migration CI files; one frontend test owner on the existing model-priority suite. Test owners do not edit production files owned by another slice.
+
+- Prefer extending `model/channel_priority_test.go`, existing allocation/capacity/channel wait/relay suites, and the current model-priority frontend suite. Reuse explicit deterministic fixtures. Do not scatter the same feature test into model, service, controller and middleware layers solely because the call chain crosses them.
+- Cover cache and DB selection, exact/alias model, group/custom/inherit resolution, tier weights, stable decimal IDs, candidate append, disable and fallback, CAS/undo/reset, Key group access, capacity pools, queue grant revalidation/no double acquire, release ordering/lifecycle, TTFT samples/percentiles, permissions and cancellation/stale view behavior.
+- If any schema or database behavior changes, run fresh and latest-release migration upgrades twice on real SQLite, MySQL and PostgreSQL in hosted CI; report actual engine versions/commands/results. Missing-table startup and cache reload fallback must be exercised. Keep compatibility probe code able to compile against the released source.
+- Run full relevant CI selectors on the delivered SHA, including frontend checks and route tests; report exact Actions run links. No local validation.
+
+## 3. Dependency gates and handoffs
+
+1. Root freezes the three documents and captures the live source baseline/peer ownership. No runtime worker starts by reading obsolete owner letters as permission.
+2. Root gets a written, bounded capacity-target/grant contract from the owner of `12-03-key-capacity-accounting` and checks that the two specs agree on null/zero/positive semantics. Any conflict returns to root; no second allocator is invented.
+3. Route-policy owner posts API/ID/revision/schema contract. Route-catalog owner reviews eligibility and returns one canonical stable candidate shape. Root freezes compatibility/API signatures.
+4. Capacity coordinator posts stable allocation pool identity, policy generation, grant ownership, revalidation/release and telemetry DTOs. Relay integration cannot begin before this handoff.
+5. Metric owner posts attempt identity, histogram, retention and failure behavior. Relay boundary owners confirm each path's actual selected allocation and once-only outcome capture.
+6. Controller freezes request/response/error wire types. Frontend starts only against that contract. Locale owner receives final string keys after UI freeze.
+7. Test owner adds regressions in the agreed existing suites; independent review traces every path and reports exact file/function/contract defects to its current owner.
+8. Root freezes each non-overlapping source slice, runs hosted CI/DB matrix on the exact final SHA, records results and only then marks implementation complete. Any unowned/shared path or failed hosted gate remains an explicit blocker.
+
+## 4. Required end-to-end trace/review
+
+Reviewer follows a normal request from ingress through exact/alias model selection, group/auto expansion, catalog eligibility, priority tier/channel weight, allocation selection, capacity acquire/queue, post-grant revalidation, request context, upstream dispatch, TTFT/outcome recording, retries, and lease release. Repeat for SSE, Responses WS, task submission/polling distinction, channel test/diagnostic, model discovery and bound-user/pinned/affinity paths. At each step record file/function and answer:
+
+- Is the route candidate `(channel, stable Key ID)` or has it collapsed to channel/position?
+- Which exact group and model name authorize it?
+- Does local Key/shared-pool rejection continue the right candidate without consuming upstream retry budget?
+- Is the lease already counted (queued grant), and who releases exactly that lease if revalidation fails?
+- Does retry release before selecting/readmitting a new allocation?
+- Does metrics record the actually selected Key once, without depending on logs?
+- Are custom plan changes protected by full scope/candidate CAS and undo/reset isolation?
+- Are p50/p95 backed by a distribution, and does unknown remain different from 0?
+
+A path that cannot be verified is not silently treated as inherited behavior; name it as a blocker for its current file owner.
+
+## 5. Completion checklist
+
+- [ ] Root records live branch/SHA and source ownership handoffs; no peer work restored or overwritten.
+- [ ] Allocation-level DTO/policy/selection/admission contracts are frozen across this task and Key capacity task.
+- [ ] Search + group + full-width model cards render eligible channel+Key entries with decimal-string IDs.
+- [ ] Inherit/custom, within-channel inherited Key order, explicit custom cross-channel/same-channel order, New append, disable, reset and undo obey PRD scope.
+- [ ] Stable group/model authorization and all preexisting candidate constraints are checked at both selection and post-queue revalidation.
+- [ ] N+sumK pools, explicit zero/unset semantics, allocation-level queue grants and exact-once release pass hosted multi-node tests.
+- [ ] Durable per-route metrics expose TTFT p50/p95, success and count for 1h/24h/7d independently of logs; sorted order is draft-only until explicit CAS save.
+- [ ] All added UI/API strings have seven locales; existing channel-priority functionality remains unchanged.
+- [ ] Hosted real SQLite/MySQL/PostgreSQL fresh/upgrade/idempotency gates and relevant backend/frontend checks pass on final SHA. Exact versions and Actions run IDs are recorded.
+- [ ] Any unverified/currently shared file, unavailable runtime path or failed CI job is named as a remaining blocker. Do not claim completion before all applicable gates pass.
+
+## 6. Remaining blockers (technical, not product approval)
+
+1. **Capacity API and transitions:** the exact allocation lease/grant API must be reconciled with `12-03-key-capacity-accounting`, including safe live owner accounting across pool-policy transitions. A design that merely changes the channel counter key or increments twice is not acceptable.
+2. **Per-path handoff:** active upstream-response-controls work shares several relay/controller paths. The current owner must release each exact file before any integration; queued grants, WS turns and management/diagnostic requests each need a named lifetime owner.
+3. **Weight semantics:** finalize a deterministic rule for cross-channel custom Key order that preserves channel-level weighted peer behavior and does not multiply a channel's weight by its Key count. The PRD invariant stands; the owner must provide a fixture proving it.
+4. **Bounded Key samples:** existing channel concurrency hooks/endpoints describe channel-level samples. Freeze a bounded allocation-ID batch contract, explicit unknown/unlimited/stale semantics and polling reuse before building the UI; no one-Key-per-row request fan-out.
+5. **TTFT distribution:** the current performance store supplies model/group aggregate timing, not route-keyed per-allocation percentiles. Freeze histogram boundaries, merge semantics, metric activation/retention and exact-once attempt capture before schema/instrumentation edits.
+6. **Source authorization:** this task currently authorizes document edits only. Root must release specific source files after the three docs are reviewed. Until then no runtime/locale/test implementation should be inferred from this plan.
+
+These blockers require owner-to-owner interface review and hosted evidence, not another user decision. The three planning documents are the complete deliverable for this assignment; they do not assert that runtime behavior or CI gates are already implemented.

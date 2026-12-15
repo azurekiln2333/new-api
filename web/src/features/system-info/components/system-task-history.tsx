@@ -47,7 +47,10 @@ import { SystemTasksTable } from './system-tasks-table'
 const EMPTY_TASKS: SystemTask[] = []
 const HISTORY_QUERY_KEY = ['system-info', 'system-tasks', 'history']
 
-export function SystemTaskHistory(props: { activeRefreshAt: number }) {
+export function SystemTaskHistory(props: {
+  activeRefreshAt: number
+  enabled?: boolean
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [filters, setFilters] = useState<
@@ -57,6 +60,7 @@ export function SystemTaskHistory(props: { activeRefreshAt: number }) {
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const historyQuery = useQuery({
     queryKey: [...HISTORY_QUERY_KEY, filters, pagination],
+    enabled: props.enabled ?? true,
     queryFn: async () => {
       const res = await listSystemTasks(pagination.pageSize, {
         ...filters,
@@ -196,7 +200,7 @@ export function SystemTaskHistory(props: { activeRefreshAt: number }) {
         }
       />
       <div aria-busy={historyQuery.isFetching}>
-        {historyQuery.isLoading && <Skeleton className='h-24 w-full' />}
+        {historyQuery.isPending && <Skeleton className='h-24 w-full' />}
         {historyQuery.isError && (
           <ErrorState
             title={t('We could not load system tasks.')}
@@ -204,7 +208,7 @@ export function SystemTaskHistory(props: { activeRefreshAt: number }) {
             onRetry={() => void historyQuery.refetch()}
           />
         )}
-        {!historyQuery.isLoading && !historyQuery.isError && (
+        {!historyQuery.isPending && !historyQuery.isError && (
           <>
             {tasks.length > 0 ? (
               <SystemTasksTable tasks={tasks} />

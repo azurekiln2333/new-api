@@ -98,6 +98,7 @@ var channelSensitiveFields = map[string]struct{}{
 // of the general channel edit endpoint.
 var channelOperationalFields = map[string]struct{}{
 	"status": {},
+	"hidden": {},
 }
 
 // channelReadOnlyFields lists server-managed/accounting fields that the general

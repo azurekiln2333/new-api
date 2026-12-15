@@ -25,11 +25,16 @@ import { useTranslation } from 'react-i18next'
 import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
+  DataTableFacetedFilter,
   DataTablePage,
+  DataTableToolbar,
   useDataTable,
 } from '@/components/data-table'
+import { FilterCard, StatBadge } from '@/components/stat-badge'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import {
   createServerError,
   requireServerSuccess,
@@ -64,7 +69,8 @@ function isDisabledUserRow(user: User) {
 }
 
 export function UsersTable() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const columns = useUsersColumns()
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -131,7 +137,7 @@ export function UsersTable() {
   }
 
   // Fetch data with React Query
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData, isError } = useQuery({
     queryKey: [
       'users',
       pagination.pageIndex + 1,
@@ -176,12 +182,18 @@ export function UsersTable() {
       return {
         items: result.data?.items || [],
         total: result.data?.total || 0,
+        counts: result.counts,
       }
     },
     placeholderData: (previousData) => previousData,
   })
 
   const users = data?.items || []
+  const counts = isError ? undefined : data?.counts
+  const filteredTotal =
+    isError || isPlaceholderData ? undefined : (counts?.filtered ?? data?.total)
+  const filteredValue =
+    filteredTotal === undefined ? '—' : formatNumber(filteredTotal, locale)
 
   const { table } = useDataTable({
     data: users,
@@ -227,33 +239,81 @@ export function UsersTable() {
       )}
       skeletonKeyPrefix='users-skeleton'
       applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by username, name or email...'),
-        searchDebounceMs: 500,
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: getUserStatusOptions(t),
-            singleSelect: true,
-          },
-          {
-            columnId: 'role',
-            title: t('Role'),
-            options: getUserRoleOptions(t),
-            singleSelect: true,
-          },
-          {
-            columnId: 'group',
-            title: t('User Group'),
-            options: (groupsData?.data ?? []).map((group) => ({
-              label: group,
-              value: group,
-            })),
-            singleSelect: true,
-          },
-        ],
-      }}
+      toolbar={
+        <FilterCard role='region' aria-label={t('User filters')}>
+          <DataTableToolbar
+            table={table}
+            searchPlaceholder={t('Filter by username, name or email...')}
+            searchDebounceMs={500}
+            additionalSearch={
+              <div className='flex min-w-0 flex-wrap items-center gap-2'>
+                <DataTableFacetedFilter
+                  column={table.getColumn('group')}
+                  title={t('User Group')}
+                  options={(groupsData?.data ?? []).map((group) => ({
+                    label: group,
+                    value: group,
+                  }))}
+                  singleSelect
+                />
+                <span
+                  role='status'
+                  aria-label={t('Filtered users')}
+                  aria-busy={isFetching}
+                  className='text-muted-foreground text-xs tabular-nums'
+                >
+                  {filteredTotal === undefined
+                    ? '—'
+                    : t('{{userCount}} users', { userCount: filteredValue })}
+                </span>
+              </div>
+            }
+            filters={[
+              {
+                columnId: 'status',
+                title: t('Status'),
+                options: getUserStatusOptions(t),
+                singleSelect: true,
+              },
+              {
+                columnId: 'role',
+                title: t('Role'),
+                options: getUserRoleOptions(t),
+                singleSelect: true,
+              },
+            ]}
+            leftActions={
+              <div
+                role='group'
+                aria-label={t('User statistics')}
+                aria-busy={isFetching}
+                className='flex min-w-0 flex-wrap items-center gap-2'
+              >
+                <StatBadge
+                  label={t('Total users')}
+                  value={counts ? formatNumber(counts.total, locale) : '—'}
+                  accent='bg-primary'
+                />
+                <StatBadge
+                  label={t('Normal')}
+                  value={counts ? formatNumber(counts.enabled, locale) : '—'}
+                  accent='bg-emerald-500'
+                />
+                <StatBadge
+                  label={t('Banned')}
+                  value={counts ? formatNumber(counts.disabled, locale) : '—'}
+                  accent='bg-destructive'
+                />
+                <StatBadge
+                  label={t('Filtered')}
+                  value={filteredValue}
+                  accent='bg-sky-500'
+                />
+              </div>
+            }
+          />
+        </FilterCard>
+      }
       getRowClassName={(row, { isMobile }) => {
         if (!isDisabledUserRow(row.original)) return undefined
         return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP

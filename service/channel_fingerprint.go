@@ -73,6 +73,8 @@ type FingerprintProbe struct {
 	FinishedAt      int64  `json:"finished_at,omitempty"`
 	TimeoutSeconds  int64  `json:"timeout_seconds"`
 	RetryAllowed    bool   `json:"retry_allowed"`
+	Source          string `json:"source,omitempty"`
+	RetryReason     string `json:"retry_reason,omitempty"`
 }
 
 // FingerprintJob is one run and its bounded budget accounting.
@@ -101,6 +103,7 @@ type FingerprintJob struct {
 
 	mu        sync.Mutex
 	cancelled bool
+	scoring   bool
 	cancel    context.CancelFunc
 	done      chan struct{}
 	// Replies stay server-side for rescoring without repeating successful work.
@@ -364,6 +367,7 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 	job.mu.Unlock()
 	defer func() {
 		job.mu.Lock()
+		job.scoring = true
 		replies := make([]lmfp.Reply, 0, len(job.replies))
 		for _, reply := range job.replies {
 			if reply.Text != "" {
@@ -447,12 +451,9 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 			}
 			continue
 		}
+		// Completion publishes bounded text and scoring evidence together so a
+		// later manual replacement cannot be overwritten by this worker.
 		job.completeProbe(i, result, maxOutputTokens)
-		job.mu.Lock()
-		// Keep rescoring evidence within the same retained-text bound as the
-		// visible reply; a provider ignoring its output cap cannot grow the job.
-		job.replies[i] = lmfp.Reply{Text: job.Probes[i].Output, ExpectedCount: challenge.ExpectedCount}
-		job.mu.Unlock()
 	}
 }
 

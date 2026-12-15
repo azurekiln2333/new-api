@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -97,6 +98,23 @@ const filterPlugin: TaskPluginOption = {
   },
 }
 
+const keywordFilterPlugin: TaskPluginOption = {
+  ...filterPlugin,
+  configSchema: {
+    ...filterPlugin.configSchema,
+    type: 'object',
+    properties: {
+      ...filterPlugin.configSchema?.properties,
+      keywords: {
+        type: 'string',
+        format: 'keywords',
+        title: 'Keywords',
+        maxLength: 1024 * 1024,
+      },
+    },
+  },
+}
+
 const taskPlugin: TaskPluginOption = {
   key: 'kling',
   name: 'Kling',
@@ -106,9 +124,11 @@ const taskPlugin: TaskPluginOption = {
 }
 
 let instances: RequestPluginInstance[]
+let plugins: TaskPluginOption[]
 let client: QueryClient
 
 beforeEach(() => {
+  plugins = [filterPlugin, taskPlugin]
   instances = [
     {
       id: 'rp_aaaa1111',
@@ -151,7 +171,7 @@ beforeEach(() => {
       return { data: { success: true, data: { instances } } }
     }
     if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: [filterPlugin, taskPlugin] } }
+      return { data: { success: true, data: plugins } }
     }
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default', 'vip', 'svip'] } }
@@ -238,6 +258,155 @@ test('the page shows its title and each instance in order with its scope and plu
     within(rows[1]).getByRole('switch', { name: 'Enable VIP filter' })
   ).not.toBeChecked()
 })
+
+function configureKeywordFilter(enabled: boolean): string {
+  const keywords = Array.from(
+    { length: 868 },
+    (_, index) => `blocked-term-${index + 1}`
+  ).join('\n')
+  plugins = [keywordFilterPlugin, taskPlugin]
+  instances[0] = {
+    ...instances[0],
+    enabled,
+    config: { message: 'No', keywords },
+  }
+  return keywords
+}
+
+test.each([true, false])(
+  'toggling a large keyword instance starting enabled=%s updates immediately while preserving the saved list',
+  async (enabled) => {
+    const keywords = configureKeywordFilter(enabled)
+    const originalInstances = structuredClone(instances)
+    let resolveSave!: () => void
+    const put = vi
+      .spyOn(api, 'put')
+      .mockImplementationOnce(async (_url, body) => {
+        await new Promise<void>((resolve) => {
+          resolveSave = resolve
+        })
+        return { data: { success: true, data: body } }
+      })
+    const user = userEvent.setup()
+    renderInstances()
+    await screen.findByText('Block secrets')
+
+    // Closing a large editor must leave the list ready for the next toggle.
+    await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(
+      within(dialog).getByRole('textbox', { name: 'Keywords' })
+    ).toHaveValue(keywords)
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const toggle = screen.getByRole('switch', { name: 'Enable Block secrets' })
+    const row = screen.getByRole('row', { name: /Block secrets/ })
+    expect(toggle).toHaveAttribute('aria-checked', String(enabled))
+    if (enabled) await user.click(toggle)
+    else {
+      toggle.focus()
+      await user.keyboard('[Space]')
+    }
+
+    expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
+    expect(toggle).toHaveAttribute('aria-busy', 'true')
+    // Base UI switches render a span and mark disabled with aria-disabled.
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    expect(within(row).getByRole('status')).toHaveTextContent('Saving...')
+    expect(
+      screen.getByRole('switch', { name: 'Enable VIP filter' })
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Move Block secrets down' })
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    await user.click(toggle)
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    const saved = [
+      { ...originalInstances[0], enabled: !enabled },
+      originalInstances[1],
+      originalInstances[2],
+    ]
+    expect(put).toHaveBeenCalledWith(
+      '/api/request_plugin/instances',
+      { instances: saved },
+      expect.anything()
+    )
+
+    await act(async () => resolveSave())
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).toHaveAttribute('aria-checked', String(!enabled))
+    expect(toggle).toHaveAttribute('aria-busy', 'false')
+    expect(within(row).queryByRole('status')).toBeNull()
+    expect(
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((item) => within(item).getAllByRole('cell')[1].textContent)
+    ).toEqual(['Block secrets', 'VIP filter', 'Channel filter'])
+    await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
+    expect(
+      within(screen.getByRole('dialog')).getByRole('textbox', {
+        name: 'Keywords',
+      })
+    ).toHaveValue(keywords)
+  }
+)
+
+test.each(['business', 'network'])(
+  'a %s failure restores a large keyword instance switch and lets the admin retry',
+  async (failure) => {
+    configureKeywordFilter(true)
+    const originalInstances = structuredClone(instances)
+    let finishSave!: () => void
+    const put = mockSave()
+    put.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finishSave = resolve
+      })
+      if (failure === 'network') throw new Error('Save unavailable')
+      return { data: { success: false, message: 'Save unavailable' } }
+    })
+    const user = userEvent.setup()
+    renderInstances()
+    await screen.findByText('Block secrets')
+    const toggle = screen.getByRole('switch', { name: 'Enable Block secrets' })
+    const row = screen.getByRole('row', { name: /Block secrets/ })
+    await user.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(within(row).getByRole('status')).toHaveTextContent('Saving...')
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+
+    await act(async () => finishSave())
+    expect(await within(row).findByRole('alert')).toHaveTextContent(
+      'Save unavailable'
+    )
+    expect(toggle).toBeChecked()
+    expect(toggle).toBeEnabled()
+    expect(toggle).toHaveAttribute('aria-busy', 'false')
+    expect(within(row).queryByRole('status')).toBeNull()
+    expect(
+      screen.getByRole('switch', { name: 'Enable VIP filter' })
+    ).not.toBeChecked()
+    expect(
+      screen.getByRole('switch', { name: 'Enable Channel filter' })
+    ).toBeChecked()
+
+    await user.click(toggle)
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).not.toBeChecked()
+    expect(within(row).queryByRole('alert')).toBeNull()
+    expect(put.mock.calls[1][1]).toEqual({
+      instances: [
+        { ...originalInstances[0], enabled: false },
+        originalInstances[1],
+        originalInstances[2],
+      ],
+    })
+  }
+)
 
 test('moving an instance down saves the whole list in the new order', async () => {
   const put = mockSave()

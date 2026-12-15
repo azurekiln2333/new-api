@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -17,13 +18,15 @@ import (
 // Reload may rebuild the request from current channel and key settings after
 // the grant. A replacement request must have a fresh body, if any.
 type ChannelManagementCall struct {
-	Request    *http.Request
-	Settings   dto.ChannelSettings
-	ChannelID  int
-	Admission  *ChannelDiagnosticAdmission
-	Timeout    time.Duration
-	NoRedirect bool
-	Reload     func() (*http.Request, dto.ChannelSettings, error)
+	Request          *http.Request
+	Settings         dto.ChannelSettings
+	ChannelID        int
+	Admission        *ChannelDiagnosticAdmission
+	Timeout          time.Duration
+	NoRedirect       bool
+	Reload           func() (*http.Request, dto.ChannelSettings, error)
+	Allocation       model.ChannelAllocation
+	ReloadAllocation func() (model.ChannelAllocation, error)
 }
 
 // DoChannelManagementRequest acquires at most one active lease and returns it
@@ -56,8 +59,19 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 	}()
 
 	if call.Admission != nil {
+		allocation := call.Allocation
+		if call.ReloadAllocation != nil {
+			var err error
+			allocation, err = call.ReloadAllocation()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if allocation.EntryID <= 0 {
+			allocation.ChannelID = call.ChannelID
+		}
 		for attempt := 0; ; attempt++ {
-			granted, apiErr := call.Admission.Acquire(ctx, call.ChannelID, settings)
+			granted, apiErr := call.Admission.AcquireAllocation(ctx, allocation, settings)
 			if apiErr != nil {
 				return nil, apiErr
 			}
@@ -77,6 +91,15 @@ func DoChannelManagementRequest(call ChannelManagementCall) (*http.Response, err
 			}
 			if req == nil {
 				return nil, errors.New("invalid upstream request")
+			}
+			if call.ReloadAllocation != nil {
+				currentAllocation, err := call.ReloadAllocation()
+				if err != nil {
+					return nil, err
+				}
+				if !SameDiagnosticAllocation(allocation, currentAllocation) {
+					return nil, errors.New("channel key configuration changed during admission")
+				}
 			}
 			limitChanged := managementConcurrencyLimit(settings) != managementConcurrencyLimit(current)
 			settings = current

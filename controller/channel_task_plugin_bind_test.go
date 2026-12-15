@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -38,15 +40,21 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	// Option holds the durable activation marker; the allocation and budget
 	// tables keep channel insertion and key allocation on their real schema.
 	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.Log{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.User{},
-		&model.Option{}, &model.SystemTask{}, &model.ChannelKeyEntry{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}))
+		&model.Option{}, &model.SystemTask{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}))
 	model.DB = database
 	model.LOG_DB = database
 	require.NoError(t, authz.Init(database))
 	t.Cleanup(func() {
-		common.IsMasterNode = wasMaster
-		common.RedisEnabled = previousRedisEnabled
-		model.DB = originalDB
-		model.LOG_DB = originalLogDB
+		defer func() {
+			common.IsMasterNode = wasMaster
+			common.RedisEnabled = previousRedisEnabled
+			model.DB = originalDB
+			model.LOG_DB = originalLogDB
+		}()
+		defer func() { require.NoError(t, sqlDB.Close()) }()
+		// Release callbacks registered by each test run first (LIFO). The
+		// idle participant must be published while its owning pool is open.
+		require.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 	})
 }
 

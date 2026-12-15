@@ -105,6 +105,9 @@ type RelayInfo struct {
 	OriginModelName        string
 	ResponseModel          *ResponseModel
 
+	// UpstreamServiceTier is the last non-empty tier reported by this attempt's response.
+	UpstreamServiceTier string
+
 	// BillingModelName is the pricing identity for this request. It is kept
 	// separate from OriginModelName and UpstreamModelName so virtual pricing
 	// aliases never participate in channel selection or upstream routing.
@@ -296,6 +299,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.UpstreamServiceTier = ""
 	info.FinalRequestRelayFormat = ""
 	info.UpstreamTextEndpoint = ""
 	info.RequestConversionChain = nil

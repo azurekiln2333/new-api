@@ -101,12 +101,14 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 
-	_, err = model.UpdateChannelOtherInfoLocked(refreshCtx, ch.Id, func(current *model.Channel) (map[string]any, error) {
+	_, err = model.MutateChannelKeyEntries(refreshCtx, ch.Id, 0, func(_ *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
 		// Compare in Go: SQL text equality may ignore case on MySQL.
-		if current.Type != constant.ChannelTypeCodex || current.ChannelInfo.IsMultiKey || current.Key != sourceKey {
-			return nil, ErrCodexCredentialSourceChanged
+		if current.Type != constant.ChannelTypeCodex || current.ChannelInfo.IsMultiKey || current.Key != sourceKey || len(entries) != 1 || entries[0].Key != sourceKey {
+			return nil, nil, ErrCodexCredentialSourceChanged
 		}
-		return map[string]any{"key": string(encoded)}, nil
+		entries[0].Key = string(encoded)
+		entries[0].ConfigRevision++
+		return entries, nil, nil
 	})
 	if err != nil {
 		if errors.Is(err, ErrCodexCredentialSourceChanged) {
@@ -118,8 +120,6 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		// Driver errors may contain the replacement credential.
 		return nil, nil, errors.New("codex channel: failed to persist refreshed credential")
 	}
-	model.BumpSyncTopic(model.SyncTopicChannels)
-
 	if opts.ResetCaches {
 		model.InitChannelCache()
 	}

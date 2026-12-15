@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient } from '@tanstack/react-query'
+import { focusManager, QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -34,6 +34,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  focusManager.setFocused(undefined)
+  queryClient.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -98,16 +100,16 @@ test('a started update reloads the list as channels are queried and reports the 
   expect(onSuccess).toHaveBeenCalledOnce()
   expect(invalidate).not.toHaveBeenCalled()
 
-  await vi.advanceTimersByTimeAsync(5_000)
+  await vi.advanceTimersByTimeAsync(15_000)
   expect(invalidate).toHaveBeenCalledTimes(1)
   expect(invalidate).toHaveBeenLastCalledWith({
     queryKey: channelsQueryKeys.lists(),
   })
 
-  await vi.advanceTimersByTimeAsync(5_000)
+  await vi.advanceTimersByTimeAsync(15_000)
   expect(invalidate).toHaveBeenCalledTimes(1)
 
-  await vi.advanceTimersByTimeAsync(5_000)
+  await vi.advanceTimersByTimeAsync(15_000)
   expect(invalidate).toHaveBeenCalledTimes(2)
   expect(success).toHaveBeenLastCalledWith('All balances updated')
 
@@ -134,7 +136,7 @@ test('an update already running is reported and followed until it fails', async 
   expect(info).toHaveBeenCalledWith('A balance update is already running')
   expect(onSuccess).not.toHaveBeenCalled()
 
-  await vi.advanceTimersByTimeAsync(5_000)
+  await vi.advanceTimersByTimeAsync(15_000)
   expect(invalidate).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Balance update failed', {
     description: 'context canceled',
@@ -174,6 +176,25 @@ test('a failed progress check stops following after one last reload', async () =
   expect(get).toHaveBeenCalledTimes(2)
   expect(invalidate).toHaveBeenCalledOnce()
   expect(error).not.toHaveBeenCalled()
+})
+
+test('balance progress sends no reads while the tab is hidden and resumes when visible', async () => {
+  const get = serve(
+    {
+      success: true,
+      data: { started: true, task_id: 'systask_1', status: 'pending' },
+    },
+    [progressOf('succeeded', 3)]
+  )
+  await handleUpdateAllBalances(queryClient)
+  focusManager.setFocused(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(get).toHaveBeenCalledOnce()
+  focusManager.setFocused(true)
+  await vi.advanceTimersByTimeAsync(14_999)
+  expect(get).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(get).toHaveBeenCalledTimes(2)
 })
 
 test('a refused update shows the server message and checks no progress', async () => {

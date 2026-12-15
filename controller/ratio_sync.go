@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -259,11 +260,25 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 		// Upstreams may specify the same channel more than once; keep the
 		// in-memory snapshot immutable across concurrent exchanges.
 		snapshot := *channel
+		_, position, keyErr := snapshot.GetNextEnabledKey()
+		if keyErr != nil {
+			return nil, errors.New("No enabled channel key")
+		}
+		allocation, err := service.DiagnosticChannelAllocation(&snapshot, position, ctx)
+		if err != nil {
+			return nil, err
+		}
+		selected := &snapshot
+		selectedPosition := position
 		admission := service.NewChannelDiagnosticAdmission(ctx, 0)
 		// Closing the waiter doesn't close the granted lease; the response
 		// body owns that lease after this function returns.
 		defer admission.Close()
 		call.Admission, call.ChannelID, call.Settings = admission, snapshot.Id, snapshot.GetSetting()
+		call.Allocation = allocation
+		call.ReloadAllocation = func() (model.ChannelAllocation, error) {
+			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)
+		}
 		call.Reload = func() (*http.Request, dto.ChannelSettings, error) {
 			var current model.Channel
 			if err := model.DB.WithContext(ctx).First(&current, channel.Id).Error; err != nil || current.Type != channel.Type {
@@ -277,8 +292,12 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 			if !pricingSyncChannelOrigin(fresh, base) {
 				return nil, dto.ChannelSettings{}, errors.New("channel origin changed during price sync")
 			}
-			key, _, keyErr := current.GetNextEnabledKey()
-			if keyErr != nil {
+			position := slices.Index(current.KeyEntryIDs, allocation.EntryID)
+			if position < 0 || position >= len(current.GetKeys()) {
+				return nil, dto.ChannelSettings{}, errors.New("channel key configuration changed during admission")
+			}
+			key := current.GetKeys()[position]
+			if !channelManagementKeyEnabled(&current, key) {
 				return nil, dto.ChannelSettings{}, errors.New("No enabled channel key")
 			}
 			key = strings.TrimSpace(key)
@@ -293,6 +312,7 @@ func fetchPricingSyncResponse(ctx context.Context, source dto.UpstreamDTO, chann
 			if err := applyFetchModelsHeaderOverrides(&current, key, fresh.Header); err != nil {
 				return nil, dto.ChannelSettings{}, errors.New("Invalid channel header override")
 			}
+			selected, selectedPosition = &current, position
 			return fresh, current.GetSetting(), nil
 		}
 	} else if openRouter {

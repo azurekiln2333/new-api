@@ -137,6 +137,54 @@ func TestRequestFilterPlugin(t *testing.T) {
 		assert.Equal(t, "reject", result.Action)
 		assert.Equal(t, "rule-2", result.RuleID)
 	})
+
+	// A keyword match names the keywords of the list that matched, so the log
+	// shows what stopped the request without holding the text around them.
+	const keywords = `{"keywords": "internal use only\nProject Falcon\nALPHA-staging\ncredentials for the database\nphase two notes\nseventh word\n"}`
+	keywordCases := []struct {
+		name     string
+		text     string
+		findings []jsplugin.TransformFinding
+	}{
+		{"one keyword", "this memo is for internal use only", []jsplugin.TransformFinding{{Rule: "keywords", Category: "internal use only", Count: 1}}},
+		{"the list spelling is reported in match order", "ALPHA-staging was in project falcon", []jsplugin.TransformFinding{{Rule: "keywords", Category: "ALPHA-staging, Project Falcon", Count: 2}}},
+		{"at most five keywords", "internal use only, project falcon, ALPHA-staging, credentials for the database, phase two notes, seventh word", []jsplugin.TransformFinding{{Rule: "keywords", Category: "internal use only, Project Falcon, ALPHA-staging, credentials for the database, phase two notes", Count: 6}}},
+	}
+	for _, tc := range keywordCases {
+		t.Run("keywords: "+tc.name, func(t *testing.T) {
+			body, err := common.Marshal(map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": tc.text}}})
+			require.NoError(t, err)
+			result := runRequestPlugin(t, "request-filter", "ingress", keywords, jsplugin.TransformRequest{Body: body})
+			assert.Equal(t, "reject", result.Action)
+			assert.Equal(t, "request_filtered", result.Code)
+			assert.Equal(t, "keywords", result.RuleID)
+			assert.Equal(t, tc.findings, result.Findings)
+		})
+	}
+
+	t.Run("keywords: a long keyword is cut to 32 characters", func(t *testing.T) {
+		long := strings.Repeat("ab", 20)
+		body, err := common.Marshal(map[string]any{"prompt": "see " + long})
+		require.NoError(t, err)
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"keywords": "`+long+`"}`, jsplugin.TransformRequest{Body: body})
+		require.Equal(t, "reject", result.Action)
+		require.Len(t, result.Findings, 1)
+		assert.Equal(t, strings.Repeat("ab", 16), result.Findings[0].Category)
+		assert.Equal(t, 1, result.Findings[0].Count)
+	})
+
+	t.Run("keywords: a rule that matched first reports no keywords", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", `{"keywords": "internal use only", "rules": [{"id": "memo", "pattern": "memo"}]}`,
+			jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "memo for internal use only"}`)})
+		assert.Equal(t, "memo", result.RuleID)
+		assert.Empty(t, result.Findings)
+	})
+
+	t.Run("keywords: a clean request gets no findings", func(t *testing.T) {
+		result := runRequestPlugin(t, "request-filter", "ingress", keywords, jsplugin.TransformRequest{Body: json.RawMessage(`{"prompt": "hello"}`)})
+		assert.Equal(t, "continue", result.Action)
+		assert.Empty(t, result.Findings)
+	})
 }
 
 func TestRequestRedactPlugin(t *testing.T) {
@@ -799,6 +847,11 @@ func TestRequestFilterReply(t *testing.T) {
 	result = runReplyHook(t, "request-filter", `{"rules": [{"id": "r", "type": "regex", "pattern": "a+b"}], "replies": true}`, false, true, "xaaab")
 	assert.Equal(t, "stop", result.Action)
 	assert.Empty(t, result.Message)
+
+	// A keyword match names the keywords, as the request check does.
+	result = runReplyHook(t, "request-filter", `{"keywords": "Project Falcon\ninternal use only", "replies": true}`, false, true, "the plan is project falcon")
+	assert.Equal(t, "stop", result.Action)
+	assert.Equal(t, []jsplugin.TransformFinding{{Rule: "keywords", Category: "Project Falcon", Count: 1}}, result.Findings)
 }
 
 func TestContentModerationReply(t *testing.T) {
@@ -1182,6 +1235,12 @@ func TestRequestFilterKeywords(t *testing.T) {
 	require.NotNil(t, result.Rejected)
 	assert.Equal(t, "request_filtered", result.Rejected.Code)
 	assert.Equal(t, "keywords", result.Steps[0].RuleID)
+	require.Len(t, result.Record, 1)
+	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	record, err := common.Marshal(result.Record)
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), "FORBIDDEN")
+	assert.NotContains(t, string(record), "this is")
 	assert.NotContains(t, result.Rejected.Message, "Forbidden")
 	result = dryRunBuiltIn(t, "request-filter", map[string]any{"keywords": "Forbidden", "keywordsCaseSensitive": true}, `{"model":"gpt","messages":[{"role":"user","content":"this is FORBIDDEN"}]}`)
 	assert.Nil(t, result.Rejected)
@@ -1221,9 +1280,27 @@ func TestRequestFilterKeywords(t *testing.T) {
 
 	// Replies too, holding back the longest keyword.
 	replies := `{"keywords": "Forbidden\nab", "replies": true}`
-	assert.Equal(t, jsplugin.ReplyResult{Action: "stop", Code: "request_filtered", Findings: []jsplugin.TransformFinding{{Rule: "keywords", Count: 1}}},
+	assert.Equal(t, jsplugin.ReplyResult{Action: "stop", Code: "request_filtered", Findings: []jsplugin.TransformFinding{{Rule: "keywords", Category: "Forbidden", Count: 1}}},
 		runReplyHook(t, "request-filter", replies, true, false, "this is forbidden"))
 	assert.Equal(t, jsplugin.ReplyResult{Action: "continue", Hold: len("Forbidden") - 1}, runReplyHook(t, "request-filter", replies, true, false, "fine"))
+
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+	require.True(t, found)
+	validated, err := plugin.ValidateConfig([]byte(replies))
+	require.NoError(t, err)
+	reply := "private reply around forbidden"
+	result = requestplugin.DryRun(t.Context(), requestplugin.DryRunInput{
+		Format: "openai", Model: "gpt", Group: "default", Body: []byte(`{"model":"gpt","messages":[{"role":"user","content":"hello"}]}`), Reply: &reply,
+		Instance: &request_plugin_setting.Instance{ID: "try", Name: "Try", Plugin: "request-filter", Config: validated},
+	})
+	require.Nil(t, result.Failed)
+	require.Len(t, result.Record, 1)
+	assert.Equal(t, "reply", result.Record[0].Stage)
+	assert.Equal(t, []relaycommon.RequestPluginCount{{Rule: "keywords", Category: "Forbidden", Count: 1}}, result.Record[0].Findings)
+	record, err = common.Marshal(result.Record)
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), reply)
+	assert.NotContains(t, string(record), "private reply around")
 }
 
 // A migrated sensitive-word list checks at least the text the gateway's own

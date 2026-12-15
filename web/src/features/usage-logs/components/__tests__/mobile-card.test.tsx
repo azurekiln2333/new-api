@@ -18,18 +18,35 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
   flexRender,
   getCoreRowModel,
   useReactTable,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { act, render, screen, within, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { formatLogQuota, formatNumber } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { formatLogTokenSummary } from '../../lib/format'
@@ -42,6 +59,7 @@ import {
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
+import { UsageLogsTable } from '../usage-logs-table'
 
 const longName = 'enterprise-production-failover-2026-without-any-short-alias'
 const log = usageLogSchema.parse({
@@ -135,9 +153,305 @@ function renderCompactLogs(props: Parameters<typeof Fixture>[0] = {}) {
   return renderWithViewMode(props)
 }
 
+const tableClients: QueryClient[] = []
+
+async function renderLogTable(
+  view: 'desktop' | 'compact' | 'card',
+  records: UsageLog[] = [{ ...log, request_id: 'req-row-one' }]
+) {
+  if (vi.isMockFunction(window.matchMedia)) {
+    vi.mocked(window.matchMedia).mockRestore()
+  }
+  const matchMedia = window.matchMedia.bind(window)
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...matchMedia(query),
+    matches:
+      query === '(max-width: 640px)'
+        ? view !== 'desktop'
+        : matchMedia(query).matches,
+  }))
+  window.localStorage.setItem(
+    MOBILE_LOG_VIEW_STORAGE_KEY,
+    view === 'card' ? MOBILE_LOG_VIEW_MODES.CARD : MOBILE_LOG_VIEW_MODES.COMPACT
+  )
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'production-admin',
+    role: 10,
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
+    if (url.startsWith('/api/log?')) {
+      data = {
+        items: records.map((record) => ({ ...record })),
+        total: records.length,
+      }
+    } else if (
+      url === '/api/group/' ||
+      url === '/api/subscription/admin/plans'
+    ) {
+      data = []
+    }
+    return { data: { success: true, data } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
+  tableClients.push(client)
+  const root = createRootRoute()
+  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const logs = createRoute({
+    getParentRoute: () => auth,
+    path: '/usage-logs/$section',
+    component: () => <UsageLogsTable logCategory='common' />,
+    validateSearch: (search: Record<string, unknown>) => search,
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([auth.addChildren([logs])]),
+    history: createMemoryHistory({ initialEntries: ['/usage-logs/common'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <UsageLogsProvider>
+        <RouterProvider router={router} />
+      </UsageLogsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole(view === 'desktop' ? 'row' : 'group', {
+    name: 'Log Details #1',
+  })
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  return { row, client }
+}
+
 beforeEach(() => {
   window.localStorage.clear()
 })
+
+afterEach(() => {
+  cleanup()
+  tableClients.splice(0).forEach((client) => client.clear())
+  window.getSelection()?.removeAllRanges()
+  useAuthStore.getState().auth.reset()
+  vi.restoreAllMocks()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'clicking the %s row opens that log even with the details column hidden',
+  async (view) => {
+    const user = userEvent.setup()
+    window.localStorage.setItem(
+      'usage-logs:common:admin:column-visibility',
+      JSON.stringify({ content: false })
+    )
+    await renderLogTable(view, [
+      { ...log, request_id: 'req-row-one' },
+      { ...log, id: 2, model_name: 'second-model', request_id: 'req-row-two' },
+    ])
+    const row = screen.getByRole(view === 'desktop' ? 'row' : 'group', {
+      name: 'Log Details #2',
+    })
+    await user.click(row)
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-two')).toBeVisible()
+    expect(within(dialog).queryByText('req-row-one')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'Enter on the focused %s row opens details without a nested row button',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view)
+    expect(row).toHaveAttribute('tabindex', '0')
+    expect(row).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(row.tagName).toBe(view === 'desktop' ? 'TR' : 'DIV')
+    act(() => row.focus())
+    expect(row).toHaveFocus()
+    await user.keyboard('{Enter}')
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-one')).toBeVisible()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(dialog).not.toBeInTheDocument()
+      expect(row).toHaveFocus()
+    })
+  }
+)
+
+it('the row-opened dialog follows refreshed records and closes when the row disappears', async () => {
+  const user = userEvent.setup()
+  const records = [{ ...log, request_id: 'req-before-refresh' }]
+  const { row, client } = await renderLogTable('desktop', records)
+  await user.click(row)
+  const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+  expect(within(dialog).getByText('req-before-refresh')).toBeVisible()
+
+  records[0] = { ...log, request_id: 'req-after-refresh' }
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  expect(await within(dialog).findByText('req-after-refresh')).toBeVisible()
+  expect(
+    within(dialog).queryByText('req-before-refresh')
+  ).not.toBeInTheDocument()
+
+  records.splice(0)
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  records.push({ ...log, request_id: 'req-returned-row' })
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['logs'] })
+  })
+  expect(
+    await screen.findByRole('row', { name: 'Log Details #1' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'nested actions in a %s row keep their own click and Enter behavior',
+  async (view) => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const { row } = await renderLogTable(view)
+    if (view === 'compact') {
+      const expand = within(row).getByRole('button', { expanded: false })
+      await user.click(expand)
+      expect(expand).toHaveAttribute('aria-expanded', 'true')
+      expect(
+        screen.queryByRole('dialog', { name: /^Log Details/ })
+      ).not.toBeInTheDocument()
+      act(() => expand.focus())
+      await user.keyboard('{Enter}')
+      expect(expand).toHaveAttribute('aria-expanded', 'false')
+    } else {
+      const model =
+        view === 'card'
+          ? within(row).getByRole('button', { name: `Model: ${longName}` })
+          : within(row).getByTitle(`Click to copy: ${longName}`)
+      await user.click(model)
+      expect(copy).toHaveBeenCalledWith(longName)
+      if (view === 'card') {
+        const time = within(row).getByRole('button', { name: /^Time:/ })
+        act(() => time.focus())
+        await user.keyboard('{Enter}')
+        expect(
+          await screen.findByRole('dialog', { name: 'Time' })
+        ).toBeVisible()
+      }
+    }
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'selecting text in the %s row does not open details on the selection click',
+  async (view) => {
+    const { row } = await renderLogTable(view)
+    const text = within(row).getByText(view === 'card' ? 'Input' : 'Consume')
+    const selection = window.getSelection()
+    if (!selection) throw new Error('The text-selection API must be available')
+    selection.selectAllChildren(text)
+    expect(selection.toString()).not.toBe('')
+    fireEvent.click(text)
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+    selection.removeAllRanges()
+    fireEvent.click(text)
+    expect(
+      await screen.findByRole('dialog', { name: /^Log Details/ })
+    ).toBeVisible()
+  }
+)
+
+it('clicking mobile field-dialog text does not bubble into log-row activation', async () => {
+  const user = userEvent.setup()
+  const { row } = await renderLogTable('card')
+  const time = within(row).getByRole('button', { name: /^Time:/ })
+  const value = time.getAttribute('aria-label')?.slice('Time: '.length)
+  if (!value) throw new Error('The time action must name its full value')
+  await user.click(time)
+  const dialog = await screen.findByRole('dialog', { name: 'Time' })
+  await user.click(within(dialog).getByText(value))
+  expect(dialog).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it('desktop model popovers keep their trigger and portaled content independent', async () => {
+  const user = userEvent.setup()
+  const { row } = await renderLogTable('desktop', [
+    {
+      ...log,
+      other: JSON.stringify({
+        is_model_mapped: true,
+        upstream_model_name: 'mapped-model-for-this-row',
+      }),
+    },
+  ])
+  await user.click(
+    within(row).getByRole('button', { name: `Model: ${longName}` })
+  )
+  const mapped = await screen.findByText('mapped-model-for-this-row')
+  await user.click(mapped)
+  expect(mapped).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'clicking the %s stream tooltip keeps the tooltip independent of log details',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view, [
+      {
+        ...log,
+        is_stream: true,
+        other: JSON.stringify({
+          stream_status: {
+            status: 'upstream_closed',
+            end_reason: 'upstream_closed',
+            error_count: 2,
+          },
+        }),
+      },
+    ])
+    const indicator = within(row)
+      .getByText('Stream')
+      .querySelector('[data-slot="tooltip-trigger"]')
+    if (!indicator) throw new Error('The stream error must expose its tooltip')
+    await user.hover(indicator)
+    expect(await screen.findByText('Stream Status: Error')).toBeVisible()
+    await user.click(indicator)
+    expect(
+      screen.queryByRole('dialog', { name: /^Log Details/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each(['desktop', 'card'] as const)(
+  'the existing %s details-preview button still opens only one log dialog',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view)
+    await user.click(within(row).getByTitle('Click to view full details'))
+    const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+    expect(within(dialog).getByText('req-row-one')).toBeVisible()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  }
+)
 
 it('shows the processing node in compact and expanded cards without showing the submit node', async () => {
   const user = userEvent.setup()
@@ -220,6 +534,332 @@ it('hovering a desktop channel keeps the channel name and retry chain readable',
   expect(
     within(tooltip as HTMLElement).getByText('Chain: 118 → 82 → 38')
   ).toBeVisible()
+})
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 uses Name then Remark then the recorded index in the %s view',
+  async (view) => {
+    const testCases = [
+      {
+        keyName: 'Selected account',
+        remark: 'Do not replace Name',
+        expected: 'Selected account',
+      },
+      { keyName: '', remark: 'Selected remark', expected: 'Selected remark' },
+      { keyName: '', remark: '', expected: '3' },
+      {
+        keyName: ' \t ',
+        remark: 'Whitespace is intentional',
+        expected: ' \t ',
+      },
+      { keyName: '', remark: ' \t ', expected: ' \t ' },
+      { expected: '3' },
+    ]
+    // These independent records share one real table so each precedence case
+    // does not repeat router, query, filter and column-sizing initialization.
+    await renderLogTable(
+      view,
+      testCases.map((testCase, index) => ({
+        ...log,
+        id: index + 1,
+        other: JSON.stringify({
+          admin_info: {
+            is_multi_key: true,
+            multi_key_index: 3,
+            ...(testCase.keyName !== undefined
+              ? {
+                  key_entry_id: '9007199254740993',
+                  key_name: testCase.keyName,
+                  key_remark: testCase.remark,
+                }
+              : {}),
+          },
+        }),
+      }))
+    )
+    const rows = screen.getAllByRole(view === 'desktop' ? 'row' : 'group', {
+      name: /^Log Details #/,
+    })
+    expect(rows).toHaveLength(testCases.length)
+    for (const [index, testCase] of testCases.entries()) {
+      const row = rows[index]
+      expect(row).toHaveAttribute('aria-label', `Log Details #${index + 1}`)
+      const key = within(row).getByLabelText(`Key ${testCase.expected}`, {
+        normalizer: (value) => value,
+      })
+      expect(key).toBeVisible()
+      expect(key.textContent).toContain(testCase.expected)
+      if (testCase.keyName !== undefined && testCase.keyName !== '') {
+        expect(row).not.toHaveTextContent(testCase.remark ?? '')
+      }
+      // A stable ID is an attribution fence, not an alternative display label.
+      expect(row).not.toHaveTextContent('9007199254740993')
+    }
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 shows metadata for a single Key and keeps an unnamed single Key unchanged in %s',
+  async (view) => {
+    for (const metadata of [
+      {
+        key_name: 'Single account',
+        key_remark: 'Unused single remark',
+        expected: 'Single account',
+      },
+      {
+        key_name: '',
+        key_remark: 'Single fallback note',
+        expected: 'Single fallback note',
+      },
+      { key_name: '', key_remark: '', expected: null },
+    ]) {
+      const { row } = await renderLogTable(view, [
+        {
+          ...log,
+          other: JSON.stringify({
+            admin_info: {
+              key_entry_id: '9007199254740993',
+              key_name: metadata.key_name,
+              key_remark: metadata.key_remark,
+            },
+          }),
+        },
+      ])
+      if (metadata.expected !== null) {
+        expect(
+          within(row).getByLabelText(`Key ${metadata.expected}`)
+        ).toBeVisible()
+      } else {
+        expect(within(row).queryByLabelText(/^Key /)).not.toBeInTheDocument()
+        expect(row).not.toHaveTextContent(/Key[: ]+0/)
+      }
+      cleanup()
+    }
+  }
+)
+
+it.each(['desktop', 'compact', 'card'] as const)(
+  'R25 masks Key labels and full-value inspection together with channel names in %s',
+  async (view) => {
+    const user = userEvent.setup()
+    const { row } = await renderLogTable(view, [
+      {
+        ...log,
+        other: JSON.stringify({
+          admin_info: {
+            is_multi_key: true,
+            multi_key_index: 3,
+            key_entry_id: '9007199254740993',
+            key_name: 'Private allocation name',
+            key_remark: 'Private allocation note',
+          },
+        }),
+      },
+    ])
+    expect(
+      within(row).getByLabelText('Key Private allocation name')
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: /^Hide$/ }))
+
+    expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+    expect(within(row).queryByLabelText(/Key Private/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    if (view === 'desktop') {
+      await user.hover(within(row).getByText('#372'))
+      const channel = await screen.findByText('#372', {
+        selector: '[data-slot="tooltip-content"] p',
+      })
+      const tooltip = channel.closest('[data-slot="tooltip-content"]')
+      if (!tooltip) {
+        throw new Error('The hovered channel must expose its tooltip')
+      }
+      expect(tooltip).toBeVisible()
+      expect(tooltip.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+    } else if (view === 'compact') {
+      await user.click(within(row).getByRole('button', { expanded: false }))
+      await user.click(within(row).getByText('Full details'))
+      expect(row.outerHTML).not.toMatch(/Private allocation (?:name|note)/)
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
+    } else {
+      expect(
+        within(row).queryByRole('button', { name: /^Channel:/ })
+      ).not.toBeInTheDocument()
+    }
+  }
+)
+
+it.each([MOBILE_LOG_VIEW_MODES.CARD, MOBILE_LOG_VIEW_MODES.COMPACT])(
+  'R25 hides injected administrator Key metadata from the ordinary %s view',
+  async (viewMode) => {
+    renderWithViewMode(
+      {
+        admin: false,
+        logs: [
+          {
+            ...log,
+            other: JSON.stringify({
+              admin_info: {
+                key_entry_id: '9007199254740993',
+                key_name: 'Administrator-only allocation',
+                key_remark: 'Administrator-only note',
+                is_multi_key: true,
+                multi_key_index: 3,
+              },
+            }),
+          },
+        ],
+      },
+      viewMode
+    )
+    if (viewMode === MOBILE_LOG_VIEW_MODES.COMPACT) {
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { expanded: false }))
+      await user.click(screen.getByText('Full details'))
+    }
+    expect(screen.queryByLabelText(/^Key /)).not.toBeInTheDocument()
+    expect(document.body.outerHTML).not.toMatch(
+      /Administrator-only|9007199254740993/
+    )
+    expect(
+      screen.queryByRole('button', { name: /^Channel:/ })
+    ).not.toBeInTheDocument()
+  }
+)
+
+it.each([
+  { name: 'Chinese', value: '界'.repeat(255), field: 'key_name' },
+  {
+    name: 'Latin words',
+    value: 'long account '.repeat(20).slice(0, 255),
+    field: 'key_name',
+  },
+  {
+    name: 'unbroken Latin remark',
+    value: 'X'.repeat(255),
+    field: 'key_remark',
+  },
+])(
+  'R25 keeps the complete 255-character $name value inspectable on desktop and copyable in both mobile views',
+  async (testCase) => {
+    const record = {
+      ...log,
+      other: JSON.stringify({
+        admin_info: {
+          is_multi_key: true,
+          multi_key_index: 3,
+          key_entry_id: '9007199254740993',
+          key_name: '',
+          key_remark: '',
+          [testCase.field]: testCase.value,
+          node_name: 'processor-us',
+        },
+        cache_tokens: 300,
+        model_ratio: 1,
+      }),
+    }
+    const user = userEvent.setup()
+    const { row } = await renderLogTable('desktop', [record])
+    const key = within(row).getByLabelText(`Key ${testCase.value}`, {
+      normalizer: (value) => value,
+    })
+    const trigger = key.closest<HTMLElement>('[data-slot="tooltip-trigger"]')
+    if (!trigger) {
+      throw new Error('The channel must expose its existing full-value tooltip')
+    }
+    act(() => trigger.focus())
+    expect(trigger).toHaveFocus()
+    const channelText = await screen.findByText(`${longName} #372`)
+    const tooltip = channelText.closest('[data-slot="tooltip-content"]')
+    if (!tooltip) {
+      throw new Error('The focused channel must expose its full-value tooltip')
+    }
+    expect(tooltip).toBeVisible()
+    expect(tooltip.textContent).toContain(testCase.value)
+    cleanup()
+
+    for (const view of [
+      MOBILE_LOG_VIEW_MODES.CARD,
+      MOBILE_LOG_VIEW_MODES.COMPACT,
+    ]) {
+      const copy = vi
+        .spyOn(navigator.clipboard, 'writeText')
+        .mockResolvedValue()
+      renderWithViewMode({ logs: [record] }, view)
+      expect(
+        screen.getByLabelText(`Key ${testCase.value}`, {
+          normalizer: (value) => value,
+        })
+      ).toBeVisible()
+      if (view === MOBILE_LOG_VIEW_MODES.COMPACT) {
+        await user.click(screen.getByRole('button', { expanded: false }))
+        await user.click(screen.getByText('Full details'))
+      }
+      const channel = screen.getByRole('button', { name: /^Channel:/ })
+      await user.click(channel)
+      const dialog = await screen.findByRole('dialog', { name: 'Channel' })
+      expect(dialog.textContent).toContain(testCase.value)
+      expect(dialog.textContent).toContain(`${longName} #372`)
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Copy to clipboard' })
+      )
+      expect(copy).toHaveBeenCalled()
+      const copied = copy.mock.calls.at(-1)?.[0]
+      expect(copied).toContain(testCase.value)
+      expect(copied).toContain(`${longName} #372`)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      expect(channel).toHaveFocus()
+      const card = channel.closest(
+        '[data-slot="mobile-log-card"]'
+      ) as HTMLElement
+      expect(within(card).getByText('Input')).toBeVisible()
+      expect(within(card).getByText('Output')).toBeVisible()
+      expect(within(card).getByText('processor-us')).toBeVisible()
+      expect(within(card).getByText('production-admin')).toBeVisible()
+      expect(within(card).getByText('backend-production-token')).toBeVisible()
+      expect(within(card).getByText('enterprise-production')).toBeVisible()
+      expect(within(card).getByRole('button', { name: /^Time:/ })).toBeVisible()
+      cleanup()
+      copy.mockRestore()
+    }
+  }
+)
+
+it('R25 retains desktop channel copying, retry inspection and log-row details with a named Key', async () => {
+  const user = userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const { row } = await renderLogTable('desktop', [
+    {
+      ...log,
+      request_id: 'r25-retained-actions',
+      other: JSON.stringify({
+        admin_info: {
+          use_channel: [118, 82, 372],
+          is_multi_key: true,
+          multi_key_index: 3,
+          key_entry_id: '9007199254740993',
+          key_name: 'Named final attempt',
+        },
+      }),
+    },
+  ])
+  expect(within(row).getByLabelText('Key Named final attempt')).toBeVisible()
+  await user.click(within(row).getByTitle('Click to copy: 372'))
+  expect(copy).toHaveBeenCalledWith('372')
+  await user.click(within(row).getByRole('button', { name: 'Retry Chain' }))
+  expect(await screen.findByText('118 → 82 → 372')).toBeVisible()
+  expect(
+    screen.queryByRole('dialog', { name: /^Log Details/ })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  act(() => row.focus())
+  await user.keyboard('{Enter}')
+  const dialog = await screen.findByRole('dialog', { name: /^Log Details/ })
+  expect(within(dialog).getByText('r25-retained-actions')).toBeVisible()
 })
 
 it('opens long channel text on tap and copies the complete value', async () => {

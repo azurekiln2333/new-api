@@ -34,6 +34,7 @@ import type {
   InstanceResourceSummary,
   PingStatusMap,
 } from '@/features/dashboard/types'
+import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { ApiInfoItemComponent, ApiInstanceStatus } from './api-info-item'
@@ -115,9 +116,12 @@ function DetailRow(props: { label: string; value: ReactNode; mono?: boolean }) {
 export function ApiInfoPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useApiInfo()
-  const { instances } = useInstanceResourceSummary()
+  const visibility = usePollingVisibility<HTMLDivElement>()
   const [pingStatus, setPingStatus] = useState<PingStatusMap>({})
   const [detailKey, setDetailKey] = useState<string | null>(null)
+  const { instances } = useInstanceResourceSummary(
+    list.length > 0 && (visibility.visible || detailKey !== null)
+  )
   // Saved entries have persistent ids. Legacy entries use their public content
   // so routes sharing a URL remain distinct and selection survives reordering.
   const entries = useMemo(() => {
@@ -147,8 +151,8 @@ export function ApiInfoPanel() {
     return map
   }, [instances])
 
-  // Keep configured order: a bound group occupies its first address's slot;
-  // unbound entries each retain their own card, even when URLs are identical.
+  // Keep configured order: each instance and the Other group occupy their
+  // first visible entry's slot. Membership still comes only from entry ids.
   const groups = useMemo(() => {
     const grouped = new Map<
       string,
@@ -161,13 +165,32 @@ export function ApiInfoPanel() {
     for (const entry of entries) {
       const instance =
         entry.item.id > 0 ? instanceByEntryId.get(entry.item.id) : undefined
-      const key = instance ? `instance:${instance.key}` : `entry:${entry.key}`
+      const key = instance ? `instance:${instance.key}` : 'other'
       const group = grouped.get(key)
       if (group) {
         group.entries.push(entry)
       } else {
-        // Retain the first address's card while instance metadata loads.
-        grouped.set(key, { key: entry.key, entries: [entry], instance })
+        // A cached summary may still name a route removed from the current
+        // public list. Use its label only if that bound entry is still visible.
+        let visibleInstanceName = entry.item.route
+        if (
+          instance &&
+          entries.some(
+            (candidate) =>
+              candidate.item.id > 0 &&
+              candidate.item.route === instance.name &&
+              instanceByEntryId.get(candidate.item.id)?.key === instance.key
+          )
+        ) {
+          visibleInstanceName = instance.name
+        }
+        grouped.set(key, {
+          key,
+          entries: [entry],
+          instance: instance
+            ? { ...instance, name: visibleInstanceName }
+            : undefined,
+        })
       }
     }
     return [...grouped.values()]
@@ -194,7 +217,7 @@ export function ApiInfoPanel() {
   }, [])
 
   return (
-    <>
+    <div ref={visibility.ref}>
       <PanelWrapper
         title={
           <span className='flex items-center gap-2'>
@@ -209,7 +232,7 @@ export function ApiInfoPanel() {
         empty={!list.length}
         emptyMessage={t('No API routes configured')}
         height='h-72'
-        contentClassName='grid gap-3 sm:grid-cols-2'
+        contentClassName='grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-3'
       >
         {groups.map((group) => (
           <ApiInfoItemComponent
@@ -240,6 +263,6 @@ export function ApiInfoPanel() {
           />
         )}
       </Dialog>
-    </>
+    </div>
   )
 }

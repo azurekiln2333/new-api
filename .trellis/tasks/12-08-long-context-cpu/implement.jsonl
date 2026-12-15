@@ -1,0 +1,3 @@
+{"file":".agents/rules/billing.md","reason":"Mandatory full billing/token-count contract read before optimization"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Focused regression quality and backend conventions"}
+{"file":".trellis/spec/backend/merge-release-contract.md","reason":"Hosted final-head checks, module independence and release evidence"}

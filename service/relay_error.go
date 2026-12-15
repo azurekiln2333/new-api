@@ -237,6 +237,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
 		return
 	}
+	RecordChannel429Avoid(c, channelError.ChannelId, err, relayInfo)
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	if ShouldDisableChannel(err) && channelError.AutoBan {

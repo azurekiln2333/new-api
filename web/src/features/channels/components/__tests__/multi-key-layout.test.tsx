@@ -85,7 +85,7 @@ const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => {
   let status = 1
   if (index === 1) status = 2
   if (index === 2) status = 3
-  return { index, status }
+  return { index, status, scope_mode: 'all' as const }
 })
 
 function DialogHarness() {
@@ -193,12 +193,12 @@ test('statistics, toolbar and pagination stay outside the scrolling key list', a
   expect(keyList).not.toContainElement(screen.getByText('Page 1 of 4'))
 })
 
-test('leading columns use allocation identity, masked Key, status, protocol and models before the independent remark', async () => {
+test('leading columns use allocation identity, masked Key, status, protocol and models before the independent name and remark', async () => {
   await findKeyList()
   expect(
     screen
       .getAllByRole('columnheader')
-      .slice(0, 6)
+      .slice(0, 7)
       .map((header) => header.textContent)
   ).toEqual([
     'Allocation ID',
@@ -206,11 +206,9 @@ test('leading columns use allocation identity, masked Key, status, protocol and 
     'Status',
     'Upstream protocol',
     'Allowed Models',
+    'Name',
     'Remark',
   ])
-  expect(
-    screen.queryByRole('columnheader', { name: 'Name' })
-  ).not.toBeInTheDocument()
 })
 
 test('column headers stick to the top of the key list', async () => {

@@ -53,6 +53,7 @@ import type {
   GetChannelResponse,
   GetChannelsParams,
   GetChannelsResponse,
+  KeyModelMappingMode,
   MultiKeyDedupResult,
   MultiKeyManageParams,
   MultiKeyModelSelection,
@@ -363,6 +364,18 @@ export async function updateChannelStatus(
   const res = await api.post(
     `/api/channel/${id}/status`,
     { status },
+    channelActionConfig()
+  )
+  return res.data
+}
+
+export async function updateChannelHidden(
+  id: number,
+  hidden: boolean
+): Promise<{ success: boolean; message?: string; data?: boolean }> {
+  const res = await api.post(
+    `/api/channel/${id}/hidden`,
+    { hidden },
     channelActionConfig()
   )
   return res.data
@@ -938,12 +951,16 @@ export async function setMultiKeyModels(
   }>
 }
 
-/** Save exact-source mapping overrides for one stable allocation only. */
+/** Save the mapping policy for one stable allocation only. */
 export async function setMultiKeyModelMapping(params: {
   channelId: number
   keyEntryId: string
   expectedRev: number
   modelMapping: string
+  mode?: KeyModelMappingMode
+  /** Explicit prefix-conversion model draft; omitted ordinary saves remain additive. */
+  models?: string[]
+  preserveModels?: boolean
 }): Promise<{
   success: boolean
   message?: string
@@ -952,6 +969,8 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: string
     rev: number
     model_mapping: string
+    model_mapping_mode: KeyModelMappingMode
+    effective_model_mapping: string
     models: string[]
     scope_mode: 'all' | 'allowlist'
     channel_models: string[]
@@ -963,6 +982,9 @@ export async function setMultiKeyModelMapping(params: {
     key_entry_id: params.keyEntryId,
     expected_rev: params.expectedRev,
     model_mapping: params.modelMapping,
+    mode: params.mode,
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.preserveModels ? { preserve_models: true } : {}),
   }) as Promise<{
     success: boolean
     message?: string
@@ -971,9 +993,79 @@ export async function setMultiKeyModelMapping(params: {
       key_entry_id: string
       rev: number
       model_mapping: string
+      model_mapping_mode: KeyModelMappingMode
+      effective_model_mapping: string
       models: string[]
       scope_mode: 'all' | 'allowlist'
       channel_models: string[]
+    }
+  }>
+}
+
+/** Set the stable allocation's independent concurrency or restore inheritance. */
+export async function setMultiKeyConcurrency(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  maxConcurrentRequests: number | null
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    max_concurrent_requests: number | null
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_concurrency',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    max_concurrent_requests: params.maxConcurrentRequests,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      max_concurrent_requests: number | null
+    }
+  }>
+}
+
+/** Save or clear the independent name for one allocation; the remark is untouched. */
+export async function setMultiKeyName(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  name: string
+}): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    name: string
+  }
+}> {
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_name',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    name: params.name,
+  }) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      name: string
     }
   }>
 }

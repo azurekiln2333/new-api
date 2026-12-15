@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -73,6 +75,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, seedSQL.Close())
 	t.Cleanup(func() {
 		if model.DB != nil && model.DB != previousDB && model.DB != previousLogDB {
+			assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 			pool, err := model.DB.DB()
 			if assert.NoError(t, err) {
 				assert.NoError(t, pool.Close())
@@ -83,7 +86,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	database := model.DB
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	root := &model.User{Username: "channel-create-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, database.Create(root).Error)
 	t.Cleanup(func() { require.NoError(t, database.Unscoped().Delete(root).Error) })
@@ -95,6 +98,102 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, database.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database=%s version=%s", common.MainDatabaseType(), version)
 	return root.Id
+}
+
+func TestChannelUpdate429AvoidSettingsAndDisabledStatePublication(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "r33-settings-private-key", Models: "r33-settings-model",
+		Group: "default", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(100)),
+		Setting: common.GetPointer(`{ "proxy":"", "old_marker":true }`),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { assert.NoError(t, channel.Delete()); model.CacheRemoveChannel(channel.Id) })
+	second := &model.Channel{Name: t.Name() + "-alternate", Type: constant.ChannelTypeOpenAI, Key: "r33-settings-alternate-key", Models: channel.Models,
+		Group: "default", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(int64(10))}
+	require.NoError(t, second.Insert())
+	t.Cleanup(func() { assert.NoError(t, second.Delete()); model.CacheRemoveChannel(second.Id) })
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	for _, tc := range []struct {
+		name, setting, want string
+		omit, invalid       bool
+	}{
+		{name: "omission preserves old raw JSON", omit: true, want: `{ "proxy":"", "old_marker":true }`},
+		{name: "default-on values remain optional", setting: `{"avoid_after_429_enabled":true}`, want: `{"avoid_after_429_enabled":true}`},
+		{name: "threshold two and max duration", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`, want: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`},
+		{name: "zero rejected atomically", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_threshold":0}`, invalid: true},
+		{name: "fraction rejected atomically", setting: `{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":1.5}`, invalid: true},
+		{name: "explicit off", setting: `{"avoid_after_429_enabled":false}`, want: `{"avoid_after_429_enabled":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			patch := map[string]any{"id": channel.Id, "name": tc.name}
+			if !tc.omit {
+				patch["setting"] = tc.setting
+			}
+			encoded, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(encoded))
+			var result struct{ Success bool }
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, !tc.invalid, result.Success, response.Body.String())
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			if tc.invalid {
+				assert.Equal(t, before.Setting, stored.Setting)
+				assert.Equal(t, before.Name, stored.Name)
+			} else {
+				require.NotNil(t, stored.Setting)
+				assert.Equal(t, tc.want, *stored.Setting, "untouched raw settings and omitted defaults must not be rewritten")
+			}
+			assert.Equal(t, stored.Setting, cached.Setting)
+			assert.Equal(t, channel.Key, stored.Key)
+			assert.Equal(t, channel.KeyEntryIDs, stored.KeyEntryIDs)
+			assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
+		})
+	}
+	// Disable and re-enable through the real save, not a test-only state clear.
+	previousErrorLogs := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = false
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLogs })
+	for step, enabled := range []bool{true, false, true} {
+		setting := fmt.Sprintf(`{"avoid_after_429_enabled":%t,"avoid_after_429_threshold":1,"avoid_after_429_cooldown_seconds":60}`, enabled)
+		patch, err := common.Marshal(map[string]any{"id": channel.Id, "setting": setting})
+		require.NoError(t, err)
+		response := putUpdateChannel(t, rootID, common.RoleRootUser, string(patch))
+		var saved struct{ Success bool }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
+		require.True(t, saved.Success, response.Body.String())
+		current, err := model.CacheGetChannel(channel.Id)
+		require.NoError(t, err)
+		if step == 0 {
+			attempt, _ := gin.CreateTestContext(httptest.NewRecorder())
+			attempt.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.SetContextKey(attempt, constant.ContextKeyChannelId, channel.Id)
+			common.SetContextKey(attempt, constant.ContextKeyChannelSetting, current.GetSetting())
+			service.RequestPolicy(attempt).BeginAttempt(current, "default")
+			apiErr := service.RelayErrorHandler(t.Context(), &http.Response{StatusCode: http.StatusTooManyRequests,
+				Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"private provider detail"}}`))}, false)
+			service.ProcessChannelError(attempt, *types.NewChannelError(channel.Id, channel.Type, channel.Name, false, channel.Key, false), apiErr,
+				&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, ChannelSetting: current.GetSetting()}})
+		}
+		request, _ := gin.CreateTestContext(httptest.NewRecorder())
+		request.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		common.SetContextKey(request, constant.ContextKeyUsingGroup, "default")
+		selected, _, selectionErr := service.SelectChannelForRequest(request, channel.Models,
+			&service.RetryParam{Ctx: request, TokenGroup: "default", ModelName: channel.Models})
+		require.Nil(t, selectionErr)
+		require.NotNil(t, selected)
+		want := channel.Id
+		if step == 0 {
+			want = second.Id
+		}
+		assert.Equal(t, want, selected.Id, "disable ignores and clears live state; re-enable starts cleanly")
+	}
 }
 
 func TestChannelModelIDCasePolicy(t *testing.T) {

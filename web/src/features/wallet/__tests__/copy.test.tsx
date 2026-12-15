@@ -21,8 +21,10 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
+import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { Button } from '@/components/ui/button'
 import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
@@ -32,6 +34,7 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { RechargeFormCard } from '../components/recharge-form-card'
+import { useRedemption } from '../hooks/use-redemption'
 import { Wallet } from '../index'
 
 const i18n = createInstance()
@@ -49,6 +52,7 @@ const walletUser = {
 }
 
 afterEach(() => {
+  toast.dismiss()
   cleanup()
   clients.forEach((client) => client.clear())
   clients.length = 0
@@ -57,9 +61,79 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function renderCheckinWallet(enabled: boolean, rejected = false) {
+function RedemptionAction() {
+  const { redeemCode, redeeming } = useRedemption()
+  return (
+    <Button disabled={redeeming} onClick={() => void redeemCode('issued-code')}>
+      Redeem test code
+    </Button>
+  )
+}
+
+it.each([
+  {
+    response: {
+      success: true,
+      data: 0,
+      kind: 'subscription',
+      subscription_plan_id: 7,
+    },
+    expected: 'Subscription redeemed successfully',
+  },
+  {
+    response: { success: true, data: 500000 },
+    expected: 'Redemption successful! Added: $1',
+  },
+])(
+  'a successful redemption shows its reward without treating a subscription as wallet quota: $expected',
+  async ({ response, expected }) => {
+    await i18n.init({
+      lng: 'en',
+      fallbackLng: false,
+      resources: { en: { translation: {} } },
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({ data: response })
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: walletUser },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RedemptionAction />
+        <Toaster />
+      </I18nextProvider>
+    )
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Redeem test code' }))
+    const message =
+      response.kind === 'subscription'
+        ? expected
+        : `Redemption successful! Added: ${formatQuota(response.data)}`
+    expect(await screen.findByText(message)).toBeVisible()
+    if (response.kind === 'subscription') {
+      expect(
+        screen.queryByText(/Redemption successful! Added:/)
+      ).not.toBeInTheDocument()
+    }
+    expect(api.get).toHaveBeenCalledWith('/api/user/self', {
+      skipErrorHandler: true,
+    })
+  }
+)
+
+function renderCheckinWallet(
+  enabled: boolean,
+  rejected = false,
+  affiliateCardEnabled?: boolean
+) {
   useAuthStore.getState().auth.setUser(walletUser)
-  const status = { checkin_enabled: enabled, turnstile_check: false }
+  const status: Record<string, unknown> = {
+    checkin_enabled: enabled,
+    turnstile_check: false,
+  }
+  if (affiliateCardEnabled !== undefined) {
+    status.affiliate_card_enabled = affiliateCardEnabled
+  }
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -314,6 +388,25 @@ it('keeps Wallet check-in hidden without requesting check-in data when the featu
   expect(post.mock.calls.some(([url]) => url === '/api/user/checkin')).toBe(
     false
   )
+})
+
+it('shows the referral card while the display setting is on or absent', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+
+  cleanup()
+  clients.forEach((client) => client.clear())
+  clients.length = 0
+  renderCheckinWallet(true)
+  expect(await screen.findByText('Referral Program')).toBeVisible()
+})
+
+it('hides the referral card when the administrator turns its display off', async () => {
+  await i18n.changeLanguage('en')
+  renderCheckinWallet(true, false, false)
+  expect(await screen.findByText(formatQuota(1000000))).toBeVisible()
+  expect(screen.queryByText('Referral Program')).not.toBeInTheDocument()
 })
 
 it('keeps the Wallet balance unchanged and permits retry when check-in is rejected', async () => {

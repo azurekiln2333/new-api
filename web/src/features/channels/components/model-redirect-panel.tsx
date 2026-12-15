@@ -38,6 +38,8 @@ type ModelRedirectPanelProps = {
   onClose: () => void
   mappingCount: number
   mappingValue: string
+  models?: readonly string[]
+  onModelsChange?: (models: string[]) => void
   onMappingChange: (value: string) => void
   /** Called once an edit settles; the drawer syncs the model list here. */
   onMappingCommit: (value: string) => void
@@ -99,6 +101,9 @@ export function ModelRedirectPanel(props: ModelRedirectPanelProps) {
       {props.sourceModelStatus}
       <ModelMappingEditor
         value={props.mappingValue}
+        allowSort
+        models={props.models}
+        onModelsChange={props.onModelsChange}
         onChange={props.onMappingChange}
         onCommit={props.onMappingCommit}
         onBatchAdd={props.onBatchAdd}

@@ -672,6 +672,7 @@ func DropPluginCredentials(channel *model.Channel) {
 		statusList, reasons, times := map[int]int{}, map[int]string{}, map[int]int64{}
 		models, users := map[int][]string{}, map[int]int{}
 		modes, mappings := map[int]string{}, map[int]string{}
+		mappingModes := map[int]string{}
 		for index, key := range keys {
 			if _, ok := jsplugin.ParseCredential(key); ok {
 				continue
@@ -698,6 +699,9 @@ func DropPluginCredentials(channel *model.Channel) {
 			if mapping, ok := info.MultiKeyModelMappings[index]; ok {
 				mappings[next] = mapping
 			}
+			if mode, ok := info.MultiKeyModelMappingModes[index]; ok {
+				mappingModes[next] = mode
+			}
 			if userID, ok := info.MultiKeyUsers[index]; ok {
 				users[next] = userID
 			}
@@ -716,6 +720,7 @@ func DropPluginCredentials(channel *model.Channel) {
 		// key that moved into that position.
 		info.MultiKeyScopeModes = modes
 		info.MultiKeyModelMappings = mappings
+		info.MultiKeyModelMappingModes = mappingModes
 		info.MultiKeyPollingIndex = 0
 		channel.ChannelInfo = info
 	}

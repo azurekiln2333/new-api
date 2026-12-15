@@ -48,6 +48,8 @@ type MultiKeyTableRowActionsProps = {
   onAction: (action: MultiKeyConfirmAction) => void
   onEditModels: (keyStatus: KeyStatus) => void
   onEditMapping?: (keyStatus: KeyStatus) => void
+  onEditConcurrency?: (keyStatus: KeyStatus) => void
+  onEditName?: (keyStatus: KeyStatus) => void
   onEditRemark?: (keyStatus: KeyStatus) => void
   onEditUser: (keyStatus: KeyStatus) => void
   onUnbind: (keyStatus: KeyStatus) => void
@@ -152,6 +154,30 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
               }}
             >
               {t('Model Mapping')}
+            </DropdownMenuItem>
+          )}
+          {props.onEditConcurrency && (
+            <DropdownMenuItem
+              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+              title={noPermissionTitle}
+              onClick={() => {
+                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
+                props.onEditConcurrency?.(keyStatus)
+              }}
+            >
+              {t('Key concurrency limit')}
+            </DropdownMenuItem>
+          )}
+          {props.onEditName && (
+            <DropdownMenuItem
+              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+              title={noPermissionTitle}
+              onClick={() => {
+                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
+                props.onEditName?.(keyStatus)
+              }}
+            >
+              {t('Name')}
             </DropdownMenuItem>
           )}
           {props.onEditRemark && (

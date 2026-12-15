@@ -58,3 +58,177 @@ skips. Retain existing three-database cache/bound-index stale snapshot tests.
 Wrong: disabling Redis errors or claiming a cache attempt proves synchronization.
 Correct: keep admission fail-closed, classify safe diagnostic stages, preserve
 owner identity across retries, and acknowledge only completed publication.
+
+## Capacity participant transaction ordering
+
+### 1. Scope / trigger
+
+Participant admission and allocation changes must serialize before reading their
+shared policy snapshot, including SQLite connections using deferred transactions.
+
+### 2. Signatures
+
+`UpdateChannelCapacityParticipant(ctx, channelID, bootID, active, forceDrain,
+databases ...*gorm.DB) (ChannelCapacityPolicyState, error)` uses the supplied
+database when present, otherwise the primary database.
+
+### 3. Contracts
+
+Before any SQLite snapshot read, reserve the transaction writer with the existing
+GORM no-row update: `tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id",
+gorm.Expr("id"))`. It changes no channel data. Then retain the owning-channel
+`lockForUpdate` read and allocation, policy and participant checks on the same tx.
+MySQL/PostgreSQL retain their channel row lock before dependent reads.
+
+Keep context/error propagation, durable drain proof, generation and retirement
+semantics. Grant no owner before transaction success. Configuration transactions
+must not acquire the process policy mutex after taking their database lock.
+
+### 4. Validation and error matrix
+
+| Event | Required behavior |
+| --- | --- |
+| Concurrent allocation mutation | Read the current snapshot after lock acquisition |
+| Queued diagnostic credential/revision changes | Reject stale allocation; dispatch zero requests |
+| Writer acquisition or SQL fails | Preserve fail-closed error and transaction rollback |
+| Context expires | Propagate cancellation without an owner leak |
+
+### 5. Good / base / bad cases
+
+Good: writer reservation precedes the policy SELECT. Base: MySQL/PostgreSQL keep
+their original row-lock order. Bad: SELECT first, then upgrade a SQLite read
+transaction while another writer waits to commit.
+
+### 6. Tests required
+
+Run `TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy` and the existing
+capacity/drain/race selectors on real SQLite, MySQL and PostgreSQL. Preserve the
+exact stale-revision result, zero upstream dispatch and zero final live leases.
+Do not replace those assertions with generic coordination errors or serialize
+the fixture to conceal the competing production transactions.
+
+## Upstream HTTP 429 channel cooldown avoidance
+
+### 1. Scope / Trigger
+
+R33 is opt-in cross-request channel avoidance, independent of channel capacity,
+health and request-local failed-channel exclusions.
+
+### 2. Signatures
+
+`ChannelSettings` stores `avoid_after_429_enabled` (default false), optional
+`*int` threshold (1 or 2, default 1) and cooldown seconds (1..86400, default 60).
+`relaykit/dto/channel_429_avoid.json` is the shared backend/editor limits source.
+`service.RecordChannel429Avoid` records once per `BeginAttempt`;
+`ClearChannel429Avoid` is best-effort after a committed setting-off publication.
+`model.ChannelSelectionPolicy` narrows eligible candidates before their effective
+priority/weight choice. It must not perform I/O under `channelSyncLock`.
+
+### 3. Contracts
+
+Only received HTTP status 429 plus existing upstream-source classification counts.
+Mapped 503-to-429, HTTP-200 SSE errors, WebSocket payload status, local capacity,
+transport, cancelled and committed-output errors never establish that evidence.
+The HTTP caller records before recognized-concurrency early continuation; task
+submission captures the status only at the actual non-2xx HTTP boundary.
+
+Shared reachable Redis is the multi-node authority. Atomic scripts use server
+TIME, an observation nonce, finite TTLs and a bounded cooling index. Threshold
+two uses the previous observation in the rolling cooldown window. Active probes
+never extend cooldown; success never clears a newer observation. Redis-enabled
+failure is fail-open without local enforcement. With Redis disabled a bounded,
+expiring mutex/map is process-local only. Operations have a 200ms context deadline;
+fixed stage-only diagnostics are rate-limited and contain no provider/Redis prose.
+
+Take one snapshot per selection entry. Apply cooldown after normal exact/model
+fallback, protocol, group, Key and hard request exclusions, before effective model
+priority. Saved ordinary Key routes and preferred affinity yield to healthy
+candidates; pins, user-bound Keys and strict affinity retain their channel with
+fixed override evidence. Temporary preferred bypass never clears affinity or
+increments its failure counter. Exhaust permitted auto groups' healthy candidates
+before probing the earliest eligible expiry; ties retain existing priority/weight.
+A probe is immediate, never a cooldown-duration capacity wait or extra retry.
+Restore auto-group retry state before a second fallback pass. Setting off ignores
+stale runtime state immediately and successfully clearing it makes re-enable clean.
+
+Only fixed numeric/enum `channel_429_avoid` metadata travels inside bounded policy
+events under `other.admin_info.request_policy`. Deferred error snapshots preserve
+it; self/token projections remove it with admin_info. Reuse the existing admin
+policy detail renderer and shared form controls, with all seven translations.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Missing/false switch | Existing routing and setting defaults |
+| Explicit zero, fractional or unsupported numeric policy | Save rejected before mutation |
+| Real upstream 429 reaches threshold | Skip the channel across requests/nodes |
+| Redis unavailable or local store full | Original routing; fixed rate-limited diagnostic |
+| All normal candidates cooling | Earliest eligible probe, not unrelated no-channel masking |
+| Candidate has local capacity/budget/Key exclusion | Never revived by cooldown probe |
+| Fixed/strict candidate cooling | Keep the existing constraint and retry semantics |
+
+### 5. Good / Base / Bad Cases
+
+Good: A returns upstream 429, next request chooses lower-priority healthy B; real
+call counters and exact wallet/token/log assertions prove the routing boundary.
+Base: switch-off channels keep their prior selection behavior. Bad: a gateway's
+own capacity 429 cools A, or an HTTP-200 error body is treated as received 429.
+
+### 6. Tests Required
+
+Existing `TestChannel429Avoid*` in the service auto-group and controller pin/retry
+suites cover shared miniredis clients, rolling/active/expired windows, once-per-
+attempt, source/status exclusion, eligibility, priority, saved Keys, affinity,
+pins, auto groups, actual HTTP calls, accounting and admin/self projection.
+Settings/save tests cover defaults, validation, raw omission and disable/clear.
+Run independent relaykit build/DTO tests; real SQLite/MySQL/PostgreSQL save and
+HTTP matrix, latest-release repeated startup, Linux race and real Redis remain
+required hosted gates. `.github/workflows/ci.yml` must add
+`TestChannel429AvoidHTTPRoutingAcrossRequests` to the existing three-database
+HTTP selector with both `TEST_RESPONSES_SQL_DSN` and
+`TEST_RESPONSES_LOG_SQL_DSN`, retain the three-database `TestChannelUpdate`
+selector (which includes `TestChannelUpdate429AvoidSettingsAndDisabledStatePublication`),
+and include `Channel429Avoid|ChannelUpdate429Avoid` in the existing admission race
+selector with `CGO_ENABLED=1`. Extend the existing real-Redis selector additively
+with `TestChannel429Avoid` over `./service ./controller`; preserve its capacity,
+diagnostics and waiting selectors and the shared fixtures.
+
+Selector membership is not real-Redis evidence. The current R33 service Redis
+cases construct miniredis clients directly, and the HTTP fixture explicitly
+disables Redis; neither consumes `TEST_REDIS_ADDR`. Their execution in the job
+with the `redis:7.4` service proves only those existing test paths. Real R33 Redis
+acceptance remains open until a hosted regression actually connects to
+`TEST_REDIS_ADDR`, verifies received-429 threshold/cooldown and cross-client
+selection against that server, and records its version with named passing cases.
+Do not relabel miniredis or the local HTTP path as that proof.
+
+`TestChannel429AvoidRealRedisSharesCooldownAcrossClients` adds the separate
+real-server path in the existing service auto-group suite. It reads
+`TEST_REDIS_ADDR`, verifies PING/INFO and distinct Redis CLIENT IDs, and alternates
+the two independent clients through production error recording and candidate
+selection for thresholds 1/2 with cache off/on. It checks shared record/skip
+metadata and unchanged active cooldown expiry; cleanup removes only its own
+channel state and index member. The original miniredis cases above remain intact.
+The Redis workflow step explicitly supplies and requires `TEST_REDIS_ADDR`; its
+existing `TestChannel429Avoid` selector includes this named test. Authored source
+is not server execution: keep the real-Redis gate open until hosted named PASS
+results and the actual server version are recorded.
+
+Windows `responses.db` TempDir file-in-use cleanup does not establish a product
+assertion failure or authorize editing the frozen helper.
+The existing channel-configuration suite plus the dedicated Playwright spec
+verify keyboard controls, bounds, saved reload, cancel/failure, mobile and themes.
+
+### 7. Wrong vs Correct
+
+Wrong: inspect mapped `StatusCode == 429`, mutate health/capacity or query Redis
+inside model selection. Correct: require the received-status carrier and source,
+record at the attempt boundary, snapshot outside the model lock and narrow only
+already eligible candidates without changing retry/accounting policy.
+
+
+### 7. Wrong vs correct
+
+Wrong: add retries or reclassify SQLITE_BUSY as stale allocation. Correct: acquire
+the writer before establishing the snapshot, then apply the original guards.

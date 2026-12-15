@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   act,
   cleanup,
@@ -327,6 +331,42 @@ test('refreshes the shared sample when the window regains focus', async () => {
   expect(get).toHaveBeenCalledTimes(2)
 })
 
+test('stops the shared live query when its section is inactive, including window focus', async () => {
+  vi.useFakeTimers()
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [entry({ id: 3, current: 1 })] } },
+  })
+  const view = renderHook(
+    (props: { active: boolean }) => useChannelConcurrency([3], props.active),
+    { initialProps: { active: false }, wrapper: QueryWrapper }
+  )
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(get).not.toHaveBeenCalled()
+    view.rerender({ active: true })
+    await vi.waitFor(() =>
+      expect(view.result.current.entriesById[3]).toBeDefined()
+    )
+    view.rerender({ active: false })
+    act(() => {
+      focusManager.setFocused(false)
+      window.dispatchEvent(new Event('focus'))
+      focusManager.setFocused(true)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(get).toHaveBeenCalledOnce()
+    expect(view.result.current.entriesById[3].current).toBe(1)
+  } finally {
+    view.unmount()
+    focusManager.setFocused(undefined)
+    vi.useRealTimers()
+  }
+})
+
 test('pauses the refresh timer while the tab is hidden', async () => {
   vi.useFakeTimers()
   const get = vi.spyOn(api, 'get').mockResolvedValue({
@@ -362,6 +402,8 @@ test('pauses the refresh timer while the tab is hidden', async () => {
   } finally {
     if (originalVisibility) {
       Object.defineProperty(document, 'visibilityState', originalVisibility)
+    } else {
+      Reflect.deleteProperty(document, 'visibilityState')
     }
     document.dispatchEvent(new Event('visibilitychange'))
     vi.useRealTimers()

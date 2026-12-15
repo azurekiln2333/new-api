@@ -34,7 +34,6 @@ import { listDeployments } from './api'
 import { DeploymentAccessGuard } from './components/deployment-access-guard'
 import { DeploymentsTable } from './components/deployments-table'
 import { CreateDeploymentDrawer } from './components/dialogs/create-deployment-drawer'
-import { ModelPrioritySection } from './components/model-priority-section'
 import { ModelRoutingSection } from './components/model-routing-section'
 import { ModelsDialogs } from './components/models-dialogs'
 import { ModelsPrimaryButtons } from './components/models-primary-buttons'
@@ -65,7 +64,6 @@ const SECTION_META: Record<
     titleKey: 'Deployments',
     tabKey: 'Deployments',
   },
-  priority: { titleKey: 'Model priority', tabKey: 'Model priority' },
 }
 
 function ModelsContent() {
@@ -74,13 +72,12 @@ function ModelsContent() {
   const { tabCategory, setTabCategory, setOpen, setCurrentVendor } = useModels()
   const params = route.useParams()
   const user = useAuthStore((state) => state.auth.user)
-  const canReadPriority =
+  const canReadRouting =
     (user?.role ?? 0) >= ROLE.ADMIN && hasPermission(user, 'channel', 'read')
   const requestedSection = (params.section ??
     MODELS_DEFAULT_SECTION) as ModelsSectionId
   const activeSection =
-    (requestedSection === 'routing' || requestedSection === 'priority') &&
-    !canReadPriority
+    requestedSection === 'routing' && !canReadRouting
       ? 'metadata'
       : requestedSection
 
@@ -144,9 +141,6 @@ function ModelsContent() {
   } else if (activeSection === 'routing') {
     actions = null
     content = <ModelRoutingSection />
-  } else if (activeSection === 'priority') {
-    actions = null
-    content = <ModelPrioritySection />
   }
 
   return (
@@ -164,9 +158,7 @@ function ModelsContent() {
             <Tabs value={activeSection} onValueChange={handleSectionChange}>
               <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
                 {MODELS_SECTION_IDS.filter(
-                  (section) =>
-                    (section !== 'routing' && section !== 'priority') ||
-                    canReadPriority
+                  (section) => section !== 'routing' || canReadRouting
                 ).map((section) => (
                   <TabsTrigger key={section} value={section}>
                     {t(SECTION_META[section].tabKey)}

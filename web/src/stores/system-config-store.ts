@@ -40,6 +40,7 @@ export interface CurrencyConfig {
 
 export interface SystemConfig {
   systemName: string
+  siteStartedAt?: number
   logo: string
   footerHtml?: string
   demoSiteEnabled?: boolean

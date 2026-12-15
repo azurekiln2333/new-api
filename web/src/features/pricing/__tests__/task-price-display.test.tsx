@@ -798,7 +798,7 @@ it('summarises the model-level token price in list and card views when ordinary 
   expect(card.getByText('Output').parentElement).toHaveTextContent(
     /\$12\s*\/\s*1M/
   )
-  expect(card.getByText('Token-based')).toBeVisible()
+  expect(card.queryByText('Token-based')).not.toBeInTheDocument()
   expect(screen.queryByText(/Not configured/)).not.toBeInTheDocument()
   expect(screen.queryByText(/providers/)).not.toBeInTheDocument()
   expect(screen.queryByText(/price not configured/)).not.toBeInTheDocument()

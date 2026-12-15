@@ -75,6 +75,8 @@ var consoleForwardStreamingRoutes = map[string]struct{}{
 // worker. Keys are "METHOD /path/pattern" with ":" marking a dynamic segment.
 var consoleForwardProcessLocalRoutes = map[string]struct{}{
 	http.MethodPost + " /api/channel/:id/fingerprint/preview":     {},
+	http.MethodGet + " /api/channel/:id/fingerprint/preview/:preview": {},
+	http.MethodPost + " /api/channel/:id/fingerprint/reply":       {},
 	http.MethodPost + " /api/channel/:id/fingerprint":             {},
 	http.MethodGet + " /api/channel/:id/fingerprint/:job":         {},
 	http.MethodPost + " /api/channel/:id/fingerprint/:job/cancel": {},

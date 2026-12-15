@@ -34,6 +34,11 @@ type Option struct {
 // Lock order: request-policy, passkey-domain, announcement-publication, OptionMap.
 var announcementPublicationMutex sync.Mutex
 
+// Capacity is destructive, unlike ordinary display preferences. Its publishers
+// reread the committed value under this lock instead of replaying request data.
+// Lock order: request-policy, passkey-domain, announcement, capacity, OptionMap.
+var requestContentCapacityPublicationMutex sync.Mutex
+
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
@@ -66,6 +71,7 @@ func InitOptionMap() {
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
 	common.OptionMap["InviteRegisterEnabled"] = strconv.FormatBool(common.InviteRegisterEnabled)
 	common.OptionMap["RegisterAffiliateLinkEnabled"] = strconv.FormatBool(common.RegisterAffiliateLinkEnabled)
+	common.OptionMap["AffiliateCardEnabled"] = strconv.FormatBool(common.AffiliateCardEnabled)
 	common.OptionMap["LoginVerificationRequiredEnabled"] = strconv.FormatBool(common.LoginVerificationRequiredEnabled)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
@@ -223,7 +229,7 @@ func InitOptionMap() {
 }
 
 // LoadOptionsFromDatabase applies every stored option. A failed read keeps
-// the options in memory as they are.
+// ordinary options unchanged and disables unproven capacity eviction.
 func LoadOptionsFromDatabase() error {
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
@@ -233,6 +239,12 @@ func LoadOptionsFromDatabase() error {
 	defer announcementPublicationMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
+		// An uncertain reload cannot authorize capacity eviction.
+		requestContentCapacityPublicationMutex.Lock()
+		common.OptionMapRWMutex.Lock()
+		_ = updateOptionMapLocked(operation_setting.RequestContentCapacityBytesOptionKey, "0")
+		common.OptionMapRWMutex.Unlock()
+		requestContentCapacityPublicationMutex.Unlock()
 		return err
 	}
 	defer func() {
@@ -243,7 +255,12 @@ func LoadOptionsFromDatabase() error {
 	passkeyOptions := make(map[string]string)
 	announcementOptions := make([]*Option, 0, 2)
 	for _, option := range options {
-		if option.Key == requestPolicyRetryDefaultsMigrationKey {
+		if option.Key == operation_setting.RequestContentCapacityBytesOptionKey {
+			// This snapshot can predate a concurrent save. Capacity always
+			// takes a new authoritative read at its publication boundary.
+			continue
+		}
+		if option.Key == requestPolicyRetryDefaultsMigrationKey || option.Key == blockedWordsPresetMigrationKey {
 			continue
 		}
 		if IsPasskeyDomainOption(option.Key) {
@@ -270,7 +287,7 @@ func LoadOptionsFromDatabase() error {
 	}
 	common.OptionMapRWMutex.Unlock()
 	applyPasskeyDomainOptions(passkeyOptions)
-	return nil
+	return publishCommittedRequestContentCapacity()
 }
 
 func SyncOptions(frequency int) {
@@ -288,10 +305,10 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
-	if key == requestPolicyRetryDefaultsMigrationKey || IsLoginVerificationUserOption(key) {
+	if key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
-	if (key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "LoginVerificationRequiredEnabled" || key == "global.model_id_case_insensitive") && value != "true" && value != "false" {
+	if (key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "AffiliateCardEnabled" || key == "LoginVerificationRequiredEnabled" || key == "global.model_id_case_insensitive") && value != "true" && value != "false" {
 		return common.NewMessage("Invalid parameters")
 	}
 	// Match the parsers used during local publication without changing live
@@ -411,7 +428,7 @@ func validateThemeSettings(value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "LoginVerificationRequiredEnabled" {
+	if key == "InviteRegisterEnabled" || key == "RegisterAffiliateLinkEnabled" || key == "AffiliateCardEnabled" || key == "LoginVerificationRequiredEnabled" {
 		if value != "true" && value != "false" {
 			return common.NewMessage("Invalid parameters")
 		}
@@ -594,8 +611,13 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 		return err
 	}
 	announcementChanged := false
+	capacityChanged := false
 	common.OptionMapRWMutex.Lock()
 	for _, option := range options {
+		if option.Key == operation_setting.RequestContentCapacityBytesOptionKey {
+			capacityChanged = true
+			continue
+		}
 		if isAnnouncementOption(option.Key) {
 			announcementChanged = true
 			continue
@@ -607,6 +629,11 @@ func UpdateOrdinaryOptionsBatch(ctx context.Context, options []Option, audit Aud
 		}
 	}
 	common.OptionMapRWMutex.Unlock()
+	if capacityChanged {
+		if err := publishCommittedRequestContentCapacity(); err != nil {
+			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
+		}
+	}
 	if announcementChanged {
 		if err := publishCommittedAnnouncements(); err != nil {
 			// The announcement and its durable sync obligation are committed.
@@ -644,7 +671,41 @@ func publishCommittedAnnouncements() error {
 	return nil
 }
 
+// publishCommittedRequestContentCapacity never publishes an earlier request's
+// value. A failed read disables only capacity eviction until durable sync repairs
+// the snapshot; it does not undo a committed save or prompt the caller to replay.
+func publishCommittedRequestContentCapacity() error {
+	requestContentCapacityPublicationMutex.Lock()
+	defer requestContentCapacityPublicationMutex.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var option Option
+	value := "0"
+	var publicationErr error
+	read := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).
+		Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Limit(1).Find(&option)
+	if read.Error != nil {
+		publicationErr = common.NewMessage("Failed to update settings")
+	} else if read.RowsAffected == 1 {
+		if operation_setting.ValidateLogStorageOption(operation_setting.RequestContentCapacityBytesOptionKey, option.Value) != nil {
+			publicationErr = common.NewMessage("Failed to update settings")
+		} else {
+			value = option.Value
+		}
+	}
+	common.OptionMapRWMutex.Lock()
+	_ = updateOptionMapLocked(operation_setting.RequestContentCapacityBytesOptionKey, value)
+	common.OptionMapRWMutex.Unlock()
+	return publicationErr
+}
+
 func updateOptionMap(key string, value string) error {
+	if key == operation_setting.RequestContentCapacityBytesOptionKey {
+		if err := publishCommittedRequestContentCapacity(); err != nil {
+			common.SysLog(common.LogText("failed to publish saved options: %s", err.Error()))
+		}
+		return nil
+	}
 	if isAnnouncementOption(key) {
 		// Some specialized option transactions commit announcement values before
 		// publishing their other fields. Reread the pair together so a delayed
@@ -710,6 +771,8 @@ func updateOptionMapLocked(key string, value string) (err error) {
 			common.InviteRegisterEnabled = boolValue
 		case "RegisterAffiliateLinkEnabled":
 			common.RegisterAffiliateLinkEnabled = boolValue
+		case "AffiliateCardEnabled":
+			common.AffiliateCardEnabled = boolValue
 		case "LoginVerificationRequiredEnabled":
 			common.LoginVerificationRequiredEnabled = boolValue
 		case "EmailDomainRestrictionEnabled":

@@ -16,9 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { AxiosHeaders } from 'axios'
 import i18next from 'i18next'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
+import fr from '@/i18n/locales/fr.json'
+import ja from '@/i18n/locales/ja.json'
+import ru from '@/i18n/locales/ru.json'
+import viLocale from '@/i18n/locales/vi.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
 
 import {
@@ -63,6 +70,160 @@ describe('server error message mapping', () => {
     } finally {
       await i18next.changeLanguage('en')
     }
+  })
+
+  test.each([
+    { headers: { 'retry-after': '37' } },
+    { headers: new AxiosHeaders({ 'Retry-After': '37' }) },
+  ])(
+    'formats a 429 Retry-After header before any raw response message ($headers)',
+    ({ headers }) => {
+      const raw = '{"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests"}'
+      for (const data of [raw, { code: 'RATE_LIMIT_EXCEEDED', message: raw }]) {
+        const error = {
+          isAxiosError: true,
+          message: raw,
+          response: { status: 429, headers, data },
+        }
+        expect(
+          getServerErrorMessage(new Error('Loading failed', { cause: error }))
+        ).toBe('Too many requests, retry in 37 seconds')
+      }
+    }
+  )
+
+  test('translates the retry hint and preserves specific session-limit instructions', async () => {
+    const originalLanguage = i18next.language
+    const key = 'Too many requests, retry in {{seconds}} seconds'
+    const originalResources = i18next.hasResourceBundle('zhCN', 'translation')
+      ? structuredClone(i18next.getResourceBundle('zhCN', 'translation'))
+      : undefined
+    i18next.addResourceBundle('zhCN', 'translation', {
+      [key]: zh.translation[key],
+    })
+    await i18next.changeLanguage('zhCN')
+    try {
+      const error = {
+        response: {
+          status: 429,
+          headers: { 'Retry-After': '17' },
+          data: {
+            code: 'RATE_LIMIT_EXCEEDED',
+            message_key: 'Too many requests',
+          },
+        },
+      }
+      expect(getServerErrorMessage(error)).toBe('请求过多，请在 17 秒后重试')
+      expect(
+        getServerErrorMessage({
+          response: {
+            ...error.response,
+            data: { code: 'AUTH_SESSION_ISSUANCE_LIMIT' },
+          },
+        })
+      ).toBe(
+        i18next.t(
+          getServerErrorMessageKey({ code: 'AUTH_SESSION_ISSUANCE_LIMIT' }) ??
+            ''
+        )
+      )
+    } finally {
+      i18next.removeResourceBundle('zhCN', 'translation')
+      if (originalResources) {
+        i18next.addResourceBundle('zhCN', 'translation', originalResources)
+      }
+      await i18next.changeLanguage(originalLanguage)
+    }
+  })
+
+  test.each([
+    { language: 'en', translations: en.translation },
+    { language: 'zhCN', translations: zh.translation },
+    { language: 'zhTW', translations: zhTW.translation },
+    { language: 'fr', translations: fr.translation },
+    { language: 'ja', translations: ja.translation },
+    { language: 'ru', translations: ru.translation },
+    { language: 'vi', translations: viLocale.translation },
+    { language: 'not_a_locale', translations: en.translation },
+  ])(
+    'renders a translated retry hint with valid and invalid interface locales ($language)',
+    async ({ language, translations }) => {
+      const originalLanguage = i18next.language
+      const originalResources = i18next.hasResourceBundle(
+        language,
+        'translation'
+      )
+        ? structuredClone(i18next.getResourceBundle(language, 'translation'))
+        : undefined
+      const key = 'Too many requests, retry in {{seconds}} seconds'
+      i18next.addResourceBundle(language, 'translation', {
+        [key]: translations[key],
+      })
+      await i18next.changeLanguage(language)
+      try {
+        expect(
+          getServerErrorMessage({
+            response: {
+              status: 429,
+              headers: { 'retry-after': '17' },
+              data: '',
+            },
+          })
+        ).toBe(translations[key].replace('{{seconds}}', '17'))
+      } finally {
+        i18next.removeResourceBundle(language, 'translation')
+        if (originalResources) {
+          i18next.addResourceBundle(language, 'translation', originalResources)
+        }
+        await i18next.changeLanguage(originalLanguage)
+      }
+    }
+  )
+
+  test('uses HTTP-date Retry-After and rounds the remaining delay up to seconds', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.500Z'))
+    try {
+      expect(
+        getServerErrorMessage({
+          response: {
+            status: 429,
+            headers: { 'retry-after': 'Mon, 07 Dec 2026 00:00:04 GMT' },
+            data: '<html>proxy error</html>',
+          },
+        })
+      ).toBe('Too many requests, retry in 4 seconds')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test.each([undefined, '', '-1', 'NaN', '1.5', '999999999999999999999'])(
+    'uses a friendly fallback for an unusable Retry-After value (%s)',
+    (retryAfter) => {
+      const raw = '{"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests"}'
+      expect(
+        getServerErrorMessage({
+          response: {
+            status: 429,
+            headers: { 'retry-after': retryAfter },
+            data: { message: raw },
+          },
+          message: raw,
+        })
+      ).toBe('Too many requests')
+    }
+  )
+
+  test('keeps a zero-second Retry-After and recognizes the gateway code without an HTTP wrapper', () => {
+    expect(
+      getServerErrorMessage({
+        response: { status: 429, headers: { 'retry-after': '0' }, data: '' },
+      })
+    ).toBe('Too many requests, retry in 0 seconds')
+    expect(getServerErrorMessage({ code: 'RATE_LIMIT_EXCEEDED' })).toBe(
+      'Too many requests'
+    )
   })
 
   test('maps the active-session limit to recovery instructions', () => {

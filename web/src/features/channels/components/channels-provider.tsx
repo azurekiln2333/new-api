@@ -80,6 +80,7 @@ type ChannelsContextType = {
    * one sample instead of each polling on its own.
    */
   setConcurrencyIds: (ids: number[]) => void
+  setConcurrencyVisible: (visible: boolean) => void
 }
 
 // ============================================================================
@@ -118,6 +119,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const [priorityActionContainer, setPriorityActionContainer] =
     useState<HTMLDivElement | null>(null)
   const [concurrencyIds, setConcurrencyIdsState] = useState<number[]>([])
+  const [concurrencyVisible, setConcurrencyVisible] = useState(false)
   // Keyed setter: the table republishes ids on every data render, so it must
   // only cause a render when the actual visible set changed.
   const setConcurrencyIds = useCallback((ids: number[]) => {
@@ -137,7 +139,10 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const upstream = useChannelUpstreamUpdates(refreshChannels)
   // The open drawer's channel joins the visible set, so opening details on a
   // visible card reuses the sample already on screen.
-  const concurrency = useChannelConcurrency(concurrencyIds)
+  const concurrency = useChannelConcurrency(
+    concurrencyIds,
+    concurrencyVisible || open === 'channel-details'
+  )
 
   // useState setters are stable, so the context value only needs to change when
   // an actual state value changes. Memoizing avoids handing every consumer
@@ -162,6 +167,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       setPriorityActionContainer,
       upstream,
       setConcurrencyIds,
+      setConcurrencyVisible,
     }),
     [
       open,

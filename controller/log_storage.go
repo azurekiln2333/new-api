@@ -16,5 +16,6 @@ func GetLogStorageSummary(c *gin.Context) {
 		"capture_max_bytes":          maxBytes,
 		"capture_enabled_override":   enabledOverride,
 		"capture_max_bytes_override": maxBytesOverride,
+		"request_content_capacity":   model.GetLogRequestCapacityStatus(),
 	})
 }

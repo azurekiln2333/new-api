@@ -40,6 +40,7 @@ const defaults = {
   RegisterEnabled: true,
   InviteRegisterEnabled: true,
   RegisterAffiliateLinkEnabled: true,
+  AffiliateCardEnabled: true,
   LoginVerificationRequiredEnabled: false,
   EmailDomainRestrictionEnabled: false,
   EmailAliasRestrictionEnabled: false,
@@ -92,6 +93,7 @@ async function renderSettings() {
 it.each([
   ['Allow referral links', 'RegisterAffiliateLinkEnabled'],
   ['Require an invitation code', 'InviteRegisterEnabled'],
+  ['Show the referral card in Wallet', 'AffiliateCardEnabled'],
 ])('saves %s independently', async (label, key) => {
   const put = vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: true, message: '' },
@@ -120,4 +122,15 @@ it.each([
   expect(put).toHaveBeenCalledWith('/api/option/batch', {
     options: [{ key, value: false }],
   })
+})
+
+it('explains that the referral card switch only changes the display', async () => {
+  await renderSettings()
+  const card = screen.getByRole('switch', {
+    name: 'Show the referral card in Wallet',
+  })
+  expect(card).toHaveAttribute('aria-checked', 'true')
+  expect(card).toHaveAccessibleDescription(
+    'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'
+  )
 })

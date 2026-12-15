@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CodeExportProvider } from '@/components/code-export/code-export-provider'
+import { RedemptionsMutateDrawer } from '@/features/redemption-codes/components/redemptions-mutate-drawer'
+import { RedemptionsProvider } from '@/features/redemption-codes/components/redemptions-provider'
+
 import { ResetSubscriptionsDialog } from './dialogs/reset-subscriptions-dialog'
 import { ToggleStatusDialog } from './dialogs/toggle-status-dialog'
 import { SubscriptionsMutateDrawer } from './subscriptions-mutate-drawer'
@@ -32,6 +36,15 @@ export function SubscriptionsDialogs() {
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         currentRow={isUpdate ? currentRow || undefined : undefined}
       />
+      <CodeExportProvider scope='redemption'>
+        <RedemptionsProvider>
+          <RedemptionsMutateDrawer
+            open={open === 'generate-codes' && !!currentRow}
+            initialPlanId={currentRow?.plan.id}
+            onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+          />
+        </RedemptionsProvider>
+      </CodeExportProvider>
       <ToggleStatusDialog />
       <ResetSubscriptionsDialog />
     </>

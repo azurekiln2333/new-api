@@ -52,7 +52,8 @@ export const modelChannelPriorityQueryKeys = {
   order: (
     model: string,
     group: string,
-    identity: ModelChannelPriorityQueryIdentity
+    identity: ModelChannelPriorityQueryIdentity,
+    sessionId?: string
   ) =>
     [
       ...modelChannelPriorityQueryKeys.orders(),
@@ -62,12 +63,15 @@ export const modelChannelPriorityQueryKeys = {
       identity.role,
       identity.canRead,
       identity.canWrite,
+      sessionId,
     ] as const,
 }
 
 /** Exact Key orders never share cache entries across scopes or sessions. */
 export const modelKeyRouteQueryKeys = {
   all: ['models', 'key-route'] as const,
+  model: (model: string) =>
+    [...modelKeyRouteQueryKeys.all, 'order', model] as const,
   order: (
     model: string,
     group: string,
@@ -75,9 +79,7 @@ export const modelKeyRouteQueryKeys = {
     sessionId?: string
   ) =>
     [
-      ...modelKeyRouteQueryKeys.all,
-      'order',
-      model,
+      ...modelKeyRouteQueryKeys.model(model),
       group,
       identity.userId,
       identity.role,

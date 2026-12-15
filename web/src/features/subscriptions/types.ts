@@ -34,6 +34,7 @@ export const subscriptionPlanSchema = z.object({
   quota_reset_period: z.enum(['never', 'daily', 'weekly', 'monthly', 'custom']),
   quota_reset_custom_seconds: z.number().optional(),
   enabled: z.boolean(),
+  redeem_only: z.boolean().optional(),
   sort_order: z.number(),
   allow_balance_pay: z.boolean().optional().default(true),
   allow_wallet_overflow: z.boolean().optional().default(true),
@@ -129,6 +130,8 @@ export interface SubscriptionPayResponse {
 
 export interface CreateUserSubscriptionRequest {
   plan_id: number
+  /** Omit for a free admin grant; true charges the selected plan price. */
+  deduct_balance?: boolean
 }
 
 export interface ResetUserSubscriptionsRequest {
@@ -166,4 +169,5 @@ export type SubscriptionsDialogType =
   | 'create'
   | 'update'
   | 'toggle-status'
+  | 'generate-codes'
   | 'reset-subscriptions'

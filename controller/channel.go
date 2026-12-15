@@ -66,6 +66,10 @@ func parseStatusFilter(statusParam string) int {
 		return common.ChannelStatusEnabled
 	case "disabled", "0":
 		return 0
+	case "hidden":
+		return model.ChannelListFilterHidden
+	case "not-hidden", "not_hidden":
+		return model.ChannelListFilterNotHidden
 	default:
 		return -1
 	}
@@ -176,6 +180,12 @@ func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
 	}
 	if statusFilter == 0 {
 		return query.Where("status != ?", common.ChannelStatusEnabled)
+	}
+	if statusFilter == model.ChannelListFilterHidden {
+		return query.Where("hidden = ?", true)
+	}
+	if statusFilter == model.ChannelListFilterNotHidden {
+		return query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	return query
 }
@@ -376,7 +386,7 @@ func GetAllChannels(c *gin.Context) {
 	enableTagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	groupFilter := model.NormalizeChannelGroupFilter(c.Query("group"))
 	statusParam := c.Query("status")
-	// statusFilter: -1 all, 1 enabled, 0 disabled (include auto & manual)
+	// Status and visibility are independent choices in the same list filter.
 	statusFilter := parseStatusFilter(statusParam)
 	// type filter
 	typeStr := c.Query("type")
@@ -1698,6 +1708,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	channel.Channel = *updated
+	if settingProvided && !updated.GetSetting().AvoidAfter429Enabled {
+		service.ClearChannel429Avoid(c.Request.Context(), updated.Id)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -1848,6 +1861,44 @@ func UpdateChannelStatus(c *gin.Context) {
 		"message": "",
 		"data":    changed,
 	})
+}
+
+type ChannelHiddenRequest struct {
+	Hidden *bool `json:"hidden"`
+}
+
+// UpdateChannelHidden changes management-list visibility only. It does not
+// affect channel status, routing, forwarding, testing or billing.
+func UpdateChannelHidden(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var req ChannelHiddenRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.Hidden == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var count int64
+	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Count(&count).Error; err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if count == 0 {
+		common.ApiError(c, gorm.ErrRecordNotFound)
+		return
+	}
+	result := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Where("id = ?", id).Update("hidden", *req.Hidden)
+	if result.Error != nil {
+		common.ApiError(c, result.Error)
+		return
+	}
+	model.BumpSyncTopic(model.SyncTopicChannels)
+	recordManageAudit(c, "channel.hidden_update", map[string]any{
+		"id": id, "hidden": *req.Hidden,
+	})
+	common.ApiSuccess(c, *req.Hidden)
 }
 
 func BatchUpdateChannelStatus(c *gin.Context) {
@@ -2254,6 +2305,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.Hidden = false
 	clone.TestTime = 0
 	clone.ResponseTime = 0
 	if resetBalance {
@@ -2269,10 +2321,24 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyDisabledTime = maps.Clone(origin.ChannelInfo.MultiKeyDisabledTime)
 	clone.ChannelInfo.MultiKeyModels = maps.Clone(origin.ChannelInfo.MultiKeyModels)
 	clone.ChannelInfo.MultiKeyModelMappings = maps.Clone(origin.ChannelInfo.MultiKeyModelMappings)
+	clone.ChannelInfo.MultiKeyModelMappingModes = maps.Clone(origin.ChannelInfo.MultiKeyModelMappingModes)
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
+	clone.KeyEntryNames = maps.Clone(origin.KeyEntryNames)
 	service.DropPluginCredentials(&clone)
+	// Retain source IDs only to address the read-only Name projection while
+	// creating the surviving static allocations. Insert assigns fresh IDs.
+	sourceKeys := []string{origin.Key}
+	if origin.ChannelInfo.IsMultiKey {
+		sourceKeys = origin.GetKeys()
+	}
+	clone.KeyEntryIDs = nil
+	for i, key := range sourceKeys {
+		if _, credential := jsplugin.ParseCredential(key); !credential {
+			clone.KeyEntryIDs = append(clone.KeyEntryIDs, origin.ChannelKeyEntryID(i))
+		}
+	}
 
 	if err := clone.ValidateSettings(); err != nil {
 		common.SysError(common.LogText("failed to validate cloned channel: %s", err.Error()))
@@ -2296,32 +2362,47 @@ func CopyChannel(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"id": clone.Id}})
 }
 
-// MultiKeyManageRequest represents the request for multi-key management operations
+// ChannelKeyAppend carries one new allocation and its optional display metadata.
+type ChannelKeyAppend struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	Remark string `json:"remark"`
+}
+
+// MultiKeyManageRequest represents the request for multi-key management operations.
 type MultiKeyManageRequest struct {
-	ChannelId             int                      `json:"channel_id"`
-	Action                string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
-	KeyIndex              *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
-	Models                []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
-	ModelMapping          *string                  `json:"model_mapping,omitempty"`
-	Remark                *string                  `json:"remark,omitempty"`
-	UserId                *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
-	Apply                 bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
-	Page                  int                      `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize              int                      `json:"page_size,omitempty"` // for get_key_status pagination
-	Status                *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID            string                   `json:"key_entry_id,omitempty"`
-	ExpectedRev           *int64                   `json:"expected_rev,omitempty"`
-	ExpectedRevision      *int64                   `json:"expected_revision,omitempty"`
-	KeyEntryIDs           []string                 `json:"key_entry_ids,omitempty"`
-	ScopeMode             *string                  `json:"scope_mode,omitempty"`
-	UpstreamProtocol      *string                  `json:"upstream_protocol,omitempty"`
-	ExpectedConfigVersion *int64                   `json:"expected_config_version,omitempty"`
-	Enabled               *bool                    `json:"enabled,omitempty"`
-	LimitQuota            *int64                   `json:"limit_quota,omitempty"`
-	OperationID           string                   `json:"operation_id,omitempty"`
-	PreviewToken          string                   `json:"preview_token,omitempty"`
-	AddModels             bool                     `json:"add_models,omitempty"`
-	ModelSelections       []MultiKeyModelSelection `json:"model_selections,omitempty"`
+	AppendKeys                 []ChannelKeyAppend       `json:"append_keys,omitempty"`
+	ChannelId                  int                      `json:"channel_id"`
+	Action                     string                   `json:"action"`              // "disable_key", "enable_key", "delete_key", "delete_disabled_keys", "get_key_status", "set_key_models", "set_key_user", "fetch_key_models", "sync_key_models"
+	KeyIndex                   *int                     `json:"key_index,omitempty"` // for disable_key, enable_key, delete_key, fetch_key_models, set_key_models and set_key_user actions
+	Models                     []string                 `json:"models,omitempty"`    // for set_key_models: the models this key may serve, empty clears the limit
+	ModelMapping               *string                  `json:"model_mapping,omitempty"`
+	PreserveModels             *bool                    `json:"preserve_models,omitempty"` // Explicit row sorting leaves model scope untouched.
+	ModelMappingMode           *string                  `json:"mode,omitempty"`
+	Name                       *string                  `json:"name,omitempty"`
+	Remark                     *string                  `json:"remark,omitempty"`
+	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
+	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
+	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
+	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
+	UserId                     *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
+	Apply                      bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
+	Page                       int                      `json:"page,omitempty"`      // for get_key_status pagination
+	PageSize                   int                      `json:"page_size,omitempty"` // for get_key_status pagination
+	Status                     *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	KeyEntryID                 string                   `json:"key_entry_id,omitempty"`
+	ExpectedRev                *int64                   `json:"expected_rev,omitempty"`
+	ExpectedRevision           *int64                   `json:"expected_revision,omitempty"`
+	KeyEntryIDs                []string                 `json:"key_entry_ids,omitempty"`
+	ScopeMode                  *string                  `json:"scope_mode,omitempty"`
+	UpstreamProtocol           *string                  `json:"upstream_protocol,omitempty"`
+	ExpectedConfigVersion      *int64                   `json:"expected_config_version,omitempty"`
+	Enabled                    *bool                    `json:"enabled,omitempty"`
+	LimitQuota                 *int64                   `json:"limit_quota,omitempty"`
+	OperationID                string                   `json:"operation_id,omitempty"`
+	PreviewToken               string                   `json:"preview_token,omitempty"`
+	AddModels                  bool                     `json:"add_models,omitempty"`
+	ModelSelections            []MultiKeyModelSelection `json:"model_selections,omitempty"`
 }
 
 // MultiKeyModelsResult reports the upstream models discovered with one key of a
@@ -2356,7 +2437,10 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyModels = nil
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
+	singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = nil
+	singleKeyChannel.KeyEntryNames = nil
 	singleKeyChannel.KeyEntryRemarks = nil
+	singleKeyChannel.KeyEntryConcurrentRequests = nil
 	if len(sourceIndex) > 0 {
 		index := sourceIndex[0]
 		keys := channel.GetKeys()
@@ -2365,12 +2449,18 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			singleKeyChannel.KeyEntryRevisions = []int64{channel.KeyEntryRevisions[index]}
 			singleKeyChannel.KeyEntryIDStrings = singleKeyChannel.ChannelKeyEntryIDsAsStrings()
 			entryID := channel.KeyEntryIDs[index]
+			singleKeyChannel.KeyEntryNames = map[int64]string{entryID: channel.KeyEntryNames[entryID]}
 			singleKeyChannel.KeyEntryRemarks = map[int64]string{entryID: channel.KeyEntryRemarks[entryID]}
+			if limit := channel.KeyEntryConcurrentRequests[entryID]; limit != nil {
+				value := *limit
+				singleKeyChannel.KeyEntryConcurrentRequests = map[int64]*int{entryID: &value}
+			}
 			if mapping := channel.ChannelInfo.MultiKeyModelMappings[index]; mapping != "" {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = map[int]string{0: mapping}
 			} else {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = nil
 			}
+			singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = map[int]string{0: channel.ChannelInfo.MultiKeyModelMappingModes[index]}
 			if protocol := channel.KeyUpstreamProtocol(index); protocol != dto.ChannelUpstreamProtocolInherit {
 				singleKeyChannel.ChannelInfo.MultiKeyUpstreamProtocols = map[int]string{0: protocol}
 			} else {
@@ -2409,25 +2499,30 @@ type MultiKeyStatusResponse struct {
 }
 
 type KeyStatus struct {
-	Id               string                   `json:"id"`
-	Rev              int64                    `json:"rev"`
-	ScopeMode        string                   `json:"scope_mode"`
-	UpstreamProtocol string                   `json:"upstream_protocol"`
-	ModelMapping     string                   `json:"model_mapping"`
-	Remark           string                   `json:"remark"`
-	Quota            *model.ChannelBudgetView `json:"quota,omitempty"`
-	Index            int                      `json:"index"`
-	Status           int                      `json:"status"` // 1: enabled, 2: disabled
-	DisabledTime     int64                    `json:"disabled_time,omitempty"`
-	Reason           string                   `json:"reason,omitempty"`
-	KeyPreview       string                   `json:"key_preview"`        // masked key for identification; never the full key
-	Models           []string                 `json:"models,omitempty"`   // models this key may serve; empty means every channel model
-	UserId           int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
-	Username         string                   `json:"username,omitempty"` // display name of the bound user
+	Id                    string                   `json:"id"`
+	Rev                   int64                    `json:"rev"`
+	ScopeMode             string                   `json:"scope_mode"`
+	UpstreamProtocol      string                   `json:"upstream_protocol"`
+	ModelMapping          string                   `json:"model_mapping"`
+	ModelMappingMode      string                   `json:"model_mapping_mode"`
+	Name                  string                   `json:"name"`
+	EffectiveModelMapping string                   `json:"effective_model_mapping"`
+	Remark                string                   `json:"remark"`
+	MaxConcurrentRequests *int                     `json:"max_concurrent_requests"`
+	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
+	Index                 int                      `json:"index"`
+	Status                int                      `json:"status"` // 1: enabled, 2: disabled
+	DisabledTime          int64                    `json:"disabled_time,omitempty"`
+	Reason                string                   `json:"reason,omitempty"`
+	KeyPreview            string                   `json:"key_preview"`        // masked key for identification; never the full key
+	Models                []string                 `json:"models,omitempty"`   // nonempty is always an allowlist; only all mode with no saved list uses the channel catalog
+	UserId                int                      `json:"user_id,omitempty"`  // user this key is bound to; 0 means a public key
+	Username              string                   `json:"username,omitempty"` // display name of the bound user
 
-	// TestableModels lists the channel's public models this key actually
-	// serves, in channel order. Only returned status-page rows populate it;
-	// nil leaves the field absent for other projections of KeyStatus.
+	// TestableModels retains a Key's saved model names in saved order, including
+	// names outside the channel catalog. Only a Key without a saved list in all
+	// mode uses channel order. Only status-page rows populate the field; nil
+	// leaves it absent for other projections of KeyStatus.
 	// Disabled Keys stay manually testable. Known empty scopes serialize [].
 	TestableModels *[]string `json:"testable_models,omitempty"`
 }
@@ -2498,6 +2593,10 @@ func ManageMultiKeys(c *gin.Context) {
 	if multiKeyActionRequiresSensitiveWrite(request.Action) && !requireChannelSensitiveWrite(c) {
 		return
 	}
+	if request.Action == "retire_capacity_boot" {
+		handleRetireChannelCapacityBoot(c, request)
+		return
+	}
 
 	// Mutations retain the polling lock. Status reads use a fresh database
 	// snapshot and must not hold this mutex through budget/name enrichment.
@@ -2528,7 +2627,7 @@ func ManageMultiKeys(c *gin.Context) {
 	}
 
 	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
-		!(request.Action == "get_key_status" && (channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeAnthropic)) {
+		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
@@ -2615,22 +2714,25 @@ func ManageMultiKeys(c *gin.Context) {
 			}
 
 			scopeMode := "all"
-			if channel.ChannelInfo.MultiKeyScopeModes[i] == "allowlist" {
+			if len(channel.ChannelInfo.MultiKeyModels[i]) > 0 || channel.ChannelInfo.MultiKeyScopeModes[i] == "allowlist" {
 				scopeMode = "allowlist"
 			}
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
-				Id:               strconv.FormatInt(channel.ChannelKeyEntryID(i), 10),
-				Rev:              channel.KeyEntryRevisions[i],
-				ScopeMode:        scopeMode,
-				UpstreamProtocol: channel.KeyUpstreamProtocol(i),
-				ModelMapping:     channel.ChannelInfo.MultiKeyModelMappings[i],
-				Remark:           channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
-				Index:            i,
-				Status:           status,
-				DisabledTime:     disabledTime,
-				Reason:           reason,
-				Models:           channel.ChannelInfo.MultiKeyModels[i],
-				UserId:           channel.ChannelInfo.MultiKeyUsers[i],
+				Id:                    strconv.FormatInt(channel.ChannelKeyEntryID(i), 10),
+				Rev:                   channel.KeyEntryRevisions[i],
+				ScopeMode:             scopeMode,
+				UpstreamProtocol:      channel.KeyUpstreamProtocol(i),
+				ModelMapping:          channel.ChannelInfo.MultiKeyModelMappings[i],
+				ModelMappingMode:      channel.ChannelInfo.MultiKeyModelMappingModes[i],
+				Name:                  channel.KeyEntryNames[channel.ChannelKeyEntryID(i)],
+				Remark:                channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
+				MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)],
+				Index:                 i,
+				Status:                status,
+				DisabledTime:          disabledTime,
+				Reason:                reason,
+				Models:                channel.ChannelInfo.MultiKeyModels[i],
+				UserId:                channel.ChannelInfo.MultiKeyUsers[i],
 			})
 		}
 
@@ -2672,13 +2774,29 @@ func ManageMultiKeys(c *gin.Context) {
 		channelModels := channel.GetModels()
 		for i := range pageKeyStatusList {
 			keyStatus := &pageKeyStatusList[i]
+			mappingMode, err := channel.KeyModelMappingMode(keyStatus.Index)
+			if err != nil {
+				channelKeyManageError(c, err)
+				return
+			}
+			effectiveMapping, err := channel.GetModelMappingForKey(keyStatus.Index)
+			if err != nil {
+				channelKeyManageError(c, err)
+				return
+			}
+			keyStatus.ModelMappingMode = mappingMode
+			keyStatus.EffectiveModelMapping = effectiveMapping
 			allocationIDs = append(allocationIDs, channel.ChannelKeyEntryID(keyStatus.Index))
 			if keyStatus.UserId > 0 && !slices.Contains(userIDs, keyStatus.UserId) {
 				userIDs = append(userIDs, keyStatus.UserId)
 			}
 			keyStatus.KeyPreview = maskKeyPreview(keys[keyStatus.Index])
-			testableModels := make([]string, 0, len(channelModels))
-			for _, modelName := range channelModels {
+			keyModels := channelModels
+			if keyStatus.ScopeMode == "allowlist" {
+				keyModels = keyStatus.Models
+			}
+			testableModels := make([]string, 0, len(keyModels))
+			for _, modelName := range keyModels {
 				if channel.KeyServesModel(keyStatus.Index, modelName) {
 					testableModels = append(testableModels, modelName)
 				}
@@ -3156,7 +3274,9 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// the channel, so they need the same permission as deleting a key. Applying
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_remark", "set_key_protocol", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "append_keys":
+		return true
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false
@@ -3167,30 +3287,61 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 // rebuilds static headers and key/transport policy after every grant, including
 // a cap change, without ever borrowing another channel or copying browser headers.
 func ollamaManagementOptions(ctx context.Context, channel *model.Channel, admission *service.ChannelDiagnosticAdmission) ollama.OllamaRequestOptions {
+	var allocation model.ChannelAllocation
+	selected := channel
+	selectedPosition := 0
+	initialized := false
 	return ollama.OllamaRequestOptions{
 		Header: make(http.Header), Settings: channel.GetSetting(),
 		ChannelID: channel.Id, Admission: admission,
+		Allocation: allocation,
+		ReloadAllocation: func() (model.ChannelAllocation, error) {
+			if !initialized {
+				current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+				if err != nil {
+					return model.ChannelAllocation{}, err
+				}
+				if current.Type != constant.ChannelTypeOllama {
+					return model.ChannelAllocation{}, common.NewMessage("This operation is only supported for Ollama channels")
+				}
+				_, position, keyErr := current.GetNextEnabledKey()
+				if keyErr != nil {
+					return model.ChannelAllocation{}, keyErr
+				}
+				allocation, err = service.DiagnosticChannelAllocation(current, position, ctx)
+				if err != nil {
+					return model.ChannelAllocation{}, err
+				}
+				selected, selectedPosition, initialized = current, position, true
+			}
+			return service.DiagnosticChannelAllocation(selected, selectedPosition, ctx)
+		},
 		Reload: func() (string, http.Header, dto.ChannelSettings, error) {
-			var current model.Channel
-			if err := model.DB.WithContext(ctx).First(&current, channel.Id).Error; err != nil {
+			current, err := model.ReadChannelKeyEntriesSnapshot(ctx, channel.Id)
+			if err != nil {
 				return "", nil, dto.ChannelSettings{}, err
 			}
 			if current.Type != constant.ChannelTypeOllama {
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("This operation is only supported for Ollama channels")
 			}
-			key, _, apiErr := current.GetNextEnabledKey()
-			if apiErr != nil {
+			position := slices.Index(current.KeyEntryIDs, allocation.EntryID)
+			if position < 0 || position >= len(current.GetKeys()) {
+				return "", nil, dto.ChannelSettings{}, common.NewMessage("Channel key configuration changed, reload and retry")
+			}
+			key := current.GetKeys()[position]
+			if !channelManagementKeyEnabled(current, key) {
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("No enabled channel key")
 			}
 			key = strings.TrimSpace(key)
-			headers, err := buildFetchModelsHeaders(&current, key)
+			headers, err := buildFetchModelsHeaders(current, key)
 			if err != nil {
 				return "", nil, dto.ChannelSettings{}, common.NewMessage("Invalid channel header override")
 			}
 			if (key == "" || key == "EMPTY") && headers.Get("Authorization") == "Bearer "+key {
 				headers.Del("Authorization")
 			}
-			return channelBaseURL(&current), headers, current.GetSetting(), nil
+			selected, selectedPosition = current, position
+			return channelBaseURL(current), headers, current.GetSetting(), nil
 		},
 	}
 }

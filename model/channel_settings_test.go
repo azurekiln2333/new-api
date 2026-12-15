@@ -132,6 +132,18 @@ func TestChannelValidateSettingsRequestLimits(t *testing.T) {
 		{`{"max_concurrent_requests":-1}`, false},
 		{`{"max_concurrent_requests":1000001}`, false},
 		{`{"max_concurrent_requests":1.5}`, false},
+		{`{"avoid_after_429_enabled":true}`, true},
+		{`{"avoid_after_429_enabled":false}`, true},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":1,"avoid_after_429_cooldown_seconds":1}`, true},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`, true},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":0}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":3}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":1.5}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":0}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":-1}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":86401}`, false},
+		{`{"avoid_after_429_enabled":true,"avoid_after_429_cooldown_seconds":1.5}`, false},
+		{`{"avoid_after_429_enabled":"true"}`, false},
 		{`{"upstream_first_byte_timeout_seconds":-1}`, false},
 		{`{"upstream_first_byte_timeout_seconds":86401}`, false},
 		{`{"upstream_first_byte_timeout_seconds":1.5}`, false},
@@ -245,6 +257,9 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				`{"max_concurrent_requests":0,"upstream_first_byte_timeout_seconds":0}`,
 				`{"max_concurrent_requests":2,"upstream_first_byte_timeout_seconds":15}`,
 				`{"max_concurrent_requests":2}`,
+				`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":1,"avoid_after_429_cooldown_seconds":60}`,
+				`{"avoid_after_429_enabled":true,"avoid_after_429_threshold":2,"avoid_after_429_cooldown_seconds":86400}`,
+				`{"avoid_after_429_enabled":false}`,
 			} {
 				channel := Channel{Type: constant.ChannelTypeOpenAI, Key: "test-only", Name: "request-limits", Setting: &encoded}
 				require.NoError(t, channel.ValidateSettings())

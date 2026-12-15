@@ -66,11 +66,13 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
+import { useKeyManagerPreferencesStore } from '@/stores/key-manager-preferences-store'
 
 import {
   getChannel,
   getAllModels,
   getMultiKeyStatus,
+  manageMultiKeys,
   enableMultiKey,
   disableMultiKey,
   deleteMultiKey,
@@ -80,7 +82,9 @@ import {
   deduplicateMultiKeys,
   resetMultiKeyQuota,
   setMultiKeyModels,
+  setMultiKeyConcurrency,
   setMultiKeyModelMapping,
+  setMultiKeyName,
   setMultiKeyRemark,
   setMultiKeyProtocol,
   setMultiKeyQuota,
@@ -103,7 +107,11 @@ import {
   supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
-import { extractMappingSourceModels } from '../../lib/model-mapping-validation'
+import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
+import {
+  extractMappingSourceModels,
+  getEffectiveKeyModelMapping,
+} from '../../lib/model-mapping-validation'
 import { isQuotaConflict, newQuotaOperationId } from '../../lib/quota-operation'
 import type {
   ChannelUpstreamProtocol,
@@ -116,6 +124,11 @@ import type {
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import {
+  MultiKeyAppendFields,
+  type KeyAppendDraft,
+} from './multi-key-append-fields'
+import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -130,6 +143,7 @@ const stickyHeadClassName = 'sticky top-0 z-10 bg-popover'
 const stickyActionsHeadClassName = `${stickyHeadClassName} right-0 z-20 text-right`
 const stickyActionsCellClassName =
   'sticky right-0 z-10 w-auto max-w-none overflow-visible bg-popover text-right shadow-[-8px_0_10px_-10px_hsl(var(--foreground))]'
+const keyPageSizeOptions = [10, 20, 30, 40, 50, 100]
 
 type MultiKeyManageDialogProps = {
   open: boolean
@@ -188,7 +202,10 @@ export function MultiKeyManageDialog({
   const [autoDisabledCount, setAutoDisabledCount] = useState(0)
 
   // UI state
-  const [statusFilter, setStatusFilter] = useState<number | null>(null)
+  const statusFilter = useKeyManagerPreferencesStore((s) => s.statusFilter)
+  const setStatusFilter = useKeyManagerPreferencesStore(
+    (s) => s.setStatusFilter
+  )
   const [confirmAction, setConfirmAction] =
     useState<MultiKeyConfirmAction | null>(null)
   const [isPerformingAction, setIsPerformingAction] = useState(false)
@@ -225,6 +242,7 @@ export function MultiKeyManageDialog({
     channelId: number
     keyStatus: KeyStatus
     draftRequest?: ModelMappingDraftRequest
+    models?: string[]
   } | null>(null)
   const [showModelMapping, setShowModelMapping] = useState(false)
   const mappingOpenerRef = useRef<HTMLElement | null>(null)
@@ -238,6 +256,19 @@ export function MultiKeyManageDialog({
   } | null>(null)
   const [isSavingRemark, setIsSavingRemark] = useState(false)
   const remarkWrite = useRef(false)
+  const [concurrencyEditor, setConcurrencyEditor] = useState<{
+    channelId: number
+    keyStatus: KeyStatus
+  } | null>(null)
+  const [isSavingConcurrency, setIsSavingConcurrency] = useState(false)
+  const concurrencyWrite = useRef(false)
+  const [nameEditor, setNameEditor] = useState<{
+    channelId: number
+    keyStatus: KeyStatus
+    value: string
+  } | null>(null)
+  const [isSavingName, setIsSavingName] = useState(false)
+  const nameWrite = useRef(false)
   const [isSavingMapping, setIsSavingMapping] = useState(false)
   const mappingRequest = useRef(0)
   const [userEditor, setUserEditor] = useState<{
@@ -292,17 +323,39 @@ export function MultiKeyManageDialog({
   })
   const [appendOpen, setAppendOpen] = useState(false)
   const [appendKey, setAppendKey] = useState('')
+  const [appendName, setAppendName] = useState('')
+  const [appendRemark, setAppendRemark] = useState('')
+  const [batchAppend, setBatchAppend] = useState(false)
+  const appendDraftId = useRef(0)
+  const [appendDrafts, setAppendDrafts] = useState<KeyAppendDraft[]>([])
+  const appendWrite = useRef(false)
   const [isAppending, setIsAppending] = useState(false)
+  const appendMetadataValid = (value: string) =>
+    [...value].length <= 255 && !value.includes('\0')
   const ledgerEnabled = quotaSupported
   const canSubmitAppend =
     canAppend &&
     (singleKey || revision != null) &&
-    !!appendKey.trim() &&
+    (!(batchAppend || appendName !== '' || appendRemark !== '') ||
+      (Number.isSafeInteger(revision) && (revision ?? 0) > 0)) &&
+    (batchAppend
+      ? appendDrafts.length > 0 &&
+        appendDrafts.every(
+          (draft) =>
+            draft.key.trim() &&
+            appendMetadataValid(draft.name) &&
+            appendMetadataValid(draft.remark)
+        )
+      : !!appendKey.trim() &&
+        appendMetadataValid(appendName) &&
+        appendMetadataValid(appendRemark)) &&
     !isAppending
   const mutationInProgress =
     isPerformingAction ||
     isSavingMapping ||
     isSavingRemark ||
+    isSavingConcurrency ||
+    isSavingName ||
     isSavingAssignment ||
     isSavingQuota ||
     isResettingQuota ||
@@ -315,6 +368,10 @@ export function MultiKeyManageDialog({
     remarkEditor !== null &&
     [...remarkEditor.value].length <= 255 &&
     !remarkEditor.value.includes('\0')
+  const nameValid =
+    nameEditor !== null &&
+    [...nameEditor.value].length <= 255 &&
+    !nameEditor.value.includes('\0')
   const userIdValid =
     /^\d+$/.test(userEditor?.userId ?? '') &&
     Number.isSafeInteger(parsedUserId) &&
@@ -334,11 +391,23 @@ export function MultiKeyManageDialog({
   // Reset and load data when dialog opens
   useEffect(() => {
     setAppendKey('')
+    setAppendName('')
+    setAppendRemark('')
+    setBatchAppend(false)
+    setAppendDrafts([])
+    setIsAppending(false)
+    appendWrite.current = false
     setMappingEditor(null)
     setShowModelMapping(false)
     setRemarkEditor(null)
     setIsSavingRemark(false)
     remarkWrite.current = false
+    setConcurrencyEditor(null)
+    setIsSavingConcurrency(false)
+    concurrencyWrite.current = false
+    setNameEditor(null)
+    setIsSavingName(false)
+    nameWrite.current = false
     setDiscoveredModels([])
     setIsSavingMapping(false)
     setUserEditor(null)
@@ -351,11 +420,7 @@ export function MultiKeyManageDialog({
     setSyncError(null)
     setIsSavingProtocol(false)
     protocolWrite.current = false
-    if (
-      open &&
-      currentRow &&
-      (!singleKey || supportsChannelUpstreamPool(currentRow.type))
-    ) {
+    if (open && currentRow) {
       setKeys([])
       setTotal(0)
       setTotalPages(0)
@@ -372,8 +437,7 @@ export function MultiKeyManageDialog({
       setSyncOpen(false)
       setAppendOpen(false)
       setCurrentPage(1)
-      setStatusFilter(null)
-      void loadKeyStatus(1, pageSize, null)
+      void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     }
     return () => {
       statusRequest.current += 1
@@ -386,7 +450,7 @@ export function MultiKeyManageDialog({
   const loadKeyStatus = async (
     page: number = currentPage,
     size: number = pageSize,
-    status: number | null = statusFilter
+    status: number | null = singleKey ? null : statusFilter
   ) => {
     if (!currentRow) return
 
@@ -434,9 +498,11 @@ export function MultiKeyManageDialog({
   }
 
   const reloadAfterConflict = async () => {
+    setConcurrencyEditor(null)
     setMappingEditor(null)
     setShowModelMapping(false)
     setRemarkEditor(null)
+    setNameEditor(null)
     setModelsEditor(null)
     setUserEditor(null)
     setQuotaEditor(null)
@@ -446,6 +512,9 @@ export function MultiKeyManageDialog({
   }
 
   const handleStatusFilterChange = (value: string) => {
+    if (!MULTI_KEY_FILTER_OPTIONS.some((option) => option.value === value)) {
+      return
+    }
     const newFilter = value === 'all' ? null : Number.parseInt(value)
     setStatusFilter(newFilter)
     setCurrentPage(1)
@@ -455,6 +524,14 @@ export function MultiKeyManageDialog({
   const handlePageChange = (newPage: number) => {
     setCurrentPage(newPage)
     loadKeyStatus(newPage, pageSize)
+  }
+
+  const handlePageSizeChange = (value: string | null) => {
+    const size = Number(value)
+    if (!keyPageSizeOptions.includes(size)) return
+    setPageSize(size)
+    setCurrentPage(1)
+    void loadKeyStatus(1, size)
   }
 
   const performAction = async () => {
@@ -564,7 +641,7 @@ export function MultiKeyManageDialog({
           })
         }
         toast.success(getServerMessage(response) || t('Operation successful'))
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         setModelsEditor(null)
         setMappingEditor(null)
         setShowModelMapping(false)
@@ -691,7 +768,8 @@ export function MultiKeyManageDialog({
   }
 
   const openModelMapping = (
-    draft?: Omit<ModelMappingDraftRequest, 'token'>
+    draft?: Omit<ModelMappingDraftRequest, 'token'>,
+    models?: string[]
   ) => {
     if (
       !currentRow ||
@@ -713,19 +791,29 @@ export function MultiKeyManageDialog({
         current.keyStatus.rev === modelsEditor.keyStatus.rev
       ) {
         return draft
-          ? { ...current, draftRequest: { ...draft, token } }
-          : current
+          ? {
+              ...current,
+              models: models ?? current.models,
+              draftRequest: { ...draft, token },
+            }
+          : { ...current, models: models ?? current.models }
       }
       return {
         channelId: currentRow.id,
         keyStatus: modelsEditor.keyStatus,
+        models,
         draftRequest: draft ? { ...draft, token } : undefined,
       }
     })
     setShowModelMapping(true)
   }
 
-  const saveMapping = async (value: string) => {
+  const saveMapping = async (
+    value: string,
+    mode: 'inherit' | 'replace',
+    models?: string[],
+    preserveModels?: boolean
+  ) => {
     if (
       !mappingEditor ||
       !currentRow ||
@@ -747,6 +835,9 @@ export function MultiKeyManageDialog({
           keyEntryId: target.keyStatus.id,
           expectedRev: target.keyStatus.rev,
           modelMapping: value,
+          mode,
+          ...(models !== undefined ? { models } : {}),
+          ...(preserveModels ? { preserveModels: true } : {}),
         })
       )
       if (
@@ -779,7 +870,10 @@ export function MultiKeyManageDialog({
       ])
       const mappingModels = extractMappingSourceModels(
         savedMapping.model_mapping
-      ).filter((model) => !previousModels.has(model))
+      ).filter(
+        (model) =>
+          !previousModels.has(model) && savedMapping.models.includes(model)
+      )
       setKeys((current) =>
         current.map((key) =>
           key.id === savedMapping.key_entry_id
@@ -787,6 +881,8 @@ export function MultiKeyManageDialog({
                 ...key,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
+                model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
+                effective_model_mapping: savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               }
@@ -806,12 +902,16 @@ export function MultiKeyManageDialog({
                 ...current.keyStatus,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
+                model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
+                effective_model_mapping: savedMapping.effective_model_mapping,
                 models: savedMapping.models,
                 scope_mode: savedMapping.scope_mode,
               },
+              models: models ?? current.models,
               mappingModelAdditions: {
                 revision: savedMapping.rev,
-                models: mappingModels,
+                models:
+                  models === undefined && !preserveModels ? mappingModels : [],
               },
             }
           : current
@@ -838,6 +938,139 @@ export function MultiKeyManageDialog({
         session === editorSession.current
       ) {
         setIsSavingMapping(false)
+      }
+    }
+  }
+
+  const saveConcurrency = async (limit: number | null) => {
+    const target = concurrencyEditor
+    if (
+      !open ||
+      !target ||
+      !currentRow ||
+      target.channelId !== currentRow.id ||
+      !canEditSensitive ||
+      concurrencyWrite.current ||
+      !target.keyStatus.id ||
+      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
+      target.keyStatus.rev == null ||
+      !Number.isSafeInteger(target.keyStatus.rev) ||
+      target.keyStatus.rev < 1 ||
+      (limit !== null &&
+        (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000000))
+    ) {
+      return
+    }
+    const session = editorSession.current
+    concurrencyWrite.current = true
+    setIsSavingConcurrency(true)
+    try {
+      const response = requireServerSuccess(
+        await setMultiKeyConcurrency({
+          channelId: target.channelId,
+          keyEntryId: target.keyStatus.id,
+          expectedRev: target.keyStatus.rev,
+          maxConcurrentRequests: limit,
+        })
+      )
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev ||
+        saved.max_concurrent_requests !== limit
+      ) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === saved.key_entry_id
+            ? {
+                ...key,
+                rev: saved.rev,
+                max_concurrent_requests: saved.max_concurrent_requests,
+              }
+            : key
+        )
+      )
+      setRevision(saved.revision)
+      setConcurrencyEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
+      })
+      void loadKeyStatus()
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        concurrencyWrite.current = false
+        setIsSavingConcurrency(false)
+      }
+    }
+  }
+
+  const saveName = async () => {
+    if (!nameEditor || !canEditSensitive || !nameValid || nameWrite.current) {
+      return
+    }
+    const target = nameEditor
+    if (!target.keyStatus.id || !target.keyStatus.rev) return
+    const session = editorSession.current
+    nameWrite.current = true
+    setIsSavingName(true)
+    try {
+      const response = requireServerSuccess(
+        await setMultiKeyName({
+          channelId: target.channelId,
+          keyEntryId: target.keyStatus.id,
+          expectedRev: target.keyStatus.rev,
+          name: target.value,
+        })
+      )
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        typeof saved.name !== 'string' ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev
+      ) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === saved.key_entry_id
+            ? { ...key, rev: saved.rev, name: saved.name }
+            : key
+        )
+      )
+      setRevision(saved.revision)
+      setNameEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
+      })
+      void loadKeyStatus()
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        nameWrite.current = false
+        setIsSavingName(false)
       }
     }
   }
@@ -1051,7 +1284,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setQuotaEditor(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }
@@ -1095,7 +1328,7 @@ export function MultiKeyManageDialog({
       if (response.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         setResetQuotaTarget(null)
-        queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+        invalidateChannelRoutingQueries(queryClient)
         await loadKeyStatus()
         return
       }
@@ -1197,20 +1430,49 @@ export function MultiKeyManageDialog({
   }
 
   const appendAllocation = async () => {
-    if (!currentRow || !canSubmitAppend) return
+    if (!currentRow || !canSubmitAppend || appendWrite.current) return
+    const session = editorSession.current
+    const withMetadata = batchAppend || appendName !== '' || appendRemark !== ''
+    appendWrite.current = true
     setIsAppending(true)
     try {
-      const response = requireServerSuccess(
-        await updateChannel(currentRow.id, {
-          key: appendKey.trim(),
-          key_mode: 'append',
-          to_multi_key: singleKey ? true : undefined,
-          expected_revision: singleKey
-            ? currentRow.channel_info?.key_entry_revision
-            : revision,
-        })
+      requireServerSuccess(
+        withMetadata
+          ? await manageMultiKeys({
+              channel_id: currentRow.id,
+              action: 'append_keys',
+              expected_revision:
+                revision ?? currentRow.channel_info?.key_entry_revision,
+              append_keys: batchAppend
+                ? appendDrafts.map(({ key, name, remark }) => ({
+                    key,
+                    name,
+                    remark,
+                  }))
+                : [
+                    {
+                      key: appendKey.trim(),
+                      name: appendName,
+                      remark: appendRemark,
+                    },
+                  ],
+            })
+          : await updateChannel(currentRow.id, {
+              key: appendKey.trim(),
+              key_mode: 'append',
+              to_multi_key: singleKey ? true : undefined,
+              expected_revision: singleKey
+                ? (revision ?? currentRow.channel_info?.key_entry_revision)
+                : revision,
+            })
       )
+      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
+      if (session !== editorSession.current) return
       setAppendKey('')
+      setAppendName('')
+      setAppendRemark('')
+      setAppendDrafts([])
+      setBatchAppend(false)
       setAppendOpen(false)
       if (singleKey) {
         // The PATCH reply may omit channel configuration; retain the session's
@@ -1219,7 +1481,6 @@ export function MultiKeyManageDialog({
           ...currentRow,
           channel_info: {
             ...currentRow.channel_info,
-            ...response.data?.channel_info,
             is_multi_key: true,
           },
         })
@@ -1227,32 +1488,42 @@ export function MultiKeyManageDialog({
       toast.success(
         t('Allocation added. Set its user, models and quota below.')
       )
-      void queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
       if (!singleKey) {
-        setStatusFilter(null)
-        await loadKeyStatus(1, pageSize, null)
+        await loadKeyStatus(currentPage, pageSize, statusFilter)
       }
     } catch (error: unknown) {
+      if (session !== editorSession.current) return
       if (isQuotaConflict(error)) {
-        setAppendKey('')
-        setAppendOpen(false)
+        if (!withMetadata) {
+          // Keep the existing unannotated append conflict flow.
+          setAppendKey('')
+          setAppendOpen(false)
+        }
+        // Annotated and batch additions keep their draft for an explicit retry.
         if (!singleKey) await reloadAfterConflict()
         else {
           try {
             const fresh = requireServerSuccess(
               await getChannel(currentRow.id)
             ).data
-            if (fresh) setCurrentRow(fresh)
+            if (fresh && session === editorSession.current) setCurrentRow(fresh)
           } catch (refreshError) {
-            handleServerError(refreshError, t('Failed to load channel'))
+            if (session === editorSession.current) {
+              handleServerError(refreshError, t('Failed to load channel'))
+            }
           }
-          handleServerError(error, t('Operation failed'))
+          if (session === editorSession.current) {
+            handleServerError(error, t('Operation failed'))
+          }
         }
         return
       }
       handleServerError(error, t('Operation failed'))
     } finally {
-      setIsAppending(false)
+      if (session === editorSession.current) {
+        appendWrite.current = false
+        setIsAppending(false)
+      }
     }
   }
 
@@ -1275,7 +1546,42 @@ export function MultiKeyManageDialog({
 
   if (!currentRow) return null
 
-  const appendInput = (
+  const openBatchAppend = () => {
+    setAppendKey('')
+    setAppendName('')
+    setAppendRemark('')
+    setBatchAppend(true)
+    setAppendDrafts([
+      { id: ++appendDraftId.current, key: '', name: '', remark: '' },
+    ])
+    if (!singleKey) setAppendOpen(true)
+  }
+
+  const appendInput = batchAppend ? (
+    <MultiKeyAppendFields
+      drafts={appendDrafts}
+      disabled={!canAppend || isAppending}
+      onChange={(id, field, value) =>
+        setAppendDrafts((drafts) =>
+          drafts.map((draft) =>
+            draft.id === id ? { ...draft, [field]: value } : draft
+          )
+        )
+      }
+      onAdd={() => {
+        const draft = {
+          id: ++appendDraftId.current,
+          key: '',
+          name: '',
+          remark: '',
+        }
+        setAppendDrafts((drafts) => [...drafts, draft])
+      }}
+      onRemove={(id) =>
+        setAppendDrafts((drafts) => drafts.filter((draft) => draft.id !== id))
+      }
+    />
+  ) : (
     <div className='grid gap-2'>
       <Label htmlFor='allocation-key'>{t('Upstream Key')}</Label>
       <Input
@@ -1284,6 +1590,25 @@ export function MultiKeyManageDialog({
         autoComplete='off'
         value={appendKey}
         onChange={(event) => setAppendKey(event.target.value)}
+        disabled={!canAppend || isAppending}
+      />
+      <Label htmlFor='append-allocation-name'>
+        {t('Name')} · {t('Optional')}
+      </Label>
+      <Input
+        id='append-allocation-name'
+        value={appendName}
+        onChange={(event) => setAppendName(event.target.value)}
+        disabled={!canAppend || isAppending}
+      />
+      <Label htmlFor='append-allocation-remark'>
+        {t('Remark')} · {t('Optional')}
+      </Label>
+      <Textarea
+        id='append-allocation-remark'
+        rows={2}
+        value={appendRemark}
+        onChange={(event) => setAppendRemark(event.target.value)}
         disabled={!canAppend || isAppending}
       />
     </div>
@@ -1339,55 +1664,276 @@ export function MultiKeyManageDialog({
     </Select>
   )
 
-  if (singleKey) {
-    let protocolControl = <p role='status'>{t('Failed to load key status')}</p>
-    if (statusError) {
-      protocolControl = (
-        <ErrorState
-          className='min-h-0 py-3'
-          title={statusError}
-          onRetry={() => void loadKeyStatus()}
-        />
-      )
-    } else if (isLoading) {
-      protocolControl = (
-        <LoadingState inline size='sm' message={t('Loading...')} />
-      )
-    } else if (keys[0]) {
-      protocolControl = renderProtocolSelect(keys[0])
-    }
-    let body = appendInput
-    if (!canAppend) {
-      body = <p role='status'>{t('No permission to perform this action')}</p>
-    }
-    return (
-      <ConfirmDialog
-        open={open}
-        onOpenChange={(next) => {
-          if (!mutationInProgress) {
-            onOpenChange(next)
-            if (!next) setAppendKey('')
-          }
-        }}
-        title={t('Multi-Key Management')}
-        desc={t(
-          'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
-        )}
-        confirmText={t('Add')}
-        handleConfirm={() => void appendAllocation()}
-        disabled={!canSubmitAppend}
-        isLoading={isAppending}
-      >
-        <div className='grid gap-4'>
-          {supportsChannelUpstreamPool(currentRow.type) && (
-            <div className='grid gap-2'>
-              <Label>{t('Upstream protocol')}</Label>
-              {protocolControl}
-            </div>
+  const nameEditorDialog = (
+    <Dialog
+      open={
+        open &&
+        canEditSensitive &&
+        nameEditor !== null &&
+        nameEditor.channelId === currentRow.id
+      }
+      onOpenChange={(next) => {
+        if (!next && !isSavingName) setNameEditor(null)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next && open) bodyRef.current?.focus()
+      }}
+      title={t('Name')}
+      footer={
+        <>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={isSavingName}
+            onClick={() =>
+              setNameEditor((current) =>
+                current ? { ...current, value: '' } : current
+              )
+            }
+          >
+            {t('Clear')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            disabled={isSavingName}
+            onClick={() => setNameEditor(null)}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button
+            type='button'
+            disabled={isSavingName || !nameValid}
+            onClick={saveName}
+          >
+            {isSavingName && (
+              <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
+            )}
+            {t('Save')}
+          </Button>
+        </>
+      }
+    >
+      {nameEditor && (
+        <div className='space-y-2'>
+          <Label htmlFor='allocation-name'>{t('Name')}</Label>
+          <Input
+            id='allocation-name'
+            value={nameEditor.value}
+            disabled={isSavingName}
+            aria-invalid={!nameValid}
+            aria-describedby='allocation-name-length'
+            onChange={(event) =>
+              setNameEditor((current) =>
+                current ? { ...current, value: event.target.value } : current
+              )
+            }
+          />
+          <p
+            id='allocation-name-length'
+            className='text-muted-foreground text-xs'
+          >
+            {[...nameEditor.value].length} / 255
+          </p>
+          {!nameValid && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Invalid parameters')}
+            </p>
           )}
-          {body}
         </div>
-      </ConfirmDialog>
+      )}
+    </Dialog>
+  )
+
+  if (singleKey) {
+    const singleKeyStatus = keys[0]
+    if (!singleKeyStatus) {
+      let statusContent = <p role='status'>{t('No keys found')}</p>
+      if (statusError) {
+        statusContent = (
+          <ErrorState
+            className='min-h-0 py-3'
+            title={statusError}
+            onRetry={() => void loadKeyStatus()}
+          />
+        )
+      } else if (isLoading) {
+        statusContent = (
+          <LoadingState inline size='sm' message={t('Loading...')} />
+        )
+      }
+      return (
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!mutationInProgress) onOpenChange(next)
+          }}
+          title={t('Multi-Key Management')}
+          description={t(
+            'Manage multi-key status and configuration for this channel'
+          )}
+        >
+          {statusContent}
+        </Dialog>
+      )
+    }
+    const singleKeyContent = (
+      <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
+        <div className='grid gap-1'>
+          <Label>{t('Allocation ID')}</Label>
+          <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
+        </div>
+        <div className='grid gap-2'>
+          <Label>{t('Name')}</Label>
+          <div className='flex items-center gap-2'>
+            <span
+              className='min-w-0 flex-1 truncate text-sm'
+              title={singleKeyStatus.name ?? ''}
+            >
+              {singleKeyStatus.name || '-'}
+            </span>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={
+                !canEditSensitive ||
+                mutationInProgress ||
+                !singleKeyStatus.id ||
+                !/^[1-9]\d*$/.test(singleKeyStatus.id) ||
+                !Number.isSafeInteger(singleKeyStatus.rev) ||
+                (singleKeyStatus.rev ?? 0) < 1
+              }
+              onClick={() => {
+                setConcurrencyEditor(null)
+                setNameEditor({
+                  channelId: currentRow.id,
+                  keyStatus: singleKeyStatus,
+                  value: singleKeyStatus.name ?? '',
+                })
+              }}
+            >
+              {t('Edit')}
+            </Button>
+          </div>
+        </div>
+        {supportsChannelUpstreamPool(currentRow.type) && (
+          <div className='grid gap-2'>
+            <Label>{t('Upstream protocol')}</Label>
+            {renderProtocolSelect(singleKeyStatus)}
+          </div>
+        )}
+        {canEditSensitive ? (
+          <div className='grid gap-3'>
+            {canAppend && (
+              <>
+                {appendInput}
+                <Button
+                  type='button'
+                  variant='outline'
+                  disabled={mutationInProgress || revision == null}
+                  onClick={
+                    batchAppend ? () => setBatchAppend(false) : openBatchAppend
+                  }
+                >
+                  {batchAppend ? t('Add allocation') : t('Batch Add')}
+                </Button>
+              </>
+            )}
+            <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                variant='outline'
+                disabled={
+                  mutationInProgress ||
+                  !/^[1-9]\d*$/.test(singleKeyStatus.id ?? '') ||
+                  singleKeyStatus.rev == null ||
+                  !Number.isSafeInteger(singleKeyStatus.rev) ||
+                  singleKeyStatus.rev < 1
+                }
+                onClick={() => {
+                  setNameEditor(null)
+                  setConcurrencyEditor({
+                    channelId: currentRow.id,
+                    keyStatus: singleKeyStatus,
+                  })
+                }}
+              >
+                {t('Key concurrency limit')}
+              </Button>
+            </div>
+            {!canAppend && (
+              <p role='status'>
+                {t('This channel type does not support multiple keys')}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p role='status'>{t('No permission to perform this action')}</p>
+        )}
+      </div>
+    )
+    return (
+      <>
+        {canAppend ? (
+          <ConfirmDialog
+            open={open}
+            onOpenChange={(next) => {
+              if (!mutationInProgress) {
+                onOpenChange(next)
+                if (!next) setAppendKey('')
+              }
+            }}
+            title={t('Multi-Key Management')}
+            desc={t(
+              'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
+            )}
+            confirmText={t('Add')}
+            handleConfirm={() => void appendAllocation()}
+            disabled={!canSubmitAppend}
+            isLoading={isAppending}
+          >
+            {singleKeyContent}
+          </ConfirmDialog>
+        ) : (
+          <Dialog
+            open={open}
+            onOpenChange={(next) => {
+              if (!mutationInProgress) onOpenChange(next)
+            }}
+            title={t('Multi-Key Management')}
+            description={t(
+              'Manage multi-key status and configuration for this channel'
+            )}
+          >
+            {singleKeyContent}
+          </Dialog>
+        )}
+        {nameEditorDialog}
+        <Dialog
+          open={
+            open &&
+            canEditSensitive &&
+            concurrencyEditor !== null &&
+            concurrencyEditor.channelId === currentRow.id
+          }
+          onOpenChange={(next) => {
+            if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next && open) bodyRef.current?.focus()
+          }}
+          title={t('Key concurrency limit')}
+          description={`${t('Allocation ID')}: ${singleKeyStatus.id || '-'}`}
+        >
+          <MultiKeyConcurrencyEditor
+            key={`${currentRow.id}:${singleKeyStatus.id}:${singleKeyStatus.rev}`}
+            keyStatus={singleKeyStatus}
+            isSaving={isSavingConcurrency}
+            onCancel={() => setConcurrencyEditor(null)}
+            onSave={(limit) => void saveConcurrency(limit)}
+          />
+        </Dialog>
+      </>
     )
   }
 
@@ -1406,7 +1952,31 @@ export function MultiKeyManageDialog({
         )}
         <MultiKeyModelMappingEditor
           key={`${mappingEditor.channelId}:${mappingEditor.keyStatus.id}:${mappingEditor.keyStatus.rev}`}
-          value={mappingEditor.keyStatus.model_mapping ?? ''}
+          value={
+            mappingEditor.keyStatus.effective_model_mapping ??
+            getEffectiveKeyModelMapping(
+              currentRow.model_mapping ?? '',
+              mappingEditor.keyStatus.model_mapping ?? '',
+              mappingEditor.keyStatus.model_mapping_mode
+            ) ??
+            ''
+          }
+          mode={
+            mappingEditor.keyStatus.model_mapping_mode ??
+            (extractMappingSourceModels(
+              mappingEditor.keyStatus.model_mapping ?? ''
+            ).length
+              ? 'overlay'
+              : 'inherit')
+          }
+          channelMapping={currentRow.model_mapping ?? ''}
+          models={
+            mappingEditor.models ??
+            (mappingEditor.keyStatus.scope_mode === 'all' &&
+            !mappingEditor.keyStatus.models?.length
+              ? channelModels
+              : (mappingEditor.keyStatus.models ?? []))
+          }
           sourceModelOptions={
             modelCatalogQuery.isError ? [] : (modelCatalogQuery.data ?? [])
           }
@@ -1420,7 +1990,9 @@ export function MultiKeyManageDialog({
             if (modelsEditor) setShowModelMapping(false)
             else setMappingEditor(null)
           }}
-          onSave={(value) => void saveMapping(value)}
+          onSave={(value, mode, models, preserveModels) =>
+            void saveMapping(value, mode, models, preserveModels)
+          }
         />
       </>
     )
@@ -1496,7 +2068,7 @@ export function MultiKeyManageDialog({
               disabled={mutationInProgress}
               onValueChange={(v) => v !== null && handleStatusFilterChange(v)}
             >
-              <SelectTrigger className='w-40'>
+              <SelectTrigger className='w-40' aria-label={t('Status')}>
                 <SelectValue placeholder={t('All Status')} />
               </SelectTrigger>
               <SelectContent alignItemWithTrigger={false}>
@@ -1515,7 +2087,10 @@ export function MultiKeyManageDialog({
                 <Button
                   variant='outline'
                   size='sm'
-                  onClick={() => setAppendOpen(true)}
+                  onClick={() => {
+                    setBatchAppend(false)
+                    setAppendOpen(true)
+                  }}
                   disabled={
                     isLoading ||
                     !!statusError ||
@@ -1525,6 +2100,21 @@ export function MultiKeyManageDialog({
                 >
                   <Plus className='mr-2 size-4' aria-hidden />
                   {t('Add allocation')}
+                </Button>
+              )}
+              {canAppend && (
+                <Button
+                  variant='outline'
+                  size='sm'
+                  onClick={openBatchAppend}
+                  disabled={
+                    isLoading ||
+                    !!statusError ||
+                    revision == null ||
+                    mutationInProgress
+                  }
+                >
+                  {t('Batch Add')}
                 </Button>
               )}
               <Button
@@ -1701,17 +2291,23 @@ export function MultiKeyManageDialog({
                   channelModels={channelModels}
                   channelModelMapping={currentRow.model_mapping ?? undefined}
                   keyModelMapping={modelsEditor.keyStatus.model_mapping}
+                  keyModelMappingMode={
+                    modelsEditor.keyStatus.model_mapping_mode
+                  }
+                  effectiveModelMapping={
+                    modelsEditor.keyStatus.effective_model_mapping
+                  }
                   initialModels={modelsEditor.models}
                   mappingModelAdditions={modelsEditor.mappingModelAdditions}
                   isSaving={isSavingAssignment || isSavingMapping}
                   onUpstreamModelsChange={setDiscoveredModels}
                   onEditMapping={
                     modelsEditor.keyStatus.id && modelsEditor.keyStatus.rev
-                      ? () => openModelMapping()
+                      ? (models) => openModelMapping(undefined, models)
                       : undefined
                   }
-                  onHintClick={(from, to) =>
-                    openModelMapping({ from, to, focus: 'to' })
+                  onHintClick={(from, to, models) =>
+                    openModelMapping({ from, to, focus: 'to' }, models)
                   }
                   onCancel={() => {
                     setModelsEditor(null)
@@ -1761,6 +2357,33 @@ export function MultiKeyManageDialog({
             {!modelsEditor && mappingEditorContent}
           </Dialog>
 
+          {nameEditorDialog}
+
+          <Dialog
+            open={
+              open &&
+              canEditSensitive &&
+              concurrencyEditor !== null &&
+              concurrencyEditor.channelId === currentRow.id
+            }
+            onOpenChange={(next) => {
+              if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next && open) bodyRef.current?.focus()
+            }}
+            title={t('Key concurrency limit')}
+          >
+            {concurrencyEditor && (
+              <MultiKeyConcurrencyEditor
+                key={`${concurrencyEditor.channelId}:${concurrencyEditor.keyStatus.id}:${concurrencyEditor.keyStatus.rev}`}
+                keyStatus={concurrencyEditor.keyStatus}
+                isSaving={isSavingConcurrency}
+                onCancel={() => setConcurrencyEditor(null)}
+                onSave={(limit) => void saveConcurrency(limit)}
+              />
+            )}
+          </Dialog>
           <Dialog
             open={
               open &&
@@ -2024,6 +2647,19 @@ export function MultiKeyManageDialog({
                     ),
                   },
                   {
+                    id: 'name',
+                    header: t('Name'),
+                    className: `${stickyHeadClassName} min-w-[180px]`,
+                    cell: (key) => (
+                      <span
+                        className='block max-w-56 truncate text-sm'
+                        title={key.name ?? ''}
+                      >
+                        {key.name || '-'}
+                      </span>
+                    ),
+                  },
+                  {
                     id: 'remark',
                     header: t('Remark'),
                     className: `${stickyHeadClassName} min-w-[180px]`,
@@ -2124,9 +2760,11 @@ export function MultiKeyManageDialog({
                         }
                         onAction={openConfirm}
                         onEditMapping={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           mappingRequest.current += 1
                           setShowModelMapping(false)
                           setDiscoveredModels([])
+                          setNameEditor(null)
                           setRemarkEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
@@ -2137,8 +2775,10 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditModels={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setShowModelMapping(false)
                           setDiscoveredModels([])
+                          setNameEditor(null)
                           setRemarkEditor(null)
                           setMappingEditor(null)
                           setUserEditor(null)
@@ -2148,9 +2788,24 @@ export function MultiKeyManageDialog({
                             models: keyStatus.models ?? [],
                           })
                         }}
+                        onEditConcurrency={(keyStatus) => {
+                          setNameEditor(null)
+                          setMappingEditor(null)
+                          setShowModelMapping(false)
+                          setModelsEditor(null)
+                          setRemarkEditor(null)
+                          setUserEditor(null)
+                          setQuotaEditor(null)
+                          setConcurrencyEditor({
+                            channelId: currentRow.id,
+                            keyStatus,
+                          })
+                        }}
                         onEditRemark={(keyStatus) => {
+                          setConcurrencyEditor(null)
                           setMappingEditor(null)
                           setModelsEditor(null)
+                          setNameEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
                           setRemarkEditor({
@@ -2159,7 +2814,22 @@ export function MultiKeyManageDialog({
                             value: keyStatus.remark ?? '',
                           })
                         }}
+                        onEditName={(keyStatus) => {
+                          setConcurrencyEditor(null)
+                          setMappingEditor(null)
+                          setModelsEditor(null)
+                          setRemarkEditor(null)
+                          setUserEditor(null)
+                          setQuotaEditor(null)
+                          setNameEditor({
+                            channelId: currentRow.id,
+                            keyStatus,
+                            value: keyStatus.name ?? '',
+                          })
+                        }}
                         onEditUser={(keyStatus) => {
+                          setConcurrencyEditor(null)
+                          setNameEditor(null)
                           setRemarkEditor(null)
                           setModelsEditor(null)
                           setQuotaEditor(null)
@@ -2170,6 +2840,8 @@ export function MultiKeyManageDialog({
                         }}
                         onUnbind={setUnbindTarget}
                         onEditQuota={(keyStatus) => {
+                          setConcurrencyEditor(null)
+                          setNameEditor(null)
                           setRemarkEditor(null)
                           setModelsEditor(null)
                           setUserEditor(null)
@@ -2188,38 +2860,57 @@ export function MultiKeyManageDialog({
           </div>
 
           {/* Pagination */}
-          {totalPages > 1 && (
-            <div className='flex shrink-0 items-center justify-between'>
-              <div className='text-muted-foreground text-sm'>
-                {t('Page {{current}} of {{total}}', {
-                  current: currentPage,
-                  total: totalPages,
-                })}
-              </div>
-              <div className='flex gap-2'>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => handlePageChange(currentPage - 1)}
-                  disabled={
-                    currentPage === 1 || isLoading || mutationInProgress
-                  }
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => handlePageChange(currentPage + 1)}
-                  disabled={
-                    currentPage >= totalPages || isLoading || mutationInProgress
-                  }
-                >
-                  {t('Next')}
-                </Button>
-              </div>
+          <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
+            <div className='text-muted-foreground text-sm'>
+              {t('Page {{current}} of {{total}}', {
+                current: currentPage,
+                total: Math.max(1, totalPages),
+              })}
             </div>
-          )}
+            <div className='flex flex-wrap items-center gap-2'>
+              <Label htmlFor='key-page-size'>{t('Keys per page')}</Label>
+              <Select
+                items={keyPageSizeOptions.map((size) => ({
+                  value: String(size),
+                  label: String(size),
+                }))}
+                value={String(pageSize)}
+                onValueChange={handlePageSizeChange}
+                disabled={isLoading || mutationInProgress}
+              >
+                <SelectTrigger id='key-page-size' className='h-8 w-20'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent side='top' alignItemWithTrigger={false}>
+                  <SelectGroup>
+                    {keyPageSizeOptions.map((size) => (
+                      <SelectItem key={size} value={String(size)}>
+                        {size}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => handlePageChange(currentPage - 1)}
+                disabled={currentPage === 1 || isLoading || mutationInProgress}
+              >
+                {t('Previous page')}
+              </Button>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => handlePageChange(currentPage + 1)}
+                disabled={
+                  currentPage >= totalPages || isLoading || mutationInProgress
+                }
+              >
+                {t('Next page')}
+              </Button>
+            </div>
+          </div>
         </div>
       </Dialog>
 
@@ -2228,10 +2919,16 @@ export function MultiKeyManageDialog({
         onOpenChange={(next) => {
           if (!isAppending) {
             setAppendOpen(next)
-            if (!next) setAppendKey('')
+            if (!next) {
+              setAppendKey('')
+              setAppendName('')
+              setAppendRemark('')
+              setAppendDrafts([])
+              setBatchAppend(false)
+            }
           }
         }}
-        title={t('Add allocation')}
+        title={batchAppend ? t('Batch Add') : t('Add allocation')}
         desc={t(
           'The same static key can have separate allocations. The new allocation starts in the public pool with all channel models.'
         )}
@@ -2327,9 +3024,7 @@ function KeyModelsCell(props: {
   const [open, setOpen] = useState(false)
   const summaryRef = useRef<HTMLButtonElement>(null)
   const key = props.keyStatus
-  const allModels =
-    key.scope_mode === 'all' ||
-    (key.scope_mode !== 'allowlist' && !key.models?.length)
+  const allModels = key.scope_mode === 'all' && !key.models?.length
   const models = allModels ? props.channelModels : (key.models ?? [])
   const visibleModels = models.slice(0, 2)
   const hiddenCount = models.length - visibleModels.length

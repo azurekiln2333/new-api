@@ -567,6 +567,7 @@
   "failed to search tokens: %s": "搜索令牌失败: %s",
   "failed to search topups: %s": "搜索充值记录失败: %s",
   "failed to search user logs: %s": "搜索用户日志失败: %s",
+  "failed to seed blocked words preset: %s": "写入违禁词预设失败: %s",
   "failed to send email to %s: %v": "向 %s 发送邮件失败: %v",
   "failed to send notice %s to user %d: %s": "向用户 %[2]d 发送通知 %[1]s 失败: %[3]s",
   "failed to send password reset email to %s: %s": "向 %s 发送密码重置邮件失败: %s",

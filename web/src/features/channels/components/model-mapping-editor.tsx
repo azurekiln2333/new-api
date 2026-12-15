@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Code, ListPlus, Plus, Table, Trash2 } from 'lucide-react'
+import { ArrowDownAZ, Code, ListPlus, Plus, Table, Trash2 } from 'lucide-react'
 import {
   useEffect,
   useEffectEvent,
@@ -27,13 +27,28 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { formatNumber } from '@/lib/format'
 import { compareModelOptions } from '@/lib/model-options'
+
+import {
+  mergeModelMappingPairs,
+  previewVendorPrefixMappings,
+} from '../lib/model-mapping-rules'
 
 type MappingField = 'from' | 'to'
 
@@ -62,6 +77,12 @@ type ModelMappingEditorProps = {
   targetModelOptions?: string[]
   /** Shows the batch button; the caller owns the batch dialog. */
   onBatchAdd?: () => void
+  onSort?: (value: string) => void
+  /** Prefix conversion is offered only when its caller owns a model-list draft. */
+  models?: readonly string[]
+  onModelsChange?: (models: string[]) => void
+  /** Explicit row ordering is opt-in; other mapping consumers remain unchanged. */
+  allowSort?: boolean
   /**
    * Fires with the latest value once an edit settles: Enter, focus leaving the
    * editor, or a row being deleted. Lets callers react per completed edit
@@ -76,6 +97,8 @@ type MappingRow = {
   id: string
   from: string
   to: string
+  /** Distinguishes a saved empty JSON key from a new unfinished row. */
+  persisted?: boolean
 }
 
 const DUPLICATE_MAPPING_SENTINEL = '{ "duplicate_source_models": '
@@ -107,6 +130,29 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const [jsonValue, setJsonValue] = useState(props.value)
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
+  const skipSyncCommitRef = useRef(false)
+  const [prefixDraft, setPrefixDraft] = useState<{
+    value: string
+    models: readonly string[]
+  } | null>(null)
+  const [prefixResolutions, setPrefixResolutions] = useState<
+    Record<string, 'keep' | 'replace'>
+  >({})
+  const prefixPreview = prefixDraft
+    ? previewVendorPrefixMappings(
+        prefixDraft.models,
+        prefixDraft.value,
+        prefixResolutions
+      )
+    : null
+  const prefixStale =
+    prefixDraft !== null &&
+    (prefixDraft.value !== jsonValue ||
+      prefixDraft.models.length !== props.models?.length ||
+      prefixDraft.models.some(
+        (model, index) => model !== props.models?.[index]
+      ))
+  const preserveSortedRowsRef = useRef(false)
   const nextRowIdRef = useRef(0)
   const lastEmittedRef = useRef(props.value)
   const pendingRowFocusRef = useRef<{
@@ -143,7 +189,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   const rowInputId = (rowId: string, field: MappingField) =>
     `${inputsId}-${rowId}-${field}`
 
-  const parseJsonToRows = (json: string): boolean => {
+  const parseJsonToRows = (json: string, preserveDrafts = false): boolean => {
     try {
       if (!json.trim()) {
         setRows([])
@@ -169,7 +215,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
             (row) =>
               row.from === from ||
               (row.from === from && row.to === toString) ||
-              previousRows[index]?.id === row.id
+              (!preserveDrafts && previousRows[index]?.id === row.id)
           )
           if (existingIndex >= 0) {
             const [existing] = remainingRows.splice(existingIndex, 1)
@@ -177,19 +223,22 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               id: existing.id,
               from,
               to: toString,
+              persisted: true,
             }
           }
           return {
             id: createRowId(),
             from,
             to: toString,
+            persisted: true,
           }
         })
         // Rows without a request name are not serialized yet; keep them so a
         // draft survives edits to other rows.
         const mappedIds = new Set(mapped.map((row) => row.id))
         const drafts = previousRows.filter(
-          (row) => !row.from.trim() && !mappedIds.has(row.id)
+          (row) =>
+            (preserveDrafts || !row.from.trim()) && !mappedIds.has(row.id)
         )
         return [...mapped, ...drafts]
       })
@@ -202,12 +251,26 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   }
 
   const syncExternalValue = useEffectEvent(() => {
+    // A controlled echo must not move unfinished rows after an explicit sort.
+    if (
+      preserveSortedRowsRef.current &&
+      props.value === lastEmittedRef.current
+    ) {
+      return
+    }
+    if (props.value !== lastEmittedRef.current) {
+      skipSyncCommitRef.current = false
+      preserveSortedRowsRef.current = false
+    }
     lastEmittedRef.current = props.value
     setJsonValue(props.value)
     parseJsonToRows(props.value)
   })
 
   const commit = () => {
+    // Reordering and prefix conversion already own their draft effect. They
+    // must not trigger the floating editor's automatic model-list sync.
+    if (prefixDraft || skipSyncCommitRef.current) return
     props.onCommit?.(lastEmittedRef.current)
   }
 
@@ -269,22 +332,29 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     return () => window.cancelAnimationFrame(frame)
   }, [props.draftRequest])
 
-  const convertRowsToJson = (updatedRows: MappingRow[]): string => {
+  const convertRowsToJson = (
+    updatedRows: MappingRow[],
+    preserveValues = false
+  ): string => {
     if (updatedRows.length === 0) {
       return ''
     }
-    const obj: Record<string, string> = {}
+    const obj: Record<string, string> = Object.create(null)
     updatedRows.forEach((row) => {
-      if (row.from.trim()) {
-        obj[row.from.trim()] = row.to.trim()
+      if (row.from.trim() || (preserveValues && row.persisted)) {
+        obj[preserveValues ? row.from : row.from.trim()] = preserveValues
+          ? row.to
+          : row.to.trim()
       }
     })
     return JSON.stringify(obj, null, 2)
   }
 
-  const syncRows = (updatedRows: MappingRow[]) => {
+  const syncRows = (updatedRows: MappingRow[], preserveValues = false) => {
+    preserveSortedRowsRef.current = false
+    skipSyncCommitRef.current = false
     setRows(updatedRows)
-    const duplicates = getDuplicateSources(updatedRows)
+    const duplicates = preserveValues ? [] : getDuplicateSources(updatedRows)
     if (duplicates.length > 0) {
       setJsonError(t('Duplicate source model mappings are not allowed'))
       setJsonValue(DUPLICATE_MAPPING_SENTINEL)
@@ -293,7 +363,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       return
     }
 
-    const json = convertRowsToJson(updatedRows)
+    const json = convertRowsToJson(updatedRows, preserveValues)
     setJsonError(null)
     setJsonValue(json)
     lastEmittedRef.current = json
@@ -327,6 +397,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   }
 
   const handleJsonChange = (newJson: string) => {
+    preserveSortedRowsRef.current = false
+    skipSyncCommitRef.current = false
     setJsonValue(newJson)
     lastEmittedRef.current = newJson
     props.onChange(newJson)
@@ -334,6 +406,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
   }
 
   const handleFillTemplate = () => {
+    preserveSortedRowsRef.current = false
+    skipSyncCommitRef.current = false
     const template = JSON.stringify(
       { 'gpt-3.5-turbo': 'gpt-3.5-turbo-0125' },
       null,
@@ -351,7 +425,7 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     if (nextMode === 'json') {
       const duplicates = getDuplicateSources(rows)
       if (duplicates.length === 0) {
-        const json = convertRowsToJson(rows)
+        const json = convertRowsToJson(rows, preserveSortedRowsRef.current)
         setJsonValue(json)
         lastEmittedRef.current = json
         props.onChange(json)
@@ -359,7 +433,12 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       setMode('json')
       return
     }
-    parseJsonToRows(jsonValue)
+    if (
+      !preserveSortedRowsRef.current ||
+      jsonValue !== convertRowsToJson(rows, true)
+    ) {
+      parseJsonToRows(jsonValue)
+    }
     setMode('visual')
   }
 
@@ -396,7 +475,65 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               {t('JSON')}
             </TabsTrigger>
           </TabsList>
-          <div className='flex items-center gap-3'>
+          <div className='flex flex-wrap items-center gap-3'>
+            {props.models && props.onModelsChange && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={
+                  props.disabled ||
+                  Boolean(jsonError) ||
+                  !props.models.some(
+                    (model) =>
+                      model.lastIndexOf('/') > 0 && !model.endsWith('/')
+                  )
+                }
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.stopPropagation()
+                }}
+                onClick={() => {
+                  skipSyncCommitRef.current = true
+                  setPrefixResolutions({})
+                  setPrefixDraft({
+                    value: jsonValue,
+                    models: [...(props.models ?? [])],
+                  })
+                }}
+              >
+                {t('Map without vendor prefix')}
+              </Button>
+            )}
+            {props.allowSort && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={
+                  props.disabled || Boolean(jsonError) || rows.length < 2
+                }
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.stopPropagation()
+                }}
+                onClick={() => {
+                  syncRows(
+                    [...rows].sort((left, right) =>
+                      compareModelOptions(
+                        { label: left.from, value: '' },
+                        { label: right.from, value: '' }
+                      )
+                    ),
+                    true
+                  )
+                  preserveSortedRowsRef.current = true
+                  skipSyncCommitRef.current = true
+                  props.onSort?.(lastEmittedRef.current)
+                }}
+              >
+                <ArrowDownAZ aria-hidden='true' />
+                {t('Sort A-Z')}
+              </Button>
+            )}
             {props.onBatchAdd && (
               <Button
                 type='button'
@@ -555,6 +692,145 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
           />
         </TabsContent>
       </Tabs>
+      {prefixDraft && prefixPreview && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setPrefixDraft(null)
+          }}
+          title={t('Preview vendor prefix mappings')}
+          desc={t('Changes stay in this draft until you save.')}
+          confirmText={t('Apply to draft')}
+          className='sm:max-w-2xl'
+          disabled={
+            props.disabled ||
+            prefixStale ||
+            (prefixPreview.duplicates.length > 0 &&
+              prefixPreview.pairs.length === 0 &&
+              prefixPreview.conflicts.length === 0) ||
+            prefixPreview.conflicts.some(
+              (pair) => !Object.hasOwn(prefixResolutions, pair.from)
+            )
+          }
+          handleConfirm={() => {
+            if (
+              props.disabled ||
+              prefixStale ||
+              prefixPreview.conflicts.some(
+                (pair) => !Object.hasOwn(prefixResolutions, pair.from)
+              )
+            ) {
+              return
+            }
+            if (prefixPreview.pairs.length === 0) {
+              setPrefixDraft(null)
+              return
+            }
+            const merged = mergeModelMappingPairs(
+              prefixDraft.value,
+              prefixPreview.pairs
+            )
+            if (merged === null) return
+            skipSyncCommitRef.current = true
+            setJsonValue(merged)
+            lastEmittedRef.current = merged
+            preserveSortedRowsRef.current = true
+            parseJsonToRows(merged, true)
+            props.onChange(merged)
+            props.onModelsChange?.(prefixPreview.models)
+            setPrefixDraft(null)
+          }}
+        >
+          <div className='max-h-[50dvh] space-y-3 overflow-y-auto text-sm'>
+            <p role='status'>
+              {t(
+                '{{added}} mapping(s) added; {{replaced}} model ID(s) replaced',
+                {
+                  added: formatNumber(prefixPreview.added),
+                  replaced: formatNumber(prefixPreview.replaced),
+                }
+              )}
+            </p>
+            <ul
+              aria-label={t('Model ID replacements')}
+              className='space-y-1 font-mono text-xs'
+            >
+              {prefixPreview.pairs.map((pair) => (
+                <li key={pair.to} className='wrap-anywhere'>
+                  {pair.to} → {pair.from}
+                </li>
+              ))}
+            </ul>
+            {prefixPreview.conflicts.map((pair) => (
+              <div key={pair.from} className='space-y-2 rounded-md border p-3'>
+                <p className='font-mono text-xs wrap-anywhere'>
+                  {pair.from} → {pair.existingTarget}
+                </p>
+                <p className='font-mono text-xs wrap-anywhere'>
+                  {pair.to} → {pair.from}
+                </p>
+                <Select
+                  value={
+                    Object.hasOwn(prefixResolutions, pair.from)
+                      ? prefixResolutions[pair.from]
+                      : null
+                  }
+                  onValueChange={(value) => {
+                    if (value === 'keep' || value === 'replace') {
+                      setPrefixResolutions((current) => ({
+                        ...current,
+                        [pair.from]: value,
+                      }))
+                    }
+                  }}
+                  items={[
+                    { value: 'keep', label: t('Keep existing mapping') },
+                    { value: 'replace', label: t('Replace existing mapping') },
+                  ]}
+                >
+                  <SelectTrigger
+                    className='w-full'
+                    aria-label={t('Conflict resolution for {{model}}', {
+                      model: pair.from,
+                    })}
+                  >
+                    <SelectValue
+                      placeholder={t('Choose conflict resolution')}
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value='keep'>
+                        {t('Keep existing mapping')}
+                      </SelectItem>
+                      <SelectItem value='replace'>
+                        {t('Replace existing mapping')}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+            {prefixPreview.duplicates.length > 0 && (
+              <div className='space-y-1'>
+                <p>{t('Skipped duplicate short names')}</p>
+                <ul className='space-y-1 font-mono text-xs'>
+                  {prefixPreview.duplicates.map((group) => (
+                    <li key={group.from} className='wrap-anywhere'>
+                      {group.from}: {group.models.join(', ')}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {prefixStale && (
+              <p role='alert'>
+                {t('The draft changed. Close this preview and try again.')}
+              </p>
+            )}
+          </div>
+        </ConfirmDialog>
+      )}
     </div>
   )
 }

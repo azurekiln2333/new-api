@@ -1,5 +1,8 @@
 import { useTranslation } from 'react-i18next'
 
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
+
 import type { PolicyEvent } from './api'
 import { policyLabel } from './policy-label'
 
@@ -7,7 +10,8 @@ export function PolicyDecisionRecord(props: {
   events: PolicyEvent[] | null
   channelNames?: Record<number, string>
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   return (
     <ol aria-label={t('Request decision flow')} className='space-y-0 text-sm'>
       {(props.events ?? []).map((event, index) => (
@@ -43,6 +47,31 @@ export function PolicyDecisionRecord(props: {
             {event.rule ? ` · ${event.rule}` : ''}
             {event.status ? ` · HTTP ${event.status}` : ''}
           </p>
+          {event.channel_429_avoid && (
+            <p className='text-muted-foreground text-xs wrap-anywhere'>
+              {t(
+                '429 cooldown: {{count}}/{{threshold}} observations · {{seconds}} seconds · {{store}}',
+                {
+                  count: formatNumber(event.channel_429_avoid.count, locale),
+                  threshold: formatNumber(
+                    event.channel_429_avoid.threshold,
+                    locale
+                  ),
+                  seconds: formatNumber(
+                    event.channel_429_avoid.cooldown_seconds,
+                    locale
+                  ),
+                  store:
+                    event.channel_429_avoid.shared_store === 'redis'
+                      ? 'Redis'
+                      : t('This process'),
+                }
+              )}
+              {event.channel_429_avoid.cooldown_until
+                ? ` · ${t('Cooldown ends at {{time}}', { time: formatTimestampToDate(event.channel_429_avoid.cooldown_until, 'milliseconds') })}`
+                : ''}
+            </p>
+          )}
           <p className='text-muted-foreground text-xs'>
             {t('Source')}: {policyLabel(t, event.decision.source)}
             {event.health ? ` · ${policyLabel(t, event.health)}` : ''}

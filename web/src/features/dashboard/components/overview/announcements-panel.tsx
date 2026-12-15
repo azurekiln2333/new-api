@@ -20,6 +20,8 @@ import { Megaphone } from 'lucide-react'
 import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { AnnouncementInteractions } from '@/components/announcement-interactions'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
@@ -79,34 +81,43 @@ export function AnnouncementsPanel() {
           {list.map((item: AnnouncementItem, idx: number) => {
             const key = item.id ?? `announcement-${idx}`
             return (
-              <button
+              <div
                 key={key}
-                type='button'
-                onClick={() => handleAnnouncementClick(item)}
                 className={cn(
-                  'group hover:bg-muted/40 w-full px-3 py-3 text-left transition-colors sm:px-5 sm:py-3.5',
+                  'group hover:bg-muted/40 px-3 py-3 transition-colors sm:px-5 sm:py-3.5',
                   idx < list.length - 1 && 'border-border/60 border-b'
                 )}
               >
-                <div className='flex items-start gap-2.5'>
-                  <AnnouncementStatusDot type={item.type} />
-                  <div className='flex min-w-0 flex-1 flex-col gap-1'>
-                    <p className='line-clamp-1 text-sm font-medium'>
-                      {getPreviewText(item.content)}
-                    </p>
-                    <div className='flex items-center justify-between'>
-                      {item.publishDate && (
-                        <time className='text-muted-foreground/60 text-xs'>
-                          {formatDateTimeObject(new Date(item.publishDate))}
-                        </time>
-                      )}
-                      <span className='text-muted-foreground/40 text-xs opacity-0 transition-opacity group-hover:opacity-100'>
-                        {t('Click for details')}
-                      </span>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  onClick={() => handleAnnouncementClick(item)}
+                  aria-haspopup='dialog'
+                  className='h-auto w-full justify-start rounded-none p-0 text-left whitespace-normal hover:bg-transparent dark:hover:bg-transparent'
+                >
+                  <div className='flex w-full items-start gap-2.5'>
+                    <AnnouncementStatusDot type={item.type} />
+                    <div className='flex min-w-0 flex-1 flex-col gap-1'>
+                      <p className='line-clamp-1 text-sm font-medium'>
+                        {getPreviewText(item.content)}
+                      </p>
+                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                        {item.publishDate && (
+                          <time className='text-muted-foreground/60 text-xs'>
+                            {formatDateTimeObject(new Date(item.publishDate))}
+                          </time>
+                        )}
+                        <span className='text-muted-foreground/40 text-xs opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100'>
+                          {t('Click for details')}
+                        </span>
+                      </div>
                     </div>
                   </div>
+                </Button>
+                <div className='pl-4.5'>
+                  <AnnouncementInteractions id={item.id} />
                 </div>
-              </button>
+              </div>
             )
           })}
         </div>

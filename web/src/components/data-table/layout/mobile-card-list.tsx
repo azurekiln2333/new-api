@@ -61,6 +61,10 @@ interface MobileCardListProps<TData> {
   emptyDescription?: string
   getRowKey?: (row: Row<TData>) => string | number
   getRowClassName?: (row: Row<TData>) => string | undefined
+  /** Optional card attributes for delegated navigation and accessibility. */
+  getRowProps?: (
+    row: Row<TData>
+  ) => Omit<React.ComponentProps<'div'>, 'children' | 'className'>
 }
 
 function ListSkeleton() {
@@ -124,6 +128,7 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
     emptyDescription,
     getRowKey,
     getRowClassName,
+    getRowProps,
   } = props
   const { t } = useTranslation()
 
@@ -177,6 +182,7 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
         const key = getRowKey ? getRowKey(row) : row.id
         return (
           <div
+            {...getRowProps?.(row)}
             key={key}
             className={cn(
               '[background-color:var(--data-table-card-bg,var(--table-row))] px-3 py-2.5',

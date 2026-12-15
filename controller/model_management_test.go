@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,6 +55,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		{ratio_setting.AudioCompletionRatio2JSONString(), ratio_setting.UpdateAudioCompletionRatioByJSONString},
 	}
 	t.Cleanup(func() {
+		assert.NoError(t, service.FlushChannelCapacityDrains(context.Background()))
 		currentDB := model.DB
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.OptionMap = previousOptions
@@ -87,7 +89,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	require.NoError(t, model.InitDB())
 	database = model.DB
 	model.LOG_DB = database
-	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.ChannelKeyEntry{}))
+	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}))
 	for _, value := range restoreRatios {
 		require.NoError(t, value.restore("{}"))
 	}
@@ -504,6 +506,65 @@ export function parseTaskResult() { return {}; }
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+
+			t.Run("model key route returns each allocation's effective limit without exposing credentials", func(t *testing.T) {
+				channel := &model.Channel{
+					Type: constant.ChannelTypeOpenAI, Name: t.Name(),
+					Key: "route-limit-private-seven\nroute-limit-private-zero\nroute-limit-inherited", Models: "route-limit-model", Group: "default", Status: common.ChannelStatusEnabled,
+					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3},
+				}
+				channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(3)})
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				channel, err := model.UpdateChannelKeyAllocations(channel.Id, channel.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					entries[0].MaxConcurrentRequests = common.GetPointer(7)
+					entries[1].MaxConcurrentRequests = common.GetPointer(0)
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+
+				privateChannel := &model.Channel{
+					Type: constant.ChannelTypeOpenAI, Name: t.Name() + " private",
+					Key: "route-limit-channel-zero-private-three", Models: "route-limit-model", Group: "default", Status: common.ChannelStatusEnabled,
+				}
+				privateChannel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(0)})
+				require.NoError(t, privateChannel.Insert())
+				t.Cleanup(func() { require.NoError(t, privateChannel.Delete()) })
+				privateChannel, err = model.UpdateChannelKeyAllocations(privateChannel.Id, privateChannel.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					entries[0].MaxConcurrentRequests = common.GetPointer(3)
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+
+				var response struct {
+					Success bool `json:"success"`
+					Data    struct {
+						Items []struct {
+							ChannelID        int    `json:"channel_id"`
+							EntryID          string `json:"entry_id"`
+							ConcurrencyLimit int    `json:"concurrency_limit"`
+						} `json:"items"`
+					} `json:"data"`
+				}
+				recorder := modelManagementRequest(t, GetModelKeyRouteOrder, http.MethodGet, "/api/channel/model_key_route/order?model=route-limit-model&group=default", nil, &response)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				require.True(t, response.Success)
+				require.Len(t, response.Data.Items, 4)
+				limits := make(map[string]int, len(response.Data.Items))
+				for _, item := range response.Data.Items {
+					limits[item.EntryID] = item.ConcurrencyLimit
+				}
+				assert.Equal(t, map[string]int{
+					channel.KeyEntryIDStrings[0]:        7,
+					channel.KeyEntryIDStrings[1]:        0,
+					channel.KeyEntryIDStrings[2]:        3,
+					privateChannel.KeyEntryIDStrings[0]: 3,
+				}, limits)
+				assert.NotContains(t, recorder.Body.String(), "route-limit-private-seven")
+				assert.NotContains(t, recorder.Body.String(), "route-limit-private-zero")
+				assert.NotContains(t, recorder.Body.String(), "route-limit-inherited")
+				assert.NotContains(t, recorder.Body.String(), "route-limit-channel-zero-private-three")
+			})
 
 			t.Run("square_states_follow_catalog_policy", func(t *testing.T) {
 				records := []model.Model{

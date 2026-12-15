@@ -115,6 +115,7 @@ func GetChannel(
 	model string,
 	retry int,
 	filters []dto.ChannelFilter,
+	policies ...ChannelSelectionPolicy,
 ) (*Channel, error) {
 	var abilities []Ability
 	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
@@ -132,6 +133,26 @@ func GetChannel(
 			return nil, err
 		}
 		abilities = filterAbilitiesByConstraints(abilities, model, filters)
+	}
+	// Resolve exact/normalized eligibility before temporary selection policy;
+	// a cooldown is not permission to borrow a different model identity.
+	if len(abilities) > 0 && len(policies) > 0 {
+		ids := make([]int, 0, len(abilities))
+		for _, ability := range abilities {
+			ids = append(ids, ability.ChannelId)
+		}
+		var candidates []*Channel
+		if err := DB.Where("id IN ?", ids).Find(&candidates).Error; err != nil {
+			return nil, err
+		}
+		for _, policy := range policies {
+			candidates = policy(candidates)
+		}
+		kept := make(map[int]bool, len(candidates))
+		for _, candidate := range candidates {
+			kept[candidate.Id] = true
+		}
+		abilities = slices.DeleteFunc(abilities, func(ability Ability) bool { return !kept[ability.ChannelId] })
 	}
 	var overrides map[int]int64
 	if len(abilities) > 0 {

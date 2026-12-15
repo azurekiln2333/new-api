@@ -45,6 +45,8 @@ export function ModelKeyRouteList(props: {
   enabled: boolean
   save: (entryIds: string[], revision: string) => Promise<boolean>
   onDraggingChange: (dragging: boolean) => void
+  /** Set when the channel editor is open for a Key card, either mode. */
+  onOpenChannel?: (channelId: number) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -86,14 +88,16 @@ export function ModelKeyRouteList(props: {
         if (item.concurrency_scope === 'cluster') scope = t('Cluster')
         else if (item.concurrency_scope === 'instance') scope = t('Instance')
         const targeted = drag.drop?.targetId === item.entry_id
+        const opensChannel = Boolean(props.onOpenChannel)
 
         return (
           <li
             key={item.entry_id}
             data-route-entry-id={item.entry_id}
             className={cn(
-              'bg-background relative flex w-full min-w-0 flex-col gap-2',
-              'rounded-lg border p-3 sm:w-64',
+              'bg-background relative flex w-full min-w-0 flex-col gap-1.5',
+              'rounded-lg border p-2 sm:w-52',
+              opensChannel && 'hover:border-ring',
               drag.sourceId !== null && 'select-none',
               drag.sourceId === item.entry_id && 'opacity-50',
               targeted &&
@@ -108,17 +112,53 @@ export function ModelKeyRouteList(props: {
                 ]
             )}
           >
-            <div className='flex min-w-0 items-center gap-2'>
+            {/* The editor button covers the card; the drag handle is a sibling. */}
+            {opensChannel && (
+              <Button
+                type='button'
+                variant='ghost'
+                aria-label={`${t('Edit Channel')}: ${item.channel_name} · ${keyName}`}
+                aria-haspopup='dialog'
+                className='absolute inset-0 size-full cursor-pointer rounded-lg p-0 hover:bg-transparent dark:hover:bg-transparent'
+                onClick={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    event.button !== 0 ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    drag.sourceId !== null ||
+                    drag.drop ||
+                    window.getSelection()?.toString()
+                  ) {
+                    return
+                  }
+                  props.onOpenChannel?.(item.channel_id)
+                }}
+              />
+            )}
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
               <ChannelTypeLogo type={item.channel_type} />
-              <span className='min-w-0 flex-1 text-sm wrap-anywhere'>
+              <span className='min-w-0 flex-1 text-xs wrap-anywhere'>
                 {item.channel_name}
               </span>
               <span className='text-muted-foreground shrink-0 text-xs'>
                 #{item.channel_id}
               </span>
             </div>
-            <div className='flex min-w-0 items-center gap-2'>
-              <span className='min-w-0 flex-1 font-medium wrap-anywhere'>
+            <div
+              className={cn(
+                'flex min-w-0 items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
+              <span className='min-w-0 flex-1 text-sm font-medium wrap-anywhere'>
                 {keyName}
               </span>
               {item.new && (
@@ -126,7 +166,12 @@ export function ModelKeyRouteList(props: {
               )}
             </div>
             {item.channel_status !== 1 && (
-              <div className='flex flex-wrap items-center gap-1 text-xs'>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-1 text-xs',
+                  opensChannel && 'pointer-events-none'
+                )}
+              >
                 <span className='text-muted-foreground'>{t('Channel')}</span>
                 <StatusBadge
                   label={t(channelStatus.label)}
@@ -136,7 +181,12 @@ export function ModelKeyRouteList(props: {
               </div>
             )}
             {item.key_status !== 1 && (
-              <div className='flex flex-wrap items-center gap-1 text-xs'>
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-1 text-xs',
+                  opensChannel && 'pointer-events-none'
+                )}
+              >
                 <span className='text-muted-foreground'>{t('Key')}</span>
                 <StatusBadge
                   label={t(keyStatus.label)}
@@ -145,19 +195,26 @@ export function ModelKeyRouteList(props: {
                 />
               </div>
             )}
-            <div className='mt-auto flex flex-wrap items-center gap-2'>
+            <div
+              className={cn(
+                'mt-auto flex flex-wrap items-center gap-1.5',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
               <span className='text-muted-foreground text-xs'>
                 {t('Concurrency')}
               </span>
               <span
-                className='font-mono text-sm tabular-nums'
+                className='font-mono text-xs tabular-nums'
                 title={`${t('Scope')}: ${scope}`}
               >
                 {current}/{limit}
               </span>
               <Tooltip>
                 <TooltipTrigger
-                  render={<span className='ml-auto inline-flex shrink-0' />}
+                  render={
+                    <span className='pointer-events-auto relative ml-auto inline-flex shrink-0' />
+                  }
                 >
                   <Button
                     type='button'
@@ -167,6 +224,7 @@ export function ModelKeyRouteList(props: {
                       'text-muted-foreground cursor-grab touch-none',
                       'active:cursor-grabbing'
                     )}
+                    data-key-route-drag-handle
                     disabled={!props.enabled}
                     aria-label={t('Reorder Key {{name}}', { name: keyName })}
                     onPointerDown={(event) => drag.start(event, item.entry_id)}

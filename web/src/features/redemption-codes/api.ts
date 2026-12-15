@@ -36,7 +36,15 @@ export async function getRedemptions(
   params: GetRedemptionsParams = {}
 ): Promise<GetRedemptionsResponse> {
   const { p = 1, page_size = 10 } = params
-  const res = await api.get(`/api/redemption/?p=${p}&page_size=${page_size}`)
+  const queryParams = new URLSearchParams({
+    p: String(p),
+    page_size: String(page_size),
+  })
+  if (params.kind) queryParams.set('kind', params.kind)
+  if (params.subscription_plan_id) {
+    queryParams.set('subscription_plan_id', String(params.subscription_plan_id))
+  }
+  const res = await api.get(`/api/redemption/?${queryParams.toString()}`)
   return res.data
 }
 
@@ -48,6 +56,10 @@ export async function searchRedemptions(
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
   if (status) queryParams.set('status', status)
+  if (params.kind) queryParams.set('kind', params.kind)
+  if (params.subscription_plan_id) {
+    queryParams.set('subscription_plan_id', String(params.subscription_plan_id))
+  }
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
   const res = await api.get(`/api/redemption/search?${queryParams.toString()}`)

@@ -2040,7 +2040,7 @@ export function outbound(ctx, req) {
 	assert.Equal(t, int64(1), first.Get("effects").Int())
 	assert.JSONEq(t, `[{"rule":"email","count":1}]`, first.Get("findings").Raw)
 	assert.NotContains(t, outcome.log.Other, "example.com")
-	// Users see what changed; instance ids and rule ids stay in admin_info.
+	// Users see what changed; instance ids stay in admin_info.
 	assert.JSONEq(t, `[
 		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"ingress","changes":[{"op":"replace","path":"messages[0].content","value":"mail [email] now"}],"findings":[{"count":1}]},
 		{"plugin":"rp-relay","name":{"en":"Redact"},"stage":"ingress","changes":[{"op":"add","path":"user","value":"late:openai"}]},

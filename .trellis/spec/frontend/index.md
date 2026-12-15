@@ -4,6 +4,7 @@ Use `web/AGENTS.md` for the frontend's component, test and verification rules.
 
 | Contract | Scope |
 | --- | --- |
+| [Public homepage](./public-homepage.md) | Default/custom modes, public site-age contract and bounded decorative effects |
 | [Chat message layout](./chat-message-layout.md) | Playground bubbles, live response sizing and code overflow |
 | [Channel card interactions](./channel-card-interactions.md) | Nested-control keyboard events and details activation |
 | [Model selection](./model-selection.md) | Natural ordering, group-level/manual visibility, authorized sources, identity changes and diagnostic capabilities |

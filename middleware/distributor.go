@@ -777,6 +777,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Channel, modelName string, excludedIDs []int64) *types.NewAPIError {
 	state := service.RequestPolicy(c)
 	entryID := state.KeyRouteEntryID
+	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
@@ -802,6 +803,30 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 		state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
 	}
 	return nil
+}
+
+// SetupContextForReservedChannelAllocation revalidates and binds the exact Key
+// already counted by a queue grant. No random Key selection follows a grant.
+func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
+	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
+	current, ok := channel.ChannelAllocationByPosition(index)
+	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
+		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
+	}
+	excluded := make([]int64, 0, len(channel.KeyEntryIDs)-1)
+	for _, id := range channel.KeyEntryIDs {
+		if id != selected.EntryID {
+			excluded = append(excluded, id)
+		}
+	}
+	key, position, apiErr := channel.GetNextEnabledKeyFor(modelName, c.GetInt("id"), excluded...)
+	if apiErr != nil {
+		return apiErr
+	}
+	if apiErr := applySelectedChannelContext(c, channel, modelName); apiErr != nil {
+		return apiErr
+	}
+	return setSelectedChannelKey(c, channel, key, position)
 }
 
 // setSelectedChannelKey freezes the selected credential, allocation policy and

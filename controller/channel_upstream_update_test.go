@@ -424,6 +424,7 @@ func TestFailedAdvancedCustomDetectionDoesNotStageFullRemoval(t *testing.T) {
 	settings.UpstreamModelUpdateAutoSyncEnabled = true
 	channel.SetOtherSettings(settings)
 	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, model.EnsureChannelKeyEntries(channel))
 
 	modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
 	require.ErrorContains(t, err, "model ID is required")

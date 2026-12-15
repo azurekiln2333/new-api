@@ -77,6 +77,7 @@ export function Wallet(props: WalletProps) {
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
   const [billingDialogOpen, setBillingDialogOpen] = useState(false)
   const [redemptionCode, setRedemptionCode] = useState('')
+  const [subscriptionRefresh, setSubscriptionRefresh] = useState(0)
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
@@ -84,6 +85,9 @@ export function Wallet(props: WalletProps) {
 
   const { status } = useStatus()
   const checkinEnabled = status?.checkin_enabled === true
+  // Referral card visibility is display-only; referral attribution and stored
+  // rewards stay whatever the administrator configured for registration.
+  const affiliateCardEnabled = status?.affiliate_card_enabled !== false
   const hasSideColumn = checkinEnabled || showSubscriptionPanel
   const turnstileEnabled = !!(
     status?.turnstile_check && status?.turnstile_site_key
@@ -226,6 +230,7 @@ export function Wallet(props: WalletProps) {
     const success = await redeemCode(redemptionCode)
     if (success) {
       setRedemptionCode('')
+      setSubscriptionRefresh((value) => value + 1)
       await fetchUser()
     }
   }
@@ -364,6 +369,7 @@ export function Wallet(props: WalletProps) {
                 )}
               >
                 <SubscriptionPlansCard
+                  refreshTrigger={subscriptionRefresh}
                   topupInfo={topupInfo}
                   onAvailabilityChange={handleSubscriptionAvailabilityChange}
                   userQuota={user?.quota}
@@ -372,15 +378,17 @@ export function Wallet(props: WalletProps) {
               </div>
             </div>
 
-            <AffiliateRewardsCard
-              user={user}
-              affiliateLink={affiliateLink}
-              onTransfer={() => setTransferDialogOpen(true)}
-              complianceConfirmed={
-                topupInfo?.payment_compliance_confirmed !== false
-              }
-              loading={affiliateLoading}
-            />
+            {affiliateCardEnabled && (
+              <AffiliateRewardsCard
+                user={user}
+                affiliateLink={affiliateLink}
+                onTransfer={() => setTransferDialogOpen(true)}
+                complianceConfirmed={
+                  topupInfo?.payment_compliance_confirmed !== false
+                }
+                loading={affiliateLoading}
+              />
+            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>

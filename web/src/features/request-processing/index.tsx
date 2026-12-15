@@ -28,6 +28,8 @@ import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
+import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import {
   Table,
@@ -99,6 +101,19 @@ export function RequestProcessing() {
       setDeleteTarget(null)
     },
   })
+  const toggleMutation = useMutation({
+    mutationFn: (change: {
+      id: string
+      enabled: boolean
+      instances: RequestPluginInstance[]
+    }) => saveRequestPluginInstances(change.instances),
+    meta: { errorToast: false },
+    onMutate: () =>
+      queryClient.cancelQueries({
+        queryKey: REQUEST_PLUGIN_INSTANCES_QUERY_KEY,
+      }),
+    onSuccess: onSaved,
+  })
   const editorMutation = useMutation({
     mutationFn: saveRequestPluginInstances,
     meta: { errorToast: false },
@@ -115,7 +130,10 @@ export function RequestProcessing() {
   }
   const groups = groupsQuery.data?.data ?? []
   const models = modelsQuery.data?.data ?? []
-  const busy = listMutation.isPending || editorMutation.isPending
+  const busy =
+    listMutation.isPending ||
+    toggleMutation.isPending ||
+    editorMutation.isPending
 
   const move = (index: number, offset: -1 | 1) => {
     const next = [...instances]
@@ -170,6 +188,13 @@ export function RequestProcessing() {
                 scope = instance.groups.join(', ')
               }
               const needsReview = pluginScopeNeedsReview(instance, plugin)
+              // Show pending intent without replacing the saved list, so a
+              // rejected save immediately falls back to the saved value.
+              const toggle =
+                toggleMutation.variables?.id === instance.id
+                  ? toggleMutation.variables
+                  : undefined
+              const toggling = toggleMutation.isPending && toggle !== undefined
               return (
                 <TableRow key={instance.id || index}>
                   <TableCell>
@@ -258,21 +283,45 @@ export function RequestProcessing() {
                         </span>
                       )}
                   </TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={instance.enabled}
-                      disabled={busy}
-                      aria-label={t('Enable {{name}}', { name: instance.name })}
-                      onCheckedChange={(checked) =>
-                        listMutation.mutate(
-                          instances.map((item, itemIndex) =>
-                            itemIndex === index
-                              ? { ...item, enabled: checked }
-                              : item
-                          )
-                        )
-                      }
-                    />
+                  <TableCell className='max-w-56 whitespace-normal'>
+                    <div className='flex items-center gap-2'>
+                      <Switch
+                        checked={
+                          toggleMutation.isPending && toggle
+                            ? toggle.enabled
+                            : instance.enabled
+                        }
+                        disabled={busy}
+                        aria-busy={toggling}
+                        aria-label={t('Enable {{name}}', {
+                          name: instance.name,
+                        })}
+                        onCheckedChange={(enabled) => {
+                          if (busy) return
+                          toggleMutation.mutate({
+                            id: instance.id,
+                            enabled,
+                            instances: instances.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, enabled } : item
+                            ),
+                          })
+                        }}
+                      />
+                      {toggling && (
+                        <span
+                          role='status'
+                          className='text-muted-foreground inline-flex items-center gap-1.5 text-xs'
+                        >
+                          <Spinner aria-hidden='true' className='size-3.5' />
+                          {t('Saving...')}
+                        </span>
+                      )}
+                    </div>
+                    {toggle && toggleMutation.isError && (
+                      <FieldError className='mt-1 text-xs break-words'>
+                        {getServerErrorMessage(toggleMutation.error)}
+                      </FieldError>
+                    )}
                   </TableCell>
                   <TableCell>
                     <div className='flex justify-end gap-1'>

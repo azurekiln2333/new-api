@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
-import { CHANNEL_CONCURRENCY_REFRESH_MS } from '@/features/channels/hooks/use-channel-concurrency'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -43,12 +42,57 @@ type RouteWrite =
   | { kind: 'save'; request: ModelKeyRouteSave }
   | { kind: 'reset'; request: ModelKeyRouteReset }
 
+// Share read capacity across rendered cards; TanStack Query owns caching,
+// deduplication, retries and cancellation for each exact query identity.
+const MAX_CONCURRENT_KEY_ROUTE_READS = 4
+
+/** Base cadence; the catalog lengthens it when many visible cards are expanded. */
+export const MODEL_KEY_ROUTE_REFRESH_MS = 30_000
+
+const waitingKeyRouteReads: Array<() => void> = []
+let activeKeyRouteReads = 0
+
+async function readModelKeyRouteOrder(
+  model: string,
+  group: string,
+  signal: AbortSignal
+): Promise<ModelKeyRouteOrder> {
+  signal.throwIfAborted()
+  await new Promise<void>((resolve, reject) => {
+    const start = () => {
+      signal.removeEventListener('abort', cancel)
+      activeKeyRouteReads += 1
+      resolve()
+    }
+    const cancel = () => {
+      const index = waitingKeyRouteReads.indexOf(start)
+      if (index !== -1) waitingKeyRouteReads.splice(index, 1)
+      reject(signal.reason)
+    }
+    if (activeKeyRouteReads < MAX_CONCURRENT_KEY_ROUTE_READS) {
+      start()
+    } else {
+      waitingKeyRouteReads.push(start)
+      signal.addEventListener('abort', cancel, { once: true })
+    }
+  })
+  try {
+    signal.throwIfAborted()
+    return await getModelKeyRouteOrder(model, group, signal)
+  } finally {
+    activeKeyRouteReads -= 1
+    waitingKeyRouteReads.shift()?.()
+  }
+}
+
 export function useModelKeyRouteOrder(props: {
   model: string
   group: string
   identity: ModelChannelPriorityQueryIdentity
   sessionId?: string
   expanded: boolean
+  visible: boolean
+  refreshInterval: number
   available: boolean
 }) {
   const client = useQueryClient()
@@ -72,16 +116,21 @@ export function useModelKeyRouteOrder(props: {
   const query = useQuery({
     queryKey,
     queryFn: ({ signal }) =>
-      getModelKeyRouteOrder(props.model, props.group, signal),
+      readModelKeyRouteOrder(props.model, props.group, signal),
+    // Offscreen expanded cards keep their snapshot without spending the page's
+    // polling allowance. They resume when visible; collapsed cards never read.
     enabled:
-      props.expanded &&
       props.available &&
       props.identity.canRead &&
+      props.expanded &&
+      props.visible &&
       !saving &&
       !dragging,
-    staleTime: CHANNEL_CONCURRENCY_REFRESH_MS,
-    refetchInterval: CHANNEL_CONCURRENCY_REFRESH_MS,
+    staleTime: props.refreshInterval,
+    refetchInterval:
+      props.expanded && props.visible ? props.refreshInterval : false,
     refetchIntervalInBackground: false,
+    refetchOnReconnect: props.expanded && props.visible,
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
@@ -164,7 +213,7 @@ export function useModelKeyRouteOrder(props: {
         if (expanded.current) {
           await query.refetch()
         } else {
-          // A collapsed card refreshes on its next expansion, never in hiding.
+          // Mark the collapsed snapshot stale without an immediate refetch.
           await client.invalidateQueries({
             queryKey,
             exact: true,

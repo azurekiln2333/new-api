@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -93,6 +94,12 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 			other.SetAdmin("request_plugins", relayInfo.RequestPluginSteps)
 		}
 	}
+	if allocation, ok := common.GetContextKeyType[model.ChannelAllocation](ctx, constant.ContextKeyChannelAllocation); ok &&
+		allocation.EntryID > 0 && allocation.ChannelID > 0 && allocation.ChannelID == common.GetContextKeyInt(ctx, constant.ContextKeyChannelId) {
+		other.SetAdmin("key_entry_id", strconv.FormatInt(allocation.EntryID, 10))
+		other.SetAdmin("key_name", allocation.Name)
+		other.SetAdmin("key_remark", allocation.Remark)
+	}
 	if common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey) {
 		other.SetAdmin("is_multi_key", true)
 		other.SetAdmin("multi_key_index", common.GetContextKeyInt(ctx, constant.ContextKeyChannelMultiKeyIndex))
@@ -121,6 +128,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
+	}
+	if relayInfo.UpstreamServiceTier != "" {
+		other.SetPublic("upstream_service_tier", relayInfo.UpstreamServiceTier)
 	}
 	if relayInfo.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)

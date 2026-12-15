@@ -20,7 +20,7 @@ import { flexRender, type Row } from '@tanstack/react-table'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadgeTypeContext } from '@/components/status-badge'
+import { StatusBadge, StatusBadgeTypeContext } from '@/components/status-badge'
 import { cn } from '@/lib/utils'
 
 import { CHANNEL_STATUS, CHANNEL_TYPE_TASK_PLUGIN } from '../constants'
@@ -158,6 +158,14 @@ function ChannelCardComponent({
               aggregate={isTagRow}
             />
             {showStatusBadge && statusCell}
+            {!showStatusBadge && row.original.hidden && (
+              <StatusBadge
+                label={t('Hidden', { context: 'channel' })}
+                variant='warning'
+                size='sm'
+                copyable={false}
+              />
+            )}
             {actionsCell}
           </div>
         </div>

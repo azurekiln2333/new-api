@@ -35,6 +35,15 @@ export type PolicyEvent = {
   elapsed_ms: number
   decision: PolicyDecision
   health?: string
+  channel_429_avoid?: {
+    channel_id: number
+    action: string
+    count?: number
+    threshold: number
+    cooldown_seconds: number
+    cooldown_until?: number
+    shared_store: 'redis' | 'local'
+  }
 }
 type Response<T> = { success: boolean; message?: string; data: T }
 

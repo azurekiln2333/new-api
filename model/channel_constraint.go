@@ -19,10 +19,14 @@ var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterGoalTurn,
 }
 
+// ChannelSelectionPolicy narrows already eligible candidates before priority and
+// weight selection. It must not perform I/O: cached callers hold the routing lock.
+type ChannelSelectionPolicy func([]*Channel) []*Channel
+
 // GetUntriedSatisfiedChannel applies the ordinary request filters before
 // excluding failed channels. Retry priority is the highest remaining tier,
 // so peers are exhausted before a lower priority is considered.
-func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters []dto.ChannelFilter) (*Channel, error) {
+func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters []dto.ChannelFilter, policies ...ChannelSelectionPolicy) (*Channel, error) {
 	var candidates []*Channel
 	routedModel := modelName
 	var overrides map[int]int64
@@ -77,6 +81,9 @@ func GetUntriedSatisfiedChannel(group, modelName string, failed []int, filters [
 			common.SysLog(common.LogText("failed to load model channel priorities for routing: %s", overrideErr.Error()))
 			overrides = nil
 		}
+	}
+	for _, policy := range policies {
+		candidates = policy(candidates)
 	}
 	if len(candidates) == 0 {
 		return nil, nil

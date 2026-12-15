@@ -23,7 +23,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CodeBatchHistoryDialog } from './code-batch-history-dialog'
-import type { CodeExportScope } from './code-export-api'
+import type { CodeExportScope, CodeExportFilters } from './code-export-api'
 import {
   CodeExportDialog,
   type CodeExportSelection,
@@ -35,7 +35,7 @@ type CodeExportContextValue = {
   /** Export every code of one historical create batch. */
   exportBatch: (operationId: string) => void
   /** Export everything matching the active filters, across all pages. */
-  exportFiltered: (filters: { keyword: string; status: string }) => void
+  exportFiltered: (filters: CodeExportFilters) => void
   /** Open the batch history so a lost create response can be recovered. */
   openHistory: () => void
 }

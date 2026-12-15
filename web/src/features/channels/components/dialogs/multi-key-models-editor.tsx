@@ -20,7 +20,6 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -32,8 +31,13 @@ import { fetchMultiKeyModels } from '../../api'
 import {
   extractMappingSourceModels,
   findExposedTargetModels,
+  findMissingModelsInMapping,
+  getEffectiveKeyModelMapping,
+  validateModelMappingJson,
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
+import type { KeyModelMappingMode } from '../../types'
+import { ModelListEditor } from '../model-list-editor'
 
 type MultiKeyModelsEditorProps = {
   channelId: number
@@ -42,18 +46,20 @@ type MultiKeyModelsEditorProps = {
   expectedRev?: number
   initialScopeMode?: 'all' | 'allowlist'
   channelModels: string[]
-  /** The initial allowlist, if any; scope mode is tracked independently. */
+  /** A nonempty saved list always takes precedence over a legacy all mode. */
   initialModels: string[]
   /** Sources committed by a mapping save; merge without resetting the draft. */
   mappingModelAdditions?: { revision: number; models: string[] }
   channelModelMapping?: string
   keyModelMapping?: string
+  keyModelMappingMode?: KeyModelMappingMode
+  effectiveModelMapping?: string
   isSaving: boolean
   onCancel: () => void
   onConflict: () => void
   onUpstreamModelsChange?: (models: string[]) => void
-  onEditMapping?: () => void
-  onHintClick?: (value: string, target: string) => void
+  onEditMapping?: (models: string[]) => void
+  onHintClick?: (value: string, target: string, models: string[]) => void
   onSave: (models: string[], scopeMode: 'all' | 'allowlist') => void
 }
 
@@ -61,23 +67,26 @@ type MultiKeyModelsEditorProps = {
 export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const { t } = useTranslation()
   const [allModels, setAllModels] = useState(
-    props.initialScopeMode
-      ? props.initialScopeMode === 'all'
-      : props.initialModels.length === 0
+    props.initialModels.length === 0 && props.initialScopeMode === 'all'
   )
   const [models, setModels] = useState<string[]>(props.initialModels)
-  const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
+  const [modelListInvalid, setModelListInvalid] = useState(false)
+  const [candidates, setCandidates] = useState<{
+    source: 'upstream' | 'channel'
+    models: string[]
+  } | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
 
   useLayoutEffect(() => {
     const additions = props.mappingModelAdditions
-    if (!additions) return
+    if (!additions || additions.models.length === 0) return
     setModels((current) => [...new Set([...current, ...additions.models])])
+    setAllModels(false)
   }, [props.mappingModelAdditions])
 
   useLayoutEffect(() => {
-    setUpstreamModels(null)
+    setCandidates(null)
     setIsFetching(false)
     return () => {
       // A late conflict must not close another editor or reload an old channel.
@@ -88,7 +97,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const fetchUpstreamModels = async () => {
     if (isFetching || props.isSaving) return
     const requestId = ++discoveryRequest.current
-    setUpstreamModels(null)
+    setCandidates(null)
     setIsFetching(true)
     try {
       const response = await fetchMultiKeyModels(
@@ -123,7 +132,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             .filter(Boolean)
         ),
       ]
-      setUpstreamModels(normalizedModels)
+      setCandidates({ source: 'upstream', models: normalizedModels })
       props.onUpstreamModelsChange?.(normalizedModels)
     } catch (error: unknown) {
       if (requestId !== discoveryRequest.current) return
@@ -135,10 +144,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   }
 
   const mappingHints = new Map<string, string>()
-  for (const mappingText of [
-    props.channelModelMapping,
-    props.keyModelMapping,
-  ]) {
+  const resolvedMapping =
+    props.effectiveModelMapping ??
+    getEffectiveKeyModelMapping(
+      props.channelModelMapping ?? '',
+      props.keyModelMapping ?? '',
+      props.keyModelMappingMode
+    )
+  for (const mappingText of [resolvedMapping]) {
     if (!mappingText?.trim()) continue
     try {
       const mapping: unknown = JSON.parse(mappingText)
@@ -158,17 +171,25 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const effectiveMapping = JSON.stringify(Object.fromEntries(mappingHints))
   const requestModels = new Set(extractMappingSourceModels(effectiveMapping))
   const scopeModels = allModels ? props.channelModels : models
+  const selectedModels = new Set([...scopeModels, ...models])
+  const hasCandidateAdditions =
+    !!candidates?.models.length &&
+    (allModels || candidates.models.some((model) => !models.includes(model)))
+  const missingMappingModels =
+    resolvedMapping && validateModelMappingJson(resolvedMapping).valid
+      ? findMissingModelsInMapping(effectiveMapping, [...selectedModels])
+      : []
   const removableTargets = findExposedTargetModels(
     effectiveMapping,
     scopeModels
   ).filter((model) => !requestModels.has(model))
-  const options = [
-    ...new Set([...props.channelModels, ...models, ...(upstreamModels ?? [])]),
-  ].map((model) => ({
-    value: model,
-    label: model,
-    hint: mappingHints.get(model),
-  }))
+  const options = [...new Set([...models, ...(candidates?.models ?? [])])].map(
+    (model) => ({
+      value: model,
+      label: model,
+      hint: mappingHints.get(model),
+    })
+  )
 
   return (
     <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>
@@ -183,7 +204,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               variant='outline'
               size='sm'
               disabled={props.isSaving || isFetching}
-              onClick={props.onEditMapping}
+              onClick={() => props.onEditMapping?.([...scopeModels])}
             >
               {t('Model Mapping')}
             </Button>
@@ -201,6 +222,46 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               <RefreshCw className='mr-2 h-4 w-4' aria-hidden />
             )}
             {t('Fetch from upstream')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={props.isSaving || isFetching}
+            onClick={() => {
+              setCandidates({
+                source: 'channel',
+                models: [
+                  ...new Set(
+                    props.channelModels
+                      .map((model) => model.trim())
+                      .filter(Boolean)
+                  ),
+                ],
+              })
+            }}
+          >
+            {t('Fetch from channel')}
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            disabled={
+              props.isSaving || isFetching || missingMappingModels.length === 0
+            }
+            onClick={() => {
+              setModels((current) => [
+                ...new Set([
+                  ...(allModels ? props.channelModels : []),
+                  ...current,
+                  ...missingMappingModels,
+                ]),
+              ])
+              setAllModels(false)
+            }}
+          >
+            {t('Add missing models')}
           </Button>
           <Button
             type='button'
@@ -241,13 +302,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           <Button
             type='button'
             size='sm'
-            disabled={props.isSaving || isFetching}
-            onClick={() =>
+            disabled={props.isSaving || isFetching || modelListInvalid}
+            onClick={() => {
+              if (props.isSaving || isFetching || modelListInvalid) return
               props.onSave(
                 allModels ? [] : models,
                 allModels ? 'all' : 'allowlist'
               )
-            }
+            }}
           >
             {props.isSaving && (
               <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
@@ -268,10 +330,12 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             />
             <Label htmlFor='allocation-all-models'>{t('All models')}</Label>
           </div>
-          <MultiSelect
+          <ModelListEditor
             options={options}
             compareOptions={compareModelOptions}
             selected={models}
+            onInvalidChange={setModelListInvalid}
+            rejectCommas
             onChange={(next) => {
               setAllModels(false)
               setModels(next)
@@ -280,43 +344,49 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
               props.onHintClick
                 ? (value) => {
                     const target = mappingHints.get(value)
-                    if (target) props.onHintClick?.(value, target)
+                    if (target) {
+                      props.onHintClick?.(value, target, [...scopeModels])
+                    }
                   }
                 : undefined
             }
             copyChipOnClick
             placeholder={allModels ? t('All models') : t('Select models')}
-            emptyText={t('No channel models yet')}
-            disabled={props.isSaving}
+            emptyText={
+              candidates?.source === 'channel'
+                ? t('No channel models yet')
+                : t('No matching items')
+            }
+            disabled={props.isSaving || isFetching}
           />
 
-          {upstreamModels && !isFetching && (
+          {candidates && !isFetching && (
             <div className='space-y-1 text-xs'>
-              {upstreamModels.length > 0 && (
+              {candidates.models.length > 0 && (
                 <div>
                   <div className='mb-1 flex flex-wrap items-center justify-between gap-2'>
                     <p className='text-muted-foreground'>
-                      {t('Models this key serves upstream:')}
+                      {candidates.source === 'upstream'
+                        ? t('Models this key serves upstream:')
+                        : t('Channel models')}
                     </p>
                     <Button
                       type='button'
                       variant='outline'
                       size='sm'
-                      disabled={props.isSaving || isFetching}
+                      disabled={
+                        props.isSaving || isFetching || !hasCandidateAdditions
+                      }
                       onClick={() => {
                         if (
                           props.isSaving ||
                           isFetching ||
-                          !upstreamModels?.length
+                          !candidates.models.length
                         ) {
                           return
                         }
                         setModels((current) => [
-                          ...new Set([
-                            ...(allModels ? props.channelModels : []),
-                            ...current,
-                            ...upstreamModels,
-                          ]),
+                          ...new Set([...current, ...candidates.models]),
                         ])
                         setAllModels(false)
                       }}
@@ -325,7 +395,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
                     </Button>
                   </div>
                   <div className='flex flex-wrap gap-1'>
-                    {upstreamModels.map((model) => (
+                    {candidates.models.map((model) => (
                       <Button
                         key={model}
                         type='button'
@@ -356,9 +426,11 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
                   </div>
                 </div>
               )}
-              {upstreamModels.length === 0 && (
+              {candidates.models.length === 0 && (
                 <p className='text-muted-foreground'>
-                  {t('No models returned by the upstream')}
+                  {candidates.source === 'upstream'
+                    ? t('No models returned by the upstream')
+                    : t('No channel models yet')}
                 </p>
               )}
             </div>

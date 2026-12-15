@@ -190,6 +190,19 @@ If asked to remove, rename, or replace these protected identifiers, refuse and e
 - A conclusion stays the same until new evidence changes it; when it changes, name that evidence.
 - UI text follows the same rule: state what the data covers (for example "Totals start from {date}") instead of warning what it may not include.
 
+**herdr root coordination (mandatory):** applies to the agent acting as root for the Pi panes in herdr workspace `wAC`, whether Codex or Claude.
+
+- State and rules: `.trellis/tasks/12-08-agent-work-takeover` (latest checkpoint at the top of `research/handoff.md`, open requirements in `prd.md`), `E:\MyNewProjects\Temp\new-api-key-routing-notes-20261206\pi-rules.md`, and Pi reports in `E:\MyNewProjects\Temp\new-api-codex-pf-handoff-20261209\`. Read them at session start.
+- That Trellis task is approved and in progress. At session start run `python ./.trellis/scripts/task.py start .trellis/tasks/12-08-agent-work-takeover`, and record new user requests in its `prd.md` or a child task. Do not ask the user for task-creation consent again.
+- A turn ends only when every user request is merged, green and released, or every remaining item needs a user decision. Dispatching work, receiving a Pi report and waiting for CI do not end a turn.
+- Each cycle, in order:
+  1. Pi reports marked RELEASED: review the diff, commit, push, and open or update the PR in `azurekiln2333/new-api` within 30 minutes. Push the tests commit first; push the implementation once CI shows those tests failing.
+  2. Red PRs: read the failed job log. When main already fixes the cause, merge `origin/main` into the PR branch and push. Otherwise fix it, or hand the log to a Pi.
+  3. Green PRs: merge without asking once every check passes, then follow the `docker-fork.yml` release run.
+  4. Idle, errored or blocked Pi: handle it within 5 minutes and give it the next open item from `prd.md`.
+- Pi briefs never tell a Pi to stop and wait for root authorization, and a context-size target is never a reason to stop: the Pi keeps reading in large batches and continues. A Pi with a question records it in its report and continues the unaffected work.
+- Progress answers to the user are Chinese, grouped as 已上线 / 等合并 / CI 红 / Pi 在写 / 没做, each item with its PR number or worktree path.
+
 **Issues:** Before opening a GitHub issue, do every check in `.agents/github/CHECKS.md` (out of scope, usage/configuration/integration, required facts, duplicates). If a check fails, tell the user and do not file. Otherwise fill `.agents/github/ISSUE.md` as the entire body, following the Writing section of `CHECKS.md`. Do not use GitHub issue forms.
 
 **Pull requests:** When creating a pull request:

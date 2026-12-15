@@ -347,13 +347,14 @@ function hasKeywords(config) {
 }
 
 // firstMatch returns the id of the first rule that matches one of texts,
-// "keywords" when only the keyword list does, or "".
+// "keywords" when only the keyword list does, or "", with the words of the
+// keyword list that matched, at most KEYWORD_REPORT_LIMIT of them.
 function firstMatch(config, rules, texts) {
   if (rules.length > 0) {
     const lowered = texts.map((text) => text.toLowerCase());
     for (const rule of rules) {
       for (let i = 0; i < texts.length; i++) {
-        if (matches(rule, texts[i], lowered[i])) return rule.id;
+        if (matches(rule, texts[i], lowered[i])) return { ruleId: rule.id, words: [] };
       }
     }
   }
@@ -361,9 +362,25 @@ function firstMatch(config, rules, texts) {
   // keyword that none of them holds.
   if (hasKeywords(config) && texts.length > 0) {
     const found = utils.keywords("keywords", texts.join("\n"), { caseSensitive: config.keywordsCaseSensitive === true });
-    if (found.length > 0) return "keywords";
+    if (found.length > 0) return { ruleId: "keywords", words: found };
   }
-  return "";
+  return { ruleId: "", words: [] };
+}
+
+// A finding's category is short: the first five words that matched, each cut
+// to 32 characters, joined by commas. The words are keywords of the list
+// the administrator wrote, never the text around them.
+const KEYWORD_REPORT_LIMIT = 5;
+const KEYWORD_REPORT_CHARS = 32;
+
+function keywordFindings(found) {
+  const words = [];
+  for (const word of found.slice(0, KEYWORD_REPORT_LIMIT)) {
+    const text = Array.from(String(word)).slice(0, KEYWORD_REPORT_CHARS).join("");
+    if (text.trim() !== "" && !words.includes(text)) words.push(text);
+  }
+  if (words.length === 0) return undefined;
+  return [{ rule: "keywords", category: words.join(", "), count: found.length }];
 }
 
 // The text of the request's documents: text, PDF and DOCX files, as far as
@@ -385,10 +402,12 @@ function check(ctx, req, attachments) {
   const config = ctx.config || {};
   const rules = compileRules(config);
   if (rules.length === 0 && !hasKeywords(config)) return { action: "continue" };
-  let ruleId = firstMatch(config, rules, collectTexts(req.body, ctx.format));
-  if (ruleId === "" && attachments) ruleId = firstMatch(config, rules, attachmentTexts());
-  if (ruleId === "") return { action: "continue" };
-  const result = { action: "reject", code: "request_filtered", ruleId: ruleId };
+  let match = firstMatch(config, rules, collectTexts(req.body, ctx.format));
+  if (match.ruleId === "" && attachments) match = firstMatch(config, rules, attachmentTexts());
+  if (match.ruleId === "") return { action: "continue" };
+  const result = { action: "reject", code: "request_filtered", ruleId: match.ruleId };
+  const findings = keywordFindings(match.words);
+  if (findings) result.findings = findings;
   if (config.message) result.message = config.message;
   return result;
 }
@@ -430,9 +449,10 @@ export function reply(ctx, res) {
   if (rules.length === 0 && !hasKeywords(config)) return { action: "pass" };
   for (const output of res.outputs) {
     if (output.text === "") continue;
-    const ruleId = firstMatch(config, rules, [output.text]);
-    if (ruleId === "") continue;
-    const result = { action: "stop", code: "request_filtered", findings: [{ rule: ruleId, count: 1 }] };
+    const match = firstMatch(config, rules, [output.text]);
+    if (match.ruleId === "") continue;
+    const findings = keywordFindings(match.words) || [{ rule: match.ruleId, count: 1 }];
+    const result = { action: "stop", code: "request_filtered", findings: findings };
     if (config.message) result.message = config.message;
     return result;
   }

@@ -192,7 +192,7 @@ func TestChannelCapacityStreamsRouteAroundFullChannelAndRelease(t *testing.T) {
 	cancelHealth()
 	summary := testChannelForHealthCheck(healthCtx, fixture.channel, fixture.user.Id, true, 0)
 	assert.Equal(t, channelTestSummary{}, summary)
-	busyB, apiErr := service.AcquireChannelCapacity(context.Background(), b.Id, b.GetSetting())
+	busyB, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, b.Id, 0))
 	require.Nil(t, apiErr)
 	defer busyB.Release()
 	full := post(context.Background())
@@ -218,7 +218,7 @@ func TestChannelCapacityStreamsRouteAroundFullChannelAndRelease(t *testing.T) {
 		t.Fatal("upstream did not close after the client canceled")
 	}
 	waitDone()
-	replacement, apiErr := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, settings)
+	replacement, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 	require.Nil(t, apiErr, "stream cancellation returns its channel slot")
 	replacement.Release()
 	releaseOnce.Do(func() { close(release) })
@@ -226,7 +226,7 @@ func TestChannelCapacityStreamsRouteAroundFullChannelAndRelease(t *testing.T) {
 	require.NoError(t, err)
 	waitDone()
 	for range 2 {
-		lease, err := service.AcquireChannelCapacity(context.Background(), fixture.channel.Id, settings)
+		lease, err := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 		require.Nil(t, err, "completed stream returns its slot")
 		defer lease.Release()
 	}

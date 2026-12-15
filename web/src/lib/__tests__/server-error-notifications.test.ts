@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { CancelledError, QueryClientProvider } from '@tanstack/react-query'
-import { act, renderHook } from '@testing-library/react'
+import { act, render, renderHook } from '@testing-library/react'
 import {
   AxiosError,
   AxiosHeaders,
@@ -28,6 +28,7 @@ import { createElement, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { ErrorState } from '@/components/error-state'
 import { saveModelPricing } from '@/features/model-pricing/api'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -75,6 +76,45 @@ it('reports the pricing rejection once when the request error reaches multiple h
     handleServerError(error)
   })
   expect(notify.mock.calls.map(([message]) => message)).toEqual([message])
+})
+
+it('presents an API 429 once in the toast and friendly inline ErrorState without changing the JSON payload', async () => {
+  const client = createAppQueryClient()
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('rate-limit-error')
+  const raw = '{"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests"}'
+  const payload = { code: 'RATE_LIMIT_EXCEEDED', message: raw }
+  api.defaults.adapter = async (config) => {
+    throw new AxiosError('HTTP 429', 'ERR_BAD_REQUEST', config, undefined, {
+      data: payload,
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: new AxiosHeaders({ 'Retry-After': '23' }),
+      config,
+    })
+  }
+  try {
+    const failure = await client
+      .fetchQuery({
+        queryKey: ['rate-limited-page'],
+        queryFn: () => api.get('/api/channel'),
+        retry: false,
+      })
+      .catch((error: unknown) => error)
+    const message = 'Too many requests, retry in 23 seconds'
+    expect(failure).toMatchObject({
+      message,
+      response: { status: 429, data: payload },
+    })
+    handleServerError(new Error('Page failed', { cause: failure }))
+    expect(notify.mock.calls.map(([message]) => message)).toEqual([message])
+    const view = render(
+      createElement(ErrorState, { description: getServerErrorMessage(failure) })
+    )
+    expect(view.getByText(message)).toBeVisible()
+    expect(view.queryByText(raw)).not.toBeInTheDocument()
+  } finally {
+    client.clear()
+  }
 })
 
 it('uses an ordinary Error message and reports identical independent failures separately', () => {

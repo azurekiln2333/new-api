@@ -36,6 +36,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -46,6 +51,7 @@ import {
   getChannelTypeLabel,
 } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
+import { ChannelActions } from '../channel-actions'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelModelAvailability } from './channel-model-availability'
@@ -119,13 +125,38 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
     }
   }
 
+  const refreshButton = (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type='button'
+            variant='outline'
+            size='icon-sm'
+            aria-label={t('Refresh')}
+            disabled={channelId === null || usageQuery.isFetching}
+            onClick={() => void usageQuery.refetch()}
+          />
+        }
+      >
+        <RefreshCw
+          className={cn('size-3.5', usageQuery.isFetching && 'animate-spin')}
+          aria-hidden='true'
+        />
+      </TooltipTrigger>
+      <TooltipContent>{t('Refresh')}</TooltipContent>
+    </Tooltip>
+  )
+
   return (
     <Sheet open={props.open} onOpenChange={props.onOpenChange}>
       <SheetContent
         side='right'
         className={sideDrawerContentClassName('sm:max-w-2xl lg:max-w-3xl')}
       >
-        <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-14')}>
+        <SheetHeader
+          className={sideDrawerHeaderClassName('shrink-0 pr-12 sm:pr-14')}
+        >
           <div className='flex min-w-0 items-start gap-3'>
             <IconBadge tone='info' size='title'>
               <Server className='size-4' aria-hidden='true' />
@@ -141,24 +172,19 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 <ChannelIdentity channel={props.channel} />
               ) : null}
             </div>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='shrink-0'
-              aria-label={t('Refresh')}
-              disabled={channelId === null || usageQuery.isFetching}
-              onClick={() => void usageQuery.refetch()}
-            >
-              <RefreshCw
-                className={cn(
-                  'size-3.5',
-                  usageQuery.isFetching && 'animate-spin'
-                )}
-                aria-hidden='true'
-              />
-              <span className='hidden sm:inline'>{t('Refresh')}</span>
-            </Button>
+          </div>
+          <div className='min-w-0 pt-3'>
+            {props.open && props.channel ? (
+              <ChannelActions
+                key={props.channel.id}
+                channel={props.channel}
+                presentation='details'
+              >
+                {refreshButton}
+              </ChannelActions>
+            ) : (
+              refreshButton
+            )}
           </div>
         </SheetHeader>
 

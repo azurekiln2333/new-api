@@ -16,21 +16,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { Zap, Gauge } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { ResourceUsage } from '@/components/resource-usage'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import {
   getLatencyColorClass,
   openExternalSpeedTest,
@@ -58,93 +65,90 @@ interface ApiInfoItemProps {
 }
 
 export function ApiInfoItemComponent(props: ApiInfoItemProps) {
+  const { t } = useTranslation()
+  // Until the user toggles, derive the default from current membership. Groups
+  // can arrive after the public entries, or lose a hidden entry while mounted.
+  const [openOverride, setOpenOverride] = useState<boolean | null>(null)
+  const open = openOverride ?? props.entries.length <= 3
   const first = props.entries[0]
   if (!first) return null
-  const item = first.item
+  const name = props.instance
+    ? props.instance.name || first.item.route
+    : t('Other')
 
   return (
-    <Card
-      role='article'
-      aria-label={item.route}
-      size='sm'
-      className='hover:bg-muted/40 relative min-w-0 transition-colors'
-    >
-      {/* One native button covers the card; controls are sibling buttons above
-          it, so copy/test activation never opens the detail dialog. */}
-      <Button
-        type='button'
-        variant='ghost'
-        className='absolute inset-0 size-full rounded-xl bg-transparent p-0 hover:bg-transparent dark:hover:bg-transparent'
-        aria-label={item.route}
-        aria-haspopup='dialog'
-        onClick={() => props.onOpenDetail(first.key)}
-      />
-      <CardHeader className='pointer-events-none'>
-        <div className='flex items-start justify-between gap-3'>
-          <div className='flex min-w-0 items-center gap-2'>
-            <span
-              className={cn(
-                'size-2 shrink-0 rounded-full',
-                getBgColorClass(item.color)
-              )}
-              aria-hidden='true'
-            />
-            <CardTitle className='min-w-0 font-mono break-words'>
-              {item.route}
-            </CardTitle>
-          </div>
+    <Card role='article' aria-label={name} size='sm' className='min-w-0'>
+      <CardHeader className='gap-3'>
+        <div className='flex items-start justify-between gap-2'>
+          <CardTitle className='min-w-0 break-words'>{name}</CardTitle>
           <ApiInstanceStatus instance={props.instance} />
         </div>
-        <CardDescription className='break-words'>
-          {item.description}
-        </CardDescription>
+        {props.instance && (
+          <ResourceMeters resources={props.instance.resources} />
+        )}
       </CardHeader>
-      <CardContent className='pointer-events-none space-y-3'>
-        {props.entries.map((entry, index) => (
-          <div
-            key={entry.key}
-            role='group'
-            aria-label={entry.item.route}
-            className={cn(
-              'relative min-w-0 space-y-2',
-              index > 0 && 'border-t pt-3'
-            )}
-          >
-            {index > 0 && (
-              <>
+      <CardContent>
+        <TooltipProvider delay={100}>
+          <Collapsible open={open} onOpenChange={setOpenOverride}>
+            <CollapsibleTrigger
+              render={
                 <Button
                   type='button'
                   variant='ghost'
-                  className={cn(
-                    'pointer-events-auto h-auto max-w-full px-0 text-left',
-                    'font-mono break-words whitespace-normal'
-                  )}
-                  aria-haspopup='dialog'
-                  onClick={() => props.onOpenDetail(entry.key)}
-                >
-                  {entry.item.route}
-                </Button>
-                <p className='text-muted-foreground text-sm break-words'>
-                  {entry.item.description}
-                </p>
-              </>
-            )}
-            <p className='text-muted-foreground font-mono text-xs break-all'>
-              {entry.item.url}
-            </p>
-            <ApiAddressControls
-              item={entry.item}
-              status={entry.status}
-              onTest={props.onTest}
-            />
-          </div>
-        ))}
+                  size='sm'
+                  className='mb-1 w-full justify-between px-1'
+                  aria-label={`${t('Routes')}: ${t(open ? 'Collapse' : 'Expand')}`}
+                />
+              }
+            >
+              {t('Routes')}
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                aria-hidden='true'
+                data-icon='inline-end'
+                className={cn('transition-transform', open && 'rotate-180')}
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div className='flex min-w-0 flex-col gap-1'>
+                {props.entries.map((entry) => (
+                  <div
+                    key={entry.key}
+                    role='group'
+                    aria-label={entry.item.route}
+                    className='flex min-h-8 min-w-0 items-center gap-1'
+                  >
+                    <span
+                      className={cn(
+                        'size-2 shrink-0 rounded-full',
+                        getBgColorClass(entry.item.color)
+                      )}
+                      aria-hidden='true'
+                    />
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      className='min-w-0 flex-1 justify-start px-1 font-mono'
+                      title={t('View details')}
+                      aria-label={entry.item.route}
+                      aria-haspopup='dialog'
+                      onClick={() => props.onOpenDetail(entry.key)}
+                    >
+                      <span className='truncate'>{entry.item.route}</span>
+                    </Button>
+                    <ApiAddressControls
+                      item={entry.item}
+                      status={entry.status}
+                      onTest={props.onTest}
+                    />
+                  </div>
+                ))}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+        </TooltipProvider>
       </CardContent>
-      {props.instance && (
-        <CardFooter className='pointer-events-none flex-wrap gap-3'>
-          <ResourceMeters resources={props.instance.resources} />
-        </CardFooter>
-      )}
     </Card>
   )
 }
@@ -165,12 +169,12 @@ function ApiAddressControls(props: {
   }
 
   return (
-    <div className='relative flex flex-wrap items-center justify-end gap-1'>
+    <div className='flex shrink-0 items-center gap-0.5'>
       {status.testing && (
         <StatusBadge
           label={t('Testing...')}
           variant='warning'
-          className='animate-pulse'
+          className='max-w-20 animate-pulse text-xs'
           copyable={false}
         />
       )}
@@ -179,50 +183,67 @@ function ApiAddressControls(props: {
           variant='success'
           label={`${status.latency}${t('ms')}`}
           className={cn(
-            'font-mono font-medium',
+            'max-w-20 font-mono text-xs font-medium',
             getLatencyColorClass(status.latency)
           )}
           copyable={false}
         />
       )}
       {status.error && (
-        <StatusBadge label={failureLabel} variant='neutral' copyable={false} />
+        <StatusBadge
+          label={failureLabel}
+          variant='neutral'
+          className='max-w-20 text-xs'
+          copyable={false}
+        />
       )}
-      <div className='pointer-events-auto flex items-center gap-0.5'>
-        <Button
-          type='button'
-          variant='ghost'
-          size='icon-sm'
-          onClick={() => props.onTest(item.url)}
-          disabled={status.testing}
-          title={t('Test Latency')}
-          aria-label={t('Test Latency')}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-sm'
+              onClick={() => props.onTest(item.url)}
+              disabled={status.testing}
+              title={t('Test Latency')}
+              aria-label={t('Test Latency')}
+            />
+          }
         >
           <Zap
             className={cn('size-3.5', status.testing && 'animate-pulse')}
             aria-hidden='true'
           />
-        </Button>
-        <Button
-          type='button'
-          variant='ghost'
-          size='icon-sm'
-          onClick={() => openExternalSpeedTest(item.url)}
-          title={t('External Speed Test')}
-          aria-label={t('External Speed Test')}
+        </TooltipTrigger>
+        <TooltipContent>{t('Test Latency')}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon-sm'
+              onClick={() => openExternalSpeedTest(item.url)}
+              title={t('External Speed Test')}
+              aria-label={t('External Speed Test')}
+            />
+          }
         >
           <Gauge className='size-3.5' aria-hidden='true' />
-        </Button>
-        <CopyButton
-          value={item.url}
-          variant='ghost'
-          size='sm'
-          className='size-7 p-0'
-          iconClassName='size-3.5'
-          tooltip={t('Copy URL')}
-          aria-label={t('Copy URL')}
-        />
-      </div>
+        </TooltipTrigger>
+        <TooltipContent>{t('External Speed Test')}</TooltipContent>
+      </Tooltip>
+      <CopyButton
+        value={item.url}
+        variant='ghost'
+        size='sm'
+        className='size-7 p-0'
+        iconClassName='size-3.5'
+        tooltip={t('Copy URL')}
+        aria-label={t('Copy URL')}
+      />
     </div>
   )
 }
@@ -253,7 +274,7 @@ export function ApiInstanceStatus(props: {
   }
 
   return (
-    <div className='flex min-w-0 flex-wrap justify-end gap-1'>
+    <div className='flex min-w-0 flex-wrap items-center gap-1'>
       <StatusBadge variant={stateVariant} label={stateLabel} copyable={false} />
       {monitoringLabel && (
         <StatusBadge
@@ -266,12 +287,12 @@ export function ApiInstanceStatus(props: {
   )
 }
 
-/** Labels wrap on narrow cards; known and unknown values share one display. */
+/** One compact CPU/memory/storage row; missing values stay explicitly unknown. */
 function ResourceMeters(props: { resources: InstanceResourceUsage | null }) {
   const { t } = useTranslation()
 
   return (
-    <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
+    <div className='grid min-w-0 grid-cols-3 gap-2'>
       {[
         { label: t('CPU'), value: props.resources?.cpu_percent },
         { label: t('Memory'), value: props.resources?.memory_percent },
@@ -281,7 +302,7 @@ function ResourceMeters(props: { resources: InstanceResourceUsage | null }) {
           key={resource.label}
           role='group'
           aria-label={resource.label}
-          className='flex flex-col gap-1'
+          className='flex min-w-0 flex-col gap-1'
         >
           <span className='text-muted-foreground text-xs'>
             {resource.label}

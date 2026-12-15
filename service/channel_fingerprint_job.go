@@ -172,6 +172,10 @@ func (job *FingerprintJob) completeProbe(index int, result FingerprintProbeResul
 	job.Probes[index].Output = output
 	job.Probes[index].OutputTruncated = outputTruncated
 	job.Probes[index].Error = ""
+	if len(job.replies) != len(job.Probes) {
+		job.replies = make([]lmfp.Reply, len(job.Probes))
+	}
+	job.replies[index] = lmfp.Reply{Text: output, ExpectedCount: job.Probes[index].ExpectedCount}
 }
 
 // failProbe keeps the usage a failed request already caused, so the run's token
@@ -266,10 +270,19 @@ func (job *FingerprintJob) snapshot() *FingerprintJob {
 	copy(copied.Probes, job.Probes)
 	for i := range copied.Probes {
 		probe := &copied.Probes[i]
-		probe.RetryAllowed = job.FinishedAt != 0 &&
-			(probe.State == "failed" || probe.State == "cancelled") && probe.Attempt >= 0 && probe.Attempt <= 1 &&
-			!job.retryAccepted[probe.ID+":0"] && !job.retryAccepted[probe.ID+":1"] &&
+		probe.RetryAllowed = job.FinishedAt != 0 && !job.cancelled &&
+			job.State != "cancelled" && probe.State == "failed" && probe.Attempt == 1 &&
+			!job.retryAccepted[probe.ID+":1"] &&
 			job.TokenBudget-job.TokensUsed >= fingerprintProbeInputReserve+fingerprintMinProbeTokens
+		probe.RetryReason = ""
+		if !probe.RetryAllowed && (probe.State == "failed" || probe.State == "cancelled") {
+			probe.RetryReason = "fingerprint sample cannot be retried"
+			if job.FinishedAt != 0 && !job.cancelled && job.State != "cancelled" && probe.State == "failed" &&
+				probe.Attempt == 1 && !job.retryAccepted[probe.ID+":1"] &&
+				job.TokenBudget-job.TokensUsed < fingerprintProbeInputReserve+fingerprintMinProbeTokens {
+				probe.RetryReason = "fingerprint retry budget is exhausted"
+			}
+		}
 	}
 	if job.Analysis != nil {
 		analysis := *job.Analysis

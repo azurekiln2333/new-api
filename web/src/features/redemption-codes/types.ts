@@ -34,6 +34,9 @@ export const redemptionSchema = z.object({
   expired_time: z.number(), // 0 for never expires
   used_user_id: z.number(),
   batch_id: z.string().optional(),
+  kind: z.enum(['quota', 'subscription', '']).nullish(),
+  subscription_plan_id: z.number().nullish(),
+  subscription_plan_title: z.string().optional(),
 })
 
 export type Redemption = z.infer<typeof redemptionSchema>
@@ -51,6 +54,8 @@ export interface ApiResponse<T = unknown> {
 export interface GetRedemptionsParams {
   p?: number
   page_size?: number
+  kind?: 'quota' | 'subscription'
+  subscription_plan_id?: number
 }
 
 export interface GetRedemptionsResponse {
@@ -69,6 +74,8 @@ export interface SearchRedemptionsParams {
   status?: string
   p?: number
   page_size?: number
+  kind?: 'quota' | 'subscription'
+  subscription_plan_id?: number
 }
 
 export interface RedemptionFormData {
@@ -78,6 +85,9 @@ export interface RedemptionFormData {
   expired_time: number
   count?: number // Only for create
   limit_per_user?: boolean // Only for create
+  kind?: 'quota' | 'subscription'
+  subscription_plan_id?: number
+  generation_id?: string // Shared allowance across bounded subscription batches
   status?: number // Only for status update
 }
 

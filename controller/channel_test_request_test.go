@@ -2003,27 +2003,37 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			}
 			require.NoError(t, selected.Insert())
 			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
-			first, apiErr := service.AcquireChannelCapacity(t.Context(), selected.Id, selected.GetSetting())
+			allocation, ok := selected.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			first, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr)
 			t.Cleanup(first.Release)
-			second, apiErr := service.AcquireChannelCapacity(t.Context(), selected.Id, selected.GetSetting())
+			second, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
 			require.Nil(t, apiErr)
 			t.Cleanup(second.Release)
 
 			// Observe the real post-grant DB read. The attempt must release that
 			// lease before reaching upstream, even while the second holder stays active.
 			reads := make(chan context.Context, 2)
+			continueReload := make(chan struct{})
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
 			queries := model.DB.Callback().Query()
-			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
-				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(diagnosticRequest{}) != nil {
+			var reloads atomic.Int32
+			require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+				// Participant policy reads run inside a transaction before admission.
+				// Only the post-grant reload uses the ordinary pool and lease context.
+				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.ConnPool == model.DB.Statement.ConnPool && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && reloads.Add(1) == 1 {
 					select {
 					case reads <- tx.Statement.Context:
+					case <-tx.Statement.Context.Done():
+					}
+					select {
+					case <-continueReload:
 					case <-tx.Statement.Context.Done():
 					}
 				}
 			}))
 			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
-			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
 			done := make(chan testResult, 1)
 			finished := make(chan struct{})
 			t.Cleanup(func() { cancel(); <-finished })
@@ -2032,24 +2042,19 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 				done <- testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
 			}()
 
-			// The credential must change through the authoritative write path: a raw
-			// channels.key update would leave the allocation rows (and the
-			// projection read from them) on the old credential.
-			_, err := model.UpdateChannelLocked(selected.Id, func(stored *model.Channel) error {
-				stored.Key = "new-key"
-				return nil
-			})
-			require.NoError(t, err)
-			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", selected.Id).Updates(map[string]any{
-				"setting": `{"max_concurrent_requests":1,"supported_endpoints":["responses"]}`, "header_override": `{"X-Policy":"new:{api_key}"}`,
-			}).Error)
-			first.Release() // one slot under the old cap, none under the new cap
+			first.Release() // grant under the original cap before its policy reload
 			var staleLease context.Context
 			select {
 			case staleLease = <-reads:
 			case <-ctx.Done():
 				t.Fatal("no reload after the first grant")
 			}
+			// The grant is real but its DB reload has not read policy yet. Change
+			// only channel policy; credential/revision changes are rejected below.
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", selected.Id).Updates(map[string]any{
+				"setting": `{"max_concurrent_requests":1,"supported_endpoints":["responses"]}`, "header_override": `{"X-Policy":"new:{api_key}"}`,
+			}).Error)
+			close(continueReload)
 			select {
 			case <-staleLease.Done():
 			case <-ctx.Done():
@@ -2072,11 +2077,76 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 					require.NoError(t, result.localErr)
 					wire := takeChannelDiagnostic(t, requests)
 					assert.Equal(t, "/v1/responses", wire.path)
-					assert.Equal(t, "Bearer new-key", wire.headers.Get("Authorization"))
-					assert.Equal(t, "new:new-key", wire.headers.Get("X-Policy"))
+					assert.Equal(t, "Bearer old-key", wire.headers.Get("Authorization"))
+					assert.Equal(t, "new:old-key", wire.headers.Get("X-Policy"))
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the diagnostic did not finish after release or cancellation")
+			}
+			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
+			require.NotNil(t, sample.Current)
+			assert.Zero(t, *sample.Current)
+		})
+	}
+	for _, mutation := range []string{"credential", "revision"} {
+		t.Run("reject queued "+mutation+" change", func(t *testing.T) {
+			requests := make(chan channelDiagnosticWire, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- captureChannelDiagnostic(r)
+				_, _ = io.WriteString(w, channelDiagnosticChatReply)
+			}))
+			t.Cleanup(upstream.Close)
+			selected := &model.Channel{
+				Type: constant.ChannelTypeOpenAI, Name: "diagnostic-queued-" + mutation, Key: "original-key", Models: "gpt-4.1", Group: "default",
+				Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL, Setting: lo.ToPtr(`{"max_concurrent_requests":1}`),
+			}
+			require.NoError(t, selected.Insert())
+			t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+			allocation, ok := selected.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			held, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+			require.Nil(t, apiErr)
+			t.Cleanup(held.Release)
+			read := make(chan struct{}, 1)
+			queries := model.DB.Callback().Query()
+			require.NoError(t, queries.After("gorm:query").Register(callback, func(tx *gorm.DB) {
+				if row, ok := tx.Statement.Dest.(*model.Channel); ok && row.Id == selected.Id && tx.Statement.Context.Value(diagnosticRequest{}) != nil {
+					select {
+					case read <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			t.Cleanup(func() { require.NoError(t, queries.Remove(callback)) })
+			ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), diagnosticRequest{}, true), 10*time.Second)
+			done := make(chan testResult, 1)
+			finished := make(chan struct{})
+			t.Cleanup(func() { cancel(); <-finished })
+			go func() {
+				defer close(finished)
+				done <- testChannel(ctx, selected, userID, "gpt-4.1", "", false, -1)
+			}()
+			select {
+			case <-read:
+			case <-ctx.Done():
+				t.Fatal("diagnostic did not attempt admission into the held pool")
+			}
+			_, err := model.UpdateChannelKeyAllocations(selected.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+				if mutation == "credential" {
+					entries[0].Key = "replacement-key"
+				}
+				entries[0].ConfigRevision++
+				return entries, nil, nil
+			})
+			require.NoError(t, err)
+			assert.Empty(t, requests, "a full selected pool cannot dispatch before its holder releases")
+			held.Release()
+			select {
+			case result := <-done:
+				require.ErrorIs(t, result.localErr, model.ErrChannelKeyEntryRevisionStale)
+				assert.Empty(t, requests, "a queued diagnostic must not send the old or replacement credential")
+			case <-ctx.Done():
+				t.Fatal("changed allocation was not rejected after re-admission")
 			}
 			sample := service.ReadChannelConcurrency(t.Context(), []int{selected.Id})[selected.Id]
 			require.NotNil(t, sample.Current)
@@ -2600,7 +2670,7 @@ func TestFingerprintRetryHTTPPreservesSuccessfulSamplesAndSelection(t *testing.T
 	assert.Empty(t, requests)
 }
 
-func TestFingerprintRetryCancelledJobRescoresOnlySelectedRound(t *testing.T) {
+func TestFingerprintRetryCancelledJobAndUndispatchedSamplesStayRefused(t *testing.T) {
 	userID := setupChannelDiagnosticRequests(t)
 	requests := make(chan channelDiagnosticWire, 4)
 	initialRequest := make(chan struct{})
@@ -2675,57 +2745,24 @@ func TestFingerprintRetryCancelledJobRescoresOnlySelectedRound(t *testing.T) {
 	}
 	before, err := service.GetChannelFingerprint(jobID)
 	require.NoError(t, err)
+	require.Equal(t, 1, before.Probes[0].Attempt)
 	require.Zero(t, before.Probes[1].Attempt)
-	require.True(t, before.Probes[1].RetryAllowed)
+	require.Zero(t, before.Probes[2].Attempt)
 	_ = takeChannelDiagnostic(t, requests)
-	payload.ProbeID = preview.Data.Probes[1].ID
-	payload.ExpectedAttempt = 0
-	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
-	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
-	require.Eventually(t, func() bool {
-		job, err := service.GetChannelFingerprint(jobID)
-		return err == nil && job.FinishedAt != 0 && job.Revision == 2
-	}, 5*time.Second, 10*time.Millisecond)
-	final, err := service.GetChannelFingerprint(jobID)
-	require.NoError(t, err)
-	assert.NotEqual(t, "cancelled", final.State)
-	assert.Equal(t, before.Probes[0].State, final.Probes[0].State)
-	assert.Equal(t, before.Probes[2].State, final.Probes[2].State)
-	assert.Equal(t, "complete", final.Probes[1].State)
-	require.NotNil(t, final.Analysis)
-	wire := takeChannelDiagnostic(t, requests)
-	assert.Equal(t, preview.Data.Probes[1].Prompt, gjson.GetBytes(wire.body, "messages.0.content").String())
-	assert.Equal(t, before.RequestsUsed+1, final.RequestsUsed)
-	assert.Greater(t, final.TokensUsed, before.TokensUsed)
-	assert.EqualValues(t, 2, calls.Load())
-	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
-	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
-	assert.EqualValues(t, 2, calls.Load(), "an accepted cancelled-round retry is idempotent")
-	assert.Empty(t, requests)
-
-	// An undispatched round that fails its one explicit retry must not acquire
-	// a second retry by changing the idempotency key from attempt zero to one.
-	payload.ProbeID = preview.Data.Probes[2].ID
-	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
-	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
-	require.Eventually(t, func() bool {
-		job, err := service.GetChannelFingerprint(jobID)
-		return err == nil && job.FinishedAt != 0 && job.Revision == 3
-	}, 5*time.Second, 10*time.Millisecond)
-	failed, err := service.GetChannelFingerprint(jobID)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", failed.Probes[2].State)
-	assert.Equal(t, 1, failed.Probes[2].Attempt)
-	assert.False(t, failed.Probes[2].RetryAllowed)
-	assert.Equal(t, final.Probes[1], failed.Probes[1], "successful retried evidence is not repeated")
-	_ = takeChannelDiagnostic(t, requests)
-	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
-	require.True(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
-	payload.ExpectedAttempt = 1
-	response = invoke(RetryChannelFingerprintProbe, jobID, payload)
-	assert.False(t, gjson.Get(response.Body.String(), "success").Bool())
-	assert.EqualValues(t, 3, calls.Load())
-	assert.Empty(t, requests)
+	for _, sample := range before.Probes {
+		assert.False(t, sample.RetryAllowed, "cancelled and undispatched samples retain main's retry refusal")
+		for _, attempt := range []int{0, 1} {
+			payload.ProbeID, payload.ExpectedAttempt = sample.ID, attempt
+			response = invoke(RetryChannelFingerprintProbe, jobID, payload)
+			assert.False(t, gjson.Get(response.Body.String(), "success").Bool(), response.Body.String())
+			assert.Equal(t, "fingerprint sample cannot be retried", gjson.Get(response.Body.String(), "message").String())
+			current, err := service.GetChannelFingerprint(jobID)
+			require.NoError(t, err)
+			assert.Equal(t, before, current, "refusal preserves every output, attempt, revision and earlier spend")
+			assert.EqualValues(t, 1, calls.Load(), "a visible Retry control does not expand server admission")
+			assert.Empty(t, requests)
+		}
+	}
 }
 
 func TestFingerprintPreviewPromptMutationRejectedBeforeDispatch(t *testing.T) {

@@ -71,6 +71,10 @@ type ModelChannelPriorityModel struct {
 	ChannelCount   int      `json:"channel_count"`
 	Groups         []string `json:"groups"`
 	OverrideScopes []string `json:"override_scopes"`
+	// VendorID is the model's catalog vendor (0 when the model has no metadata),
+	// so the routing page can filter cards by supplier through the ordinary
+	// metadata model list and its vendors query.
+	VendorID int `json:"vendor_id"`
 }
 
 // modelChannelPriorityScopeKey hashes the exact model/group bytes with an
@@ -203,6 +207,12 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 		if err := tx.Find(&overrides).Error; err != nil {
 			return err
 		}
+		// Resolve supplier assignments with the catalog's metadata rule precedence.
+		// Metadata never adds models to this abilities-derived routing catalog.
+		var metadata []Model
+		if err := tx.Model(&Model{}).Select("model_name", "vendor_id", "name_rule").Find(&metadata).Error; err != nil {
+			return err
+		}
 		scopes := make(map[string]map[string]struct{})
 		for _, override := range overrides {
 			if override.ScopeKey != modelChannelPriorityScopeKey(override.Model, override.GroupName) {
@@ -221,6 +231,7 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 			modelNames = append(modelNames, modelName)
 		}
 		slices.Sort(modelNames)
+		resolvedMetadata := resolveModelMetadata(metadata, modelNames)
 		result = make([]ModelChannelPriorityModel, 0, len(modelNames))
 		for _, modelName := range modelNames {
 			modelGroups := make([]string, 0, len(groups[modelName]))
@@ -233,8 +244,13 @@ func GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error) {
 				modelScopes = append(modelScopes, groupName)
 			}
 			slices.Sort(modelScopes)
+			vendorID := 0
+			if item := resolvedMetadata[modelName]; item != nil && item.VendorID > 0 {
+				vendorID = item.VendorID
+			}
 			result = append(result, ModelChannelPriorityModel{
 				Model: modelName, ChannelCount: len(channelIDs[modelName]), Groups: modelGroups, OverrideScopes: modelScopes,
+				VendorID: vendorID,
 			})
 		}
 		return nil

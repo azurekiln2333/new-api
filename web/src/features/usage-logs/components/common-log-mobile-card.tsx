@@ -37,7 +37,12 @@ import {
 } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatModelName,
+  getLogKeyLabel,
+  logTokenName,
+  parseLogOther,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -59,6 +64,7 @@ type FieldName =
 type LogField = {
   label: string
   value: string
+  inspectionValue?: string
   visible: boolean
   sensitive?: boolean
 }
@@ -79,6 +85,12 @@ export function CommonLogMobileCard<TData>(props: {
   const model = formatModelName(log)
   const config = getLogTypeConfig(log.type)
   const group = log.group || other?.group || ''
+  const channelValue =
+    log.channel > 0
+      ? [log.channel_name, `#${log.channel}`].filter(Boolean).join(' ')
+      : '-'
+  const keyLabel =
+    log.channel > 0 && props.cells.has('channel') ? getLogKeyLabel(other) : null
   const groupRatio =
     other?.user_group_ratio != null && other.user_group_ratio !== -1
       ? other.user_group_ratio
@@ -107,10 +119,11 @@ export function CommonLogMobileCard<TData>(props: {
     },
     channel: {
       label: t('Channel'),
-      value:
-        log.channel > 0
-          ? [log.channel_name, `#${log.channel}`].filter(Boolean).join(' ')
-          : '-',
+      value: channelValue,
+      inspectionValue:
+        keyLabel !== null
+          ? `${channelValue}\n${t('Key')}: ${keyLabel}`
+          : channelValue,
       visible: displayable && props.cells.has('channel'),
       sensitive: true,
     },
@@ -260,7 +273,22 @@ export function CommonLogMobileCard<TData>(props: {
             const canInspect =
               context.sensitiveVisible && (id !== 'channel' || log.channel > 0)
             let fieldContent = <span className='truncate'>{field.value}</span>
-            if (id === 'group') {
+            if (id === 'channel' && keyLabel !== null) {
+              fieldContent = (
+                <span className='flex max-w-full min-w-0 flex-col items-start gap-0.5'>
+                  <span className='max-w-full truncate'>{field.value}</span>
+                  <StatusBadge
+                    label={keyLabel}
+                    copyable={false}
+                    variant='neutral'
+                    size='sm'
+                    showDot={false}
+                    aria-label={`${t('Key')} ${keyLabel}`}
+                    className='max-w-full overflow-hidden px-0 text-xs'
+                  />
+                </span>
+              )
+            } else if (id === 'group') {
               fieldContent = (
                 <GroupBadge
                   group={field.value}
@@ -376,7 +404,7 @@ export function CommonLogMobileCard<TData>(props: {
         footer={
           activeField && (
             <CopyButton
-              value={activeField.value}
+              value={activeField.inspectionValue ?? activeField.value}
               variant='default'
               size='default'
               className='min-h-11 w-full'
@@ -389,7 +417,7 @@ export function CommonLogMobileCard<TData>(props: {
         {activeField && (
           <div className='space-y-4'>
             <p className='bg-muted rounded-lg p-4 text-base [overflow-wrap:anywhere] whitespace-pre-wrap'>
-              {activeField.value}
+              {activeField.inspectionValue ?? activeField.value}
             </p>
             {selectedField === 'model' && model.responseModel && (
               <ResponseModelDetails observation={model.responseModel} />

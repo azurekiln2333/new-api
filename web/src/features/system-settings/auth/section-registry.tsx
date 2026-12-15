@@ -38,6 +38,7 @@ const AUTH_SECTIONS = [
           RegisterEnabled: settings.RegisterEnabled,
           InviteRegisterEnabled: settings.InviteRegisterEnabled,
           RegisterAffiliateLinkEnabled: settings.RegisterAffiliateLinkEnabled,
+          AffiliateCardEnabled: settings.AffiliateCardEnabled,
           LoginVerificationRequiredEnabled:
             settings.LoginVerificationRequiredEnabled,
           EmailDomainRestrictionEnabled: settings.EmailDomainRestrictionEnabled,

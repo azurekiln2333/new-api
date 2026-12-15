@@ -49,6 +49,8 @@ export type ChannelUpstreamProtocol = z.infer<
   typeof channelUpstreamProtocolSchema
 >
 
+export type KeyModelMappingMode = 'inherit' | 'overlay' | 'replace'
+
 export const channelInfoSchema = z.object({
   model_unavailable: z.array(channelModelUnavailabilitySchema).optional(),
   key_entry_revision: z.number().optional(),
@@ -106,6 +108,7 @@ export const channelSchema = z.object({
   openai_organization: z.string().nullish(),
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
+  hidden: z.boolean().optional(),
   name: z.string(),
   weight: z.number().nullish(),
   created_time: z.number(),
@@ -167,6 +170,9 @@ export interface ChannelSettings {
    * recognized, so this is not complete coverage of goal-associated traffic.
    */
   deny_goal?: boolean
+  avoid_after_429_enabled?: boolean
+  avoid_after_429_threshold?: number
+  avoid_after_429_cooldown_seconds?: number
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
@@ -381,20 +387,27 @@ export interface KeyStatus {
   disabled_time?: number
   reason?: string
   key_preview?: string
-  // An empty allowlist denies all models; legacy rows may omit scope_mode.
+  // A nonempty saved list is always an allowlist, even with legacy all mode.
+  // Empty lists use the channel catalog only when scope_mode is explicitly all.
   models?: string[]
   /**
-   * Channel models this allocation may be tested with, computed by the server
-   * from the Key scope and its effective routing. Absent from older servers;
-   * callers fall back to the scope fields above.
+   * Saved Key model names that may be tested, including names outside the
+   * channel catalog; all-mode Keys without a saved list use channel models.
+   * Absent from older servers; never broadens a nonempty saved list.
    */
   testable_models?: string[]
   // User that exclusively owns this key; absent or 0 = public key.
   user_id?: number
   username?: string
   scope_mode?: 'all' | 'allowlist'
-  /** Only this allocation's overrides; empty inherits the channel mapping. */
+  /** Stored Key map; the explicit mode determines inheritance. */
   model_mapping?: string
+  model_mapping_mode?: KeyModelMappingMode
+  effective_model_mapping?: string
+  /** Null inherits the channel pool; zero is unlimited; positive is independent. */
+  max_concurrent_requests?: number | null
+  /** Stable display name for this allocation; independent from the remark. */
+  name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
   remark?: string
   upstream_protocol?: ChannelUpstreamProtocol
@@ -559,6 +572,7 @@ export interface CopyChannelParams {
 }
 
 export type MultiKeyManageAction =
+  | 'append_keys'
   | 'get_key_status'
   | 'disable_key'
   | 'enable_key'
@@ -568,8 +582,10 @@ export type MultiKeyManageAction =
   | 'delete_disabled_keys'
   | 'set_key_models'
   | 'set_key_model_mapping'
+  | 'set_key_name'
   | 'set_key_remark'
   | 'set_key_protocol'
+  | 'set_key_concurrency'
   | 'set_key_user'
   | 'set_key_quota'
   | 'reset_key_quota'
@@ -579,6 +595,7 @@ export type MultiKeyManageAction =
   | 'sync_key_models'
 
 export interface MultiKeyManageParams {
+  append_keys?: { key: string; name?: string; remark?: string }[]
   channel_id: number
   action: MultiKeyManageAction
   key_index?: number
@@ -592,7 +609,9 @@ export interface MultiKeyManageParams {
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
   models?: string[] // set_key_models: empty array clears the restriction
-  model_mapping?: string // set_key_model_mapping: empty restores inheritance
+  model_mapping?: string // Empty replaces with no mapping in replace mode.
+  preserve_models?: boolean // Explicit mapping-row ordering leaves model scope untouched.
+  mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.
   add_models?: boolean // merge additions without replacing the current scope
   model_selections?: MultiKeyModelSelection[] // explicit per-Key discovery additions
   user_id?: number // set_key_user: 0 unbinds
@@ -600,6 +619,8 @@ export interface MultiKeyManageParams {
   // set_key_quota / reset_key_quota
   expected_rev?: number
   remark?: string // set_key_remark: empty clears the note
+  max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean
   limit_quota?: number

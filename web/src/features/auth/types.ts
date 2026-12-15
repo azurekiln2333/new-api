@@ -89,9 +89,12 @@ export interface ApiResponse<T = unknown> {
 // ============================================================================
 
 export interface SystemStatus {
+  /** Unix seconds for the earliest admin/root creation; zero means unavailable. */
+  site_started_at?: number
   success?: boolean
   message?: string
   data?: {
+    site_started_at?: number
     version?: string
     system_name?: string
     logo?: string
@@ -135,6 +138,7 @@ export interface SystemStatus {
     register_enabled?: boolean
     invite_register_enabled?: boolean
     affiliate_link_enabled?: boolean
+    affiliate_card_enabled?: boolean
     password_login_enabled?: boolean
     password_login_encryption_enabled?: boolean
     password_register_enabled?: boolean
@@ -185,6 +189,7 @@ export interface SystemStatus {
   register_enabled?: boolean
   invite_register_enabled?: boolean
   affiliate_link_enabled?: boolean
+  affiliate_card_enabled?: boolean
   password_login_enabled?: boolean
   password_login_encryption_enabled?: boolean
   password_register_enabled?: boolean

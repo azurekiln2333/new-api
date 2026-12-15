@@ -33,6 +33,7 @@ import {
   formatLogTokenSummary,
   formatModelName,
   getResponseTimeColor,
+  getLogKeyLabel,
   logTokenName,
   parseLogOther,
   renderLogContent,
@@ -85,6 +86,8 @@ export function CommonLogMobileRow<TData>(props: {
     log.channel > 0
       ? [log.channel_name, `#${log.channel}`].filter(Boolean).join(' ')
       : ''
+  const keyLabel = showChannel && log.channel > 0 ? getLogKeyLabel(other) : null
+  const displayedKeyLabel = sensitiveVisible ? keyLabel : '••••'
   const group = log.group || other?.group || ''
   const nodeName = props.cells.has('node_name')
     ? other?.admin_info?.node_name || ''
@@ -118,7 +121,7 @@ export function CommonLogMobileRow<TData>(props: {
   const expandedFacts: string[] = []
   if (showChannel && channelLabel) {
     expandedFacts.push(
-      `${t('Channel')} ${sensitiveVisible ? channelLabel : '••••'}`
+      `${t('Channel')} ${sensitiveVisible ? channelLabel : '••••'}${keyLabel !== null ? ` · ${t('Key')}: ${displayedKeyLabel}` : ''}`
     )
   }
   if (group && displayable && props.cells.has('token_name')) {
@@ -194,18 +197,46 @@ export function CommonLogMobileRow<TData>(props: {
                   </span>
                 )}
                 {showChannel && channelLabel && (
-                  <span className='text-foreground/80 min-w-0 flex-1 truncate'>
-                    {sensitiveVisible ? channelLabel : '••••'}
+                  <span
+                    className={cn(
+                      'text-foreground/80 flex min-w-0 flex-1 items-center gap-1',
+                      keyLabel !== null && 'min-w-12'
+                    )}
+                  >
+                    <span className='min-w-0 flex-1 truncate'>
+                      {sensitiveVisible ? channelLabel : '••••'}
+                    </span>
+                    {keyLabel !== null && (
+                      <StatusBadge
+                        label={displayedKeyLabel ?? undefined}
+                        aria-label={`${t('Key')} ${displayedKeyLabel}`}
+                        copyable={false}
+                        variant='neutral'
+                        size='sm'
+                        showDot={false}
+                        className='h-4 max-w-[60%] overflow-hidden px-0 text-[11px]'
+                      />
+                    )}
                   </span>
                 )}
                 {!showChannel && <span className='min-w-0 flex-1' />}
                 {showTokenName && (
-                  <span className='max-w-[38%] shrink-0 truncate'>
+                  <span
+                    className={cn(
+                      'max-w-[38%] shrink-0 truncate',
+                      keyLabel !== null && 'min-w-0 shrink'
+                    )}
+                  >
                     {sensitiveVisible ? logTokenName(log, t) : '••••'}
                   </span>
                 )}
                 {showUser && (
-                  <span className='max-w-[30%] shrink-0 truncate'>
+                  <span
+                    className={cn(
+                      'max-w-[30%] shrink-0 truncate',
+                      keyLabel !== null && 'min-w-0 shrink'
+                    )}
+                  >
                     {sensitiveVisible ? log.username : '••••'}
                   </span>
                 )}

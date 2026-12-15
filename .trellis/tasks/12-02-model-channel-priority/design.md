@@ -1,158 +1,165 @@
-# Design: per-model channel routing priority
+# Design: model + Key routing priorities
 
-## 1. Data model
+Status: product semantics confirmed by the 2026-12-04 brief, sections 2.1 and 4. This document supersedes the previous channel-only design for this task. It defines data/API/runtime contracts; it does not authorize source edits. Key settings and the cross-node allocator remain coordinated with `12-03-key-capacity-accounting`.
 
-New table `model_channel_priorities` (struct `ModelChannelPriority`, new file `model/model_channel_priority.go`):
+## 1. Identity and scope
 
-| Column | Type | Notes |
-| --- | --- | --- |
-| `scope_key` | char(64), PK | lowercase ASCII hex SHA-256 of the exact model/group scope |
-| `model` | varchar(255) | exact spelling, same width as `abilities.model`; display and in-memory index only |
-| `group_name` | varchar(64) | exact spelling; `""` = all groups; display and in-memory index only. Do NOT name it `group` (reserved word). |
-| `channel_id` | int, PK, index | existing channel identity; `autoIncrement:false` |
-| `priority` | bigint, not null | |
-| `updated_at` | bigint | |
+A route candidate is `(channel_id, key_entry_id)`. `key_entry_id` is a positive signed `int64` in storage and Go. Every JSON/API/frontend transport represents it as canonical decimal text (`"9223372036854775807"`), never a JS number. Parsing rejects zero, negative, non-decimal, overflow, and noncanonical spellings. Allocation position and credential are not identity. A single-key channel resolves through its persisted allocation identity too; an unpersisted legacy candidate cannot be saved as a stable custom route until it has an allocation ID.
 
-- Add it to the `DB.AutoMigrate(...)` list in `model/main.go`, next to `&Ability{}`. The migration is additive only, with no data migration.
-- Do not add a boolean column or a `default:` tag that relies on zero values.
-- The primary key is `(scope_key, channel_id)`; keep a separate `channel_id` index for deletion cleanup. One Go helper computes `scope_key` from an unambiguous byte-length-prefixed encoding of the exact model bytes followed by the exact group bytes, without trimming, case folding or normalization. Every read, write, reset and DB-mode lookup uses that helper. The lowercase ASCII hex digest keeps exact identities distinct under supported MySQL case-insensitive collations without dialect-specific casts or `COLLATE` clauses. Clients continue to send model/group; the server computes the digest.
-- `model` and `group_name` are ordinary columns for display and in-memory index construction. Never use either in a WHERE equality predicate against this table. Validate stored exact model/group bytes against the requested scope before accepting rows for a digest.
-- GORM skips zero-value struct conditions. Use explicit digest predicates, e.g. `Where("scope_key = ?", scopeKey)`, never a struct condition containing an empty group. The digest of group `""` identifies exactly the all-groups scope, not all rows.
-- Priority values use the same int64 range as channel priority (`maxSortablePriority`).
+A policy scope is the exact `(model_name, concrete_group)` pair; empty group denotes all-groups configuration. Compute a digest from a length-prefixed encoding of exact UTF-8 model bytes and group bytes; use the digest as an equality key for portable MySQL collation behavior, and validate stored exact model/group bytes when reading. `auto` is not a persisted concrete group. Existing request code expands it and resolves the policy separately per concrete group in its existing order.
 
-## 2. Resolution rule
+Policy resolution for a request is:
 
-`effective(group, routedModel, ch)` = `rows[routedModel][group][ch.Id]` if present, else `rows[routedModel][""][ch.Id]` if present, else `ch.GetPriority()`.
+1. explicit concrete-group model policy;
+2. explicit all-groups model policy;
+3. inherited channel priority/weight and current eligible allocation order.
 
-- `routedModel` is the key that produced the candidate list: the exact model, or `ratio_setting.RoutingMatchModelName(model)` when the exact list was empty (same branch the code takes today).
-- `group` is the concrete group being routed. `auto` has already been expanded by `service.CacheGetRandomSatisfiedChannel`/`GetRequestAutoGroups` before model code is reached; nothing changes there.
+Key `allowed_groups` is a separate access restriction. Unset/empty inherits the channel's groups; a nonempty list must be a subset of the channel group set. It filters the actual runtime candidates as well as the view. It must not alter billing group, bind grants, or widen old access.
 
-## 3. Read path
+## 2. Persisted policy
 
-### Memory cache mode
+Use an additive schema, with exact table/struct/API names finalized in the implementation handoff. Logical rows are:
 
-- Package-level index `modelChannelPriorityIndex map[string]map[string]map[int]int64` (model → group → channel → priority), guarded by `channelSyncLock`. Both model and group keys are exact Go strings; no case folding is applied.
-- `InitChannelCache` loads all rows before taking the lock. It publishes them in the same locked section as `group2model2channels`, so the existing generation check also covers the index. If the load fails, log it and keep the previous index; the rest of the reload continues.
-- On the first load, a failed override read uses an empty index and still publishes the channel snapshot. Slave nodes do not run AutoMigrate and can start before the master creates this table during a rolling deployment. Missing or unavailable override storage must not prevent ordinary channel routing or later channel-cache reloads.
-- Helper `effectiveChannelPriorityLocked(group, routedModel string, ch *Channel) int64`, to be called with `channelSyncLock` held (read or write).
-- `GetRandomSatisfiedChannel`: remember which model key produced `channels`. Replace all three `channel.GetPriority()` uses (unique tiers, target tier filter) with the helper.
-- `GetUntriedSatisfiedChannel` memory branch: same replacement.
-- The `group2model2channels` slice order stays as is (sorted by channel priority). The sort order is not a routing contract: tiers are recomputed from priority on every request. Reviewer H must confirm no consumer depends on the slice order.
+### Scope state
 
-### DB mode (`MemoryCacheEnabled=false`)
+Keyed by the exact model/group digest. Store exact model/group, mode (`inherit` or `custom`), monotonically changed revision/update time, and nullable state needed for CAS. The row may be absent, which means inherit. Do not infer `custom` from a drag draft or the mere existence of a Key-order override.
 
-- `GetChannel` (`model/ability.go`) and the `GetUntriedSatisfiedChannel` DB branch load the overrides in one query using `scope_key IN (key(routedModel, group), key(routedModel, ""))`, with both keys produced by the shared helper. Select the exact model/group text as well and validate it against its requested scope before using the row. Then compute tiers from the effective values in Go, instead of from `ability.Priority` directly.
-- Existing behavior with no rows stays identical, including the `weight + 10` DB-mode weighting.
-- Existing DB routing candidate selection in `ability.go` and `channel_constraint.go` is unchanged, including its current MySQL collation behavior. Exact Go filtering of abilities belongs only to the new management candidate/list APIs. This task does not change the `abilities` schema.
-- If loading overrides fails, log the failure and continue this request with no overrides, using channel priority. Do not fail `GetChannel` or `GetUntriedSatisfiedChannel` because the override table is absent or its read fails.
+### Candidate entries
 
-### Unchanged on purpose
+Keyed by `(scope_digest, channel_id, key_entry_id)`. Store explicit order/tier for the custom plan and any per-model route-disable state for the individual Key. IDs are bigint/int64; tier/order are bounded signed integer sort values. Preserve disabled and temporarily ineligible entries in place. New candidate discovery must not silently rewrite the committed list.
 
-These paths ignore model priority, and their behavior must not change:
+### Channel-level model disable
 
-- `GetUserBoundChannel` (user-bound keys)
-- Affinity
-- Pinned channel
-- Plugin-credential sort (`model/channel_plugin_credential.go`)
-- Publication sort (`channel_publication.go`)
-- Dead `getPriority`/`getChannelQuery`
+Store separately from per-Key disable, by `(scope_digest, channel_id)`. It excludes every Key of that channel for this model/scope, without changing model or Key catalog membership or order. A Key-level disable excludes only its allocation. Disable rows are orthogonal to route mode and custom order. If an explicit group disable conflicts with all-groups settings, the same specificity precedence applies; effective disable is inherited unless a more specific explicit state overrides it. All-groups operations never rewrite a group's state.
 
-## 4. Write path (`model/model_channel_priority.go`)
+### Inherited within-channel Key order
 
-Scope = (model, group), where group `""` means all groups.
+Store optional model/scope-specific Key ordering without making the model scope custom. Apply it only after live channel-tier/weight resolution; it orders eligible Keys inside the channel but cannot move the channel across tiers or make it a channel-dispatch peer. Resetting it returns to the current existing Key selection behavior for inherited mode.
 
-- **Candidates of a scope:** all abilities rows for `model`, enabled and disabled, distinct `channel_id`. For a group scope, only rows with that group, using `commonGroupCol` for the reserved word. MySQL equality can return case variants, so filter retrieved abilities in Go by exact model and, for a concrete scope, exact group before deriving candidates. Build model/group listings with exact Go strings as well. A group scope must be a group that exists for that model; `auto` is rejected with `ErrModelPriorityInvalid`. Do not add dialect-specific binary casts or collation clauses.
-- **Order view (`GetModelChannelPriorityOrder(model, group)`):** for each candidate, return channel id, name, type, status, weight, channel priority, all-groups override (nullable), group override (nullable), effective priority and source. Sort by effective priority desc, then id asc. Revision = sha256 over model, group and every (channel_id, channel priority, all-groups override, group override) in id order.
-  - For all groups, the revision includes every candidate's channel priority and all-groups override; it excludes concrete-group overrides.
-  - For a concrete group, the revision includes every candidate's channel priority, all-groups override and this group's override. Both scopes include channel priority even when an explicit override currently takes precedence.
-- **Reorder (`ReorderModelChannelPriority(move)`):** same move shape as `ChannelPriorityMove` (revision, id, target_id, position before/after/same, preview, restore).
-  - Take `channelPublicationLock`.
-  - In a tx: lock the candidate channel rows ordered by id with `lockForUpdate(tx)`, skipped on preview, exactly like channel priority. Use these authoritative locked rows for channel values. Load the overrides using the shared helper's digests for `""` and the group, validating their stored exact text. Mutating operations also use `lockForUpdate(tx)` for the override read after acquiring channel locks, so MySQL REPEATABLE READ uses a current read even if candidate discovery established an earlier snapshot. Preview reads remain non-locking. Recompute the revision; if it differs, return `ErrModelPriorityConflict`.
-  - Build items using the effective priority of this scope and reuse `planChannelPriorityMove` unchanged.
-  - **Materialize:** write an explicit row for every candidate in the scope, not just the moved one, so channel-priority edits no longer reorder this scope (R5).
-  - Materialization freezes the candidates present in this edit. A channel added to the scope afterward has no scope row and follows the normal fallback rule until the next edit of that model/scope. No separate active-scope marker or automatic materialization on channel creation is introduced.
-  - Restore is tri-state per channel: nil means delete the row, a value means upsert. Changes report previous and new stored scope values, both nullable, so the UI can undo to "no override". Include every materialized row-state change, including nil-to-value when its effective priority did not change; the planner's effective-value changes alone are insufficient. Restore validates and restores these nullable row states without rematerializing deleted overrides.
-  - Write via delete-then-insert for the scope's affected `(scope_key, channel_id)` keys inside the tx. Upsert syntax differs by dialect; delete+insert is portable. Retain the exact model/group spelling in every inserted row.
-- **Reset (`ResetModelChannelPriority(model, group, revision)`):** same lock and revision check, then delete by the shared helper's `scope_key` only. Reset never uses model/group text equality.
-- **After commit:**
-  - Publish the committed rows for the changed digest into that exact model/group entry of the in-memory index under `channelSyncLock`, preserving every other scope. Do not read or replace scopes through model text equality.
-  - `BumpChannelCacheGeneration()` so an in-flight full reload that read old rows is discarded.
-  - `BumpSyncTopic(SyncTopicChannels)` so other nodes reload.
-  - Do not invalidate pricing or the task alias view; they do not read priority. Reviewer H must confirm this against `publishChannelPriorityOrder`.
-- **Errors (English console message keys, translated by all seven frontend locales):**
-  - `ErrModelPriorityConflict` "Model priorities changed. Refresh and try again."
-  - `ErrModelPriorityInvalid` "Invalid model priority move"
-  - Reuse the range error "Channel priority is outside the sortable range".
+All inserts/updates/removals use full exact model/group identity. Avoid GORM struct predicates for empty group values. Use portable transactions and additive migrations across SQLite, MySQL >=5.7.8 and PostgreSQL >=9.6. Never delete historical/temporarily ineligible allocations merely because they disappear from today's candidate snapshot.
 
-## 5. Cleanup on channel delete
+## 3. Candidate construction and route semantics
 
-- `BatchDeleteChannels` and `(*Channel).Delete()` delete `model_channel_priorities` rows for the ids in the same transaction that deletes abilities.
-- `DeleteDisabledChannel` and `DeleteChannelByStatus` use a transaction. First select the channel IDs matching the existing deletion predicate with `lockForUpdate(tx)`, then delete override rows and channel rows for that exact ID set in the same transaction. Preserve the existing channel-selection semantics. Do not repeat a status predicate for two independent deletes, and do not delete channels before a separate best-effort orphan cleanup.
-- All four model deletion operations hold `channelPublicationLock` across their transaction and post-commit priority-index publication. After a successful commit, remove the deleted ID set from every model/group entry under `channelSyncLock` and bump the cache generation. A failed transaction does not publish. This is required even when the controller later reloads channels: an override-read failure deliberately preserves the previous index, so a full reload alone would leave deleted IDs available for ID reuse. Preserve the publication-lock then cache-lock order and existing controller channel-cache behavior.
-- Stale rows for a model or group the channel no longer serves are harmless (never a candidate). Read/reset accept a scope with no current candidates only when that exact scope already has persisted rows; the order returns empty items and a revision bound to the retained scope rows. A prior candidate-bearing revision conflicts. Reorder still requires current candidates; arbitrary unknown scopes remain invalid. Reset removes the retained exact scope. The catalog stays abilities-derived; for an existing model, the UI includes persisted override scopes alongside current groups so an obsolete group can be reset. A wholly absent model remains outside the catalog and can be reset through the exact-scope API.
+### Eligible candidate source
 
-## 6. API (`controller/model_channel_priority.go`, routes in `router/channel-router.go`)
+Start with current routable channel/model/group candidates using existing candidate selection and exact-vs-alias fallback. Expand each channel into active persisted allocations, then apply the same existing and confirmed restrictions as normal request selection:
 
-Same group and middleware as `/priority/order`. Admin auth plus `handlePermissionRoute`: `authz.ChannelRead` for GET, `authz.ChannelWrite` for POST.
+- channel enabled/status and model/group ability;
+- exact model capability, GroupModels and existing alias/mapping resolution;
+- allocation active status, saved model scope and mapping mode;
+- Key allowed-group restriction;
+- bound-user ownership/exclusivity;
+- channel/Key model-specific disabled state;
+- channel filters, task plugin identity, budget eligibility, pins and affinity.
 
-| Method | Path | Body / query | Returns |
-| --- | --- | --- | --- |
-| GET | `/api/channel/model_priority/models` | — | models with channel_count, groups, override_scopes |
-| GET | `/api/channel/model_priority/order` | `model`, `group` (empty = all groups) | revision + items |
-| POST | `/api/channel/model_priority/reorder` | move (same shape as channel priority) | revision + items + changes |
-| POST | `/api/channel/model_priority/reset` | `model`, `group`, `revision` | revision + items |
+A route override is ordering, not authorization. It cannot create an ability, ignore a bound Key, make a disabled channel/Key active, bypass model mapping or budget rejection, or expand a Key's group/model scope.
 
-JSON only through `common.Marshal/Unmarshal/DecodeJson`. No secrets in responses (no keys, no channel settings).
+### Inherited mode
 
-### Frozen integration signatures
+For each concrete group, compute channel tiers from the current effective model-channel priority resolution and channel weights (existing behavior). A channel's aggregate weight participates once per channel; splitting it into multiple Key candidates must not multiply its weight. Select a channel according to that tier's established weighted behavior, then select its eligible allocation according to the optional model-specific within-channel Key order or legacy configured Key selection. If local candidate admission rejects a Key, continue with the remaining eligible Keys/channels subject to pool identity. Ordinary channel priority changes immediately affect inherited models.
 
-- `ModelChannelPriority` fields: `ScopeKey string`, `Model string`, `GroupName string`, `ChannelId int`, `Priority int64`, `UpdatedAt int64`. Use GORM's normal table naming so test prefixes apply; do not add a literal `TableName()` override.
-- One private `modelChannelPriorityScopeKey(modelName, group string) string` computes SHA-256 over an unsigned 64-bit big-endian byte length followed by model bytes, then the same length encoding followed by group bytes; return lowercase hex. No second exported digest implementation or alternate encoding.
-- `ModelChannelPriorityItem`: `ID int` (`id`), `Name string`, `Type int`, `Status int`, `Weight uint`, `ChannelPriority int64` (`channel_priority`), `AllGroupsPriority *int64` (`all_groups_priority`), `GroupPriority *int64` (`group_priority`), `EffectivePriority int64` (`effective_priority`), `Source string` (`source`: `group`, `all_groups`, `channel`). Ordinary fields use their lowercase JSON names; nullable overrides are explicitly null when absent.
-- `ModelChannelPriorityChange`: `ID int` (`id`), `Previous *int64` (`previous`), `Priority *int64` (`priority`). No `omitempty` on nullable states.
-- `ModelChannelPriorityOrder`: `Model string` (`model`), `Group string` (`group`), `Revision string` (`revision`), `Items []ModelChannelPriorityItem` (`items`), `Changes []ModelChannelPriorityChange` (`changes`). Return arrays rather than null for empty lists.
-- `ModelChannelPriorityMove`: `Model string`, `Group string`, `Revision string`, `ID int`, `TargetID int`, `Position string`, `Preview bool`, `Restore []ModelChannelPriorityChange`, with JSON names `model`, `group`, `revision`, `id`, `target_id`, `position`, `preview`, `restore` respectively. Match the existing channel move's treatment of absent versus present restore requests.
-- `ModelChannelPriorityModel`: `Model string` (`model`), `ChannelCount int` (`channel_count`), `Groups []string` (`groups`), `OverrideScopes []string` (`override_scopes`). The all-groups override scope is the empty string. Listing is the complete existing abilities-derived model catalog, without a new pagination contract.
-- Public operations: `GetModelChannelPriorityModels() ([]ModelChannelPriorityModel, error)`, `GetModelChannelPriorityOrder(modelName, group string) (ModelChannelPriorityOrder, error)`, `ReorderModelChannelPriority(move ModelChannelPriorityMove) (ModelChannelPriorityOrder, error)`, `ResetModelChannelPriority(modelName, group, revision string) (ModelChannelPriorityOrder, error)`.
-- B integration helpers: `loadModelChannelPriorityIndex() (map[string]map[string]map[int]int64, error)`; `effectiveChannelPriorityLocked(group, routedModel string, ch *Channel) int64`; `loadModelChannelPriorityOverrides(modelName, group string) (map[int]int64, error)` returns only resolved explicit priorities by channel ID, so callers retain their existing base priority when an ID is absent; `pruneModelChannelPriorityTx(tx *gorm.DB, channelIDs []int) error` deletes only through the supplied transaction and does not publish cache or sync.
-- `publishModelChannelPriorityDeletion(channelIDs []int)` is the shared post-commit removal hook implemented by A and called by B with `channelPublicationLock` held. It takes `channelSyncLock`, removes only the supplied IDs from all index scopes, bumps the cache generation before unlocking, and leaves the existing channel snapshot removal/reload to its current caller.
-- New sentinel errors are `ErrModelPriorityConflict` and `ErrModelPriorityInvalid`. Reuse `ErrChannelPriorityRange`; do not introduce a renamed range error. Controllers use the existing console `common.ApiErrorT` convention for these known errors and send the two new strings to G for frontend translations; no unused backend YAML entries.
-- Discover candidate IDs before acquiring their deterministic ordered channel locks. Channel values used for the revision come from the locked rows, then overrides use a locking current read. Restore accepts only IDs in the current candidate set, validates stored nullable values, and changes only listed IDs. A stale candidate set changes the revision; restore does not introduce rows for arbitrary or removed channel IDs. Materialization replaces only current candidate keys; unrelated stale rows remain until reset.
+### Custom mode
 
-## 7. Frontend
+A committed custom plan is an explicit sequence of `(channel_id, key_entry_id)` with tier/sequence metadata and exact scope revision. It may place a Key from any channel at any position and may split the Keys of one channel. It is not remapped by channel priority/weight changes. Candidate membership and current request eligibility remain live: disabled/removed/inaccessible entries stay visibly in saved order but cannot dispatch; newly eligible candidates absent from the saved plan appear appended after saved entries with a New marker and cannot be treated as a saved reorder until explicit save.
 
-- New section `priority` in `web/src/features/models/section-registry.tsx`. This uses the existing `/models/$section` route; do not add a route file, and do not hand-edit `routeTree.gen.ts`.
-- The section must also be rendered by `web/src/features/models/index.tsx`; F owns that file. E owns the `ModelTabCategory` union in `types.ts` and coordinates its addition with F.
-- API and types live in `web/src/features/models/` (follow how vendors and deployments are structured).
-- UI: a group selector above expandable model rows. A concrete group filters the model catalog through exact `groups` membership; expanding a row mounts that model/group's existing order editor. Keep model search for long catalogs and use existing shared accordion/collapsible components. Do not introduce another page or route.
-  - Compact channel cards show name, ID, current concurrency / limit, type, status, weight, effective priority and source. Channel fallback and model overrides use the same order endpoint. Separate priority tiers with arrows; same-tier cards are weighted peers, not a guaranteed sequential retry chain. Disabled cards stay visibly disabled and outside the dispatchable chain.
-  - Reuse `useChannelConcurrency` and the channel concurrency presentation/formatting. It batches IDs (maximum 200 per request), samples every five seconds and pauses background polling. Mount polling only for the expanded visible model. `current:null` means unknown, `limit:null` means unlimited; never coerce either to zero. Keep the sample scope and stale state available to the user.
-  - All-groups remains an override editing scope, not a claim of one concrete group's actual route. Preserve the existing obsolete-scope reset contract through clearly identified scope management without adding inaccessible models to a concrete group's routable list.
-  - Switching group or auth identity unmounts old editors, undo state and confirmations, aborts old reads, and blocks delayed results from replacing the current view. Preserve existing query identity, revision and cancellation contracts.
-  - Cards retain drag and keyboard reorder, Undo, Reset and conflict/refetch behavior. Radius follows existing theme tokens and shared cards.
-  - Reuse the channel priority components and helpers from `web/src/features/channels/components/channel-priority-*` and `lib/channel-priority-order.ts`. Extract to a shared location only if needed; do not copy-paste.
-  - Existing channel priority ordering and interactions remain unchanged. If shared presentation or gesture helpers need the model page's ascending-ID tie order, add a compatible explicit option whose default preserves the existing channel page behavior.
-  - Undo last move, reset scope with a confirm dialog, conflict error toast plus refetch.
-- Gating: hide the tab without channel read permission; disable writes without channel write.
-- Channel priority guide: add one line saying model priority overrides channel priority for the models that have it.
-- G exclusively owns this copy change in `web/src/features/channels/components/channel-priority-guide.tsx`; F must not edit that file as part of a shared extraction.
-- i18n: flat English keys, all 7 locales, plain wording.
+Within a custom plan, equal-tier candidates preserve the declared weighted-peer semantics without multiplying channel weight by the number of Keys. The persisted plan must carry enough channel-tier grouping/weight semantics to distinguish peers from sequential fallback. Candidates with strictly later priority/tier are fallback after saturation, unavailability, disable or failure. Do not interpret two equal-priority Keys from one channel as two independent channel-weight tickets. Any request-local candidate walk must be deterministic after weighted channel choice.
 
-## 8. Tests (hosted only)
+Changing a drag draft does not persist anything. Explicit save atomically writes custom mode plus the ordered candidate plan under the current revision. Selecting inherit explicitly removes only the custom plan for that exact scope; independent model-disable state and an independently saved inherited within-channel Key order follow their own explicit controls.
 
-- `model/channel_priority_test.go` (extend):
-  - Routing resolution in memory mode and DB mode: the user's A/B example, group vs all-groups, the no-override regression, retry tiers, the normalized-name fallback, untried exclusion.
-  - Missing override table on a slave/startup path: cache reload still publishes channels with the previous index or an initially empty index; DB routing still uses channel priority. Cover `GetChannel` and `GetUntriedSatisfiedChannel` fallback without changing existing weights or retry behavior.
-  - Later-added candidates follow channel priority until the next scope edit; scope revisions include candidate channel priorities and only the applicable override levels.
-- `TestModelChannelPriorityDatabaseMatrix` (new function in the same file; uses the existing DSN env pattern and table prefix):
-  - Migrate twice, materialize, stale revision conflict, restore tri-state (including newly materialized rows whose effective value stayed the same), reset scope isolation (`""` vs a group), prune on all four delete paths, the `""` zero-value pitfall, and length-prefix separation of model/group byte pairs. Use deterministic transaction barriers to cover a MySQL REPEATABLE READ snapshot created before waiting on candidate locks; after the competing edit commits, the stale revision must conflict without overwriting it.
-  - At the override-table level, the same channel has separate `Model-X` and `model-x` scope-key rows: both coexist and reset independently. Cover group spellings that differ only in case as well on all three engines, retaining the two-start migration assertions.
-  - In memory mode, exact map candidates prove that model/group case variants apply their own priorities. MySQL DB-mode case-variant tests preserve the existing abilities behavior; name and document that boundary explicitly. Do not seed impossible case-variant composite abilities keys under a case-insensitive collation or change the abilities schema to satisfy the fixture.
-- CI: change the ci.yml selector at the `TestChannelPriorityDatabaseMatrix` line to `'^(TestChannelPriorityDatabaseMatrix|TestModelChannelPriorityDatabaseMatrix)$'`. Make sure `.github/scripts/released_migration_probe.go` sees the new table after upgrade.
-- Frontend: one new test file `web/src/features/models/__tests__/model-priority.test.tsx`.
-  - Extend that same suite for group-filtered model expansion, fallback versus override order, tied tiers, disabled cards, actual concurrency/unknown/unlimited/stale samples, group-switch cancellation, permissions and existing undo/reset/stale-revision behavior. Reuse existing concurrency fixtures rather than introducing another backend sampling API.
+### New and stale candidates
 
-## 9. Rollback
+Compare current eligible identity pairs to the saved plan. Append every missing eligible pair at the tail in stable channel-ID then allocation-ID order, mark it New, and leave saved entries untouched. Saving captures the visible complete candidate set. A temporarily disabled/ineligible existing identity stays at its saved position, visually marked unavailable/disabled; it is not confused with a newly eligible identity. An allocation whose stable ID is retired remains non-dispatchable. Reused array positions or credentials cannot inherit its stored order.
 
-- The feature is additive. Reverting the code leaves an unused table, which is harmless.
-- With zero rows, routing is identical to today. Emergency off: reset scopes from the UI, or `DELETE FROM model_channel_priorities` (the admin's choice; never done by agents on prod).
+## 4. CAS, undo, reset and revision
+
+Every mutation includes exact model, scope, and expected revision. Under a transaction, reload and lock the authoritative candidate source in deterministic `(channel_id, key_entry_id)` order (where row locking is supported, use the project's shared lock helper). Revalidate candidate identities, allocation config revisions, channel priorities/weights, eligibility-relevant model/group state, current saved mode/plan, and all relevant per-model disable/Key-order state. Recompute the complete candidate revision. A mismatch returns a conflict and writes nothing. Preview is read-only and does not lock/write the route plan.
+
+Revision encodes unambiguous exact model/group, current candidate identities and revisions, effective inherited channel order inputs (when relevant), custom plan state, disable state, and relevant within-channel Key order. Thus a new/removed/reordered allocation, policy edit, candidate eligibility change or competing route edit invalidates stale writes. Avoid revisions based on secret credential bytes.
+
+Undo sends the last accepted operation's exact before/after nullable/presence state and expected current revision. It restores the prior mode, candidate positions, tier data and disable rows only for the operation's scope and IDs; it does not rematerialize other candidates or restore a whole file/state snapshot. Reset requires the current revision, confirms in UI, and removes only all model routing overrides in that exact model/group scope. Reset all-groups does not touch concrete-group state; resetting one group does not touch all-groups or a sibling group. Removing/resetting order never changes the channel or Key's model catalog.
+
+## 5. Stable Key admission and lifetime
+
+### Pool semantics
+
+Use the existing capacity contract from `12-03-key-capacity-accounting`:
+
+- Channel N is the shared pool for allocations whose Key concurrency is unset/null. N=0 is unlimited.
+- Explicit Key K>0 has a strict independent pool and does not consume N.
+- Explicit Key K=0 is unlimited and bypasses channel N.
+- Finite aggregate ceiling is `N + ΣK` for eligible pools; any eligible unlimited pool makes aggregate capacity unlimited.
+- With Redis, count/lease ownership is cluster-wide; without Redis, report instance scope. No local fail-open for a finite pool when configured Redis coordination is unavailable.
+
+### Admission sequence
+
+For each route candidate:
+
+1. Resolve exact active allocation ID, config revision and effective pool identity from authoritative policy.
+2. Attempt atomic admission for this `(channel_id, allocation_id, pool_kind, policy_generation)` before upstream dispatch. The lease descriptor must never contain a raw credential.
+3. On positive independent-Key saturation, exclude that allocation only and try the next eligible allocation, including another Key on the same channel. Shared-pool saturation blocks only inherited/shared candidates; independent pools remain candidates. Do not charge an upstream error retry for this local rejection.
+4. If queued, the grant owns the slot already. Revalidate the same channel, allocation ID/revision, group/model access, route-disabled state and current pool generation before dispatch. Never call Acquire again on a valid grant. If invalid or stale, release the grant once, then select/readmit another candidate.
+5. On upstream retry that selects another allocation, release the prior attempt's lease before admitting the next allocation. Never retain one Key lease and acquire another for one attempt.
+6. Hold one lease through the true request lifetime: HTTP/SSE body and plugin cleanup; each Responses WS turn according to its existing selected-upstream connection contract; task submission exchange only, not remote polling; diagnostics through their request completion. Release on completion, failure, cancellation/disconnect, setup failure and revalidation rejection exactly once.
+
+Preserve existing pin/strict affinity/bound-user/auto-group and upstream retry semantics. If a pin/affinity contract forbids alternate channels, still test eligible Keys within the permitted channel where authorization allows. A capacity rejection is not an upstream health failure and must not disable unrelated Keys or channels. Do not wrap request admission in both an existing channel-level lease and a new allocation-level lease.
+
+## 6. Durable route metrics and TTFT ordering
+
+Reuse the existing performance collection activation/retention behavior unless a code-level incompatibility is found; do not add an unrelated setting or make routing depend on metric availability. Add a separate additive hourly route-stat store keyed by exact model, concrete group, channel ID, stable allocation ID and hour. Aggregate attempt count, success/failure count, elapsed time and a bounded mergeable TTFT distribution. Existing `perf_metrics` model/group aggregates remain unchanged.
+
+For each completed upstream attempt, use the actual selected allocation and attempt start/first-response/end points. Capture TTFT when the first response is observable; failures/no-first-response count toward outcome and elapsed-time stats but not TTFT sample count. The request/consume log lifecycle is irrelevant to persistence. Metric persistence is asynchronous/best effort and cannot block or fail a request. DB outage/missing new table is recorded diagnostically and ordinary relay continues.
+
+Use a portable bounded histogram with fixed documented bucket boundaries/resolution, merged atomically per dialect using supported GORM conflict handling. Return p50/p95 as deterministic nearest-rank bucket estimates and expose sample count so empty samples differ from zero milliseconds. Do not store only sum/count and call the average p50/p95. Bound per-query model/group/route scope and time range. Windows are rolling `1h`, `24h`, `7d` and aggregate actual buckets; endpoints never read logs.
+
+“Sort by TTFT” uses p50 from an explicitly selected window for candidates with samples; stable-sort measured candidates by latency and preserve the relative order of candidates without a sample after measured rows. It creates only a client draft. The server persists it only through the normal explicit save+CAS path; no auto-save, route change, or custom-mode switch occurs on metric query/sort alone.
+
+## 7. API and frontend contract
+
+Keep existing channel-priority APIs and permission behavior intact. Extend/add model-route endpoints for:
+
+- model catalog and available concrete groups;
+- exact model/group order snapshot, mode, revision, candidates, source/tier/weight, channel and Key labels/status/disable state, and New/unavailable state;
+- preview/save custom route plan (preview has no writes);
+- set inherit, inherited Key order, channel model-disable and Key model-disable;
+- reset exact scope and nullable-state undo;
+- bounded route-stat query by model/group and 1h/24h/7d window;
+- batched bounded channel/shared/Key concurrency samples using existing metrics infrastructure where possible.
+
+Use decimal strings for every `int64` allocation identifier, including nested route and concurrency DTOs. Never serialize credential values, credential refs, budget secrets, or provider settings. Server validates candidate IDs against the current exact scope; client-submitted order is not authority for eligibility. Use existing authenticated admin routes and channel read/write permission middleware. Known stale-revision failures map to a stable translatable conflict error.
+
+Frontend layout: one search input and group dropdown; one model per full-width expandable card. Each card displays route candidates as channel+Key entries, not just channel cards. Reuse existing channel-priority reorder/keyboard/undo controls, shared components, status rendering, and channel concurrency polling/context. Add a compatible explicit option to existing shared ordering logic if needed; default behavior of the channel-priority page remains unchanged. Mount batched visible polling only for expanded route entries and preserve unknown/unlimited/stale distinctions. Group change or auth/session change cancels old requests and clears prior draft/confirmation/expanded identity so stale results never replace current routes. Keep all new text in seven locales.
+
+## 8. Existing source anchors and integration constraints
+
+Existing relevant behavior in the current tree (anchors for implementation review, not authorization to edit):
+
+- Channel priority routing: `model/channel_cache.go`, `model/channel_constraint.go`, `model/ability.go`; current model/channel priority storage: `model/model_channel_priority.go`.
+- Stable Key identity and selection: `model/channel_key_entry.go` (`ChannelAllocation`, `GetNextEnabledKeyFor`) and `model/channel.go` (`KeyEntryIDs`, Key selection and delete paths).
+- Request selection/admission/wait/revalidation: `service/channel_select.go`, `middleware/distributor.go`, `controller/relay.go`, `service/channel_capacity.go`, `service/channel_wait.go`.
+- WS and tasks have special lifetimes: `relay/responses_websocket.go`, `controller/relay.go`, `service/midjourney.go` and their task/diagnostic callers. The allocation lease must attach to the actual selected allocation at each boundary, not the channel alone.
+- Performance source: `relay/common/relay_info.go` exposes first-response timing; `pkg/perf_metrics/metrics.go` records once per completed request and `model/perf_metric.go` stores model/group aggregates. Key route metrics require selected allocation identity and a separate aggregate dimension; do not mislabel existing model/group aggregates as Key measurements.
+- Existing UI: `web/src/features/models/components/model-priority-section.tsx`, `model-priority-list.tsx`, `hooks/use-model-priority-order.ts`; concurrency reuse: `web/src/features/channels/hooks/use-channel-concurrency.ts`, `components/channel-concurrency-context.tsx`; drag/order helpers: `web/src/features/channels/components/channel-priority-*` and `lib/channel-priority-order.ts`.
+
+These anchors show integration boundaries. Their present APIs do not yet constitute the Key-level route implementation; in particular channel-only candidate IDs cannot encode a split/cross-channel Key sequence.
+
+## 9. Hosted verification gates
+
+No local build/test/lint/format/typecheck/install/database probe. Root records exact final SHA and GitHub Actions run IDs. Changes to any database schema or behavior require real SQLite, MySQL and PostgreSQL hosted verification, fresh startup twice and latest released schema upgrade twice. Preserve the current channel-priority rows and allocations. Routing tests must cover memory-cache and DB mode, cache warm/reload, model exact/alias fallback, all-groups vs concrete groups, case-distinct exact scopes, missing new table fallback, stale CAS, tri-state undo, reset isolation and delete/retirement behavior.
+
+Use existing test suites where suitable; avoid scattering duplicate tests across model/controller/service/UI. At minimum hosted end-to-end coverage must assert:
+
+- stable decimal-string ID round-trip, duplicate credential/distinct allocation identity, reorder by ID after allocation reorder;
+- inherit live channel priority/weight; custom freeze after explicit save; inherit reversion; same-channel Key ordering and cross-channel order;
+- weighted ties do not gain extra channel weight from multiple Keys; tier fallback and local disable/saturation do not spend upstream retries;
+- New candidate append/marker/save; disabled/ineligible positions and re-enable; model remains visible with no dispatchable entries;
+- Key allowed group subset/inherit and model mapping/scope, bound user, pins, affinity and auto group behavior;
+- shared/independent/unlimited admission, grant-without-double-acquire, stale grant release, prior lease release before alternate admission, stream/WS/task/diagnostic lifetime and exact-once release;
+- durable per-route hourly stats survive log deletion and contain correct model/group/channel/Key; p50/p95 and zero-sample behavior; TTFT draft does not persist until CAS save;
+- permission and auth-identity boundaries, cancellation on group/model/session switch, stale-result rejection and all locale strings;
+- current channel priority APIs/UI and existing model/Key catalogs remain unchanged outside this task's explicit route view.
+
+## 10. Rollback and missing decisions
+
+Rollback code while retaining additive tables/rows is safe only if every router/read path falls back to the exact legacy inherited channel/Key behavior when the feature code is absent. Do not delete production policy or metric rows during rollback. An operator may reset policies through the supported exact-scope API.
+
+Product semantics are confirmed. Remaining blockers are technical and must be resolved in source ownership review before implementation: (1) publish an allocation-level capacity target/admission API from the capacity owner that handles policy-generation transitions and queued grants without double acquisition; (2) identify the existing authoritative dispatch attempt completion hooks for every HTTP/SSE/WS/task/diagnostic path so leases and TTFT samples bind to the selected allocation; (3) define how channel weighted-peer selection coexists with a freely ordered cross-channel Key plan while preserving the required no-weight-multiplication invariant; (4) extend route priority APIs and the concurrency response with bounded allocation-ID sampling without exposing credentials; (5) choose and document mergeable histogram boundaries and existing performance-setting retention semantics. These are implementation handoff blockers, not unresolved user questions. Root must resolve them with owners and hosted proofs before source scope is opened.

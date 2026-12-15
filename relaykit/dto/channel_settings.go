@@ -27,6 +27,10 @@ type ChannelSettings struct {
 	// MaxConcurrentRequests limits active attempts across all keys of this channel.
 	// Nil and zero leave admission unlimited.
 	MaxConcurrentRequests *int `json:"max_concurrent_requests,omitempty"`
+	// Only received upstream HTTP 429 responses count, never local admission refusals.
+	AvoidAfter429Enabled         bool `json:"avoid_after_429_enabled,omitempty"`
+	AvoidAfter429Threshold       *int `json:"avoid_after_429_threshold,omitempty"`
+	AvoidAfter429CooldownSeconds *int `json:"avoid_after_429_cooldown_seconds,omitempty"`
 	// Nil inherits the global first response-body byte timeout; zero disables it.
 	UpstreamFirstByteTimeoutSeconds *int   `json:"upstream_first_byte_timeout_seconds,omitempty"`
 	TaskPluginKey                   string `json:"task_plugin_key,omitempty"`
@@ -197,6 +201,12 @@ func (s *ChannelSettings) ValidateSupportedEndpoints() error {
 func (s *ChannelSettings) ValidateRequestLimits() error {
 	if s == nil {
 		return nil
+	}
+	if s.AvoidAfter429Threshold != nil && (*s.AvoidAfter429Threshold < channel429AvoidLimits.ThresholdMin || *s.AvoidAfter429Threshold > channel429AvoidLimits.ThresholdMax) {
+		return fmt.Errorf("avoid_after_429_threshold must be 1 or 2")
+	}
+	if s.AvoidAfter429CooldownSeconds != nil && (*s.AvoidAfter429CooldownSeconds < channel429AvoidLimits.CooldownMin || *s.AvoidAfter429CooldownSeconds > channel429AvoidLimits.CooldownMax) {
+		return fmt.Errorf("avoid_after_429_cooldown_seconds must be an integer between %d and %d", channel429AvoidLimits.CooldownMin, channel429AvoidLimits.CooldownMax)
 	}
 	if s.MaxConcurrentRequests != nil && (*s.MaxConcurrentRequests < 0 || *s.MaxConcurrentRequests > MaxChannelConcurrentRequests) {
 		return fmt.Errorf("max_concurrent_requests must be an integer between 0 and 1000000")

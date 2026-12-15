@@ -22,6 +22,7 @@ import type {
   ConfirmPaymentComplianceResponse,
   FetchUpstreamRatiosRequest,
   LogCleanupTask,
+  LogStorageSummaryData,
   SystemOptionsResponse,
   SystemTaskListResponse,
   SystemTaskFilters,
@@ -34,6 +35,14 @@ import type {
   UpstreamRatiosResponse,
   UsageStatisticsVerificationTask,
 } from './types'
+
+export async function getLogStorageSummary(signal?: AbortSignal) {
+  const res = await api.get<{
+    success: boolean
+    data: LogStorageSummaryData
+  }>('/api/option/log_storage', { signal })
+  return res.data
+}
 
 export async function getSystemOptions() {
   const res = await api.get<SystemOptionsResponse>('/api/option/')

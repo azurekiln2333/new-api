@@ -346,6 +346,105 @@ func TestCriticalRateLimitLoginPreservesExistingRedisCounter(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(engine, "/register", "192.0.2.80:12345").Code)
 }
 
+func TestRateLimitedResponseNegotiatesHTMLWithoutChangingJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		accept string
+		html   bool
+	}{
+		{name: "page navigation", method: http.MethodGet, path: "/channels", accept: "text/html,application/xhtml+xml", html: true},
+		{name: "page HEAD", method: http.MethodHead, path: "/channels", accept: "text/html", html: true},
+		{name: "JSON API", method: http.MethodGet, path: "/api/channel", accept: "application/json"},
+		{name: "API with HTML accept", method: http.MethodGet, path: "/api/channel", accept: "text/html"},
+		{name: "relay with HTML accept", method: http.MethodGet, path: "/v1/models", accept: "text/html"},
+		{name: "JSON page request", method: http.MethodGet, path: "/channels", accept: "application/json"},
+		{name: "POST is not navigation", method: http.MethodPost, path: "/channels", accept: "text/html"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := gin.New()
+			engine.Any(tc.path, func(c *gin.Context) {
+				c.Header("X-RateLimit-Remaining", "0")
+				writeRateLimited(c, 37)
+			}, func(c *gin.Context) {
+				t.Error("a rejected request must not reach the handler")
+			})
+			request := httptest.NewRequest(tc.method, tc.path, nil)
+			request.Header.Set("Accept", tc.accept)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+
+			require.Equal(t, http.StatusTooManyRequests, response.Code)
+			assert.Equal(t, "37", response.Header().Get("Retry-After"))
+			assert.Equal(t, "0", response.Header().Get("X-RateLimit-Remaining"))
+			if !tc.html {
+				assert.Contains(t, response.Header().Get("Content-Type"), "application/json")
+				assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, response.Body.String())
+				return
+			}
+			assert.Equal(t, "text/html; charset=utf-8", response.Header().Get("Content-Type"))
+			assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			if tc.method == http.MethodHead {
+				assert.Empty(t, response.Body.String())
+				return
+			}
+			assert.Contains(t, response.Body.String(), "请求过多 / Too many requests")
+			assert.Contains(t, response.Body.String(), "Please retry in 37 seconds")
+			assert.Contains(t, response.Body.String(), "<svg")
+			assert.Contains(t, response.Body.String(), `onclick="location.reload()"`)
+			assert.NotContains(t, response.Body.String(), "RATE_LIMIT_EXCEEDED")
+		})
+	}
+}
+
+func TestGlobalWebRateLimitReturnsHTMLForSPAFallbackWithoutHTMLAccept(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	useRateLimitMiniRedis(t)
+	previousEnable, previousNum, previousDuration := common.GlobalWebRateLimitEnable, common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration
+	previousStaticEnable := common.GlobalStaticRateLimitEnable
+	common.GlobalWebRateLimitEnable, common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration = true, 1, 41
+	common.GlobalStaticRateLimitEnable = false
+	t.Cleanup(func() {
+		common.GlobalWebRateLimitEnable, common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration = previousEnable, previousNum, previousDuration
+		common.GlobalStaticRateLimitEnable = previousStaticEnable
+	})
+	frontendFS := static.LocalFile(t.TempDir(), false)
+	engine := gin.New()
+	require.NoError(t, engine.SetTrustedProxies(nil))
+	engine.NoRoute(GlobalWebRateLimit(frontendFS), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	const remoteAddr = "192.0.2.71:12345"
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(engine, "/channels", remoteAddr).Code)
+
+	for _, tc := range []struct {
+		path   string
+		accept string
+		html   bool
+	}{
+		{path: "/channels", html: true},
+		{path: "/channels", accept: "*/*", html: true},
+		{path: "/channels", accept: "application/json"},
+		{path: "/api/missing"},
+		{path: "/v1/missing"},
+		{path: "/assets/missing.js"},
+	} {
+		request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		request.RemoteAddr = remoteAddr
+		request.Header.Set("Accept", tc.accept)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusTooManyRequests, response.Code)
+		assert.Equal(t, "41", response.Header().Get("Retry-After"))
+		if tc.html {
+			assert.Equal(t, "text/html; charset=utf-8", response.Header().Get("Content-Type"))
+			assert.Contains(t, response.Body.String(), "Please retry in 41 seconds")
+		} else {
+			assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, response.Body.String())
+		}
+	}
+}
+
 func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousWebEnable, previousWebNum, previousWebDuration := common.GlobalWebRateLimitEnable, common.GlobalWebRateLimitNum, common.GlobalWebRateLimitDuration

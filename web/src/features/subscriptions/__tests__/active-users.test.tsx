@@ -34,6 +34,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
 import { ActiveUsersTable } from '../components/active-users-table'
+import { SubscriptionPurchaseDialog } from '../components/dialogs/subscription-purchase-dialog'
 import { Subscriptions } from '../index'
 import { formatTimestamp } from '../lib'
 import type {
@@ -164,6 +165,126 @@ describe('effective subscription users table', () => {
         },
       }
     })
+  })
+
+  it('Generate codes opens the existing redemption drawer with the selected plan and code-only policy survives editing', async () => {
+    const plan = {
+      id: 7,
+      title: 'Launch Pro',
+      price_amount: 5,
+      currency: 'USD',
+      duration_unit: 'day',
+      duration_value: 7,
+      quota_reset_period: 'never',
+      enabled: true,
+      redeem_only: true,
+      sort_order: 0,
+      max_purchase_per_user: 1,
+      total_amount: 5000,
+    }
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url === '/api/subscription/admin/plans') {
+        return { data: { success: true, data: [{ plan }] } }
+      }
+      if (url === '/api/option/') {
+        return {
+          data: {
+            success: true,
+            data: [
+              { key: 'payment_setting.compliance_confirmed', value: 'true' },
+              { key: 'payment_setting.compliance_terms_version', value: 'v1' },
+            ],
+          },
+        }
+      }
+      return { data: { success: true, data: [] } }
+    })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    renderWithClient(<Subscriptions />)
+    await user.click(
+      await screen.findByRole('button', { name: 'Generate codes' })
+    )
+    const drawer = await screen.findByRole('dialog', {
+      name: 'Create Redemption Code',
+    })
+    await waitFor(() =>
+      expect(
+        within(drawer).getByRole('combobox', { name: 'Subscription plan' })
+      ).toHaveValue('Launch Pro')
+    )
+    expect(within(drawer).getByRole('combobox', { name: 'Type' })).toHaveValue(
+      'Subscription'
+    )
+    await waitFor(() =>
+      expect(
+        within(drawer).getByRole('textbox', { name: 'Name' })
+      ).toHaveFocus()
+    )
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(drawer).not.toBeInTheDocument())
+    expect(post).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    const edit = await screen.findByRole('dialog', { name: 'Update plan info' })
+    const policy = within(edit).getByRole('switch', {
+      name: 'Redeem-code only',
+    })
+    expect(policy).toBeChecked()
+    await user.click(policy)
+    await user.click(within(edit).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/subscription/admin/plans/7',
+        expect.objectContaining({
+          plan: expect.objectContaining({ redeem_only: false }),
+        })
+      )
+    )
+  })
+
+  it('a code-only plan presents redemption instructions instead of payment controls', async () => {
+    renderWithClient(
+      <SubscriptionPurchaseDialog
+        open
+        onOpenChange={() => undefined}
+        plan={{
+          plan: {
+            id: 7,
+            title: 'Launch Pro',
+            price_amount: 5,
+            currency: 'USD',
+            duration_unit: 'day',
+            duration_value: 7,
+            quota_reset_period: 'never',
+            enabled: true,
+            redeem_only: true,
+            sort_order: 0,
+            allow_balance_pay: true,
+            allow_wallet_overflow: true,
+            max_purchase_per_user: 0,
+            total_amount: 5000,
+          },
+        }}
+        enableStripe
+        enableCreem
+        enableOnlineTopUp
+        epayMethods={[]}
+      />
+    )
+    expect(
+      await screen.findByText(
+        'This plan is available only through redemption codes'
+      )
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: /Pay|Redeem|Stripe|Creem/ })
+    ).not.toBeInTheDocument()
   })
 
   it('shows one row for every returned subscription and its user/plan dates', async () => {

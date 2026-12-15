@@ -78,7 +78,7 @@ export function useModelKeyRouteDrag(options: {
     remaining.splice(index, 0, next.id)
     if (remaining.every((id, i) => id === ids[i])) return
     const handle = root.current?.querySelector<HTMLButtonElement>(
-      `[data-route-entry-id="${next.id}"] button`
+      `[data-route-entry-id="${next.id}"] [data-key-route-drag-handle]`
     )
     const restoreFocus = handle === document.activeElement
     void latest.current.save(remaining, revision).then(() => {

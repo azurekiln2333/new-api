@@ -64,6 +64,7 @@ import {
   formatModelName,
   decodeBillingExprB64,
   getTieredBillingSummary,
+  getLogKeyLabel,
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
@@ -432,38 +433,36 @@ export function useCommonLogsColumns(
               : `#${log.channel}`
             const channelIdDisplay = `#${log.channel}`
             const channelName = sensitiveVisible ? log.channel_name : '••••'
-            const multiKeyIndex = other?.admin_info?.multi_key_index
-            const showMultiKeyIndex =
-              other?.admin_info?.is_multi_key === true &&
-              typeof multiKeyIndex === 'number' &&
-              Number.isFinite(multiKeyIndex)
+            const keyLabel = getLogKeyLabel(other)
+            const displayedKeyLabel = sensitiveVisible ? keyLabel : '••••'
 
             return (
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger
+                    tabIndex={0}
                     render={
-                      <div className='flex max-w-[160px] flex-col gap-0.5' />
+                      <div className='flex w-full max-w-[160px] min-w-0 flex-col gap-0.5' />
                     }
                   >
-                    <div className='relative inline-flex w-fit items-center gap-1'>
+                    <div className='relative flex w-full min-w-0 items-center gap-1'>
                       <StatusBadge
                         label={channelIdDisplay}
                         autoColor={String(log.channel)}
                         copyText={String(log.channel)}
                         size='sm'
                         showDot={false}
-                        className='font-mono'
+                        className='shrink-0 font-mono'
                       />
-                      {showMultiKeyIndex && (
+                      {keyLabel !== null && (
                         <StatusBadge
-                          label={String(multiKeyIndex)}
+                          label={displayedKeyLabel ?? undefined}
                           size='sm'
                           showDot={false}
                           copyable={false}
                           variant='neutral'
-                          className='h-5 min-w-5 justify-center rounded-full px-1 font-mono text-xs'
-                          aria-label={`${t('Key')} ${multiKeyIndex}`}
+                          className='h-5 min-w-5 justify-center overflow-hidden rounded-full px-1 font-mono text-xs'
+                          aria-label={`${t('Key')} ${displayedKeyLabel}`}
                         />
                       )}
                       {hasRetryChain && (
@@ -525,9 +524,9 @@ export function useCommonLogsColumns(
                       </span>
                     )}
                   </TooltipTrigger>
-                  <TooltipContent>
-                    <div className='space-y-1'>
-                      <p>
+                  <TooltipContent className='max-w-[min(20rem,calc(100vw-2rem))] whitespace-normal'>
+                    <div className='min-w-0 space-y-1 [overflow-wrap:anywhere]'>
+                      <p className='whitespace-pre-wrap'>
                         {sensitiveVisible ? channelDisplay : channelIdDisplay}
                       </p>
                       {channelChain && (
@@ -535,9 +534,9 @@ export function useCommonLogsColumns(
                           {t('Chain')}: {channelChain}
                         </p>
                       )}
-                      {showMultiKeyIndex && (
-                        <p className='text-muted-foreground text-xs'>
-                          {t('Key')}: {multiKeyIndex}
+                      {keyLabel !== null && (
+                        <p className='text-muted-foreground text-xs whitespace-pre-wrap'>
+                          {t('Key')}: {displayedKeyLabel}
                         </p>
                       )}
                       {affinity && (

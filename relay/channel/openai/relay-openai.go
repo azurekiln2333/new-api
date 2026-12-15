@@ -21,6 +21,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// observeUpstreamServiceTier records the served tier without inferring it from
+// the request or letting an omitted or empty later value erase it.
+func observeUpstreamServiceTier(info *relaycommon.RelayInfo, payload []byte, path string) {
+	tier := ojson.GetBytes(payload, path)
+	if tier.Type == ojson.String && tier.Str != "" {
+		info.UpstreamServiceTier = tier.Str
+	}
+}
+
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
 	if data == "" {
 		return nil
@@ -226,6 +235,7 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 		return
 	}
+	observeUpstreamServiceTier(info, common.StringToByteSlice(data), "service_tier")
 	for _, choice := range streamResponse.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			if *choice.FinishReason == constant.FinishReasonContentFilter {
@@ -305,6 +315,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	observeUpstreamServiceTier(info, responseBody, "service_tier")
 	info.ObserveResponseModel(simpleResponse.Model)
 	for _, choice := range simpleResponse.Choices {
 		if choice.FinishReason == constant.FinishReasonContentFilter {

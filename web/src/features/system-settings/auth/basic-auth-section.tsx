@@ -51,6 +51,7 @@ const basicAuthSchema = z.object({
   RegisterEnabled: z.boolean(),
   InviteRegisterEnabled: z.boolean(),
   RegisterAffiliateLinkEnabled: z.boolean(),
+  AffiliateCardEnabled: z.boolean(),
   LoginVerificationRequiredEnabled: z.boolean(),
   EmailDomainRestrictionEnabled: z.boolean(),
   EmailAliasRestrictionEnabled: z.boolean(),
@@ -189,6 +190,28 @@ export function BasicAuthSection({ defaultValues }: BasicAuthSectionProps) {
                   <FormDescription>
                     {t(
                       'Referral links attribute the inviter and rewards. They never replace a required invitation code.'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='AffiliateCardEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Show the referral card in Wallet')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>

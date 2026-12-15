@@ -839,6 +839,18 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
+          {other?.upstream_service_tier && (
+            <DetailRow
+              label={t('Upstream service tier')}
+              value={
+                other.upstream_service_tier === 'priority'
+                  ? t('Fast (priority)')
+                  : other.upstream_service_tier
+              }
+              mono
+            />
+          )}
+
           {(props.log.group || other?.group) && (
             <DetailRow
               label={t('Group')}

@@ -223,6 +223,114 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 			limited := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}
 
+			t.Run("diagnostic hydration retains its allocation and rejects a changed key", func(t *testing.T) {
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "legacy-diagnostic-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				channel.SetSetting(limited)
+				require.NoError(t, db.Create(channel).Error)
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				allocation, err := service.DiagnosticChannelAllocation(channel, 0, t.Context())
+				require.NoError(t, err)
+				projected, ok := channel.ChannelAllocationByPosition(0)
+				require.True(t, ok, "the caller must retain the migrated identity for its reload")
+				assert.True(t, service.SameDiagnosticAllocation(allocation, projected))
+				assert.Positive(t, projected.EntryID)
+				assert.Positive(t, projected.Revision)
+				stale := *channel
+				stale.KeyEntryIDs, stale.KeyEntryRevisions = nil, nil
+				stale.Key = "different-diagnostic-key"
+				_, err = service.DiagnosticChannelAllocation(&stale, 0, t.Context())
+				require.ErrorContains(t, err, "channel key configuration changed during admission")
+			})
+
+			t.Run("management holds the selected independent Key through body close", func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					_, _ = io.WriteString(w, "managed")
+				}))
+				t.Cleanup(upstream.Close)
+				channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "shared-key\nindependent-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+				channel.SetSetting(limited)
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[1]).Update("max_concurrent_requests", 1).Error)
+				current, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+				require.NoError(t, err)
+				sharedAllocation, ok := current.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				independent, ok := current.ChannelAllocationByPosition(1)
+				require.True(t, ok)
+				shared, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), sharedAllocation)
+				require.Nil(t, apiErr)
+				t.Cleanup(shared.Release)
+				admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
+				t.Cleanup(admission.Close)
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+				require.NoError(t, err)
+				response, err := service.DoChannelManagementRequest(service.ChannelManagementCall{Request: request, Settings: limited, ChannelID: channel.Id, Admission: admission, Allocation: independent})
+				require.NoError(t, err, "a saturated shared pool must not block an independent Key")
+				t.Cleanup(func() { require.NoError(t, response.Body.Close()) })
+				_, apiErr = service.AcquireAllocationChannelCapacity(t.Context(), independent)
+				require.NotNil(t, apiErr, "the response still owns the independent Key slot")
+				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
+				_, apiErr = service.AcquireAllocationChannelCapacity(t.Context(), sharedAllocation)
+				require.NotNil(t, apiErr, "the original shared owner must remain counted")
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, err)
+				assert.Equal(t, "managed", string(body))
+				require.NoError(t, response.Body.Close())
+				require.NoError(t, response.Body.Close(), "release remains idempotent")
+				again, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), independent)
+				require.Nil(t, apiErr)
+				again.Release()
+				assert.EqualValues(t, 1, calls.Load())
+			})
+
+			t.Run("management rejects a different Key revision or limit after admission", func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					w.WriteHeader(http.StatusOK)
+				}))
+				t.Cleanup(upstream.Close)
+				for _, change := range []string{"identity", "revision", "limit"} {
+					t.Run(change, func(t *testing.T) {
+						channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "first-management-key\nsecond-management-key", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+						channel.SetSetting(limited)
+						require.NoError(t, channel.Insert())
+						t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+						allocation, ok := channel.ChannelAllocationByPosition(0)
+						require.True(t, ok)
+						selected := allocation
+						admission := service.NewChannelDiagnosticAdmission(t.Context(), 0)
+						t.Cleanup(admission.Close)
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+						require.NoError(t, err)
+						response, err := service.DoChannelManagementRequest(service.ChannelManagementCall{
+							Request: request, Settings: limited, ChannelID: channel.Id, Admission: admission, Allocation: allocation,
+							ReloadAllocation: func() (model.ChannelAllocation, error) { return selected, nil },
+							Reload: func() (*http.Request, dto.ChannelSettings, error) {
+								switch change {
+								case "identity":
+									selected, _ = channel.ChannelAllocationByPosition(1)
+								case "revision":
+									selected.Revision++
+								case "limit":
+									selected.MaxConcurrentRequests = common.GetPointer(0)
+								}
+								return request.Clone(t.Context()), limited, nil
+							},
+						})
+						require.ErrorContains(t, err, "channel key configuration changed during admission")
+						assert.Nil(t, response)
+						lease, apiErr := service.AcquireAllocationChannelCapacity(t.Context(), allocation)
+						require.Nil(t, apiErr, "rejected reload must release its lease")
+						lease.Release()
+					})
+				}
+				assert.Zero(t, calls.Load(), "a stale grant must never reach upstream")
+			})
+
 			t.Run("reloads settings and key while keeping one lease across requests", func(t *testing.T) {
 				type sentRequest struct{ path, authorization, key, header, host string }
 				requests := make(chan sentRequest, 2)
@@ -247,9 +355,21 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				}))
 				t.Cleanup(server.Close)
 				channel := &model.Channel{Type: constant.ChannelTypeNewAPI, BaseURL: &server.URL, Key: "sk-stale", Name: t.Name(), Status: common.ChannelStatusManuallyDisabled}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
+				originalAllocation, ok := channel.ChannelAllocationByPosition(0)
+				require.True(t, ok)
+				_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+					current.Key = "sk-current"
+					return nil
+				})
+				require.NoError(t, err)
+				currentAllocation := channelCapacityAllocationForTest(t, channel.Id, 0)
+				assert.Equal(t, originalAllocation.EntryID, currentAllocation.EntryID, "single-Key rotation preserves its stable identity")
+				assert.Greater(t, currentAllocation.Revision, originalAllocation.Revision)
+				assert.Equal(t, "sk-current", currentAllocation.Key)
+				assert.Equal(t, "sk-stale", channel.Key, "the caller intentionally keeps its pre-rotation source")
 				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
-					"key": "sk-current", "setting": `{"max_concurrent_requests":1}`,
+					"setting":         `{"max_concurrent_requests":1}`,
 					"header_override": `{"X-Key":"{api_key}","X-Static":"current","Host":"balance.example"}`,
 				}).Error)
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -268,7 +388,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				case <-ctx.Done():
 					require.FailNow(t, "balance request did not reach upstream")
 				}
-				lease, apiErr := service.AcquireChannelCapacity(ctx, channel.Id, limited)
+				lease, apiErr := service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 0))
 				lease.Release()
 				require.NotNil(t, apiErr, "the balance operation must hold capacity until its last body closes")
 				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
@@ -281,9 +401,10 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				require.NoError(t, queryErr)
 				assert.Equal(t, 7.0, result.Balance)
 				assert.Equal(t, 7.0, channel.Balance)
+				assert.Equal(t, "sk-stale", channel.Key, "the original caller snapshot is not rewritten by authoritative admission reload")
 				assert.Equal(t, sentRequest{"/api/usage/token/", "Bearer sk-current", "sk-current", "current", "balance.example"}, <-requests)
 				assert.Equal(t, sentRequest{"/api/status", "", "sk-current", "current", "balance.example"}, <-requests)
-				lease, apiErr = service.AcquireChannelCapacity(ctx, channel.Id, limited)
+				lease, apiErr = service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 0))
 				require.Nil(t, apiErr)
 				lease.Release()
 			})
@@ -300,7 +421,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				t.Cleanup(server.Close)
 				setting := `{"max_concurrent_requests":1}`
 				channel := &model.Channel{Type: constant.ChannelTypeSub2API, BaseURL: &server.URL, Key: "sk-cancel", Name: t.Name(), Balance: 17, Setting: &setting, Status: common.ChannelStatusEnabled}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				done := make(chan struct{})
 				go func() { defer close(done); updateBalanceInRunContext(ctx, channel) }()
@@ -325,7 +446,7 @@ func TestChannelBalanceManagementDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, 17.0, stored.Balance)
 				assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
-				lease, apiErr := service.AcquireChannelCapacity(context.Background(), channel.Id, limited)
+				lease, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channel.Id, 0))
 				require.Nil(t, apiErr)
 				lease.Release()
 			})
@@ -507,7 +628,7 @@ export function refresh(ctx) {
 									channel.Key += "\n" + second
 									channel.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{0: 42}, MultiKeyModels: map[int][]string{0: {"model-first"}}}
 								}
-								require.NoError(t, db.Create(channel).Error)
+								require.NoError(t, channel.Insert())
 
 								if changed == "own refresh" || changed == "stored replacement used by retry" {
 									balances, detail, err := updatePluginChannelBalanceContext(context.Background(), channel, refreshPlugin, false)
@@ -615,7 +736,16 @@ export function refresh(ctx) {
 										return
 									}
 									if len(tc.updates) > 0 {
-										if err := db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(tc.updates).Error; err != nil {
+										var err error
+										if key, changed := tc.updates["key"].(string); changed {
+											_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+												current.Key = key
+												return nil
+											})
+										} else {
+											err = db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(tc.updates).Error
+										}
+										if err != nil {
 											t.Errorf("change channel while balance is pending: %v", err)
 											w.WriteHeader(http.StatusInternalServerError)
 											return
@@ -632,7 +762,7 @@ export function refresh(ctx) {
 								if provider == "plugin" {
 									channel.Type = constant.ChannelTypeTaskPlugin
 								}
-								require.NoError(t, db.Create(channel).Error)
+								require.NoError(t, channel.Insert())
 								common.MemoryCacheEnabled = cached
 								t.Cleanup(func() { common.MemoryCacheEnabled = false })
 								if cached {
@@ -669,7 +799,15 @@ export function refresh(ctx) {
 						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							requests.Add(1)
 							if r.URL.Path == "/second" && r.Header.Get("Authorization") == "Bearer sk-second" {
-								assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								if key, changed := updates["key"].(string); changed {
+									_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+										current.Key = key
+										return nil
+									})
+									assert.NoError(t, err)
+								} else {
+									assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								}
 							}
 							_, _ = io.WriteString(w, `{"amount":9}`)
 						}))
@@ -677,7 +815,7 @@ export function refresh(ctx) {
 						setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 						channel = &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled, Balance: 17,
 							ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-						require.NoError(t, db.Create(channel).Error)
+						require.NoError(t, channel.Insert())
 						initial, err := model.UpdateChannelBalanceDetail(channel.Id, func(*model.ChannelBalanceDetail) (*model.ChannelBalanceDetail, *float64) {
 							return &model.ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{Amount: common.GetPointer(17.0), Currency: "USD"}, Keys: map[string]model.ChannelBalanceDetail{"0": {BalanceResult: jsplugin.BalanceResult{Amount: common.GetPointer(17.0), Currency: "USD"}}}}, nil
 						})
@@ -689,7 +827,15 @@ export function refresh(ctx) {
 							require.ErrorIs(t, err, context.Canceled)
 						} else {
 							if strings.HasSuffix(changed, "before admission") {
-								require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								if key, keyChanged := updates["key"].(string); keyChanged {
+									_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+										current.Key = key
+										return nil
+									})
+									require.NoError(t, err)
+								} else {
+									require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+								}
 							}
 							_, _, err = updatePluginChannelBalanceContext(context.Background(), channel, plugin, false)
 							require.Error(t, err)
@@ -698,8 +844,8 @@ export function refresh(ctx) {
 						require.NoError(t, err)
 						assert.Equal(t, 17.0, stored.Balance)
 						assert.Equal(t, initial, stored.GetBalanceDetail(), "stale results and policy errors must not overwrite current indexed details")
-						if changed == "binding before admission" || changed == "canceled persistence" {
-							assert.Zero(t, requests.Load())
+						if changed == "binding before admission" || changed == "key before admission" || changed == "disabled key" || changed == "replaced key" || changed == "canceled persistence" {
+							assert.Zero(t, requests.Load(), "stale binding/key, disabled Key and canceled persistence must be rejected before upstream")
 						}
 					})
 				}
@@ -715,7 +861,11 @@ export function refresh(ctx) {
 					if r.Header.Get("Authorization") == "Bearer sk-first" {
 						info := channel.ChannelInfo
 						info.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
-						assert.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("channel_info", info).Error)
+						_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+							current.ChannelInfo = info
+							return nil
+						})
+						assert.NoError(t, err)
 						_, _ = io.WriteString(w, `{"amount":0}`)
 						return
 					}
@@ -725,7 +875,7 @@ export function refresh(ctx) {
 				setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 				channel = &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled, AutoBan: common.GetPointer(1),
 					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				updateBalanceInRunContext(context.Background(), channel)
 				stored, err := model.GetChannelById(channel.Id, true)
 				require.NoError(t, err)
@@ -757,7 +907,7 @@ export function refresh(ctx) {
 				headers := `{"X-Key":"{api_key}"}`
 				channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-enabled\nsk-disabled", Name: t.Name(), Setting: &setting, HeaderOverride: &headers, Status: common.ChannelStatusManuallyDisabled,
 					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled}}}
-				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.Insert())
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				var result jsplugin.BalanceResult
 				var queryErr error
@@ -774,7 +924,7 @@ export function refresh(ctx) {
 				case <-ctx.Done():
 					require.FailNow(t, "plugin balance did not reach upstream")
 				}
-				lease, apiErr := service.AcquireChannelCapacity(ctx, channel.Id, limited)
+				lease, apiErr := service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 1))
 				lease.Release()
 				require.NotNil(t, apiErr)
 				assert.Equal(t, types.ErrorCodeChannelCapacitySaturated, apiErr.GetErrorCode())
@@ -789,7 +939,7 @@ export function refresh(ctx) {
 				assert.Equal(t, 9.0, *result.Amount)
 				assert.Equal(t, "/first Bearer sk-disabled sk-disabled", <-requests)
 				assert.Equal(t, "/second Bearer sk-disabled sk-disabled", <-requests)
-				lease, apiErr = service.AcquireChannelCapacity(ctx, channel.Id, limited)
+				lease, apiErr = service.AcquireAllocationChannelCapacity(ctx, channelCapacityAllocationForTest(t, channel.Id, 1))
 				require.Nil(t, apiErr)
 				lease.Release()
 			})
@@ -803,9 +953,12 @@ export function refresh(ctx) {
 						setting := fmt.Sprintf(`{"task_plugin_key":%q,"max_concurrent_requests":1}`, pluginKey)
 						channel := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "sk-first\nsk-second", Name: t.Name(), Setting: &setting, Status: common.ChannelStatusEnabled,
 							ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
-						require.NoError(t, db.Create(channel).Error)
+						require.NoError(t, channel.Insert())
+						originalAllocation, ok := channel.ChannelAllocationByPosition(1)
+						require.True(t, ok)
 						updates := map[string]any{}
 						wantErr := ""
+						var err error
 						switch changed {
 						case "disabled channel":
 							updates["status"], wantErr = common.ChannelStatusManuallyDisabled, "channel is no longer enabled"
@@ -820,14 +973,42 @@ export function refresh(ctx) {
 						case "built-in multi-key":
 							updates["type"], wantErr = constant.ChannelTypeNewAPI, "Multi-key channels do not support balance queries"
 						}
-						require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+						if changed == "disabled key" {
+							_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+								current.ChannelInfo = updates["channel_info"].(model.ChannelInfo)
+								return nil
+							})
+						} else if changed == "replaced key" {
+							_, err = model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+								current.Key = updates["key"].(string)
+								return nil
+							})
+						} else {
+							err = db.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+						}
+						require.NoError(t, err)
+						currentAllocation := channelCapacityAllocationForTest(t, channel.Id, 1)
+						switch changed {
+						case "disabled key":
+							assert.Equal(t, originalAllocation.EntryID, currentAllocation.EntryID)
+							assert.Greater(t, currentAllocation.Revision, originalAllocation.Revision)
+							entry, err := model.ChannelKeyEntryByID(channel.Id, currentAllocation.EntryID)
+							require.NoError(t, err)
+							assert.Equal(t, common.ChannelStatusManuallyDisabled, entry.Status)
+						case "replaced key":
+							assert.NotEqual(t, originalAllocation.EntryID, currentAllocation.EntryID, "a replacement is not the retired allocation")
+							assert.Equal(t, "sk-replacement", currentAllocation.Key)
+						}
+						staleAllocation, ok := channel.ChannelAllocationByPosition(1)
+						require.True(t, ok)
+						assert.True(t, service.SameDiagnosticAllocation(originalAllocation, staleAllocation), "rejection must be tested with the actual obsolete caller snapshot")
 						if changed == "built-in multi-key" {
 							_, err = updateChannelBalanceContext(context.Background(), channel)
 						} else {
 							_, _, err = queryPluginKeyBalanceWithPolicy(context.Background(), channel, plugin, 1, "sk-second", true)
 						}
 						require.ErrorContains(t, err, wantErr)
-						lease, apiErr := service.AcquireChannelCapacity(context.Background(), channel.Id, limited)
+						lease, apiErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, channel.Id, 1))
 						require.Nil(t, apiErr, "revalidation must release its grant")
 						lease.Release()
 					})

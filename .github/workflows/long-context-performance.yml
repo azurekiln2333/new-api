@@ -1,0 +1,100 @@
+name: Long-context performance
+
+on:
+  pull_request:
+    paths:
+      - 'common/request_content.go'
+      - 'common/body_storage_test.go'
+      - 'common/request_content_benchmark_test.go'
+      - 'tokenkit/**'
+      - '.github/workflows/long-context-performance.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-context-performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Compare long-context benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GOMAXPROCS: '2'
+      GOWORK: 'off'
+      BASE_REF: ${{ github.event.pull_request.base.sha }}
+
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+
+      - name: Verify request capture and independent tokenkit
+        run: |
+          go test -count=1 ./common -run '^TestRequestContent'
+          (cd tokenkit && go build ./... && go test -count=1 ./...)
+
+      - name: Benchmark baseline and candidate together
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/long-context-performance"
+          baseline_dir="$RUNNER_TEMP/long-context-baseline"
+          mkdir -p "$output"
+          candidate_sha=$(git rev-parse HEAD)
+          baseline_sha=$(git merge-base "$candidate_sha" "$BASE_REF")
+          git worktree add --detach "$baseline_dir" "$baseline_sha"
+          cp common/request_content_benchmark_test.go "$baseline_dir/common/"
+          cp tokenkit/tokenizer_benchmark_test.go "$baseline_dir/tokenkit/"
+          {
+            printf "baseline=%s\ncandidate=%s\nGOMAXPROCS=%s\n" "$baseline_sha" "$candidate_sha" "$GOMAXPROCS"
+            go version
+            printf "fixtures\n"
+            sha256sum common/request_content_benchmark_test.go tokenkit/tokenizer_benchmark_test.go
+          } | tee "$output/metadata.txt"
+          for revision in baseline candidate; do
+            source_dir="$GITHUB_WORKSPACE"
+            if [[ "$revision" == baseline ]]; then
+              source_dir="$baseline_dir"
+            fi
+            (cd "$source_dir/tokenkit" && go test -v -count=1 ./... -run '^TestCountCompatibilityCorpus$') \
+              | tee "$output/$revision-token-compatibility.txt"
+            sed -n 's/.*COUNT_COMPAT /COUNT_COMPAT /p' "$output/$revision-token-compatibility.txt" \
+              | LC_ALL=C sort > "$output/$revision-token-records.txt"
+            test "$(wc -l < "$output/$revision-token-records.txt")" -eq 34
+            (cd "$source_dir" && go test ./common -run "^$" -bench "^BenchmarkRequestContentBudget$" -benchmem -benchtime=500ms -count=5) \
+              | tee "$output/$revision-request-content.txt"
+            (cd "$source_dir/tokenkit" && go test ./... -run "^$" -bench "^BenchmarkCount$" -benchmem -benchtime=500ms -count=5) \
+              | tee "$output/$revision-tokenkit.txt"
+          done
+          diff -u "$output/baseline-token-records.txt" "$output/candidate-token-records.txt"
+          for report in "$output"/*.txt; do
+            {
+              printf "\n### %s\n\n" "$(basename "$report")"
+              printf '```text\n'
+              cat "$report"
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload benchmark evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: long-context-performance-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/long-context-performance/
+          if-no-files-found: error

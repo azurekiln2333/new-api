@@ -643,6 +643,105 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 	}
 }
 
+func TestUserListStatisticsDatabase(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionOrder{}))
+	gin.SetMode(gin.TestMode)
+
+	type listResponse struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []model.User `json:"items"`
+			Total int64        `json:"total"`
+			Page  int          `json:"page"`
+		} `json:"data"`
+		Counts *struct {
+			Total    int64 `json:"total"`
+			Enabled  int64 `json:"enabled"`
+			Disabled int64 `json:"disabled"`
+			Filtered int64 `json:"filtered"`
+		} `json:"counts"`
+	}
+	readList := func(t *testing.T, path string) listResponse {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		c.Set("role", common.RoleRootUser)
+		if strings.HasPrefix(path, "/api/user/search") {
+			SearchUsers(c)
+		} else {
+			GetAllUsers(c)
+		}
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var result listResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+		require.True(t, result.Success, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "not-a-response-", "statistics must not reintroduce credentials into list items")
+		require.NotNil(t, result.Counts, "both list endpoints must return user statistics")
+		return result
+	}
+
+	empty := readList(t, "/api/user/?p=1&page_size=1")
+	assert.Zero(t, empty.Data.Total)
+	assert.Empty(t, empty.Data.Items)
+	assert.Zero(t, empty.Counts.Total)
+	assert.Zero(t, empty.Counts.Enabled)
+	assert.Zero(t, empty.Counts.Disabled)
+	assert.Zero(t, empty.Counts.Filtered)
+
+	users := []model.User{
+		{Username: "stats-normal", DisplayName: "Premium member", Email: "normal@example.com", Group: "premium", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "stats-normal"},
+		{Username: "stats-banned", Group: "premium", Role: common.RoleCommonUser, Status: common.UserStatusDisabled, AffCode: "stats-banned"},
+		{Username: "stats-admin", Group: "default", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AffCode: "stats-admin"},
+		{Username: "stats-deleted", Group: "premium", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "stats-deleted"},
+		{Username: "stats-deleted-ban", Group: "default", Role: common.RoleCommonUser, Status: common.UserStatusDisabled, AffCode: "stats-deleted-ban"},
+	}
+	for i := range users {
+		users[i].Password = "not-a-response-field"
+		users[i].SetAccessToken(fmt.Sprintf("not-a-response-token-%d", i))
+		require.NoError(t, db.Create(&users[i]).Error)
+	}
+	require.NoError(t, db.Delete(&users[3]).Error)
+	require.NoError(t, db.Delete(&users[4]).Error)
+
+	for _, tc := range []struct {
+		name, query string
+		filtered    int64
+		ids         []int
+	}{
+		{"list second page", "/api/user/?p=2&page_size=2&sort_by=id&sort_order=asc", 5, []int{users[2].Id, users[3].Id}},
+		{"search without filters", "/api/user/search?keyword=&group=&page_size=10&sort_by=id&sort_order=asc", 5, []int{users[0].Id, users[1].Id, users[2].Id, users[3].Id, users[4].Id}},
+		{"group including deleted", "/api/user/search?group=premium&page_size=10&sort_by=id&sort_order=asc", 3, []int{users[0].Id, users[1].Id, users[3].Id}},
+		{"keyword and group", "/api/user/search?group=premium&keyword=banned", 1, []int{users[1].Id}},
+		{"display name", "/api/user/search?keyword=member", 1, []int{users[0].Id}},
+		{"email", "/api/user/search?keyword=normal%40example.com", 1, []int{users[0].Id}},
+		{"numeric id", fmt.Sprintf("/api/user/search?keyword=%d", users[1].Id), 1, []int{users[1].Id}},
+		{"normal excludes deleted", "/api/user/search?status=1&sort_by=id&sort_order=asc", 2, []int{users[0].Id, users[2].Id}},
+		{"banned excludes deleted", "/api/user/search?status=2", 1, []int{users[1].Id}},
+		{"deleted status", "/api/user/search?status=-1&sort_by=id&sort_order=asc", 2, []int{users[3].Id, users[4].Id}},
+		{"role", "/api/user/search?role=10", 1, []int{users[2].Id}},
+		{"combined filters", "/api/user/search?group=premium&keyword=stats&role=1&status=1", 1, []int{users[0].Id}},
+		{"no matches", "/api/user/search?keyword=nonexistent", 0, []int{}},
+		{"bound group value", "/api/user/search?group=premium%27%20OR%201%3D1--", 0, []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := readList(t, tc.query)
+			assert.EqualValues(t, 5, result.Counts.Total, "total retains the existing unscoped list semantics")
+			assert.EqualValues(t, 2, result.Counts.Enabled, "deleted users are not normal")
+			assert.EqualValues(t, 1, result.Counts.Disabled, "deleted users are not banned")
+			assert.Equal(t, tc.filtered, result.Counts.Filtered)
+			assert.Equal(t, tc.filtered, result.Data.Total)
+			ids := make([]int, 0, len(result.Data.Items))
+			for _, user := range result.Data.Items {
+				ids = append(ids, user.Id)
+				assert.Empty(t, user.Password)
+			}
+			assert.Equal(t, tc.ids, ids)
+		})
+	}
+}
+
 // Saving notification settings starts from what the user stored: fields the
 // form does not manage stay, and switches an older client leaves out keep
 // their stored values. Only administrators change the channel and upstream

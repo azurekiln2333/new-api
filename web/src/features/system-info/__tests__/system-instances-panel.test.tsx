@@ -16,8 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -121,6 +132,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  focusManager.setFocused(undefined)
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   useAuthStore.getState().auth.setUser(null)
   vi.restoreAllMocks()
 })
@@ -134,6 +149,7 @@ function renderPanel() {
       <SystemInstancesPanel />
     </QueryClientProvider>
   )
+  return client
 }
 
 async function syncCells() {
@@ -154,6 +170,51 @@ async function syncCells() {
       })
   )
 }
+
+test('instance and sync reads stop while their section is off-screen or the tab is hidden', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  let notify: IntersectionObserverCallback = () => {}
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const client = renderPanel()
+  const intersect = (isIntersecting: boolean) =>
+    act(() =>
+      notify(
+        [{ isIntersecting } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).not.toHaveBeenCalled()
+  intersect(true)
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  const beforePause = vi.mocked(api.get).mock.calls.length
+  intersect(false)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).toHaveBeenCalledTimes(beforePause)
+  act(() => focusManager.setFocused(false))
+  intersect(true)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+  expect(api.get).toHaveBeenCalledTimes(beforePause)
+  act(() => focusManager.setFocused(true))
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(beforePause + 2))
+  client.clear()
+})
 
 test('the sync column shows each online node as synced, updating or failed', async () => {
   renderPanel()

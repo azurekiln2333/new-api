@@ -69,11 +69,19 @@ func TestCodexChannelManagementReloadsAndClosesBeforeRetry(t *testing.T) {
 				wantKey = sourceKey
 			}
 			writeCurrent := func(ctx context.Context, prefix, key string, channelType int) error {
-				return db.WithContext(ctx).Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
-					"base_url": "https://models.example/" + prefix,
-					"key":      key,
-					"type":     channelType,
-				}).Error
+				_, err := model.MutateChannelKeyEntries(ctx, channel.Id, 0, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					if entries[0].Key != key {
+						entries[0].Key = key
+						entries[0].ConfigRevision++
+					}
+					current.Type = channelType
+					current.BaseURL = common.GetPointer("https://models.example/" + prefix)
+					if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{"base_url": *current.BaseURL, "type": channelType}).Error; err != nil {
+						return nil, nil, err
+					}
+					return entries, nil, nil
+				})
+				return err
 			}
 			readCount := func(ctx context.Context) int {
 				sample := ReadChannelConcurrency(ctx, []int{channel.Id})[channel.Id]
@@ -166,8 +174,11 @@ func TestCodexChannelManagementReloadsAndClosesBeforeRetry(t *testing.T) {
 						return nil, err
 					}
 					if tc.changeMultiKey {
-						info := model.ChannelInfo{IsMultiKey: true, MultiKeySize: 1}
-						if err := db.WithContext(req.Context()).Model(&model.Channel{}).Where("id = ?", channel.Id).Update("channel_info", info).Error; err != nil {
+						_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+							current.ChannelInfo.IsMultiKey = true
+							return nil
+						})
+						if err != nil {
 							return nil, err
 						}
 					}
@@ -472,6 +483,10 @@ func TestCodexChannelManagementRefreshPersistence(t *testing.T) {
 				Key: original, OtherInfo: otherInfo,
 			}
 			require.NoError(t, db.Create(channel).Error)
+			before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			allocationBefore, ok := before.ChannelAllocationByPosition(0)
+			require.True(t, ok)
 			if tc.writeFailed {
 				const callback = "test:codex_refresh_credential_write"
 				updates := db.Callback().Update()
@@ -489,7 +504,11 @@ func TestCodexChannelManagementRefreshPersistence(t *testing.T) {
 				assert.Equal(t, "auth.openai.com", req.URL.Host)
 				assert.Equal(t, "/oauth/token", req.URL.Path)
 				if tc.replace {
-					if err := db.WithContext(req.Context()).Model(&model.Channel{}).Where("id = ?", channel.Id).Update("key", replacement).Error; err != nil {
+					_, err := model.UpdateChannelLocked(channel.Id, func(current *model.Channel) error {
+						current.Key = replacement
+						return nil
+					})
+					if err != nil {
 						return nil, err
 					}
 				}
@@ -517,7 +536,11 @@ func TestCodexChannelManagementRefreshPersistence(t *testing.T) {
 					wantKey = replacement
 				}
 				assert.Equal(t, wantKey, stored.Key)
-				assert.Equal(t, syncBefore, syncAfter)
+				if tc.replace {
+					assert.Equal(t, syncBefore+1, syncAfter, "only the concurrent replacement publishes a change")
+				} else {
+					assert.Equal(t, syncBefore, syncAfter)
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -528,6 +551,13 @@ func TestCodexChannelManagementRefreshPersistence(t *testing.T) {
 			assert.Equal(t, "rotated-old", persisted.AccessToken)
 			assert.Equal(t, "rotated-old-refresh", persisted.RefreshToken)
 			assert.Equal(t, key, persisted)
+			after, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			allocationAfter, ok := after.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			assert.Equal(t, allocationBefore.EntryID, allocationAfter.EntryID, "refresh preserves the Key's independent capacity pool")
+			assert.Equal(t, allocationBefore.Revision+1, allocationAfter.Revision)
+			assert.Equal(t, stored.Key, allocationAfter.Key, "channel and authoritative allocation rotate together")
 			assert.Equal(t, syncBefore+1, syncAfter)
 		})
 	}

@@ -42,6 +42,7 @@ type Channel struct {
 	OpenAIOrganization *string `json:"openai_organization"`
 	TestModel          *string `json:"test_model"`
 	Status             int     `json:"status" gorm:"default:1"`
+	Hidden             bool    `json:"hidden"`
 	Name               string  `json:"name" gorm:"index"`
 	Weight             *uint   `json:"weight" gorm:"default:0"`
 	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
@@ -81,13 +82,23 @@ type Channel struct {
 	KeyEntryIDs       []int64  `json:"-" gorm:"-"`
 	KeyEntryRevisions []int64  `json:"-" gorm:"-"`
 	KeyEntryIDStrings []string `json:"key_entry_ids,omitempty" gorm:"-"`
+	// KeyEntryNames is an independent, read-only management snapshot keyed by
+	// stable allocation ID, excluded from SQL and public channel JSON.
+	KeyEntryNames map[int64]string `json:"-" gorm:"-"`
 	// KeyEntryRemarks is a read-only, ID-keyed management snapshot, never a
 	// positional configuration input or part of the public channel response.
-	KeyEntryRemarks map[int64]string `json:"-" gorm:"-"`
+	KeyEntryRemarks            map[int64]string `json:"-" gorm:"-"`
+	KeyEntryConcurrentRequests map[int64]*int   `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
 }
+
+// Visibility filters are separate from persisted channel status values.
+const (
+	ChannelListFilterHidden    = -2
+	ChannelListFilterNotHidden = -3
+)
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
 
@@ -100,9 +111,10 @@ type ChannelInfo struct {
 	MultiKeyPollingIndex   int                   `json:"multi_key_polling_index"`             // 多Key模式下轮询的key索引
 	MultiKeyMode           constant.MultiKeyMode `json:"multi_key_mode"`
 	// 每个key可用的模型，key index -> models；缺失或空表示该key可用渠道全部模型
-	MultiKeyModels        map[int][]string `json:"multi_key_models,omitempty"`
-	MultiKeyModelMappings map[int]string   `json:"multi_key_model_mappings,omitempty"`
-	MultiKeyScopeModes    map[int]string   `json:"multi_key_scope_modes,omitempty"`
+	MultiKeyModels            map[int][]string `json:"multi_key_models,omitempty"`
+	MultiKeyModelMappings     map[int]string   `json:"multi_key_model_mappings,omitempty"`
+	MultiKeyModelMappingModes map[int]string   `json:"multi_key_model_mapping_modes,omitempty"`
+	MultiKeyScopeModes        map[int]string   `json:"multi_key_scope_modes,omitempty"`
 	// Derived from stable allocation rows; omitted entries inherit channel policy.
 	MultiKeyUpstreamProtocols map[int]string `json:"multi_key_upstream_protocols,omitempty"`
 	// 独占某个key的用户，key index -> user id；缺失或0表示公共key
@@ -297,7 +309,7 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	// too, so a pin or queued candidate recheck that skipped selection cannot
 	// forward a known-unavailable combination.
 	if !channel.ChannelInfo.IsMultiKey {
-		if !entryEligible(0) {
+		if !entryEligible(0) || !channel.KeyServesModel(0, modelName) {
 			return "", 0, types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied)
 		}
 		if len(channel.ChannelInfo.ModelUnavailable) > 0 {
@@ -427,21 +439,30 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	}
 }
 
-// KeyServesModel reports whether the key at idx may serve modelName. A key
-// without a configured scope serves every model of the channel. Explicit
-// scopes may name the request alias or the channel's exact upstream target.
+// KeyServesModel reports whether the key at idx may serve modelName. A nonempty
+// saved list is always an allowlist, including legacy entries marked all.
+// Scopes may name the request alias or the channel's exact upstream target.
 func (channel *Channel) KeyServesModel(idx int, modelName string) bool {
+	if _, err := channel.KeyModelMappingMode(idx); err != nil {
+		return false
+	}
+	if modelName != "" {
+		if _, ok := channel.RoutingUpstreamModelNameForKey(idx, modelName); !ok {
+			return false
+		}
+	}
 	if modelName == "" {
 		return true
 	}
 	scope := channel.ChannelInfo.MultiKeyModels[idx]
-	if mode := channel.ChannelInfo.MultiKeyScopeModes[idx]; mode != "" {
-		if mode == "allowlist" {
-			return channel.keyScopeServesModel(idx, scope, modelName)
-		}
-		return mode == "all"
+	mode := channel.ChannelInfo.MultiKeyScopeModes[idx]
+	if mode != "" && mode != "all" && mode != "allowlist" {
+		return false
 	}
-	return len(scope) == 0 || channel.keyScopeServesModel(idx, scope, modelName)
+	if len(scope) > 0 || mode == "allowlist" {
+		return channel.keyScopeServesModel(idx, scope, modelName)
+	}
+	return true
 }
 
 // keyScopeServesModel matches an allocation's upstream capability without
@@ -518,13 +539,28 @@ func (channel *Channel) RoutingUpstreamModelName(modelName string) (string, bool
 	return upstream, true
 }
 
-// GetModelMappingForKey overlays only the selected allocation's source rules.
-// No override inherits the channel mapping byte-for-byte. Never mutate either
-// stored map while building an attempt snapshot.
+// KeyModelMappingMode reads the authoritative projection, deriving missing
+// legacy modes without rewriting the allocation.
+func (channel *Channel) KeyModelMappingMode(index int) (string, error) {
+	return NormalizeKeyModelMappingMode(channel.ChannelInfo.MultiKeyModelMappingModes[index], channel.ChannelInfo.MultiKeyModelMappings[index])
+}
+
+// GetModelMappingForKey is the shared effective-map resolver for routing,
+// visibility, previews and dispatch. Replacement never parses inherited edges.
 func (channel *Channel) GetModelMappingForKey(index int) (string, error) {
-	override := strings.TrimSpace(channel.ChannelInfo.MultiKeyModelMappings[index])
-	if override == "" || override == "{}" {
+	mode, err := channel.KeyModelMappingMode(index)
+	if err != nil {
+		return "", err
+	}
+	if mode == KeyModelMappingInherit {
 		return channel.GetModelMapping(), nil
+	}
+	override, err := normalizeKeyModelMapping(channel.ChannelInfo.MultiKeyModelMappings[index])
+	if err != nil {
+		return "", err
+	}
+	if mode == KeyModelMappingReplace {
+		return override, nil
 	}
 	mapping := map[string]string{}
 	if inherited := strings.TrimSpace(channel.GetModelMapping()); inherited != "" {
@@ -532,11 +568,13 @@ func (channel *Channel) GetModelMappingForKey(index int) (string, error) {
 			return "", errors.New("Invalid key model mapping")
 		}
 	}
-	var keyMapping map[string]string
-	if common.UnmarshalJsonStr(override, &keyMapping) != nil || keyMapping == nil {
-		return "", errors.New("Invalid key model mapping")
+	if override != "" {
+		var keyMapping map[string]string
+		if common.UnmarshalJsonStr(override, &keyMapping) != nil || keyMapping == nil {
+			return "", errors.New("Invalid key model mapping")
+		}
+		maps.Copy(mapping, keyMapping)
 	}
-	maps.Copy(mapping, keyMapping)
 	encoded, err := common.Marshal(mapping)
 	return string(encoded), err
 }
@@ -791,7 +829,7 @@ func (channel *Channel) modelsServedByKeys(keyIndexes []int, models []string) []
 func (channel *Channel) PublicModels() []string {
 	models := channel.GetModels()
 	if !channel.ChannelInfo.IsMultiKey {
-		return models
+		return channel.modelsServedByKeys([]int{0}, models)
 	}
 	keys := channel.GetKeys()
 	public := make([]int, 0, len(keys))
@@ -1083,6 +1121,10 @@ func ChannelSearchQueryFiltered(ctx context.Context, keyword, group, modelKeywor
 		query = query.Where("status = ?", common.ChannelStatusEnabled)
 	} else if statusFilter == 0 {
 		query = query.Where("status != ?", common.ChannelStatusEnabled)
+	} else if statusFilter == ChannelListFilterHidden {
+		query = query.Where("hidden = ?", true)
+	} else if statusFilter == ChannelListFilterNotHidden {
+		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
@@ -1178,6 +1220,10 @@ func ChannelTagSearchQuery(ctx context.Context, keyword, group, model string, st
 		query = query.Where("status = ?", common.ChannelStatusEnabled)
 	} else if statusFilter == 0 {
 		query = query.Where("status != ?", common.ChannelStatusEnabled)
+	} else if statusFilter == ChannelListFilterHidden {
+		query = query.Where("hidden = ?", true)
+	} else if statusFilter == ChannelListFilterNotHidden {
+		query = query.Where("(hidden = ? OR hidden IS NULL)", false)
 	}
 	if typeFilter >= 0 {
 		query = query.Where("type = ?", typeFilter)
@@ -1600,7 +1646,21 @@ func (channel *Channel) UpdateConfig() error {
 }
 
 func (channel *Channel) saveConfiguration(omit ...string) error {
-	if err := DB.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+	omit = append(omit, "hidden")
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
+			return err
+		}
+		var updated Channel
+		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return markChannelCapacityPolicyPendingTx(tx, &updated)
+	}); err != nil {
 		return err
 	}
 	defer BumpSyncTopic(SyncTopicChannels)

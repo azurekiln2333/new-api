@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'Hidden_channel',
+  'Not hidden',
   // Console forwarding and release-source errors returned by the backend.
   'console master unavailable',
   'invalid console forwarding envelope',
@@ -52,6 +54,7 @@ export const STATIC_I18N_KEYS = [
   'too many fingerprint checks are running; wait for one to finish',
   'fingerprint sample cannot be retried',
   'fingerprint retry budget is exhausted',
+  'fingerprint evidence changed, reload and retry',
   'a model is required',
   'invalid channel id',
   'the challenge count must be between 1 and 3',
