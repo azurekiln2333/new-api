@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "已选择 {{count}} 个文件",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "已选择 {{count}} 个文件",
     "_copy": "_复制",
     "，": "，",
     ", and": "，和",
@@ -8950,6 +8950,19 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Online OAuth authorization": "在线 OAuth 授权",
+    "Online setup-token authorization": "在线 Setup Token 授权",
+    "Start account authorization": "开始账号授权",
+    "Starting account authorization...": "正在发起账号授权...",
+    "Open provider authorization": "打开服务商授权页面",
+    "Authorize with the provider, then paste the full callback URL here.": "在服务商页面完成授权后，将完整回调地址粘贴到此处。",
+    "Complete account authorization": "完成账号授权",
+    "Account authorization is processing...": "正在处理账号授权...",
+    "Account authorization expired. Start a new authorization.": "账号授权已过期，请重新发起授权。",
+    "Account authorization failed. Start a new authorization.": "账号授权失败，请重新发起授权。",
+    "Check the authorization status before continuing.": "请先查询授权状态，再继续操作。",
+    "Check authorization status": "查询授权状态",
+    "Paste the full callback URL or the displayed code#state.": "粘贴完整回调地址，或页面显示的 code#state。"
   }
 }

@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
 
+import { startAccountOAuthProviderFixture } from './account-oauth-provider-fixture'
+
 const binary = process.env.E2E_APP_BINARY
 const sqlitePath = process.env.E2E_SQLITE_PATH
 
@@ -7,6 +9,7 @@ if (!binary || !sqlitePath) {
   throw new Error('E2E_APP_BINARY and E2E_SQLITE_PATH are required')
 }
 
+const oauthProvider = await startAccountOAuthProviderFixture(sqlitePath)
 const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
   env: {
     ...process.env,
@@ -19,8 +22,18 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     SQL_DSN: '',
     LOG_SQL_DSN: '',
     REDIS_CONN_STRING: '',
+    // Only this fresh application trusts the ephemeral CA and uses the
+    // allowlisted proxy. Existing loopback relay fixtures remain direct.
+    HTTPS_PROXY: oauthProvider.proxyURL,
+    https_proxy: oauthProvider.proxyURL,
+    HTTP_PROXY: oauthProvider.proxyURL,
+    http_proxy: oauthProvider.proxyURL,
+    NO_PROXY: 'localhost,127.0.0.1,::1',
+    no_proxy: 'localhost,127.0.0.1,::1',
+    SSL_CERT_FILE: oauthProvider.caPath,
     NODE_TYPE: 'master',
-    SESSION_SECRET: process.env.SESSION_SECRET ?? 'e2e-session-secret-change-me',
+    SESSION_SECRET:
+      process.env.SESSION_SECRET ?? 'e2e-session-secret-change-me',
     CRYPTO_SECRET: process.env.CRYPTO_SECRET ?? 'e2e-crypto-secret-change-me',
     GIN_MODE: process.env.GIN_MODE ?? 'release',
     // All browser contexts share loopback. Give this isolated application a
@@ -38,7 +51,16 @@ const child = spawn(binary, ['--port', process.env.PORT ?? '3000'], {
     BATCH_UPDATE_ENABLED: 'false',
     DEBUG: 'false',
   },
-  stdio: 'inherit',
+  stdio: ['inherit', 'pipe', 'pipe'],
+})
+
+child.stdout?.on('data', (chunk: Buffer) => {
+  oauthProvider.observeApplicationOutput(chunk)
+  process.stdout.write(chunk)
+})
+child.stderr?.on('data', (chunk: Buffer) => {
+  oauthProvider.observeApplicationOutput(chunk)
+  process.stderr.write(chunk)
 })
 
 const terminate = (signal: NodeJS.Signals) => {
@@ -48,7 +70,12 @@ const terminate = (signal: NodeJS.Signals) => {
 process.on('SIGINT', () => terminate('SIGINT'))
 process.on('SIGTERM', () => terminate('SIGTERM'))
 
-child.on('exit', (code, signal) => {
-  if (signal) process.kill(process.pid, signal)
-  process.exit(code ?? 1)
+child.on('error', async () => {
+  await oauthProvider.stop()
+  process.exit(1)
+})
+
+child.on('exit', async (code, signal) => {
+  await oauthProvider.stop()
+  process.exit(signal ? 0 : (code ?? 1))
 })

@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "{{count}} fichiers sélectionnés",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "{{count}} fichiers sélectionnés",
     "_copy": "_copie",
     "，": ", ",
     ", and": ", et",
@@ -8950,6 +8950,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Online OAuth authorization": "Autorisation OAuth en ligne",
+    "Online setup-token authorization": "Autorisation Setup Token en ligne",
+    "Start account authorization": "Autoriser le compte",
+    "Starting account authorization...": "Démarrage de l’autorisation...",
+    "Open provider authorization": "Ouvrir l’autorisation du fournisseur",
+    "Authorize with the provider, then paste the full callback URL here.": "Autorisez le compte chez le fournisseur, puis collez ici l’URL de retour complète.",
+    "Complete account authorization": "Terminer l’autorisation",
+    "Account authorization is processing...": "Autorisation du compte en cours...",
+    "Account authorization expired. Start a new authorization.": "L’autorisation a expiré. Relancez-la.",
+    "Account authorization failed. Start a new authorization.": "L’autorisation a échoué. Relancez-la.",
+    "Check the authorization status before continuing.": "Vérifiez l’état de l’autorisation avant de continuer.",
+    "Check authorization status": "Vérifier l’autorisation",
+    "Paste the full callback URL or the displayed code#state.": "Collez l’URL de retour complète ou le code#state affiché."
   }
 }

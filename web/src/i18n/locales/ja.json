@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "{{count}} 個のファイルを選択済み",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "{{count}} 個のファイルを選択済み",
     "_copy": "_copy",
     "，": "、",
     ", and": "、および",
@@ -8950,6 +8950,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Online OAuth authorization": "オンライン OAuth 認証",
+    "Online setup-token authorization": "オンライン Setup Token 認証",
+    "Start account authorization": "アカウント認証を開始",
+    "Starting account authorization...": "アカウント認証を開始中...",
+    "Open provider authorization": "プロバイダーの認証ページを開く",
+    "Authorize with the provider, then paste the full callback URL here.": "プロバイダー側で認証した後、完全なコールバック URL をここに貼り付けてください。",
+    "Complete account authorization": "アカウント認証を完了",
+    "Account authorization is processing...": "アカウント認証を処理中...",
+    "Account authorization expired. Start a new authorization.": "アカウント認証の有効期限が切れました。認証をやり直してください。",
+    "Account authorization failed. Start a new authorization.": "アカウント認証に失敗しました。認証をやり直してください。",
+    "Check the authorization status before continuing.": "続行する前に認証状態を確認してください。",
+    "Check authorization status": "認証状態を確認",
+    "Paste the full callback URL or the displayed code#state.": "完全なコールバック URL、または表示された code#state を貼り付けてください。"
   }
 }

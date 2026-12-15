@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "已選擇 {{count}} 個檔案",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "已選擇 {{count}} 個檔案",
     "_copy": "_複製",
     "，": "，",
     ", and": "，和",
@@ -8950,6 +8950,19 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Online OAuth authorization": "線上 OAuth 授權",
+    "Online setup-token authorization": "線上 Setup Token 授權",
+    "Start account authorization": "開始帳號授權",
+    "Starting account authorization...": "正在發起帳號授權...",
+    "Open provider authorization": "開啟服務商授權頁面",
+    "Authorize with the provider, then paste the full callback URL here.": "在服務商頁面完成授權後，將完整回呼網址貼到此處。",
+    "Complete account authorization": "完成帳號授權",
+    "Account authorization is processing...": "正在處理帳號授權...",
+    "Account authorization expired. Start a new authorization.": "帳號授權已過期，請重新發起授權。",
+    "Account authorization failed. Start a new authorization.": "帳號授權失敗，請重新發起授權。",
+    "Check the authorization status before continuing.": "請先查詢授權狀態，再繼續操作。",
+    "Check authorization status": "查詢授權狀態",
+    "Paste the full callback URL or the displayed code#state.": "貼上完整回呼網址，或頁面顯示的 code#state。"
   }
 }

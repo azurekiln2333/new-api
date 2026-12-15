@@ -1,9 +1,9 @@
 {
   "translation": {
-    "{{count}} files selected": "Đã chọn {{count}} tệp",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "{{count}} files selected": "Đã chọn {{count}} tệp",
     "_copy": "_bản sao",
     "，": ", ",
     ", and": ", và",
@@ -8950,6 +8950,19 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Online OAuth authorization": "Ủy quyền OAuth trực tuyến",
+    "Online setup-token authorization": "Ủy quyền Setup Token trực tuyến",
+    "Start account authorization": "Bắt đầu ủy quyền tài khoản",
+    "Starting account authorization...": "Đang bắt đầu ủy quyền...",
+    "Open provider authorization": "Mở trang ủy quyền nhà cung cấp",
+    "Authorize with the provider, then paste the full callback URL here.": "Ủy quyền tại nhà cung cấp, rồi dán URL gọi lại đầy đủ vào đây.",
+    "Complete account authorization": "Hoàn tất ủy quyền tài khoản",
+    "Account authorization is processing...": "Đang xử lý ủy quyền tài khoản...",
+    "Account authorization expired. Start a new authorization.": "Ủy quyền đã hết hạn. Hãy bắt đầu lại.",
+    "Account authorization failed. Start a new authorization.": "Ủy quyền thất bại. Hãy bắt đầu lại.",
+    "Check the authorization status before continuing.": "Kiểm tra trạng thái ủy quyền trước khi tiếp tục.",
+    "Check authorization status": "Kiểm tra trạng thái ủy quyền",
+    "Paste the full callback URL or the displayed code#state.": "Dán URL gọi lại đầy đủ hoặc code#state được hiển thị."
   }
 }

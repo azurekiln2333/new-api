@@ -54,6 +54,7 @@ import {
   type AccountForm,
 } from '../lib/account-form'
 import type { Account } from '../types'
+import { AccountOAuthStep } from './account-oauth-step'
 
 export function AccountsMutateDrawer(props: {
   account?: Account
@@ -65,6 +66,9 @@ export function AccountsMutateDrawer(props: {
   const scope = useAccountRequestScope()
   const [step, setStep] = useState(props.account ? 2 : 0)
   const [advanced, setAdvanced] = useState(false)
+  const [onlineMethod, setOnlineMethod] = useState<
+    'pkce' | 'setup-token' | null
+  >(null)
   const form = useForm<AccountForm>({
     resolver: zodResolver(accountFormSchema(t)),
     defaultValues: accountFormDefaults(props.account),
@@ -72,6 +76,8 @@ export function AccountsMutateDrawer(props: {
   const { dirtyFields } = form.formState
   const platform = form.watch('platform')
   const type = form.watch('type')
+  const name = form.watch('name')
+  const notes = form.watch('notes')
   let fields = ['access_token', 'refresh_token', 'expires_at']
   if (platform === 'openai') {
     fields = [
@@ -106,6 +112,19 @@ export function AccountsMutateDrawer(props: {
       : []),
     { value: 'apikey', label: t('API Key') },
     { value: 'upstream', label: t('Upstream') },
+    ...(!props.account
+      ? [
+          { value: 'online-pkce', label: t('Online OAuth authorization') },
+          ...(platform === 'anthropic'
+            ? [
+                {
+                  value: 'online-setup-token',
+                  label: t('Online setup-token authorization'),
+                },
+              ]
+            : []),
+        ]
+      : []),
   ]
 
   const mutation = useMutation({
@@ -175,7 +194,15 @@ export function AccountsMutateDrawer(props: {
   function changeConnection(value: string): void {
     // Returning to a different platform/method starts a fresh credential draft.
     // Hidden tokens and clear-field intents must never travel with that choice.
-    form.setValue('type', value as AccountForm['type'], { shouldDirty: true })
+    let selectedOnline: 'pkce' | 'setup-token' | null = null
+    if (value === 'online-pkce') selectedOnline = 'pkce'
+    if (value === 'online-setup-token') selectedOnline = 'setup-token'
+    setOnlineMethod(selectedOnline)
+    let accountType = value as AccountForm['type']
+    if (selectedOnline) {
+      accountType = selectedOnline === 'setup-token' ? 'setup-token' : 'oauth'
+    }
+    form.setValue('type', accountType, { shouldDirty: true })
     form.setValue('credentials', accountFormDefaults().credentials)
     form.setValue('clear_credentials', [])
     form.clearErrors('credentials')
@@ -184,6 +211,10 @@ export function AccountsMutateDrawer(props: {
   async function nextStep(): Promise<void> {
     if (step === 0) {
       if (await form.trigger('platform')) setStep(1)
+      return
+    }
+    if (onlineMethod) {
+      setStep(2)
       return
     }
     const missingCredential = accountFormMissingRequiredCredential(
@@ -201,6 +232,7 @@ export function AccountsMutateDrawer(props: {
   function close(): void {
     if (mutation.isPending) return
     form.reset(accountFormDefaults())
+    setOnlineMethod(null)
     props.onClose()
   }
 
@@ -248,6 +280,11 @@ export function AccountsMutateDrawer(props: {
             id='account-form'
             className={sideDrawerFormClassName()}
             onSubmit={(event) => {
+              if (onlineMethod) {
+                event.preventDefault()
+                if (step < 2) void nextStep()
+                return
+              }
               if (!props.account && step < 2) {
                 event.preventDefault()
                 void nextStep()
@@ -323,9 +360,19 @@ export function AccountsMutateDrawer(props: {
                           <Combobox
                             aria-label={t('Connection method')}
                             options={methods}
-                            value={field.value}
+                            value={
+                              onlineMethod
+                                ? `online-${onlineMethod}`
+                                : field.value
+                            }
                             onValueChange={(value: string | null) => {
-                              if (value && value !== field.value) {
+                              if (
+                                value &&
+                                value !==
+                                  (onlineMethod
+                                    ? `online-${onlineMethod}`
+                                    : field.value)
+                              ) {
                                 changeConnection(value)
                               }
                             }}
@@ -336,55 +383,58 @@ export function AccountsMutateDrawer(props: {
                       </FormItem>
                     )}
                   />
-                  {fields.map((name) => (
-                    <div key={name} className='space-y-2'>
-                      <FormField
-                        control={form.control}
-                        name={`credentials.${name}`}
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{labels[name]}</FormLabel>
-                            <FormControl>
-                              <Input
-                                {...field}
-                                type='password'
-                                autoComplete='new-password'
-                                placeholder={
-                                  props.account?.credentials_masked[name]
-                                    ? t('Configured')
-                                    : ''
-                                }
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
+                  {!onlineMethod &&
+                    fields.map((name) => (
+                      <div key={name} className='space-y-2'>
+                        <FormField
+                          control={form.control}
+                          name={`credentials.${name}`}
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{labels[name]}</FormLabel>
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  type='password'
+                                  autoComplete='new-password'
+                                  placeholder={
+                                    props.account?.credentials_masked[name]
+                                      ? t('Configured')
+                                      : ''
+                                  }
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        {props.account?.credentials_masked[name] && (
+                          <label className='flex items-center gap-2 text-xs'>
+                            <Checkbox
+                              checked={form
+                                .watch('clear_credentials')
+                                .includes(name)}
+                              onCheckedChange={(checked) =>
+                                form.setValue(
+                                  'clear_credentials',
+                                  checked
+                                    ? [
+                                        ...form.getValues('clear_credentials'),
+                                        name,
+                                      ]
+                                    : form
+                                        .getValues('clear_credentials')
+                                        .filter((key) => key !== name)
+                                )
+                              }
+                            />
+                            {t('Clear saved {{field}}', {
+                              field: labels[name],
+                            })}
+                          </label>
                         )}
-                      />
-                      {props.account?.credentials_masked[name] && (
-                        <label className='flex items-center gap-2 text-xs'>
-                          <Checkbox
-                            checked={form
-                              .watch('clear_credentials')
-                              .includes(name)}
-                            onCheckedChange={(checked) =>
-                              form.setValue(
-                                'clear_credentials',
-                                checked
-                                  ? [
-                                      ...form.getValues('clear_credentials'),
-                                      name,
-                                    ]
-                                  : form
-                                      .getValues('clear_credentials')
-                                      .filter((key) => key !== name)
-                              )
-                            }
-                          />
-                          {t('Clear saved {{field}}', { field: labels[name] })}
-                        </label>
-                      )}
-                    </div>
-                  ))}
+                      </div>
+                    ))}
                 </SideDrawerSection>
               )}
               {(props.account || step === 2) && (
@@ -397,7 +447,10 @@ export function AccountsMutateDrawer(props: {
                         <FormItem>
                           <FormLabel>{t('Name')}</FormLabel>
                           <FormControl>
-                            <Input {...field} maxLength={100} />
+                            <Input
+                              {...field}
+                              maxLength={onlineMethod ? 200 : 100}
+                            />
                           </FormControl>
                           <FormMessage />
                         </FormItem>
@@ -446,175 +499,193 @@ export function AccountsMutateDrawer(props: {
                       )}
                     />
                   </SideDrawerSection>
-                  <Collapsible open={advanced} onOpenChange={setAdvanced}>
-                    <CollapsibleTrigger
-                      render={
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          className='w-full justify-between px-0'
-                        />
-                      }
-                    >
-                      {t('Advanced settings')}
-                      <ChevronDown
-                        aria-hidden='true'
-                        className={advanced ? 'size-4 rotate-180' : 'size-4'}
-                      />
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <SideDrawerSection className='pt-3'>
-                        <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
-                          {(
-                            [
-                              'concurrency',
-                              'priority',
-                              'rate_multiplier',
-                            ] as const
-                          ).map((name) => (
-                            <FormField
-                              key={name}
-                              control={form.control}
-                              name={name}
-                              render={({ field }) => (
-                                <FormItem>
-                                  <FormLabel>{numericLabels[name]}</FormLabel>
-                                  <FormControl>
-                                    <Input
-                                      {...field}
-                                      type='number'
-                                      min={0}
-                                      step={
-                                        name === 'rate_multiplier' ? 'any' : 1
-                                      }
-                                      onChange={(event) =>
-                                        field.onChange(
-                                          event.target.valueAsNumber
-                                        )
-                                      }
-                                    />
-                                  </FormControl>
-                                  <FormMessage />
-                                </FormItem>
-                              )}
-                            />
-                          ))}
-                        </div>
-                        <FormField
-                          control={form.control}
-                          name='status'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Status')}</FormLabel>
-                              <FormControl>
-                                <Combobox
-                                  aria-label={t('Status')}
-                                  options={[
-                                    { value: 'active', label: t('Active') },
-                                    { value: 'disabled', label: t('Disabled') },
-                                    { value: 'error', label: t('Error') },
-                                  ]}
-                                  value={field.value}
-                                  onValueChange={(value) => {
-                                    if (value) field.onChange(value)
-                                  }}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='expires_at'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Expiration Time')}</FormLabel>
-                              <div
-                                role='group'
-                                aria-label={t('Expiration Time')}
-                              >
-                                <DateTimePicker
-                                  value={
-                                    field.value
-                                      ? new Date(field.value * 1000)
-                                      : undefined
-                                  }
-                                  onChange={(date) =>
-                                    field.onChange(
-                                      date
-                                        ? Math.floor(date.getTime() / 1000)
-                                        : 0
-                                    )
-                                  }
-                                  placeholder={t('Never expires')}
-                                />
-                              </div>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='schedulable'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between gap-3'>
-                              <FormLabel>{t('Schedulable')}</FormLabel>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='extra_json'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Metadata')}</FormLabel>
-                              <FormControl>
-                                <Textarea
-                                  {...field}
-                                  rows={6}
-                                  autoComplete='off'
-                                  spellCheck={false}
-                                  className='font-mono text-xs'
-                                />
-                              </FormControl>
-                              <p className='text-muted-foreground text-xs'>
-                                {t(
-                                  'Metadata is saved only when edited. Replace the complete JSON object; masked values are not original secrets.'
-                                )}
-                              </p>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='auto_pause_on_expired'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between gap-3'>
-                              <FormLabel>
-                                {t('Pause on account expiry')}
-                              </FormLabel>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
+                  {onlineMethod &&
+                    (platform === 'anthropic' || platform === 'openai') && (
+                      <SideDrawerSection>
+                        <AccountOAuthStep
+                          key={`${platform}:${onlineMethod}`}
+                          provider={platform}
+                          method={onlineMethod}
+                          name={name}
+                          notes={notes}
+                          onCreated={close}
                         />
                       </SideDrawerSection>
-                    </CollapsibleContent>
-                  </Collapsible>
+                    )}
+                  {!onlineMethod && (
+                    <Collapsible open={advanced} onOpenChange={setAdvanced}>
+                      <CollapsibleTrigger
+                        render={
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            className='w-full justify-between px-0'
+                          />
+                        }
+                      >
+                        {t('Advanced settings')}
+                        <ChevronDown
+                          aria-hidden='true'
+                          className={advanced ? 'size-4 rotate-180' : 'size-4'}
+                        />
+                      </CollapsibleTrigger>
+                      <CollapsibleContent>
+                        <SideDrawerSection className='pt-3'>
+                          <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
+                            {(
+                              [
+                                'concurrency',
+                                'priority',
+                                'rate_multiplier',
+                              ] as const
+                            ).map((name) => (
+                              <FormField
+                                key={name}
+                                control={form.control}
+                                name={name}
+                                render={({ field }) => (
+                                  <FormItem>
+                                    <FormLabel>{numericLabels[name]}</FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        {...field}
+                                        type='number'
+                                        min={0}
+                                        step={
+                                          name === 'rate_multiplier' ? 'any' : 1
+                                        }
+                                        onChange={(event) =>
+                                          field.onChange(
+                                            event.target.valueAsNumber
+                                          )
+                                        }
+                                      />
+                                    </FormControl>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+                            ))}
+                          </div>
+                          <FormField
+                            control={form.control}
+                            name='status'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Status')}</FormLabel>
+                                <FormControl>
+                                  <Combobox
+                                    aria-label={t('Status')}
+                                    options={[
+                                      { value: 'active', label: t('Active') },
+                                      {
+                                        value: 'disabled',
+                                        label: t('Disabled'),
+                                      },
+                                      { value: 'error', label: t('Error') },
+                                    ]}
+                                    value={field.value}
+                                    onValueChange={(value) => {
+                                      if (value) field.onChange(value)
+                                    }}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='expires_at'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Expiration Time')}</FormLabel>
+                                <div
+                                  role='group'
+                                  aria-label={t('Expiration Time')}
+                                >
+                                  <DateTimePicker
+                                    value={
+                                      field.value
+                                        ? new Date(field.value * 1000)
+                                        : undefined
+                                    }
+                                    onChange={(date) =>
+                                      field.onChange(
+                                        date
+                                          ? Math.floor(date.getTime() / 1000)
+                                          : 0
+                                      )
+                                    }
+                                    placeholder={t('Never expires')}
+                                  />
+                                </div>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='schedulable'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between gap-3'>
+                                <FormLabel>{t('Schedulable')}</FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='extra_json'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Metadata')}</FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    {...field}
+                                    rows={6}
+                                    autoComplete='off'
+                                    spellCheck={false}
+                                    className='font-mono text-xs'
+                                  />
+                                </FormControl>
+                                <p className='text-muted-foreground text-xs'>
+                                  {t(
+                                    'Metadata is saved only when edited. Replace the complete JSON object; masked values are not original secrets.'
+                                  )}
+                                </p>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                          <FormField
+                            control={form.control}
+                            name='auto_pause_on_expired'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between gap-3'>
+                                <FormLabel>
+                                  {t('Pause on account expiry')}
+                                </FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </SideDrawerSection>
+                      </CollapsibleContent>
+                    </Collapsible>
+                  )}
                 </>
               )}
             </fieldset>
@@ -646,7 +717,8 @@ export function AccountsMutateDrawer(props: {
             >
               {t('Next step')}
             </Button>
-          ) : (
+          ) : null}
+          {(props.account || step >= 2) && !onlineMethod && (
             <Button
               type='submit'
               form='account-form'
