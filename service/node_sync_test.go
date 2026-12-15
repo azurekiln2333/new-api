@@ -578,6 +578,13 @@ func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
 		assert.False(t, instanceRotationEnabled.Load())
 		assert.NotContains(t, instances[0].Info, instanceBootID)
 		reportedAddress.Store(&instanceAddress{IP: "8.8.8.8", Source: "trace"})
+		t.Setenv("INSTANCE_PUBLIC_IP", "1.1.1.1")
+		require.NoError(t, ReportCurrentSystemInstance())
+		instances, err = model.ListSystemInstances()
+		require.NoError(t, err)
+		require.Len(t, instances, 1)
+		assert.Contains(t, instances[0].Info, `"public_ip":"1.1.1.1"`)
+		assert.NotContains(t, instances[0].Info, "8.8.4.4")
 		for _, override := range []string{"", "10.100.3.7"} {
 			t.Setenv("INSTANCE_PUBLIC_IP", override)
 			require.NoError(t, ReportCurrentSystemInstance())
