@@ -667,3 +667,23 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
      - 名单变动跨节点生效。
 
 每个 PR 都要跑定向回归、三库 CI、相关的 Vitest 和 Playwright。和 pY 的证据表、插件记录对接；普通请求不另存副本。
+
+## R93 安全审计读出全部数据，审计链不受日志库类型限制（2026-12-15，owner wAC:p3，基于 R82 分支）
+
+用户原话：「不是验证不验证的。。。这些日志本来存在的时间就比安全审计前啊。。」「不应该在代码层面弄成这样啊 数据要全部做好读取啊」。
+
+现状：审计中心显示「审计链 Not supported，已验证行数 0/0，代次 0」。audit_logs 和审计链在 LOG_DB；日志库为 ClickHouse、LOG_DB 不可用、缺 chain_hash 列或验证查询出错时，model/audit_chain.go:630-635 和 model/security_audit.go:1070-1076 全部归零成「不支持」。
+
+验收：
+- 审计表、审计链检查点、R76 证据、R82 拦截表统一放主库，与 LOG_DB 类型无关；ClickHouse 日志库下审计链照常验证。
+- 上线前就存在的数据全部读进审计中心：LOG_DB 里已有的 audit_logs 行（含 ClickHouse）、R82 回填的历史拦截记录及其当时可取到的完整通用日志条目和原始请求，一次性幂等导入主库，并纳入审计链，标明「历史导入」和导入时间。导入后不再回查 LOG_DB。
+- 链状态只显示真实原因：已验证 / 历史导入段 / 密钥更换（R75）/ 查询失败 / 结构不完整 / 链断裂。有数据时不再出现 0/0 或 Not supported。
+- 测试：ClickHouse 日志库 + 已有历史审计行和拦截日志的库升级后，审计中心列出全部历史行，链为已验证；清空 LOG_DB 日志表后审计内容不变；启动迁移连跑两次幂等。三库 CI。
+
+## 2026-12-15 派工（pN 在 wAC:p25 派给同工作区 Pi）
+
+- wAC:p2：R82+R76 收尾（R76 未提交的前端并进 R82 分支，Playwright），工作区 new-api-r82-interceptions-20261214。
+- wAC:p3：R93，工作区 new-api-r93-audit-primary-20261215（分支 feat/audit-primary-store-20261215，基于 R82 head ab489451c）。
+- wAC:p4：异常行为 tab 加载慢，工作区 new-api-anomaly-tab-perf-20261215（分支 perf/audit-anomaly-tab-20261215，基于 main 4378a54a2）。
+- wAC:p5：#167（R75）CI 红：run 49442404186 的 DB integration 1/6 与 Relay policy/request logs/database integration 两个失败 job，工作区 new-api-r75-audit-segment-20261214。
+- 任务书：E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/dispatch-20261215-audit.md
