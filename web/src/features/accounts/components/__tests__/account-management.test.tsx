@@ -10,7 +10,7 @@ import { Route as AccountsRoute } from '@/routes/_authenticated/accounts'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { Accounts } from '../../index'
-import { accountFormDefaults, accountFormPayload } from '../../lib/account-form'
+import { accountFormDefaults, accountFormMissingRequiredCredential, accountFormPayload } from '../../lib/account-form'
 import type { Account, AccountUsage } from '../../types'
 import { AccountUsageCell } from '../account-usage-cell'
 import { AccountsDetailsDialog } from '../accounts-details-dialog'
@@ -101,6 +101,16 @@ test('a new account uses platform, connection and details steps before validatio
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   expect(await screen.findByText('Account name is required')).toBeVisible()
   expect(post).not.toHaveBeenCalled()
+})
+
+test('a new OAuth account cannot advance when only its refresh token is entered', async () => {
+  const user = userEvent.setup()
+  render(wrapper(<AccountsProvider><AccountsMutateDrawer onClose={vi.fn()} /></AccountsProvider>))
+  await user.click(screen.getByRole('button', { name: /^Next step$/ }))
+  await user.type(screen.getByLabelText('Refresh token'), 'synthetic-refresh-only')
+  await user.click(screen.getByRole('button', { name: /^Next step$/ }))
+  expect(await screen.findByText('Account credentials are required')).toBeVisible()
+  expect(screen.queryByLabelText('Name', { exact: true })).not.toBeInTheDocument()
 })
 
 test('a Claude zero-percent window and weekly usage render with accessible progress and a reset time', () => {
@@ -251,6 +261,23 @@ test('changing account type drops hidden credentials instead of submitting stale
   expect(accountFormPayload(values).credentials).toEqual({ token: 'synthetic-setup-token' })
 })
 
+test('account creation requires its primary secret and accepts it for each connection method', () => {
+  const values = accountFormDefaults()
+  values.credentials.refresh_token = 'synthetic-refresh-only'
+  values.credentials.expires_at = '1900000000'
+  expect(accountFormMissingRequiredCredential(values)).toBe('access_token')
+  values.credentials.access_token = 'synthetic-access'
+  expect(accountFormMissingRequiredCredential(values)).toBeUndefined()
+  values.type = 'apikey'
+  expect(accountFormMissingRequiredCredential(values)).toBe('api_key')
+  values.credentials.api_key = 'synthetic-api-key'
+  expect(accountFormMissingRequiredCredential(values)).toBeUndefined()
+  values.type = 'setup-token'
+  expect(accountFormMissingRequiredCredential(values)).toBe('token')
+  values.credentials.token = 'synthetic-setup-token'
+  expect(accountFormMissingRequiredCredential(values)).toBeUndefined()
+})
+
 test('raw extra metadata preserves large JSON integers through the drawer payload', () => {
   const values = accountFormDefaults({ ...account, extra_json: '{"large":9007199254740993}' })
   expect(accountFormPayload(values).extra_json).toBeUndefined()
@@ -258,12 +285,12 @@ test('raw extra metadata preserves large JSON integers through the drawer payloa
   expect(accountFormPayload(values, true).extra_json).toBe(values.extra_json)
 })
 
-async function renderAccounts(mobile: boolean, options: { items?: Account[]; queryClient?: QueryClient } = {}) {
+async function renderAccounts(mobile: boolean, options: { items?: Account[]; total?: number; queryClient?: QueryClient } = {}) {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   const original = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ ...original(query), matches: query === '(max-width: 640px)' ? mobile : original(query).matches }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: options.items ?? [account], total: options.items?.length ?? 1 } } })
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: options.items ?? [account], total: options.total ?? options.items?.length ?? 1 } } })
   const root = createRootRoute()
   const authenticated = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const accounts = createRoute({ getParentRoute: () => authenticated, path: 'accounts/', component: Accounts, validateSearch: (search: Record<string, unknown>) => search })
@@ -273,6 +300,33 @@ async function renderAccounts(mobile: boolean, options: { items?: Account[]; que
   render(options.queryClient ? <QueryClientProvider client={options.queryClient}>{app}</QueryClientProvider> : wrapper(app))
   return screen.findByRole(mobile ? 'group' : 'row', { name: 'Details #17: Synthetic Claude' })
 }
+
+test('page changes clear row selection so bulk actions never carry stale account IDs', async () => {
+  const user = userEvent.setup()
+  const first = account
+  const second = { ...account, id: 18, name: 'Second page account' }
+  localStorage.setItem('page-size', '1')
+  const firstRow = await renderAccounts(false, { total: 2 })
+  await user.click(within(firstRow).getByRole('checkbox'))
+  expect(screen.getByRole('toolbar', { name: /^Bulk actions for 1 selected records$/ })).toBeVisible()
+
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: { items: [second], total: 2 } } })
+  await user.click(screen.getByRole('button', { name: /^Go to next page$/ }))
+  const secondRow = await screen.findByRole('row', { name: 'Details #18: Second page account' })
+  expect(within(secondRow).getByRole('checkbox')).not.toBeChecked()
+  expect(screen.queryByRole('toolbar', { name: /^Bulk actions for 1 selected records$/ })).not.toBeInTheDocument()
+
+  vi.mocked(api.get).mockResolvedValue({ data: { success: true, data: { items: [first], total: 2 } } })
+  await user.click(screen.getByRole('button', { name: /^Go to previous page$/ }))
+  const firstRowAgain = await screen.findByRole('row', { name: 'Details #17: Synthetic Claude' })
+  expect(within(firstRowAgain).getByRole('checkbox')).not.toBeChecked()
+})
+
+test.each(['cnb', 'codebuddy', 'workbuddy'])('automatic usage refresh includes stale %s accounts through the native usage endpoint', async (platform) => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true, data: { fetched_at: 100, quota_buckets: [] } } })
+  await renderAccounts(false, { items: [{ ...account, platform, usage_fetched_at: 0 }] })
+  await waitFor(() => expect(post).toHaveBeenCalledWith(`/api/account/${account.id}/usage`, {}, expect.any(Object)))
+})
 
 test('automatic quota batches abort on viewer replacement and leave another session cache untouched', async () => {
   const items = [17, 18, 19, 20, 21].map((id) => ({ ...account, id, usage_fetched_at: 0 }))
