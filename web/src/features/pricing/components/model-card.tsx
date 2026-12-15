@@ -38,7 +38,13 @@ import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
-import type { PricingModel, PriceType, TokenUnit } from '../types'
+import type {
+  ModelFingerprintItem,
+  PricingModel,
+  PriceType,
+  TokenUnit,
+} from '../types'
+import { ModelFingerprintIndicator } from './model-fingerprint-indicator'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
 
 const MODEL_CARD_INTERACTIVE_SELECTOR =
@@ -52,6 +58,7 @@ export interface ModelCardProps {
   tokenUnit?: TokenUnit
   showRechargePrice?: boolean
   selectedGroup?: string
+  fingerprint?: ModelFingerprintItem
   perf?: ModelPerfBadgeData
 }
 
@@ -335,6 +342,16 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           {props.model.model_name}
         </h3>
         <div className='flex shrink-0 items-center gap-1.5'>
+          {props.selectedGroup &&
+            props.selectedGroup !== 'all' &&
+            props.selectedGroup !== 'auto' &&
+            props.model.enable_groups.includes(props.selectedGroup) &&
+            props.fingerprint && (
+              <ModelFingerprintIndicator
+                item={props.fingerprint}
+                modelName={props.model.model_name}
+              />
+            )}
           <CopyButton
             value={props.model.model_name}
             tooltip={t('Copy model name')}

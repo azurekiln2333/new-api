@@ -19,7 +19,8 @@
   "pr_url": null,
   "subtasks": [],
   "children": [
-    "12-08-long-context-cpu"
+    "12-08-long-context-cpu",
+    "12-12-fingerprint-plaza-ui"
   ],
   "parent": null,
   "relatedFiles": [],

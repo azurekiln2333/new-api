@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/pricing-model-cards.md", "reason": "Keep existing ModelCard, details, pricing and performance contracts unchanged while adding only the anonymized fingerprint aggregate."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend implementation constraints, feature boundaries and UI verification conventions."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing pricing cards, quality ring, tooltip and selector; avoid duplicate components."}
+{"file": ".trellis/tasks/12-12-fingerprint-plaza-ui/design.md", "reason": "Frozen UI scope, selected-group auth-bound query, exact five-field public response, freshness and component reuse."}
