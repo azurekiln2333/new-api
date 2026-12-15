@@ -5,7 +5,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // SessionSigningKeyEpoch keeps one locked head and retired signing identities.
@@ -20,6 +19,8 @@ type SessionSigningKeyEpoch struct {
 	RetiredAt          int64  `json:"-" gorm:"column:retired_at;type:bigint;not null;default:0"`
 	RetiredReason      string `json:"-" gorm:"column:retired_reason;type:varchar(64)"`
 	Epoch              string `json:"-" gorm:"column:epoch;type:varchar(64)"`
+	LeaseFingerprint   string `json:"-" gorm:"column:lease_fingerprint;type:varchar(64);index:idx_session_key_lease_fingerprint"`
+	LeaseNodeName      string `json:"-" gorm:"column:lease_node_name;type:varchar(128)"`
 	LeaseUntil         int64  `json:"-" gorm:"column:lease_until;type:bigint;not null;default:0"`
 }
 
@@ -31,14 +32,12 @@ const sessionSigningKeyHead = "active-session-signing-key"
 
 var errSessionSigningKeyRetired = errors.New("session signing key was already superseded")
 
-// lockSessionSigningKeyEpoch serializes bootstrap, authority changes and the
-// session updates in the caller's transaction. INSERT ON CONFLICT is also the
-// first write on SQLite, acquiring its writer lock before any authority read.
-// PostgreSQL absorbs concurrent bootstrap without aborting the transaction.
+// lockSessionSigningKeyEpoch requires a heartbeat-created head. The no-op write
+// takes SQLite's writer lock before any authority read, and row-locks the same
+// head on MySQL/PostgreSQL. Reads and issuance never bootstrap authority.
 func lockSessionSigningKeyEpoch(tx *gorm.DB) (*SessionSigningKeyEpoch, error) {
-	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&SessionSigningKeyEpoch{
-		Fingerprint: sessionSigningKeyHead,
-	}).Error; err != nil {
+	if err := tx.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", sessionSigningKeyHead).
+		UpdateColumn("fingerprint", gorm.Expr("fingerprint")).Error; err != nil {
 		return nil, err
 	}
 	var head SessionSigningKeyEpoch
@@ -61,6 +60,7 @@ func claimSessionSigningKeyEpoch(tx *gorm.DB, head *SessionSigningKeyEpoch, fing
 	}
 	if err := tx.Model(&SessionSigningKeyEpoch{}).
 		Where("fingerprint <> ? AND fingerprint <> ? AND retired_at = ? AND (retired_reason IS NULL OR retired_reason = ?)", sessionSigningKeyHead, fingerprint, 0, "").
+		Where("COALESCE(lease_fingerprint, '') <> ?", fingerprint).
 		Update("retired_reason", "retiring").Error; err != nil {
 		return err
 	}

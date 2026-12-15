@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -69,6 +70,7 @@ func newConsoleForwardedAuthRouter(t *testing.T) *gin.Engine {
 		DialTimeoutMillis: 1000, HeaderTimeoutSecond: 5, RequestTimeoutSecond: 10,
 	}
 	common.ConsoleForwardSettings, common.NodeName = settings, "auth-forward-test"
+	testutil.PrepareSessionSigningKey(t, model.DB)
 	master := gin.New()
 	require.NoError(t, master.SetTrustedProxies(nil))
 	master.Use(middleware.ConsoleIngress(), middleware.RequestId(), func(c *gin.Context) {
@@ -1165,6 +1167,7 @@ func setupAuthFlowControllerTest(t *testing.T) *authFlowTestOAuthProvider {
 		dbType = common.DatabaseTypePostgreSQL
 	}
 	common.SetDatabaseTypes(dbType, dbType)
+	testutil.PrepareSessionSigningKey(t, db)
 	provider := &authFlowTestOAuthProvider{}
 	oauth.Register("auth-flow-test", provider)
 	t.Cleanup(func() {

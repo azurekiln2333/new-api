@@ -287,7 +287,12 @@ func verifySessionSigningKeyMigration(phase string) {
 			}
 			continue
 		}
-		if phase == "seed" || phase == "fresh-first" {
+		// A released schema can predate this table entirely. Seed it once on
+		// the first current startup, never when a retained baseline lost rows.
+		newTable := phase == "upgrade-first" && !slices.ContainsFunc(previous, func(baseline migrationTableSnapshot) bool {
+			return baseline.Table == table
+		})
+		if first || newTable {
 			row := map[string]any{}
 			switch table {
 			case "user_sessions":
@@ -304,7 +309,16 @@ func verifySessionSigningKeyMigration(phase string) {
 				fail("seed session signing-key migration row: %s", table)
 			}
 		}
-		snapshot := readMigrationTable(table)
+		primary := []string{"id"}
+		switch table {
+		case "user_sessions":
+			primary = []string{"sid"}
+		case "session_signing_key_epochs":
+			primary = []string{"fingerprint"}
+		case "system_instances":
+			primary = []string{"node_name"}
+		}
+		snapshot := readMigrationTable(table, primary...)
 		for _, baseline := range previous {
 			if baseline.Table == table {
 				assertMigrationTable(baseline, snapshot, 0)
@@ -314,8 +328,8 @@ func verifySessionSigningKeyMigration(phase string) {
 			}
 		}
 		if phase != "seed" {
-			required := map[string][]string{"user_sessions": {"signing_key"}, "system_instances": {"session_signing_key"},
-				"session_signing_key_epochs": {"fingerprint", "current_fingerprint", "introduced_at", "retired_at", "retired_reason", "epoch", "lease_until"}}
+			required := map[string][]string{"user_sessions": {"signing_key"}, "system_instances": {"session_signing_key", "session_signing_key_heartbeat_at"},
+				"session_signing_key_epochs": {"fingerprint", "current_fingerprint", "introduced_at", "retired_at", "retired_reason", "epoch", "lease_fingerprint", "lease_node_name", "lease_until"}}
 			for _, column := range required[table] {
 				if !slices.Contains(snapshot.Columns, column) {
 					fail("session signing-key startup missing %s.%s", table, column)

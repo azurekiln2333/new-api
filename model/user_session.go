@@ -129,13 +129,14 @@ func (entry *userSessionCacheEntry) session() *UserSession {
 }
 
 func userSessionCacheKey(sid string) string {
-	userSessionSigningKeyLease.Lock()
-	epoch := ""
-	if userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.pool == DB.Config.ConnPool && userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
-		epoch = userSessionSigningKeyLease.epoch
+	userSessionSigningKeyLease.RLock()
+	epoch, generation := "", uint64(0)
+	if DB != nil && userSessionSigningKeyLease.store == DB && userSessionSigningKeyLease.pool == DB.Config.ConnPool &&
+		userSessionSigningKeyLease.fingerprint == UserSessionSigningKeyFingerprint() {
+		epoch, generation = userSessionSigningKeyLease.epoch, userSessionSigningKeyLease.generation
 	}
-	userSessionSigningKeyLease.Unlock()
-	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v2:"+common.SessionSecret), epoch+":"+sid)
+	userSessionSigningKeyLease.RUnlock()
+	digest := common.GenerateHMACWithKey([]byte("user-session-cache-v2:"+common.SessionSecret), fmt.Sprintf("%s:%d:%s", epoch, generation, sid))
 	return "auth:session:" + digest
 }
 
@@ -176,12 +177,23 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if err != nil {
 		return err
 	}
-	identity, err := loadSessionSigningKeyEpoch(tx, UserSessionSigningKeyFingerprint(), dbNow)
+	fingerprint := UserSessionSigningKeyFingerprint()
+	nodeName := sessionSigningKeyNodeName()
+	userSessionSigningKeyLease.RLock()
+	failed := userSessionSigningKeyLease.failed
+	userSessionSigningKeyLease.RUnlock()
+	if failed {
+		return ErrUserSessionInactive
+	}
+	identity, err := sessionSigningKeyIdentity(tx, fingerprint, true)
 	if err != nil {
 		return err
 	}
 	if identity.RetiredAt != 0 || identity.RetiredReason != "" {
 		return ErrUserSessionInactive
+	}
+	if _, err := sessionSigningKeyReporter(tx, nodeName, fingerprint, dbNow); err != nil {
+		return err
 	}
 	if session.LastActiveAt == 0 {
 		session.LastActiveAt = now
@@ -192,7 +204,7 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	// Stamp the key that actually issued this refresh digest. A session created
 	// by another code path still gets the active fingerprint, so no new row can
 	// look like a legacy one.
-	session.SigningKey = UserSessionSigningKeyFingerprint()
+	session.SigningKey = fingerprint
 	return tx.Create(session).Error
 }
 
