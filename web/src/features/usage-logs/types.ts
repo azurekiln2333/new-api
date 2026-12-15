@@ -197,6 +197,24 @@ export interface GatewayErrorInfo {
   status?: number
 }
 
+/**
+ * The provider's own failure, recorded before the gateway projected a safe
+ * message for the client. `body` is a bounded excerpt (4 KiB) with credentials
+ * removed, so it can be longer than what the client received.
+ */
+export interface UpstreamErrorInfo {
+  /** The received upstream HTTP status. */
+  status: number
+  /** The provider's error code, when its envelope carried one. */
+  code?: string
+  /** The provider's error type. */
+  type?: string
+  /** The provider's own error message. */
+  message?: string
+  /** Bounded, credential-free excerpt of the upstream response body. */
+  body?: string
+}
+
 /** The record ends with a count of the entries left out, when it was cut. */
 export type RequestPluginRecordItem =
   | RequestPluginRecordEntry
@@ -354,6 +372,8 @@ export interface LogOtherData {
     reject_reason?: string
     // Present only when the gateway recorded a successful error write.
     gateway_error?: GatewayErrorInfo
+    // The provider's own refusal, captured before the client-safe projection.
+    upstream_error?: UpstreamErrorInfo
     task_plugin?: TaskPluginInfo
   }
   root_info?: {

@@ -51,7 +51,9 @@ import {
   LogIn,
   Workflow,
   ChevronDown,
+  ServerCrash,
 } from 'lucide-react'
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -109,6 +111,7 @@ import {
   type AdminLogUserScope,
   type GatewayErrorInfo,
   type LogOtherData,
+  type UpstreamErrorInfo,
 } from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
@@ -232,6 +235,104 @@ function GatewayErrorSection(props: {
         <p className='text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
           {gatewayError.message}
         </p>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+/**
+ * The upstream's own refusal for one failed request. It sits beside the
+ * gateway response instead of replacing it: administrators compare the
+ * received status and provider wording with the safe text the client got.
+ * The stored body is already bounded (4 KiB) and credential-free, so it
+ * renders as recorded.
+ *
+ * `bodyLabel` is passed in rather than fixed here because the log detail
+ * already uses "Response" for other recorded payloads; the caller keeps each
+ * label unique inside the dialog so assistive technology never has to
+ * disambiguate two identically named blocks.
+ */
+function UpstreamErrorSection(props: {
+  upstreamError: UpstreamErrorInfo
+  gatewayStatus?: number
+  bodyLabel: string
+}) {
+  const { t } = useTranslation()
+  const upstreamError = props.upstreamError
+  // Retained logs are parsed without validation; only recorded strings can
+  // be rendered as provider text. Keep valid fields even if another is invalid.
+  const code = typeof upstreamError.code === 'string' ? upstreamError.code : ''
+  const type = typeof upstreamError.type === 'string' ? upstreamError.type : ''
+  const message =
+    typeof upstreamError.message === 'string' ? upstreamError.message : ''
+  const body = typeof upstreamError.body === 'string' ? upstreamError.body : ''
+  const bodyLabelId = useId()
+  const statusText = isGatewayStatus(upstreamError.status)
+    ? `HTTP ${upstreamError.status}`
+    : t('No status')
+  // Only a real difference is worth restating: when the gateway delivered the
+  // same status the trigger already names, a second identical row adds noise.
+  const alteredGatewayStatus =
+    isGatewayStatus(props.gatewayStatus) &&
+    isGatewayStatus(upstreamError.status) &&
+    props.gatewayStatus !== upstreamError.status
+
+  return (
+    <Collapsible className='min-w-0 space-y-1.5'>
+      <CollapsibleTrigger className='group flex w-full cursor-pointer items-center gap-1.5 text-xs font-semibold'>
+        <IconBadge tone='destructive' size='xs'>
+          <ServerCrash aria-hidden='true' />
+        </IconBadge>
+        <span className='min-w-0 truncate'>{t('Upstream response')}</span>
+        {/* Kept in the accessible name: "Upstream response HTTP 429" tells a
+            screen-reader user which status they are about to expand. */}
+        <span className='text-muted-foreground text-xs font-normal tabular-nums'>
+          {statusText}
+        </span>
+        <ChevronDown
+          aria-hidden='true'
+          className='text-muted-foreground ms-auto size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-180'
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className='bg-muted/30 min-w-0 space-y-1.5 overflow-hidden rounded-md border p-2.5 max-sm:p-2'>
+        <DetailRow label={t('Upstream HTTP status')} value={statusText} mono />
+        {alteredGatewayStatus && (
+          <DetailRow
+            label={t('Gateway status')}
+            value={`HTTP ${props.gatewayStatus}`}
+            mono
+          />
+        )}
+        {/* "Not recorded" is shown instead of omitting the row: an absent code
+            or type tells an administrator the provider envelope carried none,
+            while a missing row would be indistinguishable from a UI gap. */}
+        <DetailRow
+          label={t('Error code')}
+          value={code || t('Not recorded')}
+          mono
+          muted={!code}
+        />
+        <DetailRow
+          label={t('Type')}
+          value={type || t('Not recorded')}
+          mono
+          muted={!type}
+        />
+        {message && <DetailRow label={t('Error Message')} value={message} />}
+        {body && (
+          <div className='min-w-0 space-y-1'>
+            <span id={bodyLabelId} className='text-muted-foreground text-xs'>
+              {props.bodyLabel}
+            </span>
+            <pre
+              aria-labelledby={bodyLabelId}
+              tabIndex={0}
+              className='bg-background/60 max-h-64 overflow-auto rounded border p-2 font-mono text-[11px] leading-relaxed wrap-break-word whitespace-pre-wrap'
+            >
+              {body}
+            </pre>
+          </div>
+        )}
       </CollapsibleContent>
     </Collapsible>
   )
@@ -1027,10 +1128,26 @@ export function DetailsDialog(props: DetailsDialogProps) {
             recorded this message keep it absent instead of inventing one. */}
         {props.isAdmin &&
           adminInfo?.gateway_error &&
+          typeof adminInfo.gateway_error.message === 'string' &&
           adminInfo.gateway_error.message.trim() !== '' && (
             <GatewayErrorSection
               gatewayError={adminInfo.gateway_error}
               upstreamStatus={other?.upstream_status}
+            />
+          )}
+
+        {/* Upstream refusal (admin only). Recorded once at the shared capture
+            point of relay requests and channel tests; older logs have none, and
+            `other` is an unvalidated JSON string, so the value is only rendered
+            when it is a record with a numeric status. */}
+        {props.isAdmin &&
+          adminInfo?.upstream_error &&
+          typeof adminInfo.upstream_error === 'object' &&
+          typeof adminInfo.upstream_error.status === 'number' && (
+            <UpstreamErrorSection
+              upstreamError={adminInfo.upstream_error}
+              gatewayStatus={adminInfo.gateway_error?.status}
+              bodyLabel={t('Raw response')}
             />
           )}
 

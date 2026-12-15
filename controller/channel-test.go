@@ -55,6 +55,7 @@ type testResult struct {
 	// the response body and the usage the relay settled.
 	responseBody        []byte
 	upstreamStatus      *int
+	upstreamError       *upstreamErrorDetail
 	diagnosticResponse  string
 	diagnosticMessage   string
 	diagnosticTruncated bool
@@ -763,10 +764,15 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 	}
 	var knownUsage *dto.Usage
 	var upstreamStatus *int
+	var upstreamError *upstreamErrorDetail
 	var diagnosticResponse string
 	var diagnosticMessage string
 	var diagnosticTruncated bool
 	var diagnosticHeaders http.Header
+	c.Request = c.Request.WithContext(service.WithUpstreamErrorCapture(c.Request.Context(), func(status int, headers http.Header, body []byte) {
+		detail := upstreamErrorFromResponse(status, body, headers, channel, info)
+		upstreamError = &detail
+	}))
 	responseCaptured := false
 	relaychannel.SetUpstreamResponseCapture(c, func(status int, headers http.Header, bodyPrefix []byte, truncated bool) {
 		if responseCaptured || status < http.StatusContinue || status > 599 {
@@ -779,6 +785,11 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 	})
 	defer func() {
 		outcome.upstreamStatus = upstreamStatus
+		// Oversized or unreadable refusals can exit before the error decoder runs.
+		if upstreamError == nil && upstreamStatus != nil && *upstreamStatus != http.StatusOK {
+			upstreamError = &upstreamErrorDetail{Status: *upstreamStatus, Body: truncateUpstreamText(diagnosticResponse, upstreamErrorBodyLimit)}
+		}
+		outcome.upstreamError = upstreamError
 		outcome.diagnosticResponse = diagnosticResponse
 		outcome.diagnosticMessage = diagnosticMessage
 		outcome.diagnosticTruncated = diagnosticTruncated
@@ -1200,6 +1211,59 @@ func buildTestRequest(model string, endpoint constant.EndpointType, automatic, i
 	}
 }
 
+type upstreamErrorDetail struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Message string `json:"message,omitempty"`
+	Body    string `json:"body,omitempty"`
+}
+
+const upstreamErrorBodyLimit = 4 << 10
+
+// The shared HTTP error decoder already read the response. Extract scalar
+// fields from that envelope, even when they follow the diagnostic prefix.
+func upstreamErrorFromResponse(status int, body []byte, headers http.Header, channel *model.Channel, info *relaycommon.RelayInfo) upstreamErrorDetail {
+	prefix := body[:min(len(body), channelTestDiagnosticBodyLimit)]
+	sanitized, _ := sanitizeChannelTestResponseBody(prefix, len(prefix) < len(body), headers, channel, info)
+	detail := upstreamErrorDetail{Status: status, Body: truncateUpstreamText(sanitized, upstreamErrorBodyLimit)}
+	for _, path := range []string{"response.error", "response.status_details.error"} {
+		if nested := ojson.GetBytes(body, path); nested.IsObject() {
+			body = []byte(nested.Raw)
+			break
+		}
+	}
+	field := func(key string, size int) string {
+		value := ojson.GetBytes(body, "error."+key)
+		if !value.Exists() {
+			value = ojson.GetBytes(body, key)
+		}
+		if key == "message" && !value.Exists() {
+			value = ojson.GetBytes(body, "error")
+		}
+		if value.Type != ojson.String && value.Type != ojson.Number {
+			return ""
+		}
+		raw := value.String()
+		text, _ := sanitizeChannelTestResponseBody([]byte(raw[:min(len(raw), channelTestDiagnosticBodyLimit)]), false, headers, channel, info)
+		return truncateUpstreamText(text, size)
+	}
+	detail.Code = field("code", 256)
+	detail.Type = field("type", 256)
+	detail.Message = field("message", upstreamErrorBodyLimit)
+	return detail
+}
+
+func truncateUpstreamText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
+}
+
 func sanitizeChannelTestResponseBody(body []byte, truncated bool, headers http.Header, channel *model.Channel, info *relaycommon.RelayInfo) (string, bool) {
 	baseURL := ""
 	var secretValues []string
@@ -1584,11 +1648,15 @@ func findChannelTestQuotedValueEnd(text string, start int, quote byte, escaped b
 }
 
 func channelTestDiagnosticFields(result testResult) gin.H {
-	return gin.H{
+	fields := gin.H{
 		"upstream_status":         result.upstreamStatus,
 		"response_body":           result.diagnosticResponse,
 		"response_body_truncated": result.diagnosticTruncated,
 	}
+	if result.upstreamError != nil {
+		fields["upstream_error"] = result.upstreamError
+	}
+	return fields
 }
 
 func TestChannel(c *gin.Context) {
