@@ -132,7 +132,7 @@ func newAdmissionBenchmarkEngine(b *testing.B) *gin.Engine {
 	})
 	b.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
 
-	if overload := checkSystemPerformance(); overload != nil {
+	if overload := systemOverload(); overload != nil {
 		b.Fatalf("admission is already overloaded before the benchmark: %v", overload)
 	}
 

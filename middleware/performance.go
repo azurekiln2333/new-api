@@ -46,7 +46,8 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 			return
 		}
 		c.Set("performance_admission", "giant_request")
-		if overload != nil && !common.GetPerformanceMonitorConfig().CPUQueueEnabled {
+		cfg := common.GetPerformanceMonitorConfig()
+		if overload != nil && !cfg.CPUQueueEnabled {
 			abortForOverload(c, overload)
 			return
 		}
@@ -54,11 +55,11 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 			abortAdmission(c, http.StatusBadRequest, "invalid_request", errors.New("invalid request body"))
 			return
 		}
-		if !common.GetPerformanceMonitorConfig().CPUQueueEnabled {
+		if !cfg.CPUQueueEnabled {
 			c.Next()
 			return
 		}
-		cpuQueue.serve(c)
+		cpuQueue.serve(c, cfg)
 	}
 }
 
@@ -125,17 +126,6 @@ func (b *peekedRequestBody) Read(p []byte) (int, error) { return b.reader.Read(p
 
 func (b *peekedRequestBody) Close() error { return b.closer.Close() }
 
-// checkSystemPerformance 检查系统性能是否超过阈值
-func checkSystemPerformance() *types.NewAPIError {
-	// 过载标记在采样侧完成：CPU / 内存按容器 cgroup 配额计算，并要求连续多次
-	// 超阈值；判定时再按当前阈值复核，并忽略过期采样。
-	overload := systemOverload()
-	if overload == nil {
-		return nil
-	}
-	return types.NewErrorWithStatusCode(overload, types.ErrorCode(overload.Code), http.StatusServiceUnavailable)
-}
-
 // abortForOverload writes the protocol-appropriate overload error and stops the
 // request.
 func abortForOverload(c *gin.Context, overload *common.SystemOverload) {
@@ -143,7 +133,7 @@ func abortForOverload(c *gin.Context, overload *common.SystemOverload) {
 }
 
 func abortAdmission(c *gin.Context, status int, code string, cause error) {
-	countGatewayRejection(c, code)
+	recordGatewayRejection(c, code)
 	err := types.NewErrorWithStatusCode(cause, types.ErrorCode(code), status)
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/messages") {
 		c.JSON(err.StatusCode, gin.H{

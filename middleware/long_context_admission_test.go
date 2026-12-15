@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -395,11 +396,11 @@ func TestAdmissionCompressedGiantBodyCannotBypass(t *testing.T) {
 
 func TestAdmissionCPUQueuePriority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var busy bool
+		var busy atomic.Bool
 		previous := systemOverload
 		defer func() { systemOverload = previous }()
 		systemOverload = func() *common.SystemOverload {
-			if !busy {
+			if !busy.Load() {
 				return nil
 			}
 			return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded", Usage: 98, Threshold: 90}
@@ -418,26 +419,33 @@ func TestAdmissionCPUQueuePriority(t *testing.T) {
 			assert.NoError(t, err)
 		})
 		stream := httptest.NewRecorder()
-		go engine.ServeHTTP(stream, httptest.NewRequest("POST", "/relay?stream=1", nil))
+		streamDone := make(chan struct{})
+		go func() {
+			defer close(streamDone)
+			engine.ServeHTTP(stream, httptest.NewRequest("POST", "/relay?stream=1", nil))
+		}()
 		synctest.Wait()
-		assert.Equal(t, "first", stream.Body.String())
-		busy = true
+		busy.Store(true)
 		giant := bytes.Repeat([]byte("0123456789"), 30000)
 		req := httptest.NewRequest("POST", "/relay", bytes.NewReader(giant))
 		req.ContentLength = -1
 		waiting := httptest.NewRecorder()
-		go engine.ServeHTTP(waiting, req)
+		waitingDone := make(chan struct{})
+		go func() {
+			defer close(waitingDone)
+			engine.ServeHTTP(waiting, req)
+		}()
 		synctest.Wait()
-		assert.Zero(t, waiting.Body.Len(), "no error or synthetic stream bytes while queued")
+		assert.Equal(t, 1, GetAdmissionStats().Depth, "giant request is queued while CPU is overloaded")
 		short := admissionRequest(t, engine, "/relay", []byte("ping"), 4)
 		assert.Equal(t, "ping", short.Body.String())
 		close(resume)
-		synctest.Wait()
+		<-streamDone
 		assert.Equal(t, "firstlast", stream.Body.String())
-		assert.Zero(t, waiting.Body.Len())
-		busy = false
+		assert.Equal(t, 1, GetAdmissionStats().Depth)
+		busy.Store(false)
 		time.Sleep(2 * time.Second) // advance the virtual clock to the next CPU recheck
-		synctest.Wait()
+		<-waitingDone
 		require.Equal(t, http.StatusOK, waiting.Code)
 		require.Equal(t, len(giant), waiting.Body.Len())
 		assert.True(t, bytes.Equal(giant, waiting.Body.Bytes()))
@@ -458,24 +466,31 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 		first := httptest.NewRecorder()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go engine.ServeHTTP(first, httptest.NewRequestWithContext(ctx, "POST", "/v1/messages", bytes.NewReader(body)))
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			engine.ServeHTTP(first, httptest.NewRequestWithContext(ctx, "POST", "/v1/messages", bytes.NewReader(body)))
+		}()
 		synctest.Wait()
-		assert.Zero(t, first.Body.Len())
 		assert.Equal(t, 1, GetAdmissionStats().Depth)
 		full := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
 		assert.Equal(t, http.StatusTooManyRequests, full.Code)
-		assert.NotEmpty(t, full.Header().Get("Retry-After"))
+		assert.Equal(t, cpuQueueRetryAfterSeconds, full.Header().Get("Retry-After"))
 		cancel()
-		synctest.Wait()
+		<-firstDone
 		assert.Zero(t, first.Body.Len())
 		next := httptest.NewRecorder()
-		go engine.ServeHTTP(next, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+		nextDone := make(chan struct{})
+		go func() {
+			defer close(nextDone)
+			engine.ServeHTTP(next, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+		}()
 		synctest.Wait()
-		assert.Zero(t, next.Body.Len(), "disconnect frees the only slot")
+		assert.Equal(t, 1, GetAdmissionStats().Depth, "disconnect frees the only slot")
 		time.Sleep(3 * time.Second) // virtual deadline
-		synctest.Wait()
+		<-nextDone
 		assert.Equal(t, http.StatusTooManyRequests, next.Code)
-		assert.NotEmpty(t, next.Header().Get("Retry-After"))
+		assert.Equal(t, cpuQueueRetryAfterSeconds, next.Header().Get("Retry-After"))
 		require.NoError(t, config.UpdateConfigFromMap(settings, map[string]string{"cpu_queue_enabled": "false"}))
 		performance_setting.UpdateAndSync()
 		legacy := admissionRequest(t, engine, "/v1/messages", body, int64(len(body)))
@@ -490,7 +505,16 @@ func TestAdmissionCPUQueueBounds(t *testing.T) {
 }
 
 func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
-	useAdmissionOverload(t, &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"})
+	var busy atomic.Bool
+	busy.Store(true)
+	previous := systemOverload
+	systemOverload = func() *common.SystemOverload {
+		if busy.Load() {
+			return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"}
+		}
+		return nil
+	}
+	t.Cleanup(func() { systemOverload = previous })
 	synctest.Test(t, func(t *testing.T) {
 		engine := newAdmissionTestEngine()
 		body := overloadBytes(int(admissionGiantRequestBytes))
@@ -500,10 +524,17 @@ func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
 		secondCtx, second := WithAdmissionWait(connection)
 		before := GetAdmissionStats()
 		firstResponse, secondResponse := httptest.NewRecorder(), httptest.NewRecorder()
-		go engine.ServeHTTP(firstResponse, httptest.NewRequestWithContext(firstCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		firstDone, secondDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			engine.ServeHTTP(firstResponse, httptest.NewRequestWithContext(firstCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		}()
 		synctest.Wait()
 		time.Sleep(750 * time.Millisecond) // virtual time since the first turn queued
-		go engine.ServeHTTP(secondResponse, httptest.NewRequestWithContext(secondCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		go func() {
+			defer close(secondDone)
+			engine.ServeHTTP(secondResponse, httptest.NewRequestWithContext(secondCtx, "POST", "/v1/messages", bytes.NewReader(body)))
+		}()
 		synctest.Wait()
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
@@ -512,7 +543,7 @@ func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
 		assert.EqualValues(t, 1250, waiting.OldestWaitMS)
 		assert.Equal(t, before.LastWaitMS, waiting.LastWaitMS)
 		first.Cancel()
-		synctest.Wait()
+		<-firstDone
 		assert.True(t, first.Cancelled())
 		assert.Empty(t, firstResponse.Body.String())
 		remaining := GetAdmissionStats()
@@ -520,9 +551,9 @@ func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
 		assert.EqualValues(t, 500, remaining.OldestWaitMS)
 		assert.EqualValues(t, 1250, remaining.LastWaitMS)
 		assert.NoError(t, connection.Err())
-		systemOverload = func() *common.SystemOverload { return nil }
+		busy.Store(false)
 		time.Sleep(time.Second)
-		synctest.Wait()
+		<-secondDone
 		second.Cancel() // An already served turn stays under upstream control.
 		assert.False(t, second.Cancelled())
 		assert.Contains(t, secondResponse.Body.String(), `"received":`)
@@ -535,17 +566,18 @@ func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
 
 func TestAdmissionCPUQueueRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		busy := true
+		var busy atomic.Bool
+		busy.Store(true)
 		previous := systemOverload
 		defer func() { systemOverload = previous }()
 		systemOverload = func() *common.SystemOverload {
-			if busy {
+			if busy.Load() {
 				return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"}
 			}
 			return nil
 		}
 		engine := gin.New()
-		started := make(chan string, 4)
+		started := make(chan string, 5)
 		finish := make(chan struct{})
 		defer func() { close(finish); synctest.Wait() }()
 		engine.POST("/queue", SystemPerformanceCheck(), func(c *gin.Context) {
@@ -558,27 +590,46 @@ func TestAdmissionCPUQueueRecovery(t *testing.T) {
 			synctest.Wait()
 		}
 		require.Empty(t, started)
-		busy = false
-		time.Sleep(time.Second)
+
+		// Once CPU recovers, the head enters immediately and the next request is
+		// paced out even while earlier long-running LLM requests stay in flight.
+		busy.Store(false)
+		time.Sleep(cpuQueueOverloadPollInterval)
 		synctest.Wait()
 		require.Len(t, started, 1)
 		assert.Equal(t, "0", <-started)
-		finish <- struct{}{}
+
+		time.Sleep(cpuQueueDrainInterval)
 		synctest.Wait()
-		require.Len(t, started, 2, "healthy completion increases the drain limit")
-		first, second := <-started, <-started
-		assert.ElementsMatch(t, []string{"1", "2"}, []string{first, second})
-		busy = true
-		finish <- struct{}{}
+		require.Len(t, started, 1)
+		assert.Equal(t, "1", <-started)
+
+		// Renewed CPU pressure pauses draining for remaining queued requests.
+		busy.Store(true)
+		time.Sleep(cpuQueueDrainInterval)
 		synctest.Wait()
 		require.Empty(t, started)
-		busy = false
-		time.Sleep(time.Second)
+
+		// After CPU clears again, the remaining backlog drains at the pacing
+		// interval without waiting for long in-flight requests to finish.
+		busy.Store(false)
+		time.Sleep(cpuQueueOverloadPollInterval)
 		synctest.Wait()
-		require.Empty(t, started, "renewed pressure halves the limit until the remaining request completes")
-		finish <- struct{}{}
+		require.Len(t, started, 1)
+		assert.Equal(t, "2", <-started)
+
+		time.Sleep(cpuQueueDrainInterval)
 		synctest.Wait()
 		require.Len(t, started, 1)
 		assert.Equal(t, "3", <-started)
+
+		// Draining exits immediately once the queue is empty, even while all 4
+		// long-running requests are still open (>5s upstream I/O).
+		assert.False(t, cpuQueue.draining.Load())
+		time.Sleep(15 * time.Second)
+		go engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/queue?id=4", bytes.NewReader(body)))
+		synctest.Wait()
+		require.Len(t, started, 1)
+		assert.Equal(t, "4", <-started)
 	})
 }
