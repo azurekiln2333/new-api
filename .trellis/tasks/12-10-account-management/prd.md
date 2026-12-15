@@ -48,9 +48,9 @@ Children 1–3 do not touch relaying and go first. Child 4 is the largest and ru
 
 ## Open questions (root asks the user when the child needs the answer)
 
-- Child 4: platforms beyond Claude and Codex (Gemini, Antigravity, Grok, Kimi, …). Default: Claude and Codex first.
+- Child 4 ships Claude and Codex first. The user approved additional platforms in the queued P2 task `12-12-sub2api-pool-platforms-and-antiban`; no further platform-selection question blocks this child.
 - Child 5: whether to turn on `routing.force-model-prefix` on the production CPA (it changes CPA's routing for unprefixed requests).
-- Where the new pages sit in the navigation. Default proposal in child 1's design.
+- Navigation is Admin → Accounts and Admin → Proxies after Channels, root only, as recorded in the implementation plan.
 
 ## Cross-child acceptance
 

@@ -20,12 +20,12 @@ When a request hits the blocked-word list, a site model (for example `deepseek-v
 
 ## Requirements
 
-- R1. Two-stage check. Stage 1 is the existing local keyword match (no network call). Stage 2 runs only on a stage-1 hit: one review call to a site model. Reject only when the model's verdict is "violates"; otherwise forward the request unchanged.
-- R2. Admin configuration, per plugin instance: review model, the site API key the review call uses (sent as Bearer, stored as a password-format field, never logged), review endpoint (default: this site's `/v1/chat/completions`), timeout, failure policy on timeout/error/unparseable verdict (allow or reject; the design states the default), review prompt/policy text with a default that covers cyber abuse, and which text is sent for review (at least: last user message, all user messages).
+- R1. Two-stage check. The existing local keyword matcher runs first. Only a hit matching the configured trigger calls the reviewer. Allowed proceeds unchanged, violates rejects, and failures follow the configured policy with default reject. A clean request or non-triggering hit proceeds unchanged without a review call.
+- R2. Admin configuration per plugin instance: model, write-only encrypted review key, site-relative endpoint, timeout, failure policies defaulting to reject, cyber policy prompt, trigger scope and selected text scope. The UI states that selected text is sent to the review model provider.
 - R3. The review call must never be reviewed again by any request-processing instance (no recursion, no extra latency stacking), and must be identifiable in logs as a review call.
 - R4. The review call is billed through the normal relay to the configured review key's owner; the reviewed user's request is not charged for it. No change to the billing of the reviewed request itself.
 - R5. Streaming output speed is unchanged. The new behaviour adds no reply-stage holding; existing reply checks keep their current defaults.
-- R6. On rejection, the plugin record shows the matched words (existing behaviour), the review model and the verdict category. It never stores the request text around the match beyond the existing contract.
+- R6. Existing matched-word findings retain their visibility. Fixed review model, verdict, category, failure and review-call records are administrator-only. No review prompt or selected request text is stored.
 - R7. Existing instances keep their behaviour: the current "违禁词" instance and other request-filter / content-moderation instances behave exactly as today until an admin turns the review on. No change to the preset word list.
 - R8. Latency is bounded and stated: requests without a stage-1 hit have zero added latency; a reviewed request waits at most the configured timeout before the failure policy applies.
 
@@ -42,7 +42,7 @@ When a request hits the blocked-word list, a site model (for example `deepseek-v
 - [ ] Keyword hit + model verdict "violates" → request rejected with a stable error code; plugin record shows matched words, review model and category.
 - [ ] Keyword hit + model verdict "allowed" → request forwarded unchanged.
 - [ ] No keyword hit → zero review calls (asserted by fetch count in the plugin test).
-- [ ] Review timeout, HTTP error and unparseable verdict follow the configured failure policy.
+- [ ] Timeout, HTTP/transport/quota/size/rate-limit/dry-run failures and invalid/refusal output follow their configured policy, default reject.
 - [ ] The review call is not reviewed again and is billed to the review key, never to the reviewed user.
 - [ ] Existing request-filter and content-moderation tests stay green; the existing "违禁词" instance behaves the same with the review off.
 - [ ] Tests fail before the change and pass after it (extend the existing plugin tests, e.g. `plugins/request_plugins_test.go`); any admin UI change has a Playwright spec under `e2e/web/tests/`.
@@ -52,3 +52,13 @@ When a request hits the blocked-word list, a site model (for example `deepseek-v
 
 - Changing the preset word list; reply moderation defaults; the OpenAI moderation protocol of the existing `content-moderation` plugin.
 - After-the-fact (`report`) review and user banning.
+
+## User resolutions — 2026-12-11
+
+- The internal review request has a retry budget of zero and a server-enforced one-upstream-attempt cap. No channel or adaptor retry may dispatch a second review attempt.
+- Review verdict, failure and review-call metadata are administrator-only. Existing matched-word findings keep their current visibility.
+- A local hit outside the configured review trigger proceeds unchanged without a review call.
+- Any review failure rejects by default, including invalid/refusal output, rate limiting and dry-run suppression. An administrator may explicitly choose allow for the configured failure policy.
+- Apply the general-chat-model safeguards in design.md section 10: neutralize delimiter break-out with per-call tags, disable reasoning where supported, request JSON mode where supported, cache fixed verdicts for 10 minutes, and cap review calls at 30 per user per minute.
+- Dry-run never makes or charges a model review call; it reports fixed dry_run failure and applies the configured failure policy.
+- The settings UI states that selected request text is sent to the review model's upstream provider.

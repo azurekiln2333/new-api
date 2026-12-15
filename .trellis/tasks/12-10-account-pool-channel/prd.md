@@ -13,7 +13,7 @@ A new channel type relays with accounts bound to it: pick an account, use its to
 - R3. OAuth token refresh for Claude and Codex before expiry and on 401, with single-flight per account; refreshed tokens stored encrypted.
 - R4. Error handling: rate-limit/quota/auth errors put the account into cooldown with the reason visible on the account page; the request fails over to another bound account.
 - R5. Billing reuses the existing relay billing; usage comes from upstream responses as for existing Claude/Codex channels.
-- R6. Platforms beyond Claude/Codex wait for the user's answer (parent open question).
+- R6. This child ships Claude/Codex. The user approved other platforms in queued P2 task `12-12-sub2api-pool-platforms-and-antiban`; that task also owns quota-paused scheduling, admin account log attribution and per-channel priority/weight overrides with the shared dual-entry dialog.
 
 ## Acceptance
 

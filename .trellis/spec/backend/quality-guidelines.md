@@ -1,5 +1,22 @@
 # Quality Guidelines
 
+## Process-lifetime profiler upload fixtures
+
+`StartPyroScope()` starts a process-lifetime collector. Ownership-order fixtures
+run serially in separate child test processes, so collector goroutines do not
+outlive a fixture into unrelated tests. `pyroscopeUploadRate` is copied
+synchronously into `pyroscope.Config.UploadRate`; zero preserves the dependency's
+15-second production default. Only the isolated child may temporarily set it to
+500ms and restore the prior value with `t.Cleanup`. Workers must never read that
+mutable test setting after startup.
+
+Pinned pyroscope-go v1.2.7 starts its ticker before recording the sampling start
+time. Its first-tick adjustment can defer upload close to twice the configured
+interval. Do not set a test deadline at that production boundary or add artificial
+CPU load to hide it. Keep a bounded wait for the real HTTP CPU profile bytes, both
+ownership orders, heap/alloc snapshots and failed-start ownership release. A short
+test upload cadence changes waiting cost without replacing these assertions.
+
 ## Asynchronous quota work in request fixtures
 
 ### 1. Scope / trigger

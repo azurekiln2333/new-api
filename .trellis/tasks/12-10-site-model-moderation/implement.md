@@ -1,7 +1,7 @@
 # Implementation plan: site-model review for blocked-word hits
 
 Task: `.trellis/tasks/12-10-site-model-moderation`
-Status: planning only. Do not run `task.py start` until the user approves the completed planning summary. This plan does not authorize code, docs, locale, database, or Git changes in the current session.
+Status: implementation approved by user on 2026-12-11. Implement the complete PRD/design/plan scope in the assigned worktree. Do not create extra scope or wait for another authorization.
 
 ## 0. Scope guard and implementation ownership
 
@@ -9,7 +9,7 @@ Status: planning only. Do not run `task.py start` until the user approves the co
 - Production implementation will be owned across the request-plugin host, relay callback, secret persistence, built-in plugin, audit projection, frontend editor/log display, API contract files, and tests. No new database table or column is planned.
 - The review key is a write-only host secret. It must not be passed in `ctx.config`, returned in a root instance response, placed in `RequestPluginRecord`, `RequestPluginStep`, `reportRecord`, `LogOther`, process logs, SQL traces, errors, or frontend state after save.
 - The internal review path is server-created only. A caller-controlled header, URL, body member, model name, token string, or browser field must not activate the bypass.
-- The review call uses the normal relay and billing path under the review token owner, with retry budget zero. The reviewed request keeps its own billing context and receives no review quota.
+- The review call uses the normal relay and billing path under the review token owner, with retry budget zero and a server-enforced cap of one actual upstream dispatch across every retry layer. The reviewed request keeps its own billing context and receives no review quota.
 
 ## 1. Red tests first: existing files and exact regression intent
 
@@ -29,11 +29,11 @@ Add focused cases, using a fake registered review callback rather than a network
 3. `TestRequestFilterReviewSkipsCleanRequests`
    - Before change: no review utility exists; after change, a clean request has zero callback calls and no review record.
 4. `TestRequestFilterReviewUsesConfiguredTriggerAndTextScope`
-   - Before change: system/tool/result text is locally checked but has no second-stage source policy; after change, default `user_text` skips a system/tool-only hit, `all_checked` reviews it, `last_user` and `all_user` select the expected tagged segments, and user-attached document text participates as user text.
+   - Before change: system/tool/result text is locally checked but has no second-stage source policy; after change, default user_text skips a system/tool-only review and continues the request unchanged, all_checked reviews it, last_user and all_user select expected tagged segments, and user-attached document text participates as user text.
 5. `TestRequestFilterReviewStrictlyParsesVerdicts`
-   - Before change: no verdict parser; after change, fences, prose, extra JSON members, missing members, mismatched category/verdict, unknown category and malformed JSON map to `invalid_verdict` and then the configured failure policy.
+   - Before change: no verdict parser. After change, accept one exact verdict JSON object with whitespace or a single code fence. Prose, extra/missing fields, wrong pairing, unknown category and malformed output map to invalid_verdict and the default reject policy.
 6. `TestRequestFilterReviewFailurePolicies`
-   - Before change: callback failures do not exist; after change, timeout, HTTP/transport error, quota error, too-long text and invalid verdict each allow or reject according to the instance setting without leaking provider text.
+   - Before change: callback failures do not exist; after change, timeout, HTTP/transport error, quota error, too-long text and invalid verdict each follow the configured policy, with all failure policies defaulting to reject, and no provider text leaks.
 7. `TestRequestFilterReviewDoesNotReviewTheReviewCall`
    - Before change: no internal call; after change, a synthetic review relay call has the server marker and the request-plugin plan executes no request-processing instance. A normal request using the same model/key without the marker still executes the ordinary plan.
 8. `TestRequestFilterReviewPreservesDisabledBehavior`
@@ -42,6 +42,14 @@ Add focused cases, using a fake registered review callback rather than a network
    - Before change: no host request; after change, the callback input contains `stream:false`, `max_tokens:32`, `temperature:0`, the configured model/prompt, no client metadata, and over-limit selected text becomes `too_long` rather than silent truncation.
 
 Keep the existing content-moderation tests green. Add only a regression proving that configuring the chat-review feature on `request-filter` does not alter `content-moderation`'s `/v1/moderations` protocol or failure behavior if needed.
+
+10. TestReviewHardCapAllowsAtMostOneUpstreamDispatch: force the first review dispatch through a retryable channel error; assert no second channel/adaptor dispatch occurs while ordinary client retry behavior remains unchanged.
+11. TestReviewCacheAndPerUserRateLimit: identical text/config reuses a digest-only verdict for 10 minutes; model/prompt/policy changes miss the cache; the 31st actual review call by the originating authenticated user within a rolling minute becomes fixed rate_limited and follows the default reject policy.
+12. TestReviewDryRunNeverDispatchesOrBills: saved and unsaved dry-run return a fixed dry_run review failure without relay dispatch or quota charge.
+13. TestReviewPromptNeutralizesDelimiterBreakout: case/whitespace variants of opening and closing tags are neutralized under a fresh per-call unpredictable delimiter.
+14. TestReviewThinkingOffAndJSONModeWhereSupported: supported provider/channel paths receive no-thinking and JSON-mode controls; unsupported paths still use the strict parser.
+15. TestReviewFailureMetadataIsAdminOnly: reviewer metadata is absent from public/user projection and present only in administrator details; existing matched-word visibility remains unchanged.
+16. Validate the 20 allowed / 20 violating synthetic evaluation fixture in CI without network calls.
 
 ### 1.2 JS host contract (`pkg/jsplugin/engine_test.go`, `pkg/jsplugin/config_schema.go` coverage)
 
@@ -56,7 +64,7 @@ Extend existing engine/host utility tests:
 Extend existing `TestPlanScopeOrder`, `TestStageGuardsAndFailures`, `TestPublicRecord`, `TestReportSuccess`, and `TestReportResponses`:
 
 - `TestReviewCallPlanIsEmptyForServerMarker`: red before the marker/plan gate; then assert no stage/reply/report instance runs for the synthetic review context.
-- `TestReviewMetadataIsFixedAndRedacted`: red before the record fields exist; then assert model/verdict/category/failure are present and selected text, prompt, key, raw output and provider error are absent from public/admin records.
+- TestReviewMetadataIsFixedAndRedacted: fixed model/verdict/category/failure exists only in administrator records; public/user/report projections receive none, and all projections exclude selected text, prompt, key, raw output and provider errors.
 - `TestReviewRecordKeepsMatchedKeywordProjection`: assert `request-filter` keyword-list words retain their existing public projection and are not replaced by reviewer text.
 - `TestReviewLogMetadataIsAdminOnly`: extend the existing report/log fixture to verify review-call markers survive root/admin projection and disappear from user projection.
 - `TestReviewCallDoesNotReuseOriginalBillingContext`: use a fake review callback or synthetic billing fixture to assert review owner/token identity is distinct and no review quota is attached to the original request.
@@ -76,7 +84,7 @@ Extend existing request-plugin API tests (`TestRequestPluginInstancesAPI`) and o
 
 - Extend `web/src/features/task-plugins/__tests__/request-plugin-config-form.test.tsx` with review fields: password input hides the key, empty edit preserves the configured state, review-enabled conditional fields appear, timeout/failure/trigger/text enums render, and review prompt uses the existing textarea/editor behavior.
 - Extend `web/src/features/request-processing/__tests__/request-processing.test.tsx` to assert the settings page can edit a review-enabled instance without displaying the stored key and sends the write-only/configured representation expected by the API.
-- Extend `web/src/features/usage-logs/components/__tests__/request-plugin-record.test.tsx` with allowed/violates/failure metadata and assert the category/model are visible while request text, prompt, raw output and key are absent. Add admin-only review-call metadata coverage if the component renders admin details.
+- Extend existing request-plugin-record component tests: fixed model/verdict/category/failure is visible only in administrator details, absent for ordinary users, and no prompt, text, key or raw output is displayed.
 - Reuse `PasswordInput`, `RequestPluginConfigForm`, `RequestPluginRecord`, `StatusBadge`, `DetailRow`, existing i18n and formatting helpers. Do not create a duplicate settings or record component.
 
 ## 2. Production implementation sequence
@@ -96,21 +104,21 @@ Implement in this order after the red tests exist.
    - Production files: `pkg/jsplugin/utils.go`, `pkg/jsplugin/transform.go`, `pkg/jsplugin/engine.go` only as needed for host wait/clock behavior, `pkg/jsplugin/fetch.go` only for shared bounded transport helpers, and `relay/requestplugin/` callback/state files.
 
 3. **Synthetic normal relay and recursion gate**
-   - Build the internal review request from the decrypted host secret and review token owner. Use the existing auth/distributor/channel setup and ordinary text relay/adaptor/billing path, but no public loopback, no original user's identity, and retry budget zero.
+   - Build the internal review request from the decrypted host secret and review token owner. Use the existing auth/distributor/channel setup and ordinary text relay/adaptor/billing path, never public loopback or the original user identity. Set retry budget zero and enforce one actual upstream dispatch across gateway/channel/adaptor retry handling.
    - Mark the synthetic context before `NewPlan`; make `NewPlan` return no request-plugin plan for that marker. Guard the marker with an unexported context key and a constructor only callable by the host callback.
-   - Mark review logs with fixed admin-only metadata at the log construction boundary. Make sure `RecordConsumeLog` and `RecordErrorLog` receive a redacted object and never serialize the request-plugin instance config.
+   - Mark review logs with fixed administrator-only metadata at the log construction boundary. Public/user projections omit verdict, model, category and failure fields while retaining current matched-word visibility. Ensure consume/error logs receive redacted data.
    - Production files: `relay/requestplugin/plan.go`, `relay/requestplugin/relay.go`, `relay/requestplugin/param_override.go` or a sibling callback registration file, `controller/relay.go` only for the internal entry point, `middleware/auth.go`/`middleware/distributor.go` only for the synthetic-path hook needed to use the existing owner/token flow, and `service/log_info_generate.go`/`model/log.go` for fixed admin metadata.
 
 4. **`request-filter` two-stage policy**
    - Extend `configSchema` with review fields and defaults. Keep the review key host-only and remove it from the JS-visible normalized config before hook execution.
    - Refactor the existing collector into tagged segments without changing the legacy corpus, order, attachment-read timing or local findings. Keep `firstMatch` behavior and existing disabled/review-off result byte-for-byte compatible.
-   - On a local hit, determine whether the source matches `reviewTrigger`; if not, return the existing local result. If yes, build the selected text according to `reviewText`, call `utils.reviewModel`, parse the strict verdict, attach fixed review metadata and apply the configured policy.
+   - On a local hit, determine whether the source matches reviewTrigger. If it does not, continue unchanged without a review call. If it does, select text by reviewText, call utils.reviewModel, parse the strict verdict and apply the configured policy.
    - Never include selected text in a returned record or thrown error. Do not use module globals for request state.
    - Production file: `plugins/tasks/request-filter/plugin.js` only; preserve `plugins/tasks/content-moderation/plugin.js`, preset words and migration.
 
 5. **Record contract and frontend**
    - Add fixed `review` fields to the backend relay common record/step structures and the frontend types. Update caps/projection tests.
-   - Render fixed model/verdict/category/failure metadata in the existing request-plugin record component. Keep matched-word rendering and public/admin visibility rules.
+   - Render fixed model/verdict/category/failure metadata only in the administrator-gated detail component. Keep every public/user projection free of review metadata and preserve current matched-word visibility.
    - Add i18n keys to all seven locale files during implementation using the i18n workflow. Do not add docs files under `docs/`.
    - Production files: `relay/common/request_plugin.go`, `relay/requestplugin/record.go`, `relay/requestplugin/plan.go`, `service/log_info_generate.go`, `web/src/features/usage-logs/types.ts`, `web/src/features/usage-logs/components/request-plugin-record.tsx`, relevant locale files.
 
@@ -128,43 +136,9 @@ If the admin settings are changed, add one focused Playwright spec under `e2e/we
 
 ## 4. Validation order and required commands
 
-### Focused backend red/green checks
+### Hosted validation
 
-Run after each implementation slice, then again at the final head:
-
-```powershell
-go test ./plugins -run 'TestRequestFilterPlugin|TestRequestFilterKeywords|TestRequestFilterLegacyCheckedText|TestContentModerationPlugin|TestRequestFilterReview'
-go test ./pkg/jsplugin -run 'TestEngineReviewModelUtility|TestEngineFetchContract|TestValidateRequestURL'
-go test ./relay/requestplugin -run 'TestPlanScopeOrder|TestStageGuardsAndFailures|TestPublicRecord|TestReport|TestReview'
-go test ./controller -run 'TestRequestPluginInstancesAPI|TestRequestPluginSecret'
-go test ./model -run 'TestLogOther|TestOrdinaryOptions|TestRequestPluginSecret'
-go test ./service -run 'TestPostTextConsumeQuota|TestRelayUsageReports'
-go build ./...
-go vet ./...
-gofmt -l <every modified Go file>
-git diff --check
-```
-
-The red phase must be recorded before production changes: the new review tests should fail because the utility, fields, callback and record contract do not yet exist. Existing behavior tests must remain green or be explained as an intentional test expectation update.
-
-### Frontend checks
-
-From `web/`:
-
-```powershell
-bun check -b
-bun x --no-install oxlint -c .oxlintrc.json <modified TS/TSX files>
-bun run test -- src/features/task-plugins/__tests__/request-plugin-config-form.test.tsx src/features/request-processing/__tests__/request-processing.test.tsx src/features/usage-logs/components/__tests__/request-plugin-record.test.tsx
-bun run i18n:sync
-bun run build
-```
-
-Also run the focused E2E spec from `e2e/web/`:
-
-```powershell
-bun run typecheck
-bun run test tests/request-plugin-review.spec.ts
-```
+Root validates focused backend, frontend and E2E cases through the repository GitHub Actions jobs, including the database matrix. Do not run product commands locally.
 
 ### CI-equivalent jobs
 
@@ -192,6 +166,12 @@ Use the exact CI commands and DSNs from `.github/workflows/ci.yml` rather than m
 
 1. **Before host API publication:** revert only the new callback/utility and leave the old request-filter source active; review fields remain disabled.
 2. **Before enabling any instance:** validate secret preservation, recursion gate, strict verdict parser, fixed audit projection and review-owner billing in focused tests.
-3. **Gray rollout:** deploy disabled, then one scoped instance with `reviewFailurePolicy=allow`; compare `frt`, usage and review logs before expanding.
+3. **Gray rollout:** deploy disabled, then enable one scoped instance with default reject policies; an administrator may explicitly choose allow. Observe latency, usage and administrator review logs.
 4. **Rollback:** disable review first. If the plugin source must roll back, remove or disable review fields before activating old code; do not expose the encrypted member to old JS. Retain no plaintext migration artifact. The plugin registry's incumbent-generation behavior remains the fallback for failed plugin publication (`pkg/jsplugin/registry.go:283-357`; `pkg/jsplugin/routing.go:587-716`).
 5. **Final independent check:** a fresh Pi session reviews the final diff, test names/results, secret/log redaction, recursion/bypass boundary, billing ownership and the three-database evidence before the task may be approved for implementation completion.
+
+## Phase 1.4 resolution — 2026-12-11
+
+Implementation is approved. Retry budget is zero with a server-only hard one-dispatch cap; review metadata is administrator-only; a hit outside the configured trigger proceeds unchanged. The general-chat-model safeguards are mandatory. Dry-run remains unbilled and suppresses review dispatch with fixed dry_run metadata. All product verification commands above run only in GitHub Actions. The worker releases tests then immediately continues implementation; root owns test-first push order.
+
+common/secret_box.go is exclusively owned by account-store (p2). Reuse its agreed interface after release; do not edit or duplicate that helper. Continue independent moderation paths while its owner completes it. Credential-bearing Playwright cases disable trace/video/screenshots and never expose the request key in assertions or artifacts.

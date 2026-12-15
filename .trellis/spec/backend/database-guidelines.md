@@ -739,6 +739,62 @@ cleared column within the established locked publication transaction.
 
 ---
 
+## Protected option names and fault injection
+
+### 1. Scope / Trigger
+
+Dedicated credential settings share the options table with ordinary option
+writers. Protect their namespace using the database's actual key equality,
+including before the first dedicated row exists.
+
+### 2. Signatures
+
+`writeNonCPAOption(tx *gorm.DB, key, value string) error` runs inside the
+caller's transaction. Dynamic ordering uses
+`clause.OrderByColumn{Column: clause.Column{Name: column}}`.
+
+### 3. Contracts
+
+MySQL protection resolves the physical Option table and its key column's actual
+character set/collation, validates metadata identifiers, and compares bound
+input against reserved identities before upsert. Read metadata with explicit
+result aliases. Preserve the post-upsert matched-row identity check and atomic
+rollback for mixed batches. Do not read or log stored values for identity checks.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| Reserved equivalent key, canonical row absent or present | Reject the complete ordinary write transaction |
+| Collation metadata unavailable | Fixed secret-free error; no write |
+| Unrelated Unicode option name | Preserve its existing storage behavior |
+| Dynamic order by reserved column such as key | Let GORM quote the column for the active dialect |
+
+### 5. Good / Base / Bad Cases
+
+Good: a first ordinary alias write is rejected before it can occupy the future
+credential key. Base: a normal option remains writable. Bad: protection only
+reads existing canonical rows or enumerates a few Unicode aliases.
+
+### 6. Tests Required
+
+Run real SQLite/MySQL/PostgreSQL fixtures. MySQL tests first prove actual
+collation equivalence, then exercise empty and configured namespaces, concurrent
+first save, and mixed-batch rollback. Postcommit publication fault fixtures must
+target the intended readback, allowing the precise precommit key-only identity
+query; preserve assertions that committed SQL survives a failed publication.
+Write-failure fixtures must intercept the actual GORM create/upsert callback,
+not an obsolete Update callback. Hosted PR #101 records these checks; source
+review alone does not establish a passing matrix.
+
+### 7. Wrong vs Correct
+
+Wrong: `Order("key")` or fail every Option query when testing publication.
+Correct: use `clause.OrderByColumn`, and inject the fault at the specific
+publication operation while retaining rollback/readback assertions.
+
+---
+
 ## Common Mistakes
 
 <!-- Database-related mistakes your team has made -->

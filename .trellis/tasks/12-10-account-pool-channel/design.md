@@ -10,7 +10,7 @@ A new channel type, `ChannelTypeAccountPool` (next free constant in `constant/ch
 
 - `ChannelSettings` gains `account_pool: {platform: "anthropic"|"openai", account_ids: []int}`. These are optional pointer/omitempty fields, absent on every existing channel.
 - The channel editor shows an "Accounts" multi-select (filtered by platform, with status and usage) only for this type. The channel `key` field is unused for this type, and validation accepts an empty key only for this type.
-- Platforms: Claude (`anthropic` oauth / setup-token) and Codex (`openai` oauth). Other platforms wait for the user's answer; the parent's open question defaults to Claude and Codex only.
+- Platforms in this child: Claude (`anthropic` oauth / setup-token) and Codex (`openai` oauth). Other platforms are approved for queued P2 task `12-12-sub2api-pool-platforms-and-antiban`. Its optional per-channel `bindings` overrides and shared wide dialog extend the existing `account_ids` contract after this child ships.
 
 ## 3. Account selection (`service/account_pool_select.go`)
 
