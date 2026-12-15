@@ -85,7 +85,6 @@ export function RequestProcessing() {
   const [dryRunOpen, setDryRunOpen] = useState(false)
   const [editorSaving, setEditorSaving] = useState(false)
   const [editorError, setEditorError] = useState<unknown>()
-  const [secretResetVersion, setSecretResetVersion] = useState(0)
   const verification = useSecureVerification()
   const cancelVerification = verification.cancel
   const saveOwner = useRef<AbortController | null>(null)
@@ -134,14 +133,6 @@ export function RequestProcessing() {
         )
       }
     } finally {
-      for (const instance of next) {
-        if (
-          instance.plugin === 'request-filter' &&
-          instance.config.reviewApiKey
-        ) {
-          delete instance.config.reviewApiKey
-        }
-      }
       if (saveOwner.current === owner) saveOwner.current = null
     }
   }
@@ -459,7 +450,6 @@ export function RequestProcessing() {
         groups={groups}
         models={models}
         saving={editorSaving}
-        secretResetVersion={secretResetVersion}
         error={editorError ? getServerErrorMessage(editorError) : undefined}
         onOpenChange={(open) => {
           if (!open) setEditing(null)
@@ -470,8 +460,6 @@ export function RequestProcessing() {
             editing === 'new' || editing === null
               ? -1
               : instances.findIndex((item) => item.id === editing.id)
-          // Own this submitted draft before clearing its one-use secret. Saved
-          // query data and another editor's config remain immutable.
           const submitted = { ...instance, config: { ...instance.config } }
           const next =
             index < 0
@@ -481,7 +469,6 @@ export function RequestProcessing() {
                 )
           setEditorSaving(true)
           setEditorError(undefined)
-          setSecretResetVersion((version) => version + 1)
           try {
             onSaved(await saveVerified(next))
             setEditing(null)

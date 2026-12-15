@@ -346,6 +346,7 @@ func SetApiRouter(router *gin.Engine) {
 		// plugin management, as installing a plugin is.
 		handlePermissionRoute(apiRouter.Group("", middleware.AdminAuth()), http.MethodGet, "/request_plugin/instances", authz.TaskPluginBind, controller.GetRequestPluginInstances)
 		requestPluginRoute := apiRouter.Group("/request_plugin")
+		apiRouter.GET("/request_plugin/review_tokens", middleware.DisableCache(), middleware.RootAuth(), controller.GetRequestPluginReviewTokens)
 		requestPluginRoute.Use(middleware.RootAuth())
 		{
 			requestPluginRoute.PUT("/instances", controller.UpdateRequestPluginInstances)

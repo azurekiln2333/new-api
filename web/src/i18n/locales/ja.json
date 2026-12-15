@@ -6762,6 +6762,8 @@
     "Dry runs do not call or charge the review model.": "試行では審査モデルを呼び出さず、審査料金も発生しません。",
     "Invalid review API key": "審査用 API キーが無効です",
     "Keep saved review key": "保存済みの審査用キーを保持",
+    "Review API key": "審査用 API キー",
+    "Review API key unavailable. Select another API key.": "審査用 API キーを利用できません。別の API キーを選択してください。",
     "Review category": "審査カテゴリ",
     "Review failure": "審査の失敗理由",
     "Review key configured": "審査用キー設定済み",

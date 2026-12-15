@@ -74,3 +74,21 @@ func hasDistinctModelPricingIdentity(name string) bool {
 	}
 	return false
 }
+
+// TokenModelLimitAllows reports whether a token model-limit map authorizes
+// model. Exact name, wildcard-normalized name, and routing-normalized name
+// (modifiers and legacy aliases stripped) are all accepted. The Responses
+// WebSocket relay shares this rule so both transports admit the same names.
+func TokenModelLimitAllows(limit map[string]bool, model string, catalogModels ...string) bool {
+	if limit[model] {
+		return true
+	}
+	if formatted := ratio_setting.FormatMatchingModelName(model); limit[formatted] {
+		return true
+	}
+	if len(catalogModels) > 0 && catalogModels[0] == model {
+		// A concrete catalog model is not a grant for a different legacy base.
+		return false
+	}
+	return limit[ratio_setting.RoutingMatchModelName(model)]
+}

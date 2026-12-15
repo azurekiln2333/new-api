@@ -6762,6 +6762,8 @@
     "Dry runs do not call or charge the review model.": "试运行不调用审查模型，也不产生审查费用。",
     "Invalid review API key": "审查 API 密钥无效",
     "Keep saved review key": "保留已保存的审查密钥",
+    "Review API key": "审查 API 密钥",
+    "Review API key unavailable. Select another API key.": "审查 API 密钥不可用，请选择其他 API 密钥。",
     "Review category": "审查类别",
     "Review failure": "审查失败原因",
     "Review key configured": "已配置审查密钥",

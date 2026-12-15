@@ -6762,6 +6762,8 @@
     "Dry runs do not call or charge the review model.": "Dry runs do not call or charge the review model.",
     "Invalid review API key": "Invalid review API key",
     "Keep saved review key": "Keep saved review key",
+    "Review API key": "Review API key",
+    "Review API key unavailable. Select another API key.": "Review API key unavailable. Select another API key.",
     "Review category": "Review category",
     "Review failure": "Review failure",
     "Review key configured": "Review key configured",
