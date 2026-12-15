@@ -74,6 +74,7 @@ import {
   renderLogContent,
 } from '../../lib/format'
 import { countObservedHits } from '../../lib/request-content'
+import { getRequestReviewResults } from '../../lib/request-review'
 import {
   isDisplayableLogType,
   isTimingLogType,
@@ -735,9 +736,11 @@ export function useCommonLogsColumns(
           // A rule that observed a hit let the request through. Only the relay
           // writes `hit_action`, and only under admin_info, so this marker can
           // never reach a regular user's log payload.
-          const observedHits = isAdmin
-            ? countObservedHits(other?.admin_info?.request_plugins ?? [])
-            : 0
+          const adminSteps = other?.admin_info?.request_plugins ?? []
+          const observedHits = isAdmin ? countObservedHits(adminSteps) : 0
+          const reviewResults = isAdmin
+            ? getRequestReviewResults(adminSteps)
+            : []
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>
@@ -753,6 +756,54 @@ export function useCommonLogsColumns(
               {requestPlugins?.length ? (
                 <RequestPluginLogMarker items={requestPlugins} />
               ) : null}
+              {reviewResults.map((result) => (
+                <div
+                  key={`${result.model}:${result.status}`}
+                  className='flex min-w-0 flex-wrap items-center gap-1'
+                >
+                  <StatusBadge
+                    label={t('Model reviewed')}
+                    variant='info'
+                    size='sm'
+                    copyable={false}
+                  />
+                  <StatusBadge
+                    label={t(
+                      result.judgment === 'confirmed'
+                        ? 'Confirmed violation'
+                        : result.judgment === 'review_failed'
+                          ? 'Suspected · review failed'
+                          : result.judgment === 'invalid_verdict'
+                            ? 'Suspected · invalid verdict'
+                            : result.judgment === 'review_passed'
+                              ? 'Suspected · review passed'
+                              : 'Suspected · not reviewed'
+                    )}
+                    variant={
+                      result.judgment === 'confirmed'
+                        ? 'danger'
+                        : result.judgment === 'review_passed'
+                          ? 'warning'
+                          : result.judgment === 'review_failed' || result.judgment === 'invalid_verdict'
+                            ? 'warning'
+                            : 'warning'
+                    }
+                    size='sm'
+                    copyable={false}
+                  />
+                  {result.released && result.judgment !== 'confirmed' && (
+                    <StatusBadge
+                      label={t('Released · suspected violation')}
+                      variant='warning'
+                      size='sm'
+                      copyable={false}
+                    />
+                  )}
+                  <span className='text-muted-foreground max-w-full truncate font-mono text-[11px]' title={result.model}>
+                    {result.model}
+                  </span>
+                </div>
+              ))}
               {observedHits > 0 && (
                 <TooltipProvider delay={300}>
                   <Tooltip>

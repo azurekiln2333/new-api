@@ -30,6 +30,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
 import { UsageLogsProvider } from '../usage-logs-provider'
@@ -47,7 +48,12 @@ function Fixture() {
   )
 }
 
-async function renderFilterBar(initialEntry: string) {
+async function renderFilterBar(initialEntry: string, isAdmin = false) {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: isAdmin ? 'root' : 'user',
+    role: isAdmin ? 100 : 1,
+  })
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
@@ -148,6 +154,42 @@ it('restores exact matching from the URL', async () => {
     'aria-pressed',
     'false'
   )
+})
+
+it('applies the Model reviewed and Review flagged selections as administrator query filters', async () => {
+  const { router, get } = await renderFilterBar('/usage-logs/common', true)
+  const user = userEvent.setup()
+
+  expect(screen.getByRole('combobox', { name: 'Review status' })).toBeVisible()
+  await user.click(screen.getByRole('combobox', { name: 'Review status' }))
+  await user.click(screen.getByRole('option', { name: 'Review flagged' }))
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ review: 'flagged', page: 1 })
+  )
+  await waitFor(() =>
+    expect(get.mock.calls.some(([url]) => String(url).includes('review=flagged'))).toBe(true)
+  )
+
+  await user.click(screen.getByRole('combobox', { name: 'Review status' }))
+  await user.click(screen.getByRole('option', { name: 'Model reviewed' }))
+  await user.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ review: 'reviewed', page: 1 })
+  )
+  await waitFor(() =>
+    expect(get.mock.calls.some(([url]) => String(url).includes('review=reviewed'))).toBe(true)
+  )
+})
+
+it('hides the review filter from ordinary users despite a forged URL value', async () => {
+  await renderFilterBar('/usage-logs/common?review=flagged')
+  expect(screen.queryByRole('combobox', { name: 'Review status' })).not.toBeInTheDocument()
+  expect(api.get).toHaveBeenCalled()
+  for (const [url] of vi.mocked(api.get).mock.calls) {
+    expect(String(url)).not.toContain('review=')
+  }
 })
 
 it('switches from exact to contains by keyboard without reversing the request mode', async () => {

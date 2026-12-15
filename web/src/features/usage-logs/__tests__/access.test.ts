@@ -114,6 +114,45 @@ describe('usage log access tier', () => {
     }
   )
 
+  test('sends the selected review filter to administrator log lists', () => {
+    const searchParams = {
+      review: 'flagged',
+      startTime: 1_700_000_000_000,
+      endTime: 1_700_000_060_000,
+    }
+    const config = { isAdmin: true, userScope: 'all' as const, searchParams }
+
+    expect(
+      buildApiParams({ ...config, page: 1, pageSize: 20 }).review
+    ).toBe('flagged')
+  })
+
+  test('does not apply a log review filter to durable usage statistics', () => {
+    const config = { isAdmin: true, searchParams: { review: 'flagged' } }
+    expect(buildLogStatsParams(config)).not.toHaveProperty('review')
+  })
+
+  test('omits review filters from ordinary user list and stats requests', () => {
+    const config = {
+      isAdmin: false,
+      searchParams: { review: 'flagged', username: 'someone-else', channel: '42' },
+    }
+    const params = buildApiParams({ ...config, page: 1, pageSize: 20 })
+
+    assert.equal('review' in params, false)
+    assert.equal('username' in params, false)
+    assert.equal('channel' in params, false)
+    assert.equal('review' in buildLogStatsParams(config), false)
+  })
+
+  test('omits an unselected review filter from administrator list and stats requests', () => {
+    const config = { isAdmin: true, searchParams: { review: 'all' } }
+    const params = buildApiParams({ ...config, page: 1, pageSize: 20 })
+
+    assert.equal('review' in params, false)
+    assert.equal('review' in buildLogStatsParams(config), false)
+  })
+
   test('never sends administrator-only predicates from an ordinary view', () => {
     for (const userScope of ['all', 'self', 'others'] as AdminLogUserScope[]) {
       const params = buildApiParams({

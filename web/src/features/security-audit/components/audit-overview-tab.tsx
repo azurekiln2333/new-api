@@ -123,6 +123,28 @@ export function AuditOverviewTab(props: {
         })}
       </p>
 
+      {overview.interception_counts && (
+        <div className='grid gap-2 sm:grid-cols-2 xl:grid-cols-4'>
+          {(
+            [
+              ['review_failed', 'Suspected · review failed'],
+              ['invalid_verdict', 'Suspected · invalid verdict'],
+              ['review_passed', 'Suspected · review passed'],
+              ['unreviewed', 'Suspected · not reviewed'],
+              ['released_suspect', 'Released · suspected violation'],
+            ] as const
+          ).map(([key, label]) => (
+            <OverviewStat
+              key={key}
+              icon={<ShieldAlert />}
+              label={t(label)}
+              value={formatNumber(overview.interception_counts?.[key] ?? 0, locale)}
+              tone={key === 'released_suspect' ? 'danger' : undefined}
+            />
+          ))}
+        </div>
+      )}
+
       <div className='grid gap-3 lg:grid-cols-2'>
         <PanelWrapper
           title={t('Categories')}

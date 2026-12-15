@@ -39,6 +39,7 @@ import { getAuditDetail } from '../api'
 import { categoryLabel } from '../lib/labels'
 import type { AuditDetail } from '../types'
 import { ChangedSettingsDiff } from './audit-primitives'
+import { AuditEvidencePanel } from './audit-evidence-panel'
 
 /**
  * The detail reads the row again from the server, because the list never
@@ -198,6 +199,8 @@ function AuditDetailBody(props: {
           <ChangedSettingsDiff settings={detail.changed_settings} />
         </DetailSection>
       )}
+
+      {detail.request_id && <AuditEvidencePanel requestId={detail.request_id} />}
 
       <DetailSection label={t('Original request')}>
         {raw && props.canReadRawRequest ? (

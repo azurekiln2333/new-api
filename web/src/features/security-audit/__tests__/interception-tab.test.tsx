@@ -57,6 +57,9 @@ function renderTab() {
 function entry(patch: Partial<InterceptionEntry> = {}): InterceptionEntry {
   return {
     request_id: 'req-blocked',
+    judgment: 'unreviewed',
+    released: false,
+    review_truncated: false,
     kind: 'keyword_blocked',
     outcome: 'blocked',
     instance: 'rp_blocked_words_preset_v1',
@@ -297,6 +300,92 @@ describe('interception log source', () => {
     expect(
       screen.queryByText('Failed to load interception records')
     ).not.toBeInTheDocument()
+  })
+
+  it('sends the shared review filters to the server and marks review outcomes', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.get).mockResolvedValue({
+      data: pagePayload({
+        items: [
+          entry({
+            request_id: 'req-reviewed-passed',
+            kind: 'review_passed',
+            outcome: 'passed',
+            judgment: 'review_passed', released: false, review_truncated: false,
+          }),
+          entry({
+            request_id: 'req-reviewed-flagged',
+            kind: 'review_rejected',
+            outcome: 'blocked',
+            judgment: 'confirmed', released: false, review_truncated: false,
+          }),
+          entry({
+            request_id: 'req-reviewed-failed',
+            kind: 'review_error',
+            outcome: 'error',
+            judgment: 'review_failed', released: false, review_truncated: false,
+          }),
+        ],
+        total: 3,
+      }),
+    })
+    renderTab()
+
+    expect(await screen.findByText('req-reviewed-passed')).toBeVisible()
+    expect(screen.getAllByText('Model reviewed')).toHaveLength(3)
+    expect(screen.getByText('Passed')).toBeVisible()
+    expect(screen.getByText('Flagged')).toBeVisible()
+    expect(screen.getAllByText('Review failed').length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole('combobox', { name: 'Review status' }))
+    await user.click(await screen.findByRole('option', { name: 'Review flagged' }))
+
+    await waitFor(() =>
+      expect(vi.mocked(api.get).mock.calls.at(-1)?.[1]).toMatchObject({
+        params: { p: 1, page_size: 50, review: 'flagged' },
+      })
+    )
+  })
+
+  it('sends judgment and released filters and renders a released suspected violation', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.get).mockResolvedValue({
+      data: pagePayload({
+        items: [
+          entry({
+            request_id: 'req-released-timeout',
+            kind: 'review_failed_allowed',
+            outcome: 'passed',
+            judgment: 'review_failed',
+            released: true,
+            review_failure: 'timeout',
+            review_truncated: true,
+          }),
+        ],
+        counts: { review_failed_allowed: 1 },
+        total: 1,
+      }),
+    })
+    renderTab()
+    expect(await screen.findByText('req-released-timeout')).toBeVisible()
+    expect(screen.getByText('Released · suspected violation')).toBeVisible()
+    expect(screen.getByText('Review input truncated')).toBeVisible()
+    expect(screen.getByText('timeout')).toBeVisible()
+
+    await user.click(screen.getByRole('combobox', { name: 'Review judgment' }))
+    await user.click(await screen.findByRole('option', { name: 'Suspected · review failed' }))
+    await user.click(screen.getByRole('combobox', { name: 'Released status' }))
+    await user.click(await screen.findByRole('option', { name: 'Released' }))
+    await waitFor(() =>
+      expect(vi.mocked(api.get).mock.calls.at(-1)?.[1]).toMatchObject({
+        params: {
+          judgment: 'review_failed',
+          released: true,
+          p: 1,
+          page_size: 50,
+        },
+      })
+    )
   })
 
   it('sends paging and the selected kind to the server and renders that kind', async () => {

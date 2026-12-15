@@ -55,6 +55,9 @@ const usageLogsSearchSchema = z.object({
   // Text match mode: missing means fuzzy (contains), the historical default
   // behavior of the log search is "exact".
   match: z.enum(['fuzzy', 'exact']).optional().catch(undefined),
+  judgment: z.enum(['confirmed', 'review_failed', 'invalid_verdict', 'review_passed', 'unreviewed']).optional().catch(undefined),
+  released: z.enum(['true', 'false']).optional().catch(undefined),
+  review: z.enum(['reviewed', 'flagged']).optional().catch(undefined),
   startTime: z.number().optional(),
   endTime: z.number().optional(),
 })

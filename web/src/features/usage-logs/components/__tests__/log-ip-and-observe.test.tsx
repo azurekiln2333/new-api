@@ -247,6 +247,75 @@ describe('D7 IP in the general usage log list', () => {
   })
 })
 
+describe('R67 model review markers', () => {
+  const reviewedLog = (verdict: string, failure?: string) => ({
+    ...log,
+    other: JSON.stringify({
+      admin_info: {
+        request_plugins: [
+          {
+            instance: 'rp_review',
+            plugin: 'request-filter',
+            stage: 'ingress',
+            action: failure ? 'reject' : 'continue',
+            review: { model: 'review-model', verdict, failure },
+          },
+        ],
+      },
+    }),
+  })
+
+  it.each([
+    ['allowed', undefined, 'Passed'],
+    ['violates', undefined, 'Flagged'],
+    ['', 'invalid_verdict', 'Review failed'],
+  ] as const)(
+    'marks an administrator review result as %s',
+    async (verdict, failure, label) => {
+      const row = await renderLogTable([reviewedLog(verdict, failure)])
+      expect(within(row).getByText('Model reviewed', { exact: true })).toBeVisible()
+      expect(within(row).getByText(label, { exact: true })).toBeVisible()
+    }
+  )
+
+  it('keeps failed open reviews marked in details but excludes them from the flagged status', async () => {
+    const openFailure = reviewedLog('', 'timeout')
+    openFailure.other = JSON.stringify({
+      admin_info: {
+        request_plugins: [
+          {
+            instance: 'rp_review',
+            plugin: 'request-filter',
+            stage: 'ingress',
+            action: 'continue',
+            review: { model: 'review-model', failure: 'timeout' },
+          },
+        ],
+      },
+    })
+    const row = await renderLogTable([openFailure])
+    expect(within(row).getByText('Model reviewed', { exact: true })).toBeVisible()
+    expect(within(row).getByText('Review failed', { exact: true })).toBeVisible()
+  })
+
+  it('never exposes a review marker or model to an ordinary user', async () => {
+    useAuthStore.getState().auth.setUser({ id: 3, username: 'user', role: 1 })
+    const row = await renderLogTable([reviewedLog('violates')])
+    expect(within(row).queryByText('Model reviewed')).not.toBeInTheDocument()
+    expect(within(row).queryByText('Flagged')).not.toBeInTheDocument()
+    expect(within(row).queryByText('review-model')).not.toBeInTheDocument()
+  })
+
+  it.each(['card', 'compact'] as const)(
+    'shows the administrator review outcome in the mobile %s list',
+    (view) => {
+      renderMobileCard({ view, records: [reviewedLog('violates')] })
+      expect(screen.getByText('Model reviewed', { exact: true })).toBeVisible()
+      expect(screen.getByText('Flagged', { exact: true })).toBeVisible()
+    }
+  )
+})
+
 describe('D9 observe hit markers', () => {
   const observeRecord = JSON.stringify({
     // An observe hit has no public effect, so the public record stays empty;

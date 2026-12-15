@@ -61,6 +61,11 @@ export function buildSearchParams(
         ...(commonFilters.upstreamRequestId && {
           upstreamRequestId: commonFilters.upstreamRequestId,
         }),
+        ...(commonFilters.judgment && { judgment: commonFilters.judgment }),
+        ...(commonFilters.released && { released: commonFilters.released }),
+        ...(commonFilters.review && commonFilters.review !== 'all' && {
+          review: commonFilters.review,
+        }),
       }
     }
     case 'drawing': {

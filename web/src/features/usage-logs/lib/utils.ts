@@ -206,6 +206,18 @@ export function buildApiParams(config: {
     ...(isAdmin && searchParams.username
       ? { username: String(searchParams.username) }
       : {}),
+    ...(isAdmin &&
+    typeof searchParams.judgment === 'string' &&
+    ['confirmed', 'review_failed', 'invalid_verdict', 'review_passed', 'unreviewed'].includes(searchParams.judgment)
+      ? { judgment: searchParams.judgment as GetLogsParams['judgment'] }
+      : {}),
+    ...(isAdmin && (searchParams.released === 'true' || searchParams.released === 'false')
+      ? { released: searchParams.released === 'true' }
+      : {}),
+    ...(isAdmin &&
+    (searchParams.review === 'reviewed' || searchParams.review === 'flagged')
+      ? { review: searchParams.review }
+      : {}),
     ...(searchParams.requestId
       ? { request_id: String(searchParams.requestId) }
       : {}),
@@ -253,6 +265,7 @@ export function buildLogStatsParams(
   const {
     p: _page,
     page_size: _pageSize,
+    review: _review,
     ...params
   } = buildApiParams({
     ...config,

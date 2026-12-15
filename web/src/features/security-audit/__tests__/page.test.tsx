@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createHash } from 'node:crypto'
 import {
   cleanup,
   render,
@@ -216,6 +217,25 @@ function mockApi(overrides: Record<string, unknown> = {}) {
       })
     }
     return envelope(value)
+  })
+}
+
+function setRootSession() {
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'root-session-access-token',
+    token_type: 'Bearer',
+    access_expires_at: 2_000_000_000,
+    user: { id: 1, username: 'root', role: 100, permissions: { admin_permissions: { audit: { read: true } } } },
+    session: {
+      sid: 'root-evidence-session',
+      current: true,
+      login_method: 'password',
+      ip: '127.0.0.1',
+      user_agent: 'test',
+      created_at: 1,
+      last_active_at: 1,
+      expires_at: 2_000_000_000,
+    },
   })
 }
 
@@ -420,6 +440,163 @@ describe('security audit center', () => {
     expect(get.mock.calls.some(([url]) => url.startsWith('/api/log?'))).toBe(
       false
     )
+  })
+
+  it('shows root-only independent evidence, verifies bytes, exports it, and deletes through step-up', async () => {
+    setRootSession()
+    const bodyText = '{"messages":[{"role":"user","content":"retained evidence body"}],"n":1.00}'
+    const bodyBytes = new TextEncoder().encode(bodyText)
+    const evidence = {
+      request_id: 'req-91',
+      user_id: 1,
+      username: 'root',
+      token_id: 9,
+      token_name: 'token-name',
+      ip: '203.0.113.20',
+      model_name: 'gpt-4o-mini',
+      channel_id: 3,
+      created_at: 1788600600,
+      method: 'POST',
+      route: '/v1/chat/completions',
+      headers: { 'content-type': 'application/json' },
+      reason: 'confirmed violation',
+      sha256: createHash('sha256').update(bodyBytes).digest('hex'),
+      body_base64: Buffer.from(bodyBytes).toString('base64'),
+      body_available: true,
+    }
+    let deleted = false
+    const get = mockApi({
+      '/api/security-audit/logs/evt-91': { ...auditRow, request_id: 'req-91' },
+      '/api/security-audit/evidence/req-91': () => deleted ? null : evidence,
+      '/api/verify/methods': {
+        scope: 'audit.evidence.delete',
+        methods: [{ method: 'session', available: true }],
+        oauth_providers: [],
+        password_encryption_enabled: false,
+      },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue(envelope({
+      proof_token: 'single-use-evidence-proof',
+      expires_at: 2_000_000_000,
+      method: 'session',
+      scope: 'audit.evidence.delete',
+    }))
+    const remove = vi.spyOn(api, 'delete').mockImplementation(async () => {
+      deleted = true
+      return envelope({ deleted: true })
+    })
+    const createObjectUrl = vi.fn<(object: Blob) => string>(() => 'blob:evidence')
+    const revokeObjectUrl = vi.fn()
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createObjectUrl, revokeObjectURL: revokeObjectUrl })
+
+    renderPage()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Details' }))
+    const detail = await screen.findByRole('dialog', { name: 'Audit event' })
+    const evidenceButton = await within(detail).findByRole('button', { name: 'Open retained evidence' })
+    await user.click(evidenceButton)
+    const evidenceDialog = await screen.findByRole('dialog', { name: 'Retained audit evidence' })
+    expect(await within(evidenceDialog).findByText('retained evidence body')).toBeVisible()
+    expect(within(evidenceDialog).getByText('token-name')).toBeVisible()
+    expect(within(evidenceDialog).getByText(evidence.sha256)).toBeVisible()
+    await user.click(within(evidenceDialog).getByRole('button', { name: 'Download evidence' }))
+    expect(createObjectUrl).toHaveBeenCalledOnce()
+    const downloaded = createObjectUrl.mock.calls[0]?.[0]
+    expect(downloaded).toBeInstanceOf(Blob)
+    if (!downloaded) throw new Error('Evidence download blob was not created')
+    expect([...new Uint8Array(await downloaded.arrayBuffer())]).toEqual([...bodyBytes])
+    expect(anchorClick).toHaveBeenCalledOnce()
+
+    await user.click(within(evidenceDialog).getByRole('button', { name: 'Delete evidence' }))
+    const confirm = await screen.findByRole('alertdialog')
+    await user.click(within(confirm).getByRole('button', { name: 'Delete evidence' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledOnce())
+    expect(remove).toHaveBeenCalledWith(
+      '/api/security-audit/evidence/req-91',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Security-Proof': 'single-use-evidence-proof' }),
+        singleUseAuthorization: true,
+      })
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        scope: 'audit.evidence.delete',
+        context: { request_id: 'req-91' },
+      }),
+      expect.anything()
+    )
+    expect(await within(evidenceDialog).findByText('No retained evidence')).toBeVisible()
+    expect(get.mock.calls.some(([url]) => url === '/api/security-audit/evidence/req-91')).toBe(true)
+  })
+
+  it('does not request retained evidence for a regular administrator or a root without a session', async () => {
+    useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10, permissions: { admin_permissions: { audit: { read: true } } } })
+    const get = mockApi({ '/api/security-audit/logs/evt-91': { ...auditRow, request_id: 'req-91' } })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Details' }))
+    const detail = await screen.findByRole('dialog', { name: 'Audit event' })
+    expect(within(detail).queryByRole('button', { name: 'Open retained evidence' })).not.toBeInTheDocument()
+    expect(get.mock.calls.some(([url]) => String(url).includes('/evidence/'))).toBe(false)
+
+    cleanup()
+    for (const client of clients.splice(0)) client.clear()
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100, permissions: { admin_permissions: { audit: { read: true } } } })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Details' }))
+    const rootDetail = await screen.findByRole('dialog', { name: 'Audit event' })
+    expect(within(rootDetail).queryByRole('button', { name: 'Open retained evidence' })).not.toBeInTheDocument()
+    expect(get.mock.calls.some(([url]) => String(url).includes('/evidence/'))).toBe(false)
+  })
+
+  it('shows retained evidence from the independent audit store to root only', async () => {
+    const bytes = new TextEncoder().encode('{"messages":[{"role":"user","content":"retained only evidence"}]}')
+    const evidence = {
+      request_id: 'req-91',
+      user_id: 1,
+      username: 'root',
+      token_id: 17,
+      token_name: 'site-token',
+      ip: '203.0.113.17',
+      model_name: 'gpt-4o-mini',
+      channel_id: 22,
+      created_at: 1788600600,
+      method: 'POST',
+      route: '/v1/chat/completions',
+      headers: { 'content-type': 'application/json' },
+      reason: 'confirmed violation',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      body_base64: Buffer.from(bytes).toString('base64'),
+      body_available: true,
+    }
+    setRootSession()
+    const get = mockApi({
+      '/api/security-audit/logs/evt-91': { ...auditRow, request_id: 'req-91' },
+      '/api/security-audit/evidence/req-91': evidence,
+    })
+    renderPage()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Details' }))
+    const detail = await screen.findByRole('dialog', { name: 'Audit event' })
+    await user.click(await within(detail).findByRole('button', { name: 'Open retained evidence' }))
+    const evidenceDialog = await screen.findByRole('dialog', { name: 'Retained audit evidence' })
+    expect(await within(evidenceDialog).findByText('retained only evidence')).toBeVisible()
+    expect(within(evidenceDialog).getByText('confirmed violation')).toBeVisible()
+    expect(within(evidenceDialog).getByText(evidence.sha256)).toBeVisible()
+    expect(get).toHaveBeenCalledWith(
+      '/api/security-audit/evidence/req-91',
+      expect.objectContaining({ headers: { 'Cache-Control': 'no-store' } })
+    )
+  })
+
+  it('hides retained evidence from an administrator without a root session', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100, permissions: { admin_permissions: { audit: { read: true } } } })
+    mockApi({ '/api/security-audit/logs/evt-91': { ...auditRow, request_id: 'req-91' } })
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: 'Details' }))
+    const detail = await screen.findByRole('dialog', { name: 'Audit event' })
+    expect(within(detail).queryByRole('button', { name: 'Open retained evidence' })).not.toBeInTheDocument()
   })
 
   it('opens the detail by event id and reuses the shared raw request viewer', async () => {

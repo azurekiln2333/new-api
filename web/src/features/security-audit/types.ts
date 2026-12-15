@@ -105,6 +105,26 @@ export interface AuditDetail extends AuditRow {
   raw_request?: RawRequestRef | null
 }
 
+/** Full original request retained independently from usage-log retention. */
+export interface AuditEvidence {
+  request_id: string
+  user_id: number
+  username: string
+  token_id: number
+  token_name: string
+  ip: string
+  model_name: string
+  channel_id: number
+  created_at: number
+  method: string
+  route: string
+  headers: Record<string, string>
+  reason: string
+  sha256: string
+  body_base64: string
+  body_available: boolean
+}
+
 /**
  * Server chain state, mirroring `model.SecurityAuditChainState`. `supported`
  * only means the store can verify at all; `verifiable` is the verification
@@ -140,11 +160,24 @@ export interface AuditSettings {
   chain: AuditChainStatus
 }
 
+export type InterceptionJudgment =
+  | 'confirmed'
+  | 'review_failed'
+  | 'invalid_verdict'
+  | 'review_passed'
+  | 'unreviewed'
+
+export type InterceptionCounts = Partial<Record<
+  InterceptionJudgment | 'released' | 'blocked' | 'released_suspect',
+  number
+>>
+
 export interface AuditSummary {
   total: number
   last_24h: number
   retention_days: number
   chain: AuditChainStatus
+  interception_counts?: InterceptionCounts
 }
 
 export interface ClearAuditResult {
@@ -195,6 +228,7 @@ export interface AuditOverview {
   failed_logins?: number
   top_ips: AuditTopIp[]
   recent_high_risk: AuditRow[]
+  interception_counts?: InterceptionCounts
   coverage: AuditOverviewCoverage
 }
 
@@ -283,6 +317,11 @@ export interface AnomaliesData {
 /** One interception entry, projected from the administrator request-plugin
  * step already stored on a usage log. */
 export type InterceptionKind =
+  | 'plugin_processed'
+  | 'review_passed'
+  | 'review_failed_allowed'
+  | 'review_invalid_allowed'
+  | 'review_unreviewed'
   | 'keyword_blocked'
   | 'keyword_observed'
   | 'review_rejected'
@@ -291,16 +330,73 @@ export type InterceptionKind =
   | 'auto_banned'
   | 'review_error'
 
-export type InterceptionOutcome = 'blocked' | 'observed' | 'error'
+export type InterceptionOutcome = 'passed' | 'blocked' | 'observed' | 'error'
 
+export type ReviewJudgment =
+  | 'confirmed'
+  | 'review_failed'
+  | 'invalid_verdict'
+  | 'review_passed'
+  | 'unreviewed'
+
+export type ReviewStatus = ReviewJudgment
+
+/** Full site-model result returned to root for an interception detail. */
+export interface InterceptionReviewResult {
+  model?: string
+  verdict?: string
+  category?: string
+  raw_output?: string
+  text?: string
+  truncated?: boolean
+  duration_ms?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  quota?: number
+  failure?: string
+  policy?: string
+  reused?: boolean
+}
+
+/** One durable request-plugin execution stored in the primary audit store. */
 export interface InterceptionEntry {
+  id?: number
   request_id: string
+  user_id?: number
+  token_id?: number
+  token_name?: string
+  group?: string
+  ip?: string
+  channel?: number
+  channel_name?: string
+  judgment?: ReviewJudgment
+  released?: boolean
+  not_forwarded?: boolean
+  review_failure?: string
+  review_verdict?: string
+  review_model?: string
+  review_category?: string
+  review_raw_output?: string
+  review_text?: string
+  review_truncated?: boolean
+  review_duration_ms?: number
+  review_prompt_tokens?: number
+  review_completion_tokens?: number
+  review_quota?: number
+  review_policy?: string
+  review_reused?: boolean
+  review?: InterceptionReviewResult | null
+  review_status?: ReviewStatus
+  /** Complete snapshot of the common usage-log entry, including JSON `other`. */
+  log?: import('@/features/usage-logs/data/schema').UsageLog | null
   kind: InterceptionKind
   outcome: InterceptionOutcome
   instance: string
   name?: string
   plugin: string
   stage: string
+  action?: string
+  duration_ms?: number
   username?: string
   model_name?: string
   created_at: number
@@ -317,13 +413,17 @@ export interface InterceptionsData {
   total: number
   page: number
   page_size: number
-  /** Usage logs the filters selected, before per-step hit extraction. */
-  scanned_logs: number
-  /** True when the server stopped at its scan ceiling. */
-  truncated: boolean
+  /** Kept for older responses; the primary-store endpoint does not scan logs. */
+  scanned_logs?: number
+  /** Kept for older responses; primary-store pagination is not scan-limited. */
+  truncated?: boolean
 }
 
 export interface InterceptionFilters {
+  judgment?: ReviewJudgment
+  released?: boolean
+  review?: 'reviewed' | 'flagged'
+  request_id?: string
   kind?: InterceptionKind
   /**
    * Case-insensitive substring over the step's instance, plugin and stage, so
@@ -333,8 +433,9 @@ export interface InterceptionFilters {
   /** Exact match on one finding category already stored with the step. */
   category?: string
   username?: string
+  token_name?: string
+  group?: string
   model_name?: string
-  request_id?: string
   start_timestamp?: number
   end_timestamp?: number
   p?: number

@@ -29,6 +29,7 @@ import type {
   AnomaliesData,
   ApiEnvelope,
   AuditDetail,
+  AuditEvidence,
   AuditFilters,
   AuditListResult,
   AuditOverview,
@@ -38,12 +39,53 @@ import type {
   AuthenticationData,
   ChangedSetting,
   ClearAuditResult,
+  InterceptionEntry,
   InterceptionFilters,
   InterceptionsData,
   SensitiveChangesData,
 } from './types'
 
 const BASE = '/api/security-audit'
+
+const noStoreConfig = {
+  headers: { 'Cache-Control': 'no-store' },
+  disableDuplicate: true,
+  skipErrorHandler: true,
+} as const
+
+function decodeBase64(value: string): Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error('Audit evidence integrity check failed')
+  }
+  const binary = globalThis.atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  if (typeof globalThis.crypto?.subtle !== 'undefined') {
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      bytes.slice().buffer
+    )
+    return Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, '0')
+    ).join('')
+  }
+  const forge = await import('node-forge')
+  const digest = forge.md.sha256.create()
+  for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
+    digest.update(
+      String.fromCharCode(
+        ...bytes.slice(offset, Math.min(offset + 0x8000, bytes.byteLength))
+      )
+    )
+  }
+  return digest.digest().toHex()
+}
 
 /** Read `/api/security-audit/settings/retention` response payload. */
 function unwrap<T>(envelope: ApiEnvelope<T>, fallback: string): T {
@@ -64,6 +106,50 @@ export async function getAuditList(
     disableDuplicate: true,
   })
   return unwrap(response.data, t('Failed to load audit records'))
+}
+
+export async function getAuditEvidence(
+  requestId: string,
+  signal?: AbortSignal
+): Promise<AuditEvidence | null> {
+  const response = await api.get<ApiEnvelope<AuditEvidence | null>>(
+    `${BASE}/evidence/${encodeURIComponent(requestId)}`,
+    { ...noStoreConfig, signal }
+  )
+  const evidence = requireServerSuccess(response.data).data ?? null
+  if (!evidence || !evidence.body_available) return evidence
+  const bytes = decodeBase64(evidence.body_base64)
+  if ((await sha256(bytes)) !== evidence.sha256.toLowerCase()) {
+    throw new Error('Audit evidence integrity check failed')
+  }
+  return evidence
+}
+
+export function decodeAuditEvidenceBody(evidence: AuditEvidence): Uint8Array {
+  if (!evidence.body_available) {
+    throw new Error('Audit evidence integrity check failed')
+  }
+  return decodeBase64(evidence.body_base64)
+}
+
+export async function deleteAuditEvidence(
+  requestId: string,
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<{ deleted: boolean }> {
+  const response = await api.delete<ApiEnvelope<{ deleted: boolean }>>(
+    `${BASE}/evidence/${encodeURIComponent(requestId)}`,
+    {
+      ...noStoreConfig,
+      headers: {
+        'Cache-Control': 'no-store',
+        'X-Security-Proof': proofToken,
+      },
+      singleUseAuthorization: true,
+      signal,
+    }
+  )
+  return unwrap(response.data, t('Failed to delete audit evidence'))
 }
 
 export async function getAuditDetail(
@@ -186,6 +272,18 @@ export async function getInterceptions(
     scanned_logs: data.scanned_logs ?? 0,
     truncated: data.truncated ?? false,
   }
+}
+
+/** Read one independently retained interception and its complete log snapshot. */
+export async function getInterception(
+  id: number,
+  signal?: AbortSignal
+): Promise<InterceptionEntry> {
+  const response = await api.get<ApiEnvelope<InterceptionEntry>>(
+    `${BASE}/interceptions/${encodeURIComponent(String(id))}`,
+    { ...noStoreConfig, signal }
+  )
+  return unwrap(response.data, t('Failed to load interception details'))
 }
 
 export async function getAuditSettings(

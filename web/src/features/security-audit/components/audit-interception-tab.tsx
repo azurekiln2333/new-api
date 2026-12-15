@@ -37,7 +37,9 @@ import type {
   InterceptionEntry,
   InterceptionKind,
   InterceptionOutcome,
+  ReviewJudgment,
 } from '../types'
+import { AuditEvidencePanel } from './audit-evidence-panel'
 import { EmptyPanel } from './audit-primitives'
 
 /**
@@ -46,12 +48,17 @@ import { EmptyPanel } from './audit-primitives'
  */
 type InterceptionFilter = 'all' | InterceptionKind
 
+type JudgmentFilter = 'all' | ReviewJudgment
+
+type ReleasedFilter = 'all' | 'true' | 'false'
+
 const PAGE_SIZE = 50
 
 const OUTCOME_BADGE: Record<
   InterceptionOutcome,
-  { variant: 'danger' | 'warning' | 'neutral'; label: string }
+  { variant: 'danger' | 'warning' | 'neutral' | 'success'; label: string }
 > = {
+  passed: { variant: 'success', label: 'Passed' },
   blocked: { variant: 'danger', label: 'Blocked' },
   observed: { variant: 'warning', label: 'Observed' },
   error: { variant: 'neutral', label: 'Review failed' },
@@ -90,6 +97,8 @@ export function AuditInterceptionTab() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [filter, setFilter] = useState<InterceptionFilter>('all')
+  const [judgment, setJudgment] = useState<JudgmentFilter>('all')
+  const [released, setReleased] = useState<ReleasedFilter>('all')
   const [source, setSource] = useState('')
   const [category, setCategory] = useState('')
   const [page, setPage] = useState(1)
@@ -101,6 +110,8 @@ export function AuditInterceptionTab() {
     queryKey: [
       'security-audit-interception',
       filter,
+      judgment,
+      released,
       sourceFilter,
       categoryFilter,
       page,
@@ -109,6 +120,8 @@ export function AuditInterceptionTab() {
       getInterceptions(
         {
           ...(filter === 'all' ? {} : { kind: filter }),
+          ...(judgment === 'all' ? {} : { judgment }),
+          ...(released === 'all' ? {} : { released: released === 'true' }),
           ...(sourceFilter ? { source: sourceFilter } : {}),
           ...(categoryFilter ? { category: categoryFilter } : {}),
           p: page,
@@ -181,6 +194,39 @@ export function AuditInterceptionTab() {
       </div>
 
       <div className='flex min-w-0 flex-wrap items-center gap-2'>
+        <Combobox
+          aria-label={t('Review judgment')}
+          className='w-56'
+          value={judgment}
+          onValueChange={(value: string | null) => {
+            if (!value) return
+            setJudgment(value as JudgmentFilter)
+            setPage(1)
+          }}
+          options={[
+            ['all', 'All judgments'],
+            ['confirmed', 'Confirmed violation'],
+            ['review_failed', 'Suspected · review failed'],
+            ['invalid_verdict', 'Suspected · invalid verdict'],
+            ['review_passed', 'Suspected · review passed'],
+            ['unreviewed', 'Suspected · not reviewed'],
+          ].map(([value, label]) => ({ value, label: t(label) }))}
+        />
+        <Combobox
+          aria-label={t('Released status')}
+          className='w-44'
+          value={released}
+          onValueChange={(value: string | null) => {
+            if (!value) return
+            setReleased(value as ReleasedFilter)
+            setPage(1)
+          }}
+          options={[
+            ['all', 'All release states'],
+            ['true', 'Released'],
+            ['false', 'Blocked'],
+          ].map(([value, label]) => ({ value, label: t(label) }))}
+        />
         <Input
           aria-label={t('Rule instance or plugin')}
           autoComplete='off'
@@ -308,6 +354,7 @@ export function AuditInterceptionTab() {
       ) : null}
       <RequestContentDialog
         requestId={requestId ?? undefined}
+        extraContent={requestId ? <AuditEvidencePanel requestId={requestId} /> : undefined}
         open={requestId !== null}
         onOpenChange={(open) => {
           if (!open) setRequestId(null)
@@ -327,6 +374,30 @@ function InterceptionRow(props: {
   return (
     <li className='min-w-0 p-3'>
       <div className='flex min-w-0 flex-wrap items-center gap-2'>
+        {item.judgment && (
+          <StatusBadge
+            label={t(
+              item.judgment === 'confirmed'
+                ? 'Confirmed violation'
+                : item.judgment === 'review_failed'
+                  ? 'Suspected · review failed'
+                  : item.judgment === 'invalid_verdict'
+                    ? 'Suspected · invalid verdict'
+                    : item.judgment === 'review_passed'
+                      ? 'Suspected · review passed'
+                      : 'Suspected · not reviewed'
+            )}
+            variant={item.judgment === 'confirmed' ? 'danger' : 'warning'}
+            copyable={false}
+          />
+        )}
+        {item.released && item.judgment !== 'confirmed' && (
+          <StatusBadge
+            label={t('Released · suspected violation')}
+            variant='warning'
+            copyable={false}
+          />
+        )}
         <StatusBadge
           label={t(badge.label)}
           variant={badge.variant}
@@ -406,11 +477,18 @@ function InterceptionRow(props: {
           ) : null}
         </p>
       ) : null}
-      {item.error_class ? (
+      {item.review_failure ? (
+        <p className='text-warning mt-1 font-mono text-xs break-words'>
+          {t('Review failure')}: {item.review_failure}
+        </p>
+      ) : item.error_class ? (
         <p className='text-muted-foreground mt-1 font-mono text-xs break-words'>
           {t('Error')}: {item.error_class}
         </p>
       ) : null}
+      {item.review_truncated && (
+        <p className='text-warning mt-1 text-xs'>{t('Review input truncated')}</p>
+      )}
     </li>
   )
 }

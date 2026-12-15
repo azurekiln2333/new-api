@@ -21,7 +21,7 @@ import {
   useQuery,
   type InfiniteData,
 } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -102,6 +102,7 @@ export function RequestContentDialog(props: {
   sessionId?: string
   userScope?: AdminLogUserScope
   onOpenSession?: (sessionId: string) => void
+  extraContent?: ReactNode
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -252,6 +253,7 @@ export function RequestContentDialog(props: {
         request.data.steps.length > 0 && (
           <RequestPluginAdminSteps steps={request.data.steps} />
         )}
+      {canRead && props.extraContent}
       {canRead && !sessionId && request.data && (
         <RequestContentPanel
           key={`${identity}:${request.data.metadata.ref}`}

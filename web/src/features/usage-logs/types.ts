@@ -50,6 +50,37 @@ export interface CommonFilters {
 /**
  * Common logs specific filters
  */
+export type ReviewLogFilter =
+  | 'reviewed'
+  | 'flagged'
+  | 'failed_allowed'
+  | 'invalid_allowed'
+  | 'review_failed_allowed'
+  | 'review_invalid_allowed'
+  | 'confirmed'
+  | 'review_failed'
+  | 'invalid_verdict'
+  | 'review_passed'
+  | 'unreviewed'
+export type ReviewFilterValue = ReviewLogFilter | 'all'
+export type ReviewJudgment =
+  | 'confirmed'
+  | 'review_failed'
+  | 'invalid_verdict'
+  | 'review_passed'
+  | 'unreviewed'
+export type RequestReviewStatus =
+  | 'confirmed'
+  | 'review_failed'
+  | 'invalid_verdict'
+  | 'review_passed'
+  | 'unreviewed'
+  | 'passed'
+  | 'flagged'
+  | 'failed'
+  | 'failed_allowed'
+  | 'invalid_allowed'
+
 export interface CommonLogFilters extends CommonFilters {
   model?: string
   token?: string
@@ -58,6 +89,11 @@ export interface CommonLogFilters extends CommonFilters {
   requestId?: string
   upstreamRequestId?: string
   match?: LogTextMatchMode
+  /** R83 judgment filter; legacy review values remain accepted. */
+  judgment?: ReviewJudgment
+  released?: 'true' | 'false'
+  /** The all option is represented by omitting the API filter. */
+  review?: ReviewFilterValue
 }
 
 /**
@@ -202,6 +238,23 @@ export type RequestPluginRecordItem =
   | RequestPluginRecordEntry
   | { truncated: number }
 
+/** Complete result returned by one request-plugin site-model review. */
+export interface RequestPluginReviewResult {
+  model?: string
+  verdict?: string
+  category?: string
+  raw_output?: string
+  text?: string
+  failure?: string
+  truncated?: boolean
+  duration_ms?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  quota?: number
+  policy?: string
+  reused?: boolean
+}
+
 /** One request processing run as administrators see it. */
 export type RequestPluginAdminStep = {
   instance: string
@@ -222,12 +275,11 @@ export type RequestPluginAdminStep = {
   rule?: string
   findings?: { rule: string; category?: string; count: number }[] | null
   /** Fixed server-owned review data, present only in administrator steps. */
-  review?: {
-    model: string
-    verdict?: string
-    category?: string
-    failure?: string
-  }
+  judgment?: 'confirmed' | 'review_failed' | 'invalid_verdict' | 'review_passed' | 'unreviewed'
+  released?: boolean
+  review_failure?: string
+  review_truncated?: boolean
+  review?: RequestPluginReviewResult
 }
 
 /**
@@ -673,6 +725,9 @@ export interface GetLogsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  judgment?: ReviewJudgment
+  released?: boolean
+  review?: ReviewLogFilter
 }
 
 export interface GetLogsResponse {
