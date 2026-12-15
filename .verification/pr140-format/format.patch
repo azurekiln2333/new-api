@@ -1,0 +1,125 @@
+diff router/public_key_usage_test.go.orig router/public_key_usage_test.go
+--- router/public_key_usage_test.go.orig
++++ router/public_key_usage_test.go
+@@ -35,7 +35,7 @@
+ 	require.NoError(t, model.MigrateUsageEventBackfill(fixture.database))
+ 	previousChallenge, previousCrypto := common.TurnstileCheckEnabled, common.CryptoSecret
+ 	common.TurnstileCheckEnabled = false
+-	common.CryptoSecret = "synthetic-public-usage-subject/"+t.Name()
++	common.CryptoSecret = "synthetic-public-usage-subject/" + t.Name()
+ 	t.Cleanup(func() { common.TurnstileCheckEnabled, common.CryptoSecret = previousChallenge, previousCrypto })
+ 	response := fixture.request(t, http.MethodPut, "/api/option/", fixture.browser, "", map[string]any{"key": publicUsageOption, "value": "true"})
+ 	require.Contains(t, response.Body.String(), `"success":true`)
+@@ -98,7 +98,7 @@
+ 	} {
+ 		uid := fmt.Sprintf("%032x", index+1)
+ 		_, err := model.PrepareUsageEvent(t.Context(), model.UsageEventInput{
+-			Identity: model.UsageEventIdentity{SourceNamespace: model.UsageLiveSourceNamespace(), SourceKind: model.UsageEventSourceRelay, OccurrenceUID: uid},
++			Identity:        model.UsageEventIdentity{SourceNamespace: model.UsageLiveSourceNamespace(), SourceKind: model.UsageEventSourceRelay, OccurrenceUID: uid},
+ 			CollectionEpoch: model.UsageLiveCollectionEpoch(), Kind: fact.kind, OccurredAt: fact.at,
+ 			UserID: int64(token.UserId), TokenID: int64(fact.tokenID), QuotaMagnitude: fact.quota, PromptTokens: 2, CompletionTokens: 3,
+ 			KnownMask: model.UsageEventKnownUserID | model.UsageEventKnownTokenID | model.UsageEventKnownQuota | model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens,
+@@ -114,17 +114,19 @@
+ 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+ 	var result struct {
+ 		Success bool `json:"success"`
+-		Data struct {
+-			Remaining int `json:"remaining_quota"`
+-			Used int `json:"used_quota"`
+-			Unlimited bool `json:"unlimited"`
+-			Expires *int64 `json:"expires_at"`
+-			Status string `json:"status"`
+-			Usage map[string]struct {
++		Data    struct {
++			Remaining int    `json:"remaining_quota"`
++			Used      int    `json:"used_quota"`
++			Unlimited bool   `json:"unlimited"`
++			Expires   *int64 `json:"expires_at"`
++			Status    string `json:"status"`
++			Usage     map[string]struct {
+ 				ConsumeCount int64 `json:"consume_count"`
+-				Quota int64 `json:"quota"`
+-				RefundQuota int64 `json:"refund_quota"`
+-				Coverage struct { Complete bool `json:"complete"` } `json:"coverage"`
++				Quota        int64 `json:"quota"`
++				RefundQuota  int64 `json:"refund_quota"`
++				Coverage     struct {
++					Complete bool `json:"complete"`
++				} `json:"coverage"`
+ 			} `json:"usage"`
+ 			Recent []map[string]common.RawMessage `json:"recent_logs"`
+ 		} `json:"data"`
+@@ -168,7 +170,9 @@
+ 	closed := false
+ 	t.Cleanup(func() {
+ 		common.RDB, common.RedisEnabled = previous, previousEnabled
+-		if !closed { assert.NoError(t, client.Close()) }
++		if !closed {
++			assert.NoError(t, client.Close())
++		}
+ 	})
+ 	for index := range 5 {
+ 		response := publicUsageRequest(t, fixture, fmt.Sprintf("198.18.5.%d", index+1), `{"api_key":"sameMissingCredential012345"}`)
+@@ -219,7 +223,7 @@
+ 		t.Run(fmt.Sprint(index), func(t *testing.T) {
+ 			fixture, token := publicUsageFixture(t)
+ 			input := model.UsageEventInput{
+-				Identity: model.UsageEventIdentity{SourceNamespace: model.UsageLiveSourceNamespace(), SourceKind: model.UsageEventSourceRelay, OccurrenceUID: "00000000000000000000000000000099"},
++				Identity:        model.UsageEventIdentity{SourceNamespace: model.UsageLiveSourceNamespace(), SourceKind: model.UsageEventSourceRelay, OccurrenceUID: "00000000000000000000000000000099"},
+ 				CollectionEpoch: model.UsageLiveCollectionEpoch(), Kind: model.UsageEventKindConsume, OccurredAt: time.Now().Add(-time.Minute).Unix(),
+ 				UserID: int64(token.UserId), TokenID: int64(token.Id), QuotaMagnitude: 17, PromptTokens: 2, CompletionTokens: 3,
+ 				KnownMask: model.UsageEventKnownUserID | model.UsageEventKnownTokenID | model.UsageEventKnownQuota | model.UsageEventKnownPromptTokens | model.UsageEventKnownCompletionTokens,
+@@ -226,9 +230,12 @@
+ 			}
+ 			input.KnownMask &^= missing
+ 			switch missing {
+-			case model.UsageEventKnownUserID: input.UserID = 0
+-			case model.UsageEventKnownTokenID: input.TokenID = 0
+-			case model.UsageEventKnownQuota: input.QuotaMagnitude = 0
++			case model.UsageEventKnownUserID:
++				input.UserID = 0
++			case model.UsageEventKnownTokenID:
++				input.TokenID = 0
++			case model.UsageEventKnownQuota:
++				input.QuotaMagnitude = 0
+ 			}
+ 			_, err := model.PrepareUsageEvent(t.Context(), input, model.UsageEventSourceReady)
+ 			require.NoError(t, err)
+@@ -248,11 +255,17 @@
+ 	t.Cleanup(func() { common.RDB, common.RedisEnabled = previous, previousEnabled; assert.NoError(t, client.Close()) })
+ 	_, err := model.GetTokenByKey(token.Key, true)
+ 	require.NoError(t, err, "prime through the real signed-cache writer")
+-	cacheKey := "token:"+common.GenerateHMAC(token.Key)
++	cacheKey := "token:" + common.GenerateHMAC(token.Key)
+ 	require.NoError(t, client.HSet(t.Context(), cacheKey, "RemainQuota", 111, "UsedQuota", 287).Err())
+ 	response := publicUsageRequest(t, fixture, "198.18.8.2", `{"api_key":"`+token.Key+`"}`)
+ 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+-	var result struct { Data struct { Remaining int `json:"remaining_quota"`; Used int `json:"used_quota"`; Source string `json:"quota_source"` } `json:"data"` }
++	var result struct {
++		Data struct {
++			Remaining int    `json:"remaining_quota"`
++			Used      int    `json:"used_quota"`
++			Source    string `json:"quota_source"`
++		} `json:"data"`
++	}
+ 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+ 	assert.Equal(t, 111, result.Data.Remaining)
+ 	assert.Equal(t, 287, result.Data.Used)
+@@ -322,7 +335,7 @@
+ 
+ type publicUsageObservedBody struct {
+ 	reader io.Reader
+-	reads int
++	reads  int
+ }
+ 
+ func (body *publicUsageObservedBody) Read(value []byte) (int, error) {
+@@ -342,7 +355,7 @@
+ 	assert.NotContains(t, response.Body.String(), token.Key)
+ 	ctx, cancel := context.WithCancel(t.Context())
+ 	cancel()
+-	body := &publicUsageObservedBody{reader: strings.NewReader(`{"api_key":"`+token.Key+`"}`)}
++	body := &publicUsageObservedBody{reader: strings.NewReader(`{"api_key":"` + token.Key + `"}`)}
+ 	request = httptest.NewRequestWithContext(ctx, http.MethodPost, publicUsagePath, nil)
+ 	request.Body = body
+ 	request.Header.Set("Content-Type", "application/json")
