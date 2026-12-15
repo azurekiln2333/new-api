@@ -4,6 +4,170 @@ import type { Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
 
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 375, height: 740 },
+]) {
+  test(`homepage stays painted while startup requests are slow at ${viewport.width}px`, async ({ browser, baseURL }, testInfo) => {
+    const context = await browser.newContext({
+      baseURL,
+      viewport,
+      isMobile: viewport.width < 600,
+      hasTouch: viewport.width < 600,
+      recordVideo: {
+        dir: testInfo.outputPath('homepage-loading-frames'),
+        size: viewport,
+      },
+    })
+    const page = await context.newPage()
+    await page.addInitScript(() => {
+      const frames: Array<{ at: number; loader: boolean; heading: boolean }> = []
+      const sample = () => {
+        const heading = document.querySelector('h1')
+        const frame = {
+          at: performance.now(),
+          loader: Array.from(document.querySelectorAll('#boot, [data-home-pending]'))
+            .some((element) => element.getBoundingClientRect().height > 0),
+          heading: Boolean(heading && heading.getBoundingClientRect().height > 0),
+        }
+        if (frame.loader || frames.length > 0) frames.push(frame)
+        if (!frame.heading) requestAnimationFrame(sample)
+      }
+      Object.defineProperty(window, '__homepageLoadingFrames', { value: frames })
+      requestAnimationFrame(sample)
+    })
+    let releaseSetup: (() => void) | undefined
+    let releaseScripts: (() => void) | undefined
+    const startupGate = new Promise<void>((resolve) => {
+      releaseSetup = resolve
+    })
+    const scriptsGate = new Promise<void>((resolve) => {
+      releaseScripts = resolve
+    })
+    await page.route('**/static/js/**', async (route) => {
+      await scriptsGate
+      await route.continue()
+    })
+    const startupRequests = new Set<string>()
+    await page.route(/\/api\/(?:setup|status|home_page_content)(?:\?|$)/, async (route) => {
+      const url = new URL(route.request().url())
+      startupRequests.add(url.pathname)
+      await startupGate
+      const body = url.pathname.endsWith('/setup')
+        ? { success: true, data: { status: true } }
+        : { success: true, data: url.pathname.endsWith('/status') ? {} : '' }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      })
+    })
+
+    try {
+      await page.goto('/', { waitUntil: 'commit' })
+      await expect(page.locator('#boot')).toBeVisible()
+      releaseScripts?.()
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible({
+        timeout: 10_000,
+      })
+
+      await expect(page.getByRole('link', { name: 'Enter console' })).toBeVisible()
+      await expect.poll(() => page.evaluate(() =>
+        (window as Window & { __homepageLoadingFrames?: Array<{ heading: boolean }> })
+          .__homepageLoadingFrames?.at(-1)?.heading ?? false
+      )).toBe(true)
+      const interactiveAt = await page.evaluate(() => performance.now())
+      await expect.poll(() => [...startupRequests].sort()).toEqual([
+        '/api/home_page_content',
+        '/api/setup',
+        '/api/status',
+      ])
+      const metrics = await page.evaluate(() => {
+        const navigation = performance.getEntriesByType('navigation').at(0) as
+          | PerformanceNavigationTiming
+          | undefined
+        return {
+          frames: (window as Window & {
+            __homepageLoadingFrames?: Array<{ at: number; loader: boolean; heading: boolean }>
+          }).__homepageLoadingFrames ?? [],
+          firstContentfulPaint: performance
+            .getEntriesByName('first-contentful-paint')
+            .at(0)?.startTime ?? null,
+          resources: performance
+            .getEntriesByType('resource')
+            .map((entry) => ({ name: entry.name, startTime: entry.startTime, duration: entry.duration, transferSize: (entry as PerformanceResourceTiming).transferSize }))
+            .filter((entry) => new URL(entry.name).origin === location.origin),
+          navigation: navigation
+            ? { responseStart: navigation.responseStart, domContentLoaded: navigation.domContentLoadedEventEnd, load: navigation.loadEventEnd }
+            : null,
+        }
+      })
+      await testInfo.attach(`homepage-${viewport.width}-timings`, {
+        body: JSON.stringify({ viewport, interactiveAt, ...metrics }, null, 2),
+        contentType: 'application/json',
+      })
+      expect(metrics.frames.some((frame) => frame.loader)).toBe(true)
+      expect(metrics.frames.some((frame) => frame.heading)).toBe(true)
+      expect(metrics.frames.filter((frame) => !frame.loader && !frame.heading)).toEqual([])
+    } finally {
+      releaseScripts?.()
+      releaseSetup?.()
+      const video = page.video()
+      await context.close()
+      if (video) {
+        const videoPath = testInfo.outputPath(`homepage-loading-${viewport.width}.webm`)
+        await video.saveAs(videoPath)
+        await testInfo.attach(`homepage-loading-${viewport.width}-frames`, {
+          path: videoPath,
+          contentType: 'video/webm',
+        })
+      }
+    }
+  })
+
+  test(`homepage load timings and painted frame are captured at ${viewport.width}px`, async ({ browser, baseURL }, testInfo) => {
+    const context = await browser.newContext({
+      baseURL,
+      viewport,
+      isMobile: viewport.width < 600,
+      hasTouch: viewport.width < 600,
+    })
+    const page = await context.newPage()
+    await page.addInitScript(() => window.localStorage.setItem('i18nextLng', 'en'))
+    try {
+      await page.goto('/', { waitUntil: 'commit' })
+      await testInfo.attach(`homepage-${viewport.width}-normal-start`, {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+      await page.getByRole('link', { name: 'Enter console' }).click({ trial: true })
+      const interactiveAt = await page.evaluate(() => performance.now())
+      await page.waitForFunction(
+        () => document.querySelector<HTMLElement>('.kiln-glaze')?.dataset.ready === 'true',
+        undefined,
+        { timeout: 5_000 }
+      ).catch(() => {})
+      const timings = await page.evaluate(() => ({
+        firstContentfulPaint: performance.getEntriesByName('first-contentful-paint').at(0)?.startTime ?? null,
+        navigation: performance.getEntriesByType('navigation').map((entry) => entry.toJSON()),
+        resources: performance.getEntriesByType('resource').map((entry) => entry.toJSON()),
+        shaderReady: document.querySelector<HTMLElement>('.kiln-glaze')?.dataset.ready === 'true',
+      }))
+      await testInfo.attach(`homepage-${viewport.width}-normal-timings`, {
+        body: JSON.stringify({ viewport, interactiveAt, ...timings }, null, 2),
+        contentType: 'application/json',
+      })
+      await testInfo.attach(`homepage-${viewport.width}-normal-interactive`, {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 test('configured footer sanitizes active HTML and keeps page anchors and attribution', async ({ browser, page, baseURL }) => {
   await loginAsRoot(page)
   const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
@@ -593,4 +757,73 @@ test('touch homepage with reduced motion retains the static fallback and navigat
   } finally {
     await context.close()
   }
+})
+
+test('a new visitor sees the configured homepage without flashing the default hero', async ({ browser, page, baseURL }) => {
+  await loginAsRoot(page)
+  const options = await apiRequest<{ key: string; value: string }[]>(page, '/api/option/')
+  const key = 'HomePageContent'
+  const original = options.data?.find((option) => option.key === key)?.value ?? ''
+  const visitor = await browser.newContext({ baseURL })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: '# Custom visitor homepage' } })
+    const home = await visitor.newPage()
+    await home.route('**/api/home_page_content*', async (route) => {
+      await gate
+      await route.continue()
+    })
+    const request = home.waitForRequest('**/api/home_page_content*')
+    await home.goto('/', { waitUntil: 'commit' })
+    await request
+    await expect(home.locator('[data-home-pending]')).toBeVisible()
+    await expect(home.locator('h1')).toHaveCount(0)
+    release()
+    await expect(home.getByRole('heading', { name: 'Custom visitor homepage' })).toBeVisible()
+    await expect(home.locator('[data-home-pending]')).toHaveCount(0)
+
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: '' } })
+    const refresh = new Promise<void>((resolve) => { release = resolve })
+    await home.route('**/api/home_page_content*', async (route) => {
+      await refresh
+      await route.continue()
+    })
+    const pending = home.waitForRequest('**/api/home_page_content*')
+    await home.reload({ waitUntil: 'commit' })
+    await pending
+    await expect(home.locator('.kiln-public-home')).toBeVisible()
+    await expect(home.getByRole('heading', { name: 'Custom visitor homepage' })).toHaveCount(0)
+  } finally {
+    release()
+    await visitor.close()
+    await apiRequest(page, '/api/option/', { method: 'PUT', data: { key, value: original } })
+  }
+})
+
+test('an external frontend checks setup before painting a fresh installation', async ({ page }) => {
+  await page.route('**/', async (route) => {
+    const response = await route.fetch()
+    const html = await response.text()
+    await route.fulfill({
+      response,
+      body: html.replace(/data-custom-home-page="(?:true|false)"/, 'data-custom-home-page="__CUSTOM_HOME_PAGE__"'),
+    })
+  })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/setup*', async (route) => {
+    await gate
+    await route.fulfill({ json: { success: true, data: { status: false, root_init: false, database_type: 'sqlite' } } })
+  })
+  const request = page.waitForRequest('**/api/setup*')
+  try {
+    await page.goto('/', { waitUntil: 'commit' })
+    await request
+    await expect(page.locator('#boot')).toBeVisible()
+    await expect(page.locator('.kiln-public-home')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(page).toHaveURL(/\/setup(?:[?#]|$)/)
 })

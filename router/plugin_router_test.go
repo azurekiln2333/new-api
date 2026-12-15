@@ -1113,6 +1113,64 @@ func performPluginRequest(handler http.Handler, method, path string) *httptest.R
 	return recorder
 }
 
+func TestWebFallbackInjectsLiveCustomHomepageState(t *testing.T) {
+	originalSetup := constant.Setup
+	constant.Setup = true
+	common.OptionMapRWMutex.Lock()
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{"HomePageContent": ""}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		constant.Setup = originalSetup
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = originalOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	outer := gin.New()
+	SetWebRouter(outer, WebAssets{IndexPage: []byte(`<html data-custom-home-page="__CUSTOM_HOME_PAGE__">dashboard</html>`)}, func(c *gin.Context) { c.Next() })
+
+	response := performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `data-custom-home-page="false"`)
+
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["HomePageContent"] = "<h1>Configured homepage</h1>"
+	common.OptionMapRWMutex.Unlock()
+
+	response = performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `data-custom-home-page="true"`)
+
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["HomePageContent"] = ""
+	common.OptionMapRWMutex.Unlock()
+
+	response = performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Contains(t, response.Body.String(), `data-custom-home-page="false"`)
+}
+
+func TestHomepageBeforeSetup(t *testing.T) {
+	original := constant.Setup
+	t.Cleanup(func() { constant.Setup = original })
+	outer := gin.New()
+	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })
+
+	constant.Setup = false
+	response := performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusFound, response.Code)
+	assert.Equal(t, "/setup", response.Header().Get("Location"))
+	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	assert.NotContains(t, response.Body.String(), "dashboard")
+	assert.Equal(t, http.StatusOK, performPluginRequest(outer, http.MethodGet, "/setup").Code)
+
+	constant.Setup = true
+	response = performPluginRequest(outer, http.MethodGet, "/")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "dashboard", response.Body.String())
+}
+
 func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 	outer := gin.New()
 	SetWebRouter(outer, WebAssets{IndexPage: []byte("dashboard")}, func(c *gin.Context) { c.Next() })

@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
 	"errors"
@@ -1074,6 +1075,125 @@ func TestSecurityAuditExportRejectsUnsupportedFormat(t *testing.T) {
 	response = securityAuditCall(router, http.MethodPost, "/api/security-audit/export", browserJWT, "", `{"format":"csv"}`)
 	require.Equal(t, http.StatusForbidden, response.Code, "the export needs its own proof")
 	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+}
+
+func TestSecurityAuditInstanceDNSSettingsRequireBoundProof(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	jwt, _ := setupSecurityAuditController(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}))
+	router := newSecurityAuditRouter()
+	const path = "/api/system-info/cloudflare"
+	router.GET(path, middleware.RootAuth(), middleware.DisableCache(), GetInstanceDNS)
+	router.PUT(path, middleware.RootAuth(), middleware.DisableCache(), UpdateInstanceDNS)
+	const body = `{"enabled":false,"zone_id":"0123456789abcdef0123456789abcdef","record_name":"api.example.org","token":"test-only-token"}`
+	operation := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSUpdate, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(body))))}
+	response := securityAuditCall(router, http.MethodPut, path, jwt, "", body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	wrong := securityAuditReportProof(t, router, jwt, operation)
+	response = securityAuditCall(router, http.MethodPut, path, jwt, wrong, strings.Replace(body, "api.example.org", "other.example.org", 1))
+	require.Equal(t, http.StatusForbidden, response.Code)
+	proof := securityAuditReportProof(t, router, jwt, operation)
+	response = securityAuditCall(router, http.MethodPut, path, jwt, proof, body)
+	envelope := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, envelope.Success, response.Body.String())
+	require.NotEmpty(t, envelope.Data["revision"])
+	assert.Equal(t, true, envelope.Data["token_configured"])
+	assert.NotContains(t, response.Body.String(), "test-only-token")
+	stored, err := model.ReadInstanceDNS(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, stored.SealedToken)
+	assert.NotContains(t, stored.SealedToken, "test-only-token")
+	response = securityAuditCall(router, http.MethodGet, path, jwt, "", "")
+	assert.Equal(t, envelope.Data, decodeSecurityAuditEnvelope(t, response).Data)
+	assert.NotContains(t, response.Body.String(), stored.SealedToken)
+	assert.NotContains(t, response.Body.String(), "test-only-token")
+	response = securityAuditCall(router, http.MethodPut, path, jwt, proof, body)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	require.NoError(t, model.DB.Delete(&stored).Error)
+	var events []model.AuditEventOutbox
+	require.NoError(t, model.DB.Where("action = ?", operation.Scope).Find(&events).Error)
+	require.Len(t, events, 1)
+	assert.NotContains(t, events[0].ParamsJson, "test-only-token")
+	assert.NotContains(t, events[0].ParamsJson, stored.SealedToken)
+	assert.Contains(t, events[0].ParamsJson, stored.ZoneID)
+	assert.Contains(t, events[0].ParamsJson, stored.RecordName)
+	assert.Contains(t, events[0].ParamsJson, stored.ProbeMode)
+}
+
+func TestSecurityAuditInstanceDNSUnbindPreservesManagedRecords(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	jwt, _ := setupSecurityAuditController(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}))
+	const path = "/api/system-info/cloudflare"
+	router := newSecurityAuditRouter()
+	router.PUT(path, middleware.RootAuth(), middleware.DisableCache(), UpdateInstanceDNS)
+	save := func(body string) securityAuditEnvelope {
+		t.Helper()
+		op := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSUpdate, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(body))))}
+		proof := securityAuditReportProof(t, router, jwt, op)
+		return decodeSecurityAuditEnvelope(t, securityAuditCall(router, http.MethodPut, path, jwt, proof, body))
+	}
+	settings := model.InstanceDNSSettings{ID: 1, ZoneID: strings.Repeat("e", 32), RecordName: "api.example.org", BindingID: "binding", Revision: "old", SealedToken: "old-token"}
+	require.NoError(t, db.Create(&settings).Error)
+	rows := []model.InstanceDNSState{
+		{NodeName: "active", BindingID: settings.BindingID, RecordID: "record", ManagedIP: "8.8.8.8", Marker: "owned"},
+		{NodeName: "retiring", BindingID: settings.BindingID, RetiredID: "old-record", RetiredIP: "8.8.4.4", RetiredMarker: "old-owned"},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	result := save(`{"unbind":true,"revision":"old"}`)
+	require.True(t, result.Success, result.Message)
+	unbound, states, err := model.InstanceDNSOverview(t.Context())
+	require.NoError(t, err)
+	assert.False(t, unbound.Enabled)
+	assert.Empty(t, unbound.SealedToken)
+	assert.False(t, unbound.TokenConfigured)
+	require.Len(t, states, 2)
+	rebind := fmt.Sprintf(`{"zone_id":%q,"record_name":%q,"revision":%q,"token":"new-test-token"}`, settings.ZoneID, settings.RecordName, unbound.Revision)
+	require.False(t, save(strings.Replace(rebind, settings.RecordName, "other.example.org", 1)).Success)
+	result = save(rebind)
+	require.True(t, result.Success, result.Message)
+	rebound, states, err := model.InstanceDNSOverview(t.Context())
+	require.NoError(t, err)
+	assert.True(t, rebound.TokenConfigured)
+	assert.Equal(t, settings.BindingID, rebound.BindingID)
+	for _, row := range rows {
+		assert.Equal(t, row, states[row.NodeName])
+	}
+}
+
+func TestInstanceDNSRestoreRequiresHealthyProbe(t *testing.T) {
+	jwt, _ := setupSecurityAuditController(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.SystemInstance{}, &model.AuditEventOutbox{}, &model.SystemTask{}))
+	const node = "worker-1"
+	const path = "/api/system-info/instances/" + node + "/rotation"
+	router := newSecurityAuditRouter()
+	router.POST("/api/system-info/instances/:node_name/rotation", middleware.RootAuth(), middleware.DisableCache(), SetInstanceRotation)
+	now := common.GetTimestamp()
+	require.NoError(t, model.UpsertSystemInstance(node, nil, now-10, now))
+	require.NoError(t, db.Create(&model.InstanceDNSSettings{ID: 1, Enabled: true, BindingID: "binding", Revision: "revision"}).Error)
+	row := model.InstanceDNSState{NodeName: node, BindingID: "binding", Version: 1, ManualOut: true, Health: "unhealthy", LastCheck: now}
+	require.NoError(t, db.Create(&row).Error)
+	const body = `{"manual_out":false,"version":1,"revision":"revision"}`
+	op := service.VerificationOperation{Scope: service.VerificationScopeInstanceDNSRotation, Context: []byte(fmt.Sprintf(`{"digest":"%x"}`, sha256.Sum256([]byte(node+"\n"+body))))}
+	restore := func() securityAuditEnvelope {
+		proof := securityAuditReportProof(t, router, jwt, op)
+		return decodeSecurityAuditEnvelope(t, securityAuditCall(router, http.MethodPost, path, jwt, proof, body))
+	}
+	require.False(t, restore().Success)
+	require.NoError(t, db.First(&row, "node_name = ?", node).Error)
+	assert.True(t, row.ManualOut)
+	assert.Equal(t, int64(1), row.Version)
+	require.NoError(t, db.Model(&row).Updates(map[string]any{"health": "healthy", "successes": 2, "last_check": now - model.SystemInstanceStaleAfterSeconds - 1}).Error)
+	require.False(t, restore().Success)
+	require.NoError(t, db.Model(&row).Update("last_check", now).Error)
+	result := restore()
+	require.True(t, result.Success, result.Message)
+	assert.Equal(t, false, result.Data["manual_out"])
+	assert.Equal(t, "pending", result.Data["dns"])
+	require.NoError(t, db.First(&row, "node_name = ?", node).Error)
+	assert.Zero(t, row.Successes)
 }
 
 func TestSecurityAuditRetentionValidatesAndRequiresProof(t *testing.T) {

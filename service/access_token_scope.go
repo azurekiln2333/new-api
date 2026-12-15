@@ -262,11 +262,14 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeLogin:                "",
 	// The security audit writes are root-only browser actions: a personal
 	// access token must never obtain their proof.
-	VerificationScopeAuditClear:        "",
-	VerificationScopeAuditSegmentStart: "",
-	VerificationScopeAuditExport:       "",
-	VerificationScopeAuditRetention:    "",
-	VerificationScopeAccountManage:     "",
+	VerificationScopeInstanceDNSUpdate:   "",
+	VerificationScopeInstanceDNSTest:     "",
+	VerificationScopeInstanceDNSRotation: "",
+	VerificationScopeAuditClear:          "",
+	VerificationScopeAuditSegmentStart:   "",
+	VerificationScopeAuditExport:         "",
+	VerificationScopeAuditRetention:      "",
+	VerificationScopeAccountManage:       "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

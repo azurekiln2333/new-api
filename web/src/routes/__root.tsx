@@ -23,6 +23,7 @@ import {
   Outlet,
   redirect,
   useNavigate,
+  useRouterState,
 } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { useEffect } from 'react'
@@ -46,10 +47,32 @@ import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
   const navigate = useNavigate()
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  })
   const queryClient = useQueryClient()
 
   // Load system configuration (logo, system name, etc.) from backend
   useSystemConfig({ autoLoad: true })
+
+  useEffect(() => {
+    if (pathname !== '/' || setupStatusChecked) return
+    let mounted = true
+    void bootstrapAuthentication()
+    void getSetupStatus()
+      .then((status) => {
+        if (!mounted || !status?.success || !status.data) return
+        if (!status.data.status) {
+          void navigate({ to: '/setup', replace: true })
+          return
+        }
+        setupStatusChecked = true
+      })
+      .catch(() => {})
+    return () => {
+      mounted = false
+    }
+  }, [navigate, pathname])
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -124,6 +147,12 @@ export const Route = createRootRouteWithContext<{
     const needsSetupCheck =
       !setupStatusChecked && !pathname.startsWith('/setup')
     const authBootstrap = bootstrapAuthentication()
+
+    // Only the embedded server checks setup before serving the landing page.
+    const homeMarker = document.documentElement.dataset.customHomePage
+    if (pathname === '/' && (homeMarker === 'true' || homeMarker === 'false')) {
+      return
+    }
 
     // 只检查 setup 状态（如果需要）
     if (needsSetupCheck) {

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/hex"
 	"net/http"
 	"strings"
 
@@ -18,10 +19,17 @@ func ListSystemInstances(c *gin.Context) {
 		return
 	}
 
+	settings, states, err := model.InstanceDNSOverview(c.Request.Context())
+	if err != nil {
+		common.ApiErrorT(c, "Failed to load settings")
+		return
+	}
 	now := common.GetTimestamp()
 	responses := make([]model.SystemInstanceResponse, 0, len(instances))
 	for _, instance := range instances {
-		responses = append(responses, instance.ToResponse(now))
+		view := instance.ToResponse(now)
+		view.Rotation = settings.Rotation(instance.NodeName, states[instance.NodeName])
+		responses = append(responses, view)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -74,4 +82,23 @@ func DeleteStaleSystemInstance(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{
 		"deleted_count": 1,
 	})
+}
+
+func GetInstanceHealth(c *gin.Context) {
+	values := c.Request.Header.Values("X-Instance-Challenge")
+	if len(values) != 1 || len(values[0]) != 64 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	challenge, err := hex.DecodeString(values[0])
+	if err != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	proof, ready := service.InstanceHealthResponse(challenge)
+	if !ready {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ready": true, "proof": proof})
 }

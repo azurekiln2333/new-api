@@ -31,7 +31,7 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import { i18nReady } from './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 
@@ -54,6 +54,12 @@ const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadStaleTime: 0,
 })
+
+// Start loading the landing route alongside application initialization so its
+// code chunk is ready when the first navigation commits.
+if (window.location.pathname === '/') {
+  void router.preloadRoute({ to: '/' }).catch(() => {})
+}
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {
@@ -102,16 +108,22 @@ if (!rootElement) {
 })()
 // React replaces the HTML loading fallback on its first render.
 const root = ReactDOM.createRoot(rootElement)
-root.render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <FontProvider>
-          <DirectionProvider>
-            <RouterProvider router={router} />
-          </DirectionProvider>
-        </FontProvider>
-      </ThemeProvider>
-    </QueryClientProvider>
-  </StrictMode>
-)
+void i18nReady.then(async () => {
+  // Keep the already-painted HTML loader until the landing route can render.
+  if (window.location.pathname === '/') {
+    await router.load().catch(() => {})
+  }
+  root.render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider>
+          <FontProvider>
+            <DirectionProvider>
+              <RouterProvider router={router} />
+            </DirectionProvider>
+          </FontProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    </StrictMode>
+  )
+})
