@@ -4,12 +4,17 @@ permissions:
 
 env:
   UPDATE_SOURCE_REPOSITORY: ${{ github.repository }}
+  RELEASE_SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
 
 on:
   workflow_call:
     inputs:
       version_tag:
         description: 'Custom version to build and attach to an existing draft release'
+        required: true
+        type: string
+      source_sha:
+        description: 'Full trusted source commit SHA to build'
         required: true
         type: string
   workflow_dispatch:
@@ -30,6 +35,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:
@@ -138,6 +144,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:
@@ -234,6 +241,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           fetch-depth: 0
       - name: Determine Version
         env:

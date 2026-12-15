@@ -26,6 +26,8 @@ DB_PACKAGES = ["./common", "./controller", "./model", "./service"]
 CONTRACT_FILES = [
     ".github/workflows/ci.yml",
     ".github/workflows/docker-fork.yml",
+    ".github/workflows/fork-downloads.yml",
+    ".github/workflows/fork-promote.yml",
     ".github/workflows/sync-release-to-gitcode.yml",
     ".github/workflows/release.yml",
     ".github/workflows/electron-build.yml",

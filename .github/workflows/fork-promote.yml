@@ -1,0 +1,44 @@
+name: Promote fork image
+
+on:
+  workflow_run:
+    workflows: [Build fork image]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# This is the only mutable GHCR tag. Share the old writer lock while the
+# historical releases drain; neither builds nor downloads hold this lock.
+concurrency:
+  group: fork-image-refs/heads/main
+  cancel-in-progress: false
+  queue: max
+
+env:
+  IMAGE: ghcr.io/azurekiln2333/new-api
+  RELEASE_SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  promote_latest:
+    name: Promote multi-platform image to latest
+    if: >-
+      github.repository == 'azurekiln2333/new-api' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/docker-fork.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4 # v4.3.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote the published index without rebuilding
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$RELEASE_SOURCE_SHA"
