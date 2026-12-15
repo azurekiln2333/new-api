@@ -240,7 +240,7 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 	case "calendar_year":
 		return rankingPeriodConfig{id: "calendar_year", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: true, calendar: true, location: location}, nil
 	case "all":
-		return rankingPeriodConfig{id: "all", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2", hasPrevious: false, location: location}, nil
+		return rankingPeriodConfig{id: "all", bucketSize: 7 * 24 * 3600, labelLayout: "Jan 2, 2006", hasPrevious: false, location: location}, nil
 	default:
 		return rankingPeriodConfig{}, fmt.Errorf("invalid ranking period: %s", period)
 	}
@@ -248,7 +248,7 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 
 func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 	startTime, endTime := rankingTimeRange(config, now)
-	coverage, err := model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, startTime, endTime)
+	coverage, err := model.GetRankingUsageCoverage(ctx, startTime, endTime)
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 			LiveCoverage: model.UsageCoveragePartial,
 		}
 		previousStart, previousEnd := previousRankingTimeRange(config, startTime)
-		previousCoverage, err = model.GetUsageStatisticsCoverage(ctx, model.UsageStatisticsDashboard, previousStart, previousEnd)
+		previousCoverage, err = model.GetRankingUsageCoverage(ctx, previousStart, previousEnd)
 		if err != nil {
 			return nil, err
 		}
@@ -312,25 +312,55 @@ func rankingTimeRange(config rankingPeriodConfig, now time.Time) (int64, int64) 
 			location = time.Local
 		}
 		localNow := now.In(location)
-		var start time.Time
+		// Select the civil date before resolving its first valid instant. A
+		// skipped midnight must not change the weekday used to find Monday.
+		day := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
 		switch config.id {
-		case "calendar_today":
-			start = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, location)
 		case "calendar_week":
-			start = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, location)
-			daysSinceMonday := (int(start.Weekday()) + 6) % 7
-			start = start.AddDate(0, 0, -daysSinceMonday)
+			daysSinceMonday := (int(localNow.Weekday()) + 6) % 7
+			day = day.AddDate(0, 0, -daysSinceMonday)
 		case "calendar_month":
-			start = time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, location)
+			day = time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, time.UTC)
 		case "calendar_year":
-			start = time.Date(localNow.Year(), time.January, 1, 0, 0, 0, 0, location)
+			day = time.Date(localNow.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
 		}
-		return start.Unix(), endTime
+		return rankingCalendarDayStart(day, location).Unix(), endTime
 	}
 	if config.duration <= 0 {
 		return 0, endTime
 	}
 	return now.Add(-config.duration).Unix(), endTime
+}
+
+// rankingCalendarDayStart chooses the first valid instant of a civil date,
+// including a skipped or repeated midnight. time.Date alone can choose either
+// side of an offset transition. ZoneBounds lets both offsets be considered
+// without assuming that every local day starts at an unambiguous 00:00.
+func rankingCalendarDayStart(day time.Time, location *time.Location) time.Time {
+	year, month, date := day.Date()
+	midnight := time.Date(year, month, date, 0, 0, 0, 0, time.UTC)
+	var first time.Time
+	for instant := midnight.Add(-24 * time.Hour).In(location); !instant.After(midnight.Add(24 * time.Hour)); {
+		_, offset := instant.Zone()
+		zoneStart, zoneEnd := instant.ZoneBounds()
+		candidate := midnight.Add(-time.Duration(offset) * time.Second)
+		if candidate.Before(zoneStart) {
+			candidate = zoneStart
+		}
+		local := candidate.In(location)
+		if local.Year() == year && local.Month() == month && local.Day() == date &&
+			(zoneEnd.IsZero() || candidate.Before(zoneEnd)) && (first.IsZero() || candidate.Before(first)) {
+			first = candidate
+		}
+		if zoneEnd.IsZero() {
+			break
+		}
+		instant = zoneEnd.In(location)
+	}
+	if first.IsZero() {
+		return time.Date(year, month, date, 0, 0, 0, 0, location)
+	}
+	return first
 }
 
 func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (int64, int64) {
@@ -340,25 +370,18 @@ func previousRankingTimeRange(config rankingPeriodConfig, currentStart int64) (i
 			location = time.Local
 		}
 		current := time.Unix(currentStart, 0).In(location)
-		var previous time.Time
+		day := time.Date(current.Year(), current.Month(), current.Day(), 0, 0, 0, 0, time.UTC)
 		switch config.id {
 		case "calendar_today":
-			previous = current.AddDate(0, 0, -1)
+			day = day.AddDate(0, 0, -1)
 		case "calendar_week":
-			previous = current.AddDate(0, 0, -7)
+			day = day.AddDate(0, 0, -7)
 		case "calendar_month":
-			previous = current.AddDate(0, -1, 0)
+			day = day.AddDate(0, -1, 0)
 		case "calendar_year":
-			previous = current.AddDate(-1, 0, 0)
+			day = day.AddDate(-1, 0, 0)
 		}
-		previousStart := time.Date(previous.Year(), previous.Month(), previous.Day(), 0, 0, 0, 0, location)
-		if config.id == "calendar_month" {
-			previousStart = time.Date(previous.Year(), previous.Month(), 1, 0, 0, 0, 0, location)
-		}
-		if config.id == "calendar_year" {
-			previousStart = time.Date(previous.Year(), time.January, 1, 0, 0, 0, 0, location)
-		}
-		return previousStart.Unix(), currentStart - 1
+		return rankingCalendarDayStart(day, location).Unix(), currentStart - 1
 	}
 	previousEnd := currentStart - 1
 	previousStart := time.Unix(currentStart, 0).Add(-config.duration).Unix()
