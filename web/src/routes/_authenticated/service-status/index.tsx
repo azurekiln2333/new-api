@@ -23,7 +23,7 @@ import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 
 export const Route = createFileRoute('/_authenticated/service-status/')({
   beforeLoad: () => {
-    if (!isSidebarModuleEnabled('console', 'service-status')) {
+    if (!isSidebarModuleEnabled('service-status', 'official')) {
       throw redirect({ to: '/dashboard' })
     }
   },

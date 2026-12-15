@@ -37,7 +37,9 @@ import {
 } from '@/components/ui/sheet'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { STORAGE_KEYS } from '../../../constants'
 import { usePlaygroundState } from '../../../hooks/use-playground-state'
+import { loadConversationIndex } from '../../../lib/storage/storage'
 import type { PlaygroundConversation, PlaygroundProject } from '../../../types'
 import { ConversationList } from '../conversation-list'
 import { ConversationPanel } from '../conversation-panel'
@@ -94,7 +96,8 @@ function project(id: string, overrides: Partial<PlaygroundProject> = {}) {
 function renderList(
   conversations: PlaygroundConversation[],
   activeConversationId: string | null,
-  projects: PlaygroundProject[] = []
+  projects: PlaygroundProject[] = [],
+  extra: { onCreateInProject?: (projectId: string) => void } = {}
 ) {
   const handlers = {
     onSelect: vi.fn(),
@@ -104,6 +107,7 @@ function renderList(
     onMoveToProject: vi.fn(),
     onRenameProject: vi.fn(),
     onDeleteProject: vi.fn(),
+    onCreateInProject: extra.onCreateInProject,
   }
 
   render(
@@ -112,6 +116,7 @@ function renderList(
       conversations={conversations}
       projects={projects}
       onArchive={handlers.onArchive}
+      onCreateInProject={handlers.onCreateInProject}
       onDelete={handlers.onDelete}
       onDeleteProject={handlers.onDeleteProject}
       onMoveToProject={handlers.onMoveToProject}
@@ -184,7 +189,45 @@ afterEach(() => {
 
 describe('ConversationPanel', () => {
   test.each(['desktop', 'mobile'] as const)(
-    'creates an empty project above New chat in the %s host, supports moving a chat, and restores the project',
+    'toolbar New chat persists an ungrouped conversation without a click-event project in the %s host',
+    async (host) => {
+      const existing = conversation('existing', { title: 'Saved chat' })
+      localStorage.setItem(
+        `${STORAGE_KEYS.CONVERSATIONS}:1`,
+        JSON.stringify({
+          version: 1,
+          data: { conversations: [existing], activeId: existing.id },
+        })
+      )
+      localStorage.setItem(
+        `${STORAGE_KEYS.CONVERSATION_MESSAGES}:${existing.id}:1`,
+        JSON.stringify({
+          version: 1,
+          data: [{ key: 'saved', from: 'user', versions: [{ id: 'saved-v', content: 'Saved history' }] }],
+        })
+      )
+      const user = userEvent.setup()
+      const view = renderPanel(host)
+      await screen.findByRole('button', { name: /Saved chat/ })
+      const create = screen.getByRole('button', { name: 'New chat' })
+      create.focus()
+      await user.keyboard('{Enter}')
+
+      const stored = loadConversationIndex()
+      expect(stored.conversations).toHaveLength(2)
+      expect(stored.activeId).not.toBe(existing.id)
+      expect(stored.conversations.find((item) => item.id === stored.activeId))
+        .not.toHaveProperty('projectId')
+      view.unmount()
+      renderPanel(host)
+      expect(await screen.findByRole('button', { name: /Saved chat/ })).toBeVisible()
+      expect(loadConversationIndex().activeId).toBe(stored.activeId)
+      expect(loadConversationIndex().conversations).toEqual(stored.conversations)
+    }
+  )
+
+  test.each(['desktop', 'mobile'] as const)(
+    'creates an empty project in one compact action row with New chat in the %s host, supports moving a chat, and restores the project',
     async (host) => {
       const user = userEvent.setup()
       const view = renderPanel(host)
@@ -196,10 +239,8 @@ describe('ConversationPanel', () => {
       expect(
         screen.getAllByRole('button', { name: 'New project' })
       ).toHaveLength(1)
-      expect(
-        createProject.compareDocumentPosition(createChat) &
-          Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy()
+      // P1: both creation actions share one compact row instead of stacking.
+      expect(createProject.parentElement).toBe(createChat.parentElement)
 
       await user.click(createProject)
       const dialog = await screen.findByRole('dialog', {
@@ -499,4 +540,48 @@ describe('ConversationList', () => {
       expect(handlers.onDelete).not.toHaveBeenCalled()
     }
   )
+
+  test('creates a chat inside a project from its header and re-expands it', async () => {
+    const user = userEvent.setup()
+    const onCreateInProject = vi.fn()
+    renderList(
+      [conversation('inside', { projectId: 'p1' })],
+      null,
+      [project('p1')],
+      { onCreateInProject }
+    )
+
+    const header = screen.getByRole('button', { name: /Project p1/ })
+    header.focus()
+    await user.keyboard(' ')
+    expect(header).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.queryByRole('button', { name: /Chat inside/ })
+    ).not.toBeInTheDocument()
+
+    await user.tab()
+    expect(screen.getByRole('button', { name: 'New chat' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+
+    expect(onCreateInProject).toHaveBeenCalledWith('p1')
+    // The project is un-collapsed so the freshly created chat is visible.
+    expect(
+      screen.getByRole('button', { name: /Chat inside/ })
+    ).toBeInTheDocument()
+  })
+
+  test('offers New chat inside an empty project from its actions menu', async () => {
+    const user = userEvent.setup()
+    const onCreateInProject = vi.fn()
+    renderList([], null, [project('p1')], { onCreateInProject })
+
+    const menu = screen.getByRole('button', { name: 'More options' })
+    menu.focus()
+    await user.keyboard('{Enter}')
+    const create = await screen.findByRole('menuitem', { name: 'New chat' })
+    create.focus()
+    await user.keyboard(' ')
+
+    expect(onCreateInProject).toHaveBeenCalledWith('p1')
+  })
 })

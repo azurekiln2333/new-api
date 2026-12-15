@@ -27,6 +27,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -41,6 +42,7 @@ import { checkIsActive } from '@/components/layout/lib/url-utils'
 import type { NavGroup as SidebarNavGroup } from '@/components/layout/types'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
+import { SidebarModulesSection } from '@/features/system-settings/maintenance/sidebar-modules-section'
 import {
   parseSidebarModulesAdmin,
   serializeSidebarModulesAdmin,
@@ -50,6 +52,10 @@ import {
   type ModelPricingIssue,
 } from '@/features/system-settings/models/pricing-issues'
 import { api } from '@/lib/api'
+import {
+  isLegacySidebarModuleEnabled,
+  isSidebarModuleEnabled,
+} from '@/lib/nav-modules'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -71,7 +77,12 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function sidebarFor(
+  admin?: object,
+  user?: object,
+  canConfigure = true,
+  role: number = ROLE.USER
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -82,7 +93,7 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
   useAuthStore.getState().auth.setUser({
     id: 1,
     username: 'alice',
-    role: 1,
+    role,
     permissions: { sidebar_settings: canConfigure },
     sidebar_modules: user ? JSON.stringify(user) : '',
   })
@@ -120,13 +131,16 @@ async function renderSidebarMenu(
   groupId: string,
   path: string,
   role: number,
-  collapsed = false
+  collapsed = false,
+  adminConfig?: object
 ) {
   vi.stubGlobal('scrollTo', vi.fn())
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
-  client.setQueryData(['status'], { SidebarModulesAdmin: '' })
+  client.setQueryData(['status'], {
+    SidebarModulesAdmin: adminConfig ? JSON.stringify(adminConfig) : '',
+  })
   client.setQueryData(MODEL_PRICING_ISSUES_QUERY_KEY, [])
   useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
   function Navigation() {
@@ -191,43 +205,323 @@ describe('models sidebar navigation', () => {
   })
 })
 
-describe('access configuration navigation', () => {
-  it('keeps the chat module identity and Playground alongside the client landing page', () => {
-    const { result } = sidebarFor()
-    const chat = result.current.find((group) => group.id === 'chat')
-    expect(chat).toMatchObject({ title: 'Access configuration' })
-    expect(chat?.items).toMatchObject([
-      { title: 'Playground', url: '/playground' },
-      { title: 'Access configuration', url: '/access' },
+describe('general and service status navigation', () => {
+  it('places Playground in General, promotes flat Service status links, and omits Access configuration', () => {
+    const { result } = sidebarFor(undefined, undefined, true, ROLE.ADMIN)
+    const general = result.current.find((group) => group.id === 'general')
+    const serviceStatus = result.current.find(
+      (group) => group.id === 'service-status'
+    )
+    expect(general).toMatchObject({ title: 'General' })
+    expect(general?.items).toContainEqual(
+      expect.objectContaining({ title: 'Playground', url: '/playground' })
+    )
+    expect(serviceStatus).toMatchObject({ title: 'Service status' })
+    expect(serviceStatus?.items).toMatchObject([
+      { title: 'Official status', url: '/service-status' },
+      { title: 'Channel fingerprint', url: '/service-status/fingerprint' },
     ])
-    const access = chat?.items[1]
-    if (!access) throw new Error('Expected access configuration navigation')
-    expect(checkIsActive('/access', access)).toBe(true)
-    expect(checkIsActive('/chat/1', access)).toBe(true)
-    expect(checkIsActive('/chat2link', access)).toBe(true)
+    expect(serviceStatus?.items.every((item) => !item.items)).toBe(true)
+    expect(
+      result.current.flatMap((group) => group.items).some((item) =>
+        'url' in item && item.url === '/access'
+      )
+    ).toBe(false)
+    expect(result.current.some((group) => group.id === 'chat')).toBe(false)
   })
 
   it.each([
-    [{ chat: { chat: false } }, undefined],
-    [undefined, { chat: { chat: false } }],
-  ])('preserves the independent chat module toggle (%j, %j)', (admin, user) => {
+    [{ chat: { enabled: false, playground: true } }, undefined],
+    [undefined, { chat: { enabled: false, playground: true } }],
+  ])('keeps Playground visible when a legacy chat section is disabled (%j, %j)', (admin, user) => {
     const { result } = sidebarFor(admin, user)
     expect(
-      result.current.find((group) => group.id === 'chat')?.items
-    ).toMatchObject([{ title: 'Playground', url: '/playground' }])
+      result.current
+        .find((group) => group.id === 'general')
+        ?.items.some((item) => 'url' in item && item.url === '/playground')
+    ).toBe(true)
   })
 
-  it('keeps Access configuration when only Playground is disabled', () => {
-    const { result } = sidebarFor({ chat: { playground: false } })
+  it.each([
+    [{ chat: { playground: false } }, undefined],
+    [undefined, { chat: { playground: false } }],
+  ])('preserves a legacy per-Playground disable flag (%j, %j)', (admin, user) => {
+    const { result } = sidebarFor(admin, user)
     expect(
-      result.current.find((group) => group.id === 'chat')?.items
-    ).toMatchObject([{ title: 'Access configuration', url: '/access' }])
+      result.current
+        .find((group) => group.id === 'general')
+        ?.items.some((item) => 'url' in item && item.url === '/playground')
+    ).toBe(false)
   })
 
-  it('hides the complete group when the chat section is disabled', () => {
-    const { result } = sidebarFor({ chat: { enabled: false } })
-    expect(result.current.some((group) => group.id === 'chat')).toBe(false)
+  it('migrates legacy Sidebar Modules while retaining hidden direct-route policy', () => {
+    const config = parseSidebarModulesAdmin(JSON.stringify({
+      chat: { enabled: false, playground: true, chat: false },
+      console: {
+        enabled: true,
+        detail: false,
+        token: true,
+        'service-status': false,
+        log: true,
+      },
+    }))
+    expect(config.chat).toEqual({ enabled: false, chat: false })
+    expect(config.general).toMatchObject({
+      enabled: true,
+      playground: true,
+      // The saved console switches still gate the moved dashboard entry.
+      dashboard: false,
+      token: true,
+    })
+    expect(config.console).toMatchObject({
+      enabled: true,
+      log: true,
+    })
+    expect(config.console).not.toHaveProperty('detail')
+    expect(config.console).not.toHaveProperty('token')
+    expect(config.console).not.toHaveProperty('service-status')
+    expect(config['service-status']).toMatchObject({
+      enabled: false,
+      official: true,
+      fingerprint: true,
+    })
   })
+
+  it.each([
+    [{ console: { enabled: true, 'service-status': false } }, undefined],
+    [undefined, { console: { enabled: true, 'service-status': false } }],
+    [{ console: { enabled: false } }, undefined],
+    [undefined, { console: { enabled: false } }],
+  ])('keeps Service status independently configurable (%j, %j)', (admin, user) => {
+    const { result } = sidebarFor(admin, user)
+    expect(result.current.some((group) => group.id === 'service-status')).toBe(false)
+  })
+  it('Sidebar Modules controls omit the removed Chat switch and expose the retained Service status switch', () => {
+    const client = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    })
+    const config = parseSidebarModulesAdmin(JSON.stringify({
+      chat: { enabled: false, playground: true, chat: false },
+      console: { enabled: true, 'service-status': false },
+    }))
+    const view = render(
+      <QueryClientProvider client={client}>
+        <SidebarModulesSection
+          config={config}
+          initialSerialized={serializeSidebarModulesAdmin(config)}
+        />
+      </QueryClientProvider>
+    )
+    try {
+      expect(screen.queryByRole('switch', { name: 'Chat' })).toBeNull()
+      expect(screen.getByRole('switch', { name: 'Playground' })).toBeChecked()
+      expect(screen.getByRole('switch', { name: 'Service status' })).not.toBeChecked()
+    } finally {
+      view.unmount()
+      client.clear()
+    }
+  })
+
+  it('a canonical Playground switch overrides its migrated legacy value and remains an AND gate', () => {
+    const config = parseSidebarModulesAdmin(JSON.stringify({
+      chat: { enabled: false, playground: false, chat: true },
+      general: { enabled: true, playground: true },
+    }))
+    const { result } = sidebarFor(config, {
+      general: { enabled: true, playground: false },
+    })
+    expect(config.general.playground).toBe(true)
+    expect(config.chat).toEqual({ enabled: false, chat: true })
+    expect(
+      result.current
+        .find((group) => group.id === 'general')
+        ?.items.some((item) => 'url' in item && item.url === '/playground')
+    ).toBe(false)
+  })
+
+  it('keeps the retired Access configuration direct route behind its saved switch', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () =>
+        JSON.stringify({
+          SidebarModulesAdmin: JSON.stringify({
+            chat: { enabled: false, playground: true, chat: true },
+          }),
+        }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    })
+    expect(isLegacySidebarModuleEnabled('chat', 'chat')).toBe(false)
+
+    vi.stubGlobal('localStorage', {
+      getItem: () =>
+        JSON.stringify({
+          SidebarModulesAdmin: JSON.stringify({
+            chat: { enabled: true, playground: false, chat: true },
+          }),
+        }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    })
+    expect(isLegacySidebarModuleEnabled('chat', 'chat')).toBe(true)
+  })
+
+  it.each([
+    {
+      legacyChat: { enabled: false, chat: true },
+      savedStatus: { console: { enabled: true, 'service-status': false } },
+      expected: { enabled: true, official: true, fingerprint: true },
+    },
+    {
+      legacyChat: { enabled: true, chat: false },
+      savedStatus: { console: { enabled: true, 'service-status': false } },
+      expected: { enabled: true, official: true, fingerprint: true },
+    },
+    {
+      legacyChat: { enabled: true, chat: false },
+      savedStatus: { 'service-status': { enabled: false, official: false } },
+      expected: { enabled: true, official: false, fingerprint: true },
+    },
+    {
+      legacyChat: { enabled: false, chat: true },
+      savedStatus: { 'service-status': { enabled: false, fingerprint: false } },
+      expected: { enabled: true, official: true, fingerprint: false },
+    },
+  ])(
+    'reenabling Service status defaults only missing children and preserves the retired Access denial (%j)',
+    async ({ legacyChat, savedStatus, expected }) => {
+      const user = userEvent.setup()
+      const put = vi.spyOn(api, 'put').mockResolvedValue({
+        data: { success: true },
+      })
+      const client = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+      })
+      const config = parseSidebarModulesAdmin(JSON.stringify({
+        chat: { ...legacyChat, playground: true },
+        ...savedStatus,
+      }))
+      const view = render(
+        <QueryClientProvider client={client}>
+          <SidebarModulesSection
+            config={config}
+            initialSerialized={serializeSidebarModulesAdmin(config)}
+          />
+        </QueryClientProvider>
+      )
+      try {
+        expect(screen.queryByRole('switch', { name: 'Chat' })).toBeNull()
+        const section = screen.getByRole('switch', { name: 'Service status' })
+        const official = screen.getByRole('switch', { name: 'Official status' })
+        const fingerprint = screen.getByRole('switch', {
+          name: 'Channel fingerprint',
+        })
+        expect(section).not.toBeChecked()
+        expect(official).toHaveAttribute('aria-checked', String(expected.official))
+        expect(fingerprint).toHaveAttribute('aria-checked', String(expected.fingerprint))
+        expect(official).toBeDisabled()
+        await user.click(section)
+        expect(official).toBeEnabled()
+        const form = section.closest('form')
+        expect(form).not.toBeNull()
+        if (!form) throw new Error('Sidebar modules form is missing')
+        fireEvent.submit(form)
+        await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+        const request = put.mock.calls[0]?.[1] as { key: string; value: string }
+        expect(request.key).toBe('SidebarModulesAdmin')
+        const saved = parseSidebarModulesAdmin(request.value)
+        expect(saved.chat).toEqual(legacyChat)
+        expect(saved['service-status']).toEqual(expected)
+        vi.stubGlobal('localStorage', {
+          getItem: () => JSON.stringify({ SidebarModulesAdmin: request.value }),
+          setItem: () => undefined,
+          removeItem: () => undefined,
+        })
+        expect(isLegacySidebarModuleEnabled('chat', 'chat')).toBe(false)
+        expect(isSidebarModuleEnabled('service-status', 'official'))
+          .toBe(expected.official)
+        expect(isSidebarModuleEnabled('service-status', 'fingerprint'))
+          .toBe(expected.fingerprint)
+      } finally {
+        view.unmount()
+        client.clear()
+      }
+    }
+  )
+
+  it.each([ROLE.USER, ROLE.ADMIN])('omits a Service status group with no destinations for role %s', async (role) => {
+    const view = await renderSidebarMenu(
+      'service-status',
+      '/dashboard/overview',
+      role,
+      false,
+      { 'service-status': { enabled: true, official: false, fingerprint: true } }
+    )
+    try {
+      expect(Boolean(screen.queryByText('Service status'))).toBe(role >= ROLE.ADMIN)
+      expect(Boolean(screen.queryByRole('link', { name: 'Channel fingerprint' })))
+        .toBe(role >= ROLE.ADMIN)
+      expect(screen.queryByRole('link', { name: 'Official status' })).toBeNull()
+    } finally {
+      view.cleanup()
+    }
+  })
+
+  it('the Playground route guard follows the migrated General switch', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () =>
+        JSON.stringify({
+          SidebarModulesAdmin: JSON.stringify({
+            chat: { enabled: false, playground: true },
+          }),
+        }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    })
+    expect(isSidebarModuleEnabled('general', 'playground')).toBe(true)
+
+    vi.stubGlobal('localStorage', {
+      getItem: () =>
+        JSON.stringify({
+          SidebarModulesAdmin: JSON.stringify({
+            chat: { enabled: true, playground: true },
+            general: { enabled: true, playground: false },
+          }),
+        }),
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    })
+    expect(isSidebarModuleEnabled('general', 'playground')).toBe(false)
+  })
+
+  it.each([1024, 375])(
+    'Service status destinations are direct keyboard links at width %s',
+    async (width) => {
+      vi.stubGlobal('innerWidth', width)
+      const user = userEvent.setup()
+      const view = await renderSidebarMenu(
+        'service-status',
+        '/service-status/fingerprint',
+        ROLE.ADMIN
+      )
+      try {
+        const official = screen.getByRole('link', { name: 'Official status' })
+        const fingerprint = screen.getByRole('link', {
+          name: 'Channel fingerprint',
+        })
+        expect(screen.queryByRole('button', { name: 'Service status' })).toBeNull()
+        expect(fingerprint).toHaveAttribute('data-active')
+        expect(official).not.toHaveAttribute('data-active')
+        official.focus()
+        await user.keyboard('{Enter}')
+        await waitFor(() =>
+          expect(view.router.state.location.pathname).toBe('/service-status')
+        )
+        expect(official).toHaveAttribute('data-active')
+      } finally {
+        view.cleanup()
+      }
+    }
+  )
 })
 
 describe('security sidebar visibility', () => {
