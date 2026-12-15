@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1585,6 +1586,149 @@ func takeChannelDiagnostic(t *testing.T, requests <-chan channelDiagnosticWire) 
 	default:
 		t.Fatal("no request reached the selected upstream")
 		return channelDiagnosticWire{}
+	}
+}
+
+func TestChannelTestPromptOverridesOnlyTheUserMessage(t *testing.T) {
+	userID := setupChannelDiagnosticRequests(t)
+	requests := make(chan channelDiagnosticWire, 1)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire := captureChannelDiagnostic(r)
+		calls.Add(1)
+		select {
+		case requests <- wire:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, channelDiagnosticChatReply)
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{
+		Type: constant.ChannelTypeOpenAI, Name: "diagnostic-test-prompt", Key: "unselected-prompt-key\nselected-prompt-key",
+		Models: "gpt-4.1", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling},
+	}
+	require.NoError(t, selected.Insert())
+	t.Cleanup(func() { require.NoError(t, selected.Delete()) })
+
+	for _, tc := range []struct {
+		name        string
+		prompt      *string
+		wantMessage string
+		rejected    bool
+	}{
+		{name: "custom prompt reaches the upstream body", prompt: lo.ToPtr(" \n reply with 42 \t "), wantMessage: "reply with 42"},
+		{name: "prompt preserves quotes newlines and Unicode", prompt: lo.ToPtr("Say \"hello\"\n测试 👋"), wantMessage: "Say \"hello\"\n测试 👋"},
+		{name: "absent prompt keeps the built-in message", wantMessage: "hi"},
+		{name: "empty prompt keeps the built-in message", prompt: lo.ToPtr(""), wantMessage: "hi"},
+		{name: "blank prompt keeps the built-in message", prompt: lo.ToPtr(" \n\t "), wantMessage: "hi"},
+		{name: "unchanged prompt keeps the built-in message", prompt: lo.ToPtr(" \n hi \t "), wantMessage: "hi"},
+		{name: "prompt at the length limit is accepted", prompt: lo.ToPtr(strings.Repeat("a", 4000)), wantMessage: strings.Repeat("a", 4000)},
+		{name: "length limit counts characters not bytes", prompt: lo.ToPtr(strings.Repeat("测", 4000)), wantMessage: strings.Repeat("测", 4000)},
+		{name: "length limit counts astral characters once after trimming", prompt: lo.ToPtr(" \n" + strings.Repeat("😀", 4000) + "\t "), wantMessage: strings.Repeat("😀", 4000)},
+		{name: "too long ASCII prompt is rejected before dispatch", prompt: lo.ToPtr(strings.Repeat("a", 4001)), rejected: true},
+		{name: "too long Unicode prompt is rejected before dispatch", prompt: lo.ToPtr(strings.Repeat("😀", 4001)), rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls.Load()
+			t.Cleanup(func() {
+				select {
+				case <-requests:
+				default:
+				}
+			})
+			query := url.Values{"model": {"gpt-4.1"}, "endpoint_type": {"openai"}, "key_index": {"1"}}
+			if tc.prompt != nil {
+				query.Set("prompt", *tc.prompt)
+			}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				fmt.Sprintf("/api/channel/test/%d?%s", selected.Id, query.Encode()), nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangZhCN)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(selected.Id)}}
+			c.Set("id", userID)
+			TestChannel(c)
+			require.Equal(t, http.StatusOK, w.Code)
+			var response struct {
+				Success       bool           `json:"success"`
+				Message       string         `json:"message"`
+				MessageKey    string         `json:"message_key"`
+				MessageParams map[string]int `json:"message_params"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			if tc.rejected {
+				assert.False(t, response.Success)
+				assert.Equal(t, "The test prompt must be at most 4000 characters", response.Message)
+				assert.Equal(t, "The test prompt must be at most {{max}} characters", response.MessageKey)
+				assert.Equal(t, map[string]int{"max": 4000}, response.MessageParams)
+				assert.Equal(t, before, calls.Load(), "a rejected prompt must not dispatch")
+				assert.Empty(t, requests, "a rejected prompt must not reach the upstream")
+				return
+			}
+			require.True(t, response.Success, w.Body.String())
+			assert.Equal(t, before+1, calls.Load(), "one manual test dispatches once")
+			wire := takeChannelDiagnostic(t, requests)
+			assert.Equal(t, "/v1/chat/completions", wire.path)
+			assert.Equal(t, "Bearer selected-prompt-key", wire.headers.Get("Authorization"))
+			want, err := common.Marshal(map[string]any{
+				"model": "gpt-4.1", "messages": []dto.Message{{Role: "user", Content: tc.wantMessage}},
+				"stream": false, "max_tokens": 16,
+			})
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(wire.body), "the prompt changes no other request field")
+			assert.Empty(t, requests, "one test dispatches once")
+		})
+	}
+}
+
+func TestChannelTestPromptPreservesEndpointDefaults(t *testing.T) {
+	const custom = "Custom diagnostic instruction 👋"
+	for _, tc := range []struct {
+		name        string
+		model       string
+		endpoint    constant.EndpointType
+		automatic   bool
+		stream      bool
+		messagePath string
+		defaultJSON string
+	}{
+		{name: "Chat", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAI, automatic: true, messagePath: "messages.0.content", defaultJSON: `{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":16}`},
+		{name: "stream Chat", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAI, stream: true, messagePath: "messages.0.content", defaultJSON: `{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":16,"stream_options":{"include_usage":true}}`},
+		{name: "automatic reasoning", model: "o3-mini", endpoint: constant.EndpointTypeOpenAI, automatic: true, messagePath: "messages.0.content", defaultJSON: `{"model":"o3-mini","messages":[{"role":"user","content":"hi"}],"stream":false,"max_completion_tokens":16}`},
+		{name: "automatic thinking Claude", model: "claude-thinking", endpoint: constant.EndpointTypeOpenAI, automatic: true, messagePath: "messages.0.content", defaultJSON: `{"model":"claude-thinking","messages":[{"role":"user","content":"hi"}],"stream":false}`},
+		{name: "automatic thinking", model: "model-thinking", endpoint: constant.EndpointTypeOpenAI, automatic: true, messagePath: "messages.0.content", defaultJSON: `{"model":"model-thinking","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":50}`},
+		{name: "automatic Gemini chat", model: "gemini-model", endpoint: constant.EndpointTypeOpenAI, automatic: true, messagePath: "messages.0.content", defaultJSON: `{"model":"gemini-model","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":3000}`},
+		{name: "Responses", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponse, messagePath: "input.0.content", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}],"stream":false}`},
+		{name: "stream Responses", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponse, stream: true, messagePath: "input.0.content", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}],"stream":true}`},
+		{name: "Responses compaction", model: "gpt-4.1", endpoint: constant.EndpointTypeOpenAIResponseCompact, messagePath: "input.0.content", defaultJSON: `{"model":"gpt-4.1","input":[{"role":"user","content":"hi"}]}`},
+		{name: "Messages", model: "test-model", endpoint: constant.EndpointTypeAnthropic, messagePath: "messages.0.content", defaultJSON: `{"model":"test-model","messages":[{"role":"user","content":"hi"}],"stream":false,"max_tokens":16}`},
+		{name: "Gemini", model: "test-model", endpoint: constant.EndpointTypeGemini, messagePath: "contents.0.parts.0.text", defaultJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":3000}}`},
+		{name: "embeddings", model: "test-model", endpoint: constant.EndpointTypeEmbeddings, messagePath: "input.0", defaultJSON: `{"model":"test-model","input":["hello world"]}`},
+		{name: "image generation", model: "test-model", endpoint: constant.EndpointTypeImageGeneration, messagePath: "prompt", defaultJSON: `{"model":"test-model","prompt":"a cute cat","n":1,"size":"1024x1024"}`},
+		{name: "rerank", model: "test-model", endpoint: constant.EndpointTypeJinaRerank, messagePath: "query", defaultJSON: `{"model":"test-model","query":"What is Deep Learning?","documents":["Deep Learning is a subset of machine learning.","Machine learning is a field of artificial intelligence."],"top_n":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, prompt := range []*testPrompt{nil, {Prompt: custom}} {
+				request := buildTestRequest(tc.model, tc.endpoint, tc.automatic, tc.stream, prompt)
+				require.NotNil(t, request)
+				encoded, err := common.Marshal(request)
+				require.NoError(t, err)
+				if prompt == nil {
+					assert.JSONEq(t, tc.defaultJSON, string(encoded), "absent prompts preserve endpoint defaults")
+					continue
+				}
+				assert.Equal(t, custom, gjson.GetBytes(encoded, tc.messagePath).String())
+				var want, got map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(tc.defaultJSON, &want))
+				require.NoError(t, common.Unmarshal(encoded, &got))
+				field, _, _ := strings.Cut(tc.messagePath, ".")
+				delete(want, field)
+				delete(got, field)
+				assert.Equal(t, want, got, "a custom prompt does not add limits or alter other request fields")
+			}
+		})
 	}
 }
 

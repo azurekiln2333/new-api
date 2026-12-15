@@ -41,6 +41,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// A prompt is per-run input, not stored channel configuration.
+const (
+	channelTestPromptMaxLength = 4000
+	defaultChannelTestPrompt   = "hi"
+)
+
 type testResult struct {
 	context      *gin.Context
 	channel      *model.Channel
@@ -251,7 +257,8 @@ type channelTestSpec struct {
 	keyIndex         int
 	keyEntryID       int64
 	keyEntryRevision int64
-	allowOutOfScope  bool // manual all-model mode only; never fingerprint or health checks
+	allowOutOfScope  bool   // manual all-model mode only; never fingerprint or health checks
+	prompt           string // administrator-authored user message for a manual test
 	healthCheck      bool
 }
 
@@ -520,8 +527,14 @@ func testChannelAttempt(ctx context.Context, channel *model.Channel, spec channe
 	}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	// Only the server-owned synthetic prompt follows the caller's context.
+	// The fingerprint probe supplies its instruction through the context and owns
+	// the bounded-adaptor wire guard below. A manual prompt substitutes only the
+	// instruction text, so chat models keep their existing token-budget defaults.
 	prompt := channelTestPromptFromContext(ctx)
+	message := prompt
+	if prompt == nil && spec.prompt != "" {
+		message = &testPrompt{Prompt: spec.prompt}
+	}
 
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
 	if endpointType == "" && prompt != nil {
@@ -603,7 +616,7 @@ func testChannelAttempt(ctx context.Context, channel *model.Channel, spec channe
 		// stable-allocation checks. No client header enables this exception.
 		c.Set("channel_test_all_models", true)
 	}
-	request := buildTestRequest(testModel, constant.EndpointType(endpointType), spec.endpoint == "", isStream, prompt)
+	request := buildTestRequest(testModel, constant.EndpointType(endpointType), spec.endpoint == "", isStream, message)
 	if request == nil {
 		return testResult{localErr: errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported))}
 	}
@@ -1094,7 +1107,7 @@ func autoChannelTestEndpoint(channel *model.Channel, model string) constant.Endp
 
 func buildTestRequest(model string, endpoint constant.EndpointType, automatic, isStream bool, prompt *testPrompt) dto.Request {
 	const testResponsesInput = `[{"role":"user","content":"hi"}]`
-	instruction := "hi"
+	instruction := defaultChannelTestPrompt
 	maxTokens := uint(16)
 	geminiMaxTokens := uint(3000)
 	if prompt != nil {
@@ -1109,13 +1122,25 @@ func buildTestRequest(model string, endpoint constant.EndpointType, automatic, i
 
 	switch endpoint {
 	case constant.EndpointTypeEmbeddings:
-		return &dto.EmbeddingRequest{Model: model, Input: []any{"hello world"}}
+		input := "hello world"
+		if prompt != nil && prompt.Prompt != "" {
+			input = instruction
+		}
+		return &dto.EmbeddingRequest{Model: model, Input: []any{input}}
 	case constant.EndpointTypeImageGeneration:
-		return &dto.ImageRequest{Model: model, Prompt: "a cute cat", N: lo.ToPtr(uint(1)), Size: "1024x1024"}
+		imagePrompt := "a cute cat"
+		if prompt != nil && prompt.Prompt != "" {
+			imagePrompt = instruction
+		}
+		return &dto.ImageRequest{Model: model, Prompt: imagePrompt, N: lo.ToPtr(uint(1)), Size: "1024x1024"}
 	case constant.EndpointTypeJinaRerank:
+		query := "What is Deep Learning?"
+		if prompt != nil && prompt.Prompt != "" {
+			query = instruction
+		}
 		return &dto.RerankRequest{
 			Model:     model,
-			Query:     "What is Deep Learning?",
+			Query:     query,
 			Documents: []any{"Deep Learning is a subset of machine learning.", "Machine learning is a field of artificial intelligence."},
 			TopN:      lo.ToPtr(2),
 		}
@@ -1125,12 +1150,21 @@ func buildTestRequest(model string, endpoint constant.EndpointType, automatic, i
 			input = []byte(testResponsesInput)
 		}
 		request := &dto.OpenAIResponsesRequest{Model: model, Input: input, Stream: lo.ToPtr(isStream)}
-		if prompt != nil {
+		if prompt != nil && prompt.MaxTokens > 0 {
 			request.MaxOutputTokens = lo.ToPtr(maxTokens)
 		}
 		return request
 	case constant.EndpointTypeOpenAIResponseCompact:
-		return &dto.OpenAIResponsesCompactionRequest{Model: model, Input: json.RawMessage(testResponsesInput)}
+		input := testResponsesInput
+		if prompt != nil && prompt.Prompt != "" {
+			// Replace only the existing user input; compaction settings stay unchanged.
+			encoded, err := common.Marshal([]dto.Message{{Role: "user", Content: instruction}})
+			if err != nil {
+				return nil
+			}
+			input = string(encoded)
+		}
+		return &dto.OpenAIResponsesCompactionRequest{Model: model, Input: json.RawMessage(input)}
 	case constant.EndpointTypeAnthropic:
 		return &dto.ClaudeRequest{
 			Model: model, Stream: lo.ToPtr(isStream), MaxTokens: lo.ToPtr(maxTokens),
@@ -1149,7 +1183,7 @@ func buildTestRequest(model string, endpoint constant.EndpointType, automatic, i
 		if isStream {
 			request.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 		}
-		if automatic && prompt == nil {
+		if automatic && (prompt == nil || prompt.MaxTokens == 0) {
 			switch {
 			case dto.IsOpenAIReasoningOModel(model):
 				request.MaxCompletionTokens, request.MaxTokens = request.MaxTokens, nil
@@ -1623,6 +1657,17 @@ func TestChannel(c *gin.Context) {
 	testModel := query.Get("model")
 	endpointType := query.Get("endpoint_type")
 	isStream, _ := strconv.ParseBool(query.Get("stream"))
+	// An administrator may replace the built-in "hi" message for one run. The
+	// value is a user message only: model, endpoint, stream and Key selection
+	// are unchanged, and an absent/empty prompt keeps today's request.
+	testPrompt := strings.TrimSpace(query.Get("prompt"))
+	if utf8.RuneCountInString(testPrompt) > channelTestPromptMaxLength {
+		common.ApiErrorT(c, "The test prompt must be at most {{max}} characters", map[string]any{"max": channelTestPromptMaxLength})
+		return
+	}
+	if testPrompt == defaultChannelTestPrompt {
+		testPrompt = "" // keep endpoint-specific defaults for an unchanged UI value
+	}
 	testUserID, err := resolveChannelTestUserID(c)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1637,6 +1682,7 @@ func TestChannel(c *gin.Context) {
 		model:            testModel,
 		endpoint:         endpointType,
 		stream:           isStream,
+		prompt:           testPrompt,
 		keyIndex:         keyIndex,
 		keyEntryID:       keyEntryID,
 		keyEntryRevision: expectedKeyRevision,

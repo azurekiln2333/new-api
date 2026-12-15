@@ -435,6 +435,7 @@ export async function testChannel(
     key_entry_id?: string
     expected_rev?: number
     model_scope?: 'all'
+    prompt?: string
   },
   signal?: AbortSignal
 ): Promise<ChannelTestResponse> {

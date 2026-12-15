@@ -125,6 +125,7 @@ const (
 	MsgRelayChannelEndpointInvalid             = "relay.channel_endpoint_invalid"
 	MsgRelayChannelEndpointUnsupported         = "relay.channel_endpoint_unsupported"
 	MsgRelayChannelEndpointPassthroughConflict = "relay.channel_endpoint_passthrough_conflict"
+	MsgRelayChannelTestPromptTooLong        = "relay.channel_test_prompt_too_long"
 	MsgPlaygroundWebSearchUnavailable          = "relay.playground_web_search_unavailable"
 
 	MsgChannelUpstreamUpdateNotifySubject   = "channel.upstream_update_notify_subject"
