@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
 import { ChevronDown, Loader2 } from 'lucide-react'
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -40,6 +40,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
+
+import { useOptionalUsageLogsContext } from './usage-logs-provider'
 
 interface LogsFilterToolbarProps<TData> {
   table: Table<TData>
@@ -96,6 +98,13 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const setDetailDialogCount = useOptionalUsageLogsContext()?.setDetailDialogCount
+  const drawerVisible = isMobile && props.mobilePinnedFilters != null && mobileFiltersOpen
+  useEffect(() => {
+    if (!drawerVisible || !setDetailDialogCount) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [drawerVisible, setDetailDialogCount])
 
   const hasAdvancedFilters = props.advancedFilters != null
   const activeAdvancedCount =

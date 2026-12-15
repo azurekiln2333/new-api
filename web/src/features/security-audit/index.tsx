@@ -87,11 +87,18 @@ export function SecurityAuditPage(
     )
   const [localTab, setLocalTab] = useState<AuditTab>(DEFAULT_TAB)
   const [localDetailId, setLocalDetailId] = useState<string | null>(null)
+  const [localSessionId, setLocalSessionId] = useState<string>()
+  const sessionId = props.search ? props.search.session_id : localSessionId
+  const openSession = (nextSessionId: string) => {
+    setLocalSessionId(nextSessionId)
+    props.onSearchChange?.({ session_id: nextSessionId, request_id: undefined })
+  }
   const tab = props.search?.tab ?? localTab
   const detailId = props.search?.event_id ?? localDetailId
   const openDetail = useCallback(
     (eventId: string) => {
       setLocalDetailId(eventId)
+      setLocalSessionId(undefined)
       props.onSearchChange?.({
         tab: 'logs',
         event_id: eventId,
@@ -102,7 +109,7 @@ export function SecurityAuditPage(
     [props.onSearchChange]
   )
   const summary = useQuery({
-    queryKey: ['security-audit-summary'],
+    queryKey: ['security-audit-summary', user?.id, user?.role, canRead],
     queryFn: ({ signal }) => getAuditSummary(signal),
     enabled: canRead,
     retry: false,
@@ -132,98 +139,103 @@ export function SecurityAuditPage(
   }
 
   return (
-    <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Security audit')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <ChainStatusBadge
-          chain={summary.data?.chain}
-          loading={summary.isPending && !summary.isError}
-        />
-        {summary.data && (
-          <StatusBadge
-            label={t('{{count}} records', { count: summary.data.total })}
-            variant='neutral'
-            copyable={false}
+    <>
+      <SectionPageLayout fixedContent>
+        <SectionPageLayout.Title>{t('Security audit')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <ChainStatusBadge
+            chain={summary.data?.chain}
+            loading={summary.isPending && !summary.isError}
           />
-        )}
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        <Tabs
-          value={tab}
-          onValueChange={(value) => {
-            const next = value as AuditTab
-            setLocalTab(next)
-            props.onSearchChange?.({ tab: next })
+          {summary.data && (
+            <StatusBadge
+              label={t('{{count}} records', { count: summary.data.total })}
+              variant='neutral'
+              copyable={false}
+            />
+          )}
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <Tabs
+            value={tab}
+            onValueChange={(value) => {
+              const next = value as AuditTab
+              setLocalTab(next)
+              props.onSearchChange?.({ tab: next })
+            }}
+            className='flex h-full min-h-0 flex-col'
+          >
+            <div className='-mx-1 shrink-0 overflow-x-auto px-1 pb-2'>
+              <TabsList aria-label={t('Security audit views')}>
+                <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+                <TabsTrigger value='logs'>{t('Audit log')}</TabsTrigger>
+                <TabsTrigger value='authentication'>
+                  {t('Authentication')}
+                </TabsTrigger>
+                <TabsTrigger value='sensitive'>
+                  {t('Sensitive changes')}
+                </TabsTrigger>
+                <TabsTrigger value='anomalies'>{t('Anomalies')}</TabsTrigger>
+                <TabsTrigger value='interception'>
+                  {t('Interception log')}
+                </TabsTrigger>
+                <TabsTrigger value='risk'>{t('Risk control')}</TabsTrigger>
+                <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+              </TabsList>
+            </div>
+            <div className='min-h-0 flex-1 overflow-y-auto'>
+              <TabsContent value='overview' className='min-h-0'>
+                <AuditOverviewTab onOpenDetail={openDetail} />
+              </TabsContent>
+              <TabsContent value='logs' className='flex min-h-0 flex-col'>
+                <AuditLogTab onOpenDetail={openDetail} />
+              </TabsContent>
+              <TabsContent value='authentication' className='min-h-0'>
+                <AuditAuthenticationTab onOpenDetail={openDetail} />
+              </TabsContent>
+              <TabsContent value='sensitive' className='min-h-0'>
+                <AuditSensitiveChangesTab onOpenDetail={openDetail} />
+              </TabsContent>
+              <TabsContent value='anomalies' className='min-h-0'>
+                <AuditAnomaliesTab onOpenDetail={openDetail} />
+              </TabsContent>
+              <TabsContent value='interception' className='min-h-0'>
+                <AuditInterceptionTab />
+              </TabsContent>
+              <TabsContent value='risk' className='min-h-0'>
+                <AuditRiskControlTab />
+              </TabsContent>
+              <TabsContent value='settings' className='min-h-0'>
+                <AuditSettingsTab />
+              </TabsContent>
+            </div>
+          </Tabs>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
+      <AuditDetailDialog
+          eventId={detailId ?? null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setLocalDetailId(null)
+              props.onSearchChange?.({ event_id: undefined })
+            }
           }}
-          className='flex h-full min-h-0 flex-col'
-        >
-          <div className='-mx-1 shrink-0 overflow-x-auto px-1 pb-2'>
-            <TabsList aria-label={t('Security audit views')}>
-              <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
-              <TabsTrigger value='logs'>{t('Audit log')}</TabsTrigger>
-              <TabsTrigger value='authentication'>
-                {t('Authentication')}
-              </TabsTrigger>
-              <TabsTrigger value='sensitive'>
-                {t('Sensitive changes')}
-              </TabsTrigger>
-              <TabsTrigger value='anomalies'>{t('Anomalies')}</TabsTrigger>
-              <TabsTrigger value='interception'>
-                {t('Interception log')}
-              </TabsTrigger>
-              <TabsTrigger value='risk'>{t('Risk control')}</TabsTrigger>
-              <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
-            </TabsList>
-          </div>
-          <div className='min-h-0 flex-1 overflow-y-auto'>
-            <TabsContent value='overview' className='min-h-0'>
-              <AuditOverviewTab onOpenDetail={openDetail} />
-            </TabsContent>
-            <TabsContent value='logs' className='flex min-h-0 flex-col'>
-              <AuditLogTab onOpenDetail={openDetail} />
-            </TabsContent>
-            <TabsContent value='authentication' className='min-h-0'>
-              <AuditAuthenticationTab onOpenDetail={openDetail} />
-            </TabsContent>
-            <TabsContent value='sensitive' className='min-h-0'>
-              <AuditSensitiveChangesTab onOpenDetail={openDetail} />
-            </TabsContent>
-            <TabsContent value='anomalies' className='min-h-0'>
-              <AuditAnomaliesTab onOpenDetail={openDetail} />
-            </TabsContent>
-            <TabsContent value='interception' className='min-h-0'>
-              <AuditInterceptionTab />
-            </TabsContent>
-            <TabsContent value='risk' className='min-h-0'>
-              <AuditRiskControlTab />
-            </TabsContent>
-            <TabsContent value='settings' className='min-h-0'>
-              <AuditSettingsTab />
-            </TabsContent>
-          </div>
-        </Tabs>
-        <AuditDetailDialog
-        eventId={detailId ?? null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setLocalDetailId(null)
-            props.onSearchChange?.({ event_id: undefined })
-          }
-        }}
-      />
-      <RequestContentDialog
-        requestId={props.search?.request_id}
-        sessionId={props.search?.session_id}
-        open={!!(props.search?.request_id || props.search?.session_id)}
-        onOpenChange={(open) => {
-          if (!open)
-            props.onSearchChange?.({
-              request_id: undefined,
-              session_id: undefined,
-            })
-        }}
-      />
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
+          onOpenSession={openSession}
+        />
+        <RequestContentDialog
+          requestId={props.search?.request_id}
+          sessionId={sessionId}
+          open={!!(props.search?.request_id || sessionId)}
+          onOpenChange={(open) => {
+            if (!open) {
+              setLocalSessionId(undefined)
+              props.onSearchChange?.({
+                request_id: undefined,
+                session_id: undefined,
+              })
+            }
+          }}
+        />
+    </>
   )
 }

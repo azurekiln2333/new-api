@@ -32,6 +32,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toIntlLocale } from '@/i18n/languages'
+import { downloadBlob } from '@/lib/download'
 import { formatBytes, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -60,6 +61,7 @@ type ViewMode = 'structured' | 'tree' | 'raw'
 interface RequestContentViewerProps {
   payload: unknown
   rawText?: string
+  rawBytes?: ArrayBuffer
   rawOnly?: boolean
   capturedBytes?: number
   truncated?: boolean
@@ -148,6 +150,22 @@ export function RequestContentViewer(props: RequestContentViewerProps) {
           tooltip={t('Copy whole request')}
           aria-label={t('Copy whole request')}
         />
+        {props.rawBytes && (
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              if (!props.rawBytes) return
+              downloadBlob(
+                'request.bin',
+                new Blob([props.rawBytes], { type: 'application/octet-stream' })
+              )
+            }}
+          >
+            {t('Download')}
+          </Button>
+        )}
       </div>
       <p className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums'>
         {summary.map((field) => (
