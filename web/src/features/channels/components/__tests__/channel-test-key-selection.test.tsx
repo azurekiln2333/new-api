@@ -1320,7 +1320,12 @@ test('a Key revision change cancels its pending test and discards late diagnosti
   await act(async () => finishTest())
   expect(screen.queryByText('HTTP 200')).not.toBeInTheDocument()
   expect(screen.queryByText('old-key-response')).not.toBeInTheDocument()
+  // Neither the removed Details button nor the cell action may open a stale
+  // diagnostic for the superseded Key revision.
   expect(screen.queryByRole('button', { name: 'Details' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Response details: model-a' })
+  ).toBeNull()
 })
 
 test('a server stale-selection rejection never retries through automatic routing', async () => {

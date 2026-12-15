@@ -28,7 +28,6 @@ import {
   ChevronRight,
   Copy,
   Gauge,
-  Info,
   Loader2,
   Settings,
   Trash2,
@@ -95,6 +94,7 @@ import {
 } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { updateChannel, getMultiKeyStatus, setMultiKeyModels } from '../../api'
@@ -110,6 +110,7 @@ import {
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestUpstreamError,
   GetChannelsResponse,
   KeyStatus,
   SearchChannelsResponse,
@@ -141,6 +142,8 @@ type TestResult = {
   upstreamStatus?: number | null
   responseBody?: string
   responseBodyTruncated?: boolean
+  /** R64 top-level `upstream_error` evidence, read as-is from the server. */
+  upstreamError?: ChannelTestUpstreamError | null
   keyEntryId?: string
   keyRevision?: number
   outOfScope?: boolean
@@ -356,7 +359,7 @@ function getTestTableColumnClass(columnId: string) {
     case 'status':
       return 'w-28 min-w-28 whitespace-nowrap'
     case 'result':
-      return 'w-80 min-w-80 max-w-80 whitespace-normal'
+      return 'w-80 min-w-80 max-w-80 whitespace-nowrap'
     case 'actions':
       return 'w-px whitespace-nowrap'
     default:
@@ -1905,6 +1908,67 @@ function TestStatusCell({ result }: { result?: TestResult }) {
   return <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
 }
 
+function getFirstLine(text: string) {
+  return (
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? ''
+  )
+}
+
+/**
+ * The provider's own failure text as it appears in the captured body. The
+ * capture is already sanitised and bounded by the server; this only picks the
+ * human-readable field out of the conventional OpenAI-style error envelope so
+ * the result column does not print raw JSON.
+ */
+function getUpstreamBodyMessage(body: string) {
+  const text = body.trim()
+  if (!text.startsWith('{')) return getFirstLine(text)
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (typeof parsed !== 'object' || parsed === null) return ''
+    const record = parsed as Record<string, unknown>
+    const error = record.error
+    const candidates =
+      typeof error === 'object' && error !== null
+        ? [(error as Record<string, unknown>).message, record.message]
+        : [record.message, record.error]
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return getFirstLine(candidate)
+      }
+    }
+    return ''
+  } catch {
+    return getFirstLine(text)
+  }
+}
+
+/**
+ * One line of the response for the result column. Success shows the sanitised
+ * response text; a failure shows the upstream's own error (the top-level R64
+ * `upstream_error`) before the gateway's local explanation, because that is the
+ * message an administrator needs to diagnose the channel.
+ */
+function getResponseSummaryLine(
+  result: TestResult,
+  failureSummary: string
+): string {
+  if (result.status !== 'error') {
+    return normalizeInlineError(getFirstLine(result.responseBody ?? ''))
+  }
+
+  const upstream = result.upstreamError
+  const upstreamText = upstream
+    ? getFirstLine(upstream.message) ||
+      getUpstreamBodyMessage(upstream.body) ||
+      getUpstreamBodyMessage(result.responseBody ?? '')
+    : getUpstreamBodyMessage(result.responseBody ?? '')
+  return normalizeInlineError(upstreamText || failureSummary)
+}
+
 function TestResultCell({
   result,
   model,
@@ -1938,50 +2002,65 @@ function TestResultCell({
       'Model price is not configured. Please complete model pricing in settings.'
     ),
   })
+  const summary = getResponseSummaryLine(result, failureSummary)
+  const responseTime =
+    typeof result.responseTime === 'number'
+      ? formatResponseTime(result.responseTime, t)
+      : ''
+  // R64 keeps the legacy `upstream_status`, but a response that only carries
+  // `upstream_error.status` must still show the real HTTP code, never a
+  // fabricated one.
+  const displayStatus = hasUpstreamStatus(result.upstreamStatus)
+    ? result.upstreamStatus
+    : (result.upstreamError?.status ?? null)
 
+  // The whole cell opens the existing details sheet: an overlay button covers
+  // the cell interior so the pointer target is larger than the text, while the
+  // contents stay non-interactive and the recovery action keeps its own clicks.
   return (
-    <div className='flex min-w-0 flex-col gap-1.5 text-xs whitespace-normal'>
-      <div className='flex min-w-0 flex-wrap items-center gap-2'>
-        {(hasUpstreamStatus(result.upstreamStatus) ||
-          result.status === 'error') && (
-          <UpstreamResponseStatus status={result.upstreamStatus} />
-        )}
-        {typeof result.responseTime === 'number' && (
-          <span className='text-muted-foreground'>
-            {formatResponseTime(result.responseTime, t)}
+    <div className='relative flex min-w-0 items-center gap-2'>
+      <Button
+        variant='ghost'
+        aria-haspopup='dialog'
+        aria-label={`${t('Response details')}: ${model}`}
+        title={summary}
+        className='absolute inset-0 size-auto cursor-pointer rounded-none p-0'
+        onClick={() => onOpenDetails({ model, result })}
+      />
+      <div className='pointer-events-none flex min-w-0 flex-1 items-center gap-2 text-xs'>
+        {(hasUpstreamStatus(displayStatus) || result.status === 'error') && (
+          <span className='shrink-0'>
+            <UpstreamResponseStatus status={displayStatus} />
           </span>
         )}
-      </div>
-      {result.status === 'error' && (
-        <p className='text-muted-foreground line-clamp-2 min-w-0 leading-snug wrap-break-word'>
-          {failureSummary}
-        </p>
-      )}
-      <div className='flex flex-wrap items-center gap-1.5'>
-        {isModelPriceError && (
-          <Button
-            variant='outline'
-            size='sm'
-            className='h-7 w-fit px-2 text-xs'
-            onClick={() =>
-              window.open('/system-settings/billing/model-pricing', '_blank')
-            }
-          >
-            <Settings className='mr-1 h-3 w-3 shrink-0' aria-hidden='true' />
-            {t('Go to Settings')}
-          </Button>
+        {responseTime && (
+          <span className='text-muted-foreground shrink-0 tabular-nums'>
+            {responseTime}
+          </span>
         )}
-        <Button
-          variant='ghost'
-          size='sm'
-          className='h-7 w-fit px-2 text-xs'
-          aria-haspopup='dialog'
-          onClick={() => onOpenDetails({ model, result })}
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate',
+            (result.status === 'error' || !summary) && 'text-muted-foreground'
+          )}
+          data-testid={`channel-test-result-${model}`}
         >
-          <Info className='mr-1 h-3 w-3 shrink-0' aria-hidden='true' />
-          {t('Details')}
-        </Button>
+          {summary || '-'}
+        </span>
       </div>
+      {isModelPriceError && (
+        <Button
+          variant='outline'
+          size='sm'
+          className='relative h-6 shrink-0 px-1.5 text-xs'
+          onClick={() =>
+            window.open('/system-settings/billing/model-pricing', '_blank')
+          }
+        >
+          <Settings className='mr-1 h-3 w-3 shrink-0' aria-hidden='true' />
+          {t('Go to Settings')}
+        </Button>
+      )}
     </div>
   )
 }
@@ -2025,7 +2104,20 @@ function TestDetailsSheet(props: {
   const result = props.details?.result
   // Only the server-sanitized diagnostic body belongs here, never an Axios
   // response, request headers, or raw provider error object.
-  const responseBody = result?.responseBody ?? ''
+  const upstreamError = result?.upstreamError
+  // R64 stores a bounded, redacted excerpt of the upstream error body. Its
+  // sanitizer is not the capture's (it keeps provider JSON values the capture
+  // masks by key) and its bound is 4 KiB against the capture's 16 KiB, so the
+  // two can both be present and differ for the same failure. Neither may be
+  // dropped: the capture stays the primary body and the excerpt is shown
+  // separately only when it is different text, never twice.
+  const capturedBody = result?.responseBody ?? ''
+  const upstreamErrorBody = upstreamError?.body ?? ''
+  const showsDistinctUpstreamErrorBody =
+    capturedBody !== '' &&
+    upstreamErrorBody !== '' &&
+    upstreamErrorBody !== capturedBody
+  const responseBody = capturedBody || upstreamErrorBody
   const truncated = result?.responseBodyTruncated
   const failureSummary = getFailureStatusDisplay({
     errorText: result?.error,
@@ -2035,6 +2127,11 @@ function TestDetailsSheet(props: {
       'Model price is not configured. Please complete model pricing in settings.'
     ),
   })
+  // The legacy field wins; R64's `upstream_error.status` is the fallback so a
+  // response that only carries the new evidence still shows its real code.
+  const displayStatus = hasUpstreamStatus(result?.upstreamStatus)
+    ? result.upstreamStatus
+    : (result?.upstreamError?.status ?? null)
 
   return (
     <Sheet open={Boolean(props.details)} onOpenChange={props.onOpenChange}>
@@ -2067,9 +2164,9 @@ function TestDetailsSheet(props: {
                 <div className='text-muted-foreground text-xs font-medium'>
                   {t('Upstream HTTP status')}
                 </div>
-                {hasUpstreamStatus(result.upstreamStatus) ||
+                {hasUpstreamStatus(displayStatus) ||
                 result.status === 'error' ? (
-                  <UpstreamResponseStatus status={result.upstreamStatus} />
+                  <UpstreamResponseStatus status={displayStatus} />
                 ) : (
                   <span className='text-muted-foreground text-sm'>-</span>
                 )}
@@ -2085,12 +2182,55 @@ function TestDetailsSheet(props: {
                   </p>
                 )}
               </section>
+              {upstreamError &&
+                (upstreamError.code ||
+                  upstreamError.type ||
+                  upstreamError.message) && (
+                  <section className='space-y-2'>
+                    <div className='text-muted-foreground text-xs font-medium'>
+                      {t('Upstream error')}
+                    </div>
+                    {upstreamError.code && (
+                      <div className='space-y-0.5'>
+                        <div className='text-muted-foreground text-xs'>
+                          {t('Error code')}
+                        </div>
+                        <p className='text-sm break-all'>
+                          {upstreamError.code}
+                        </p>
+                      </div>
+                    )}
+                    {upstreamError.type && (
+                      <div className='space-y-0.5'>
+                        <div className='text-muted-foreground text-xs'>
+                          {t('Type')}
+                        </div>
+                        <p className='text-sm break-all'>
+                          {upstreamError.type}
+                        </p>
+                      </div>
+                    )}
+                    {upstreamError.message && (
+                      <div className='space-y-0.5'>
+                        <div className='text-muted-foreground text-xs'>
+                          {t('Error Message')}
+                        </div>
+                        <p className='text-sm leading-relaxed wrap-break-word whitespace-pre-wrap'>
+                          {upstreamError.message}
+                        </p>
+                      </div>
+                    )}
+                  </section>
+                )}
               <section className='space-y-2'>
                 <div className='text-muted-foreground text-xs font-medium'>
                   {t('Sanitized response body')}
                 </div>
                 {responseBody ? (
-                  <pre className='bg-muted/30 text-muted-foreground m-0 max-h-96 max-w-full overflow-auto rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'>
+                  <pre
+                    className='bg-muted/30 text-muted-foreground m-0 max-h-96 max-w-full overflow-auto rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'
+                    data-testid='channel-test-response-body'
+                  >
                     <code>{responseBody}</code>
                   </pre>
                 ) : (
@@ -2104,6 +2244,30 @@ function TestDetailsSheet(props: {
                   </p>
                 )}
               </section>
+              {showsDistinctUpstreamErrorBody && (
+                <section className='space-y-2'>
+                  <div className='text-muted-foreground text-xs font-medium'>
+                    {t('Upstream error body')}
+                  </div>
+                  <pre
+                    className='bg-muted/30 text-muted-foreground m-0 max-h-96 max-w-full overflow-auto rounded-md border p-3 text-xs leading-relaxed wrap-break-word whitespace-pre-wrap'
+                    data-testid='channel-test-upstream-error-body'
+                  >
+                    <code>{upstreamErrorBody}</code>
+                  </pre>
+                  <div className='flex justify-end'>
+                    <CopyButton
+                      key={upstreamErrorBody}
+                      value={upstreamErrorBody}
+                      variant='outline'
+                      size='sm'
+                      aria-label={t('Copy upstream error body')}
+                    >
+                      {t('Copy')}
+                    </CopyButton>
+                  </div>
+                </section>
+              )}
             </div>
             {responseBody && (
               <SheetFooter className={sideDrawerFooterClassName('sm:px-5')}>

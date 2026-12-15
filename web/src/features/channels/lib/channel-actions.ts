@@ -47,6 +47,7 @@ import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import type {
   ChannelTestDiagnostic,
   ChannelTestResponse,
+  ChannelTestUpstreamError,
   CopyChannelParams,
 } from '../types'
 import {
@@ -56,6 +57,51 @@ import {
 import { channelsQueryKeys } from './query-keys'
 
 export { channelsQueryKeys }
+
+/**
+ * R64 bounds the redacted upstream error body to 4096 UTF-8 bytes. The server
+ * enforces it; this mirror only keeps a malformed response from rendering an
+ * unbounded preformatted block.
+ */
+const UPSTREAM_ERROR_BODY_LIMIT = 4096
+
+/**
+ * Reads the server-owned R64 `upstream_error` once. The server already redacted
+ * it and bounded the body; only a malformed status is normalized.
+ */
+function getChannelTestUpstreamError(
+  response?: Partial<ChannelTestResponse> | null
+): ChannelTestUpstreamError | null {
+  const upstreamError = response?.upstream_error
+  if (!upstreamError) return null
+  const status = upstreamError.status
+  // `status` is the one required R64 field. Without a real HTTP status the
+  // payload is malformed, so no fabricated or partial evidence reaches the UI.
+  if (
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599
+  ) {
+    return null
+  }
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  const body = text(upstreamError.body)
+  return {
+    status,
+    code: text(upstreamError.code),
+    type: text(upstreamError.type),
+    message: text(upstreamError.message),
+    body:
+      new TextEncoder().encode(body).length <= UPSTREAM_ERROR_BODY_LIMIT
+        ? body
+        : new TextDecoder().decode(
+            new TextEncoder()
+              .encode(body)
+              .subarray(0, UPSTREAM_ERROR_BODY_LIMIT)
+          ),
+  }
+}
 
 /**
  * Reads the server-owned diagnostic fields once, so the dialog never renders an
@@ -86,6 +132,7 @@ function getChannelTestDiagnostic(
       : rawBody,
     responseBodyTruncated:
       truncated || response?.response_body_truncated === true,
+    upstreamError: getChannelTestUpstreamError(response),
   }
 }
 
