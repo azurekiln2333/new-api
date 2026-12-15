@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Cell } from '@tanstack/react-table'
 import { ChevronRight, KeyRound } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -169,6 +169,13 @@ export function CommonLogMobileCard<TData>(props: {
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
       ? selected
       : undefined
+  const inspectionOpen = !!activeField
+  const setDetailDialogCount = context.setDetailDialogCount
+  useEffect(() => {
+    if (!inspectionOpen) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [inspectionOpen, setDetailDialogCount])
   const metadata: FieldName[] = [
     'user',
     'channel',

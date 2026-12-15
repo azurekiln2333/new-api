@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import {
   Collapsible,
   CollapsibleContent,
@@ -43,13 +44,16 @@ import {
   getRequestContentStatusLabel,
 } from '../../lib/request-content'
 import type { RequestContentSummary } from '../../lib/request-content-view'
-import type { RequestContentMetadata } from '../../types'
+import type { AdminLogUserScope, RequestContentMetadata } from '../../types'
+import { RequestContentDialog } from './request-content-dialog'
 import { RequestContentViewer } from './request-content-viewer'
 
 type RequestContentSectionProps = {
   metadata?: RequestContentMetadata
   summary?: RequestContentSummary
   rawOnly?: boolean
+  userScope?: AdminLogUserScope
+  onOpenSession?: (sessionId: string) => void
 }
 
 /** Shared, collapsed-by-default request body viewer for logs and security audit. */
@@ -57,16 +61,27 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
+  const viewerSession = useAuthStore((state) => state.auth.session?.sid)
   const canRead =
     !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const viewerKey = [
+    user?.id,
+    user?.role,
+    viewerSession,
+    canRead,
+    props.userScope ?? 'all',
+  ]
+  const [session, setSession] = useState<{ identity: string; id: string }>()
+  const sessionIdentity = JSON.stringify([...viewerKey, props.metadata?.ref])
+  const sessionId = session?.identity === sessionIdentity ? session.id : undefined
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
-  const metadata = props.metadata
-  const retrievable = canLoadRequestContent(metadata)
+  const retrievable = canLoadRequestContent(props.metadata)
   const request = useQuery({
-    queryKey: ['log-request-content-metadata', user?.id, metadata?.ref],
-    queryFn: ({ signal }) => getLogRequestContent(metadata?.ref ?? '', signal),
-    enabled: canRead && retrievable && open && !props.rawOnly,
+    queryKey: ['log-request-content-metadata', ...viewerKey, open, props.metadata?.ref],
+    queryFn: ({ signal }) =>
+      getLogRequestContent(props.metadata?.ref ?? '', signal),
+    enabled: canRead && retrievable && open && !props.rawOnly && props.metadata?.status !== 'invalid',
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -75,15 +90,18 @@ export function RequestContentSection(props: RequestContentSectionProps) {
     meta: { errorToast: false },
   })
   const detail = !props.rawOnly && request.isSuccess ? request.data : undefined
+  const metadata = detail ?? props.metadata
   const status = detail?.status ?? metadata?.status ?? 'not_recorded'
   const shouldReadRaw =
     canRead &&
     open &&
+    retrievable &&
     !!metadata?.ref &&
-    (props.rawOnly || status === 'invalid')
+    (props.rawOnly || status === 'invalid' || !!detail?.body_sha256)
   const raw = useQuery({
-    queryKey: ['log-request-content-raw', user?.id, metadata?.ref],
-    queryFn: ({ signal }) => getLogRequestRaw(metadata?.ref ?? '', signal),
+    queryKey: ['log-request-content-raw', ...viewerKey, open, metadata?.ref],
+    queryFn: ({ signal }) =>
+      getLogRequestRaw(metadata?.ref ?? '', signal, props.userScope),
     enabled: shouldReadRaw,
     staleTime: 0,
     gcTime: 0,
@@ -94,18 +112,24 @@ export function RequestContentSection(props: RequestContentSectionProps) {
   })
   const capturedBytes = detail?.captured_bytes ?? metadata?.captured_bytes ?? 0
   const payload = useMemo(() => {
-    if (detail?.payload != null) return detail.payload
+    if (!shouldReadRaw) return detail?.payload ?? null
     if (!raw.data?.text) return null
     try {
       return JSON.parse(raw.data.text) as unknown
     } catch {
       return null
     }
-  }, [detail?.payload, raw.data?.text])
-  const loading = shouldReadRaw
-    ? raw.isPending
-    : retrievable && open && request.isPending
-  const failed = shouldReadRaw ? raw.isError : request.isError
+  }, [shouldReadRaw, detail?.payload, raw.data?.text])
+  const loading =
+    open &&
+    (shouldReadRaw
+      ? raw.isPending
+      : !props.rawOnly && retrievable && request.isPending)
+  const integrityMismatch =
+    !!raw.data &&
+    ((capturedBytes > 0 && raw.data.bytes.byteLength !== capturedBytes) ||
+      (!!metadata?.body_sha256 && raw.data.sha256 !== metadata.body_sha256.toLowerCase()))
+  const failed = (shouldReadRaw ? raw.isError : request.isError) || integrityMismatch
   let body: ReactNode = null
   if (!canRead) {
     body = (
@@ -138,6 +162,7 @@ export function RequestContentSection(props: RequestContentSectionProps) {
       <RequestContentViewer
         payload={payload ?? {}}
         rawText={raw.data?.text}
+        rawBytes={raw.data?.bytes}
         rawOnly={payload === null}
         capturedBytes={capturedBytes}
         truncated={
@@ -147,6 +172,12 @@ export function RequestContentSection(props: RequestContentSectionProps) {
         onQueryChange={setQuery}
         summary={props.summary}
       />
+    )
+  } else if (!retrievable) {
+    body = (
+      <p className='text-muted-foreground py-2 text-xs'>
+        {t('Original request content is no longer available')}
+      </p>
     )
   } else if (detail) {
     body = (
@@ -185,6 +216,23 @@ export function RequestContentSection(props: RequestContentSectionProps) {
             size='sm'
             copyable={false}
           />
+          {canRead && metadata?.session_id && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                const linkedSessionId = metadata.session_id
+                if (!linkedSessionId) return
+                if (props.onOpenSession) props.onOpenSession(linkedSessionId)
+                else {
+                  setSession({ identity: sessionIdentity, id: linkedSessionId })
+                }
+              }}
+            >
+              {t('Session')}
+            </Button>
+          )}
           {capturedBytes > 0 && (
             <span className='text-muted-foreground text-xs tabular-nums'>
               {t('{{size}} stored', {
@@ -195,6 +243,16 @@ export function RequestContentSection(props: RequestContentSectionProps) {
         </div>
         {body}
       </CollapsibleContent>
+      {canRead && sessionId && !props.onOpenSession && (
+        <RequestContentDialog
+          sessionId={sessionId}
+          userScope={props.userScope}
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setSession(undefined)
+          }}
+        />
+      )}
     </Collapsible>
   )
 }

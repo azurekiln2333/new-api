@@ -45,8 +45,9 @@ const envelope = (data: unknown) => ({ data: { success: true, data } })
 
 function mockSettings(patch: Partial<typeof settings> = {}) {
   return vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url !== '/api/security-audit/settings')
+    if (url !== '/api/security-audit/settings') {
       throw new Error(`Unexpected GET ${url}`)
+    }
     return envelope({ ...settings, ...patch })
   })
 }

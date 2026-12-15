@@ -130,8 +130,12 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   )
 }
 
+export function useOptionalUsageLogsContext() {
+  return useContext(UsageLogsContext)
+}
+
 export function useUsageLogsContext() {
-  const context = useContext(UsageLogsContext)
+  const context = useOptionalUsageLogsContext()
   if (!context) {
     throw new Error('useUsageLogsContext must be used within UsageLogsProvider')
   }

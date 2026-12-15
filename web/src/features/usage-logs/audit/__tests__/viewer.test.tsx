@@ -657,19 +657,15 @@ it.each([1, 10])(
 )
 
 it('falls back to the self viewer when audit access is revoked without querying global records', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({
-      id: 2,
-      username: 'admin',
-      role: 10,
-      permissions: { admin_permissions: { audit: { read: true } } },
-    })
-  const get = vi
-    .spyOn(api, 'get')
-    .mockResolvedValue({
-      data: { success: true, data: { items: [], total: 0 } },
-    })
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'admin',
+    role: 10,
+    permissions: { admin_permissions: { audit: { read: true } } },
+  })
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
   const { client, router } = await renderLegacyEntry()
   expect(
     screen.getByRole('link', { name: 'Open security audit' })

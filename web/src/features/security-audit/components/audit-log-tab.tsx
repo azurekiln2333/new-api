@@ -50,7 +50,10 @@ const EMPTY_ROWS: never[] = []
  * on-demand detail dialog and a proof-gated export of the current filter.
  */
 export function AuditLogTab(
-  props: { onOpenDetail?: (eventId: string) => void } = {}
+  props: {
+    onOpenDetail?: (eventId: string) => void
+    onOpenSession?: (sessionId: string) => void
+  } = {}
 ) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -224,6 +227,7 @@ export function AuditLogTab(
       />
       <AuditDetailDialog
         eventId={detailId}
+        onOpenSession={props.onOpenSession}
         onOpenChange={(open) => {
           if (!open) setDetailId(null)
         }}
