@@ -26,7 +26,6 @@ const (
 	AccountOAuthFailed          = "failed"
 
 	accountOAuthIntent     = "enroll"
-	accountOAuthScope      = "admin.account.manage"
 	accountOAuthMaxPayload = 24000
 )
 
@@ -41,22 +40,23 @@ var (
 // AccountOAuthPayload is private server state, encoded only inside the row-bound
 // sealed AuthFlow.Payload. It is never a management API response.
 type AccountOAuthPayload struct {
-	Version       int                    `json:"version"`
-	Identity      AuthSessionIdentity    `json:"identity"`
-	Authorization *AuthFlowAuthorization `json:"authorization"`
-	Method        string                 `json:"method"`
-	Name          string                 `json:"name"`
-	Notes         string                 `json:"notes,omitempty"`
-	State         string                 `json:"state,omitempty"`
-	Nonce         string                 `json:"nonce,omitempty"`
-	CodeVerifier  string                 `json:"code_verifier,omitempty"`
-	ClientID      string                 `json:"client_id,omitempty"`
-	RedirectURI   string                 `json:"redirect_uri,omitempty"`
-	Status        string                 `json:"status"`
-	ClaimID       string                 `json:"claim_id,omitempty"`
-	ClaimedAt     int64                  `json:"claimed_at,omitempty"`
-	AccountID     int                    `json:"account_id,omitempty"`
-	FailureCode   string                 `json:"failure_code,omitempty"`
+	Version      int                 `json:"version"`
+	Identity     AuthSessionIdentity `json:"identity"`
+	Method       string              `json:"method"`
+	Name         string              `json:"name"`
+	Notes        string              `json:"notes,omitempty"`
+	State        string              `json:"state,omitempty"`
+	Nonce        string              `json:"nonce,omitempty"`
+	CodeVerifier string              `json:"code_verifier,omitempty"`
+	ClientID     string              `json:"client_id,omitempty"`
+	ClientSecret string              `json:"client_secret,omitempty"`
+	Scope        string              `json:"scope,omitempty"`
+	RedirectURI  string              `json:"redirect_uri,omitempty"`
+	Status       string              `json:"status"`
+	ClaimID      string              `json:"claim_id,omitempty"`
+	ClaimedAt    int64               `json:"claimed_at,omitempty"`
+	AccountID    int                 `json:"account_id,omitempty"`
+	FailureCode  string              `json:"failure_code,omitempty"`
 }
 
 type AccountOAuthFlow struct {
@@ -558,25 +558,41 @@ func (flow *AccountOAuthFlow) openPayload(identity AuthSessionIdentity) error {
 
 func (flow *AccountOAuthFlow) validatePayload(identity AuthSessionIdentity) error {
 	payload := &flow.Payload
-	if payload.Version != 1 || payload.Identity != identity || !validAccountOAuthIdentity(identity) || payload.Authorization == nil ||
-		payload.Authorization.AuthSessionIdentity != identity || payload.Authorization.ProofID <= 0 || payload.Authorization.Scope != accountOAuthScope ||
-		payload.Authorization.ContextHash == "" || len(payload.Authorization.ContextHash) > 128 ||
-		payload.Authorization.Method == "" || len(payload.Authorization.Method) > 32 || flow.Row.ExpiresAt.IsZero() {
+	if payload.Version != 1 || payload.Identity != identity || !validAccountOAuthIdentity(identity) || flow.Row.ExpiresAt.IsZero() {
 		return ErrAccountOAuthInvalid
 	}
 	if _, err := flow.accountDraft(); err != nil {
 		return err
 	}
-	for _, value := range []string{payload.Authorization.ContextHash, payload.Authorization.Method, payload.State, payload.Nonce, payload.ClientID, payload.RedirectURI} {
+	for _, value := range []string{payload.State, payload.Nonce, payload.ClientID, payload.ClientSecret, payload.Scope, payload.RedirectURI} {
 		if !utf8.ValidString(value) || strings.ContainsRune(value, '\x00') {
 			return ErrAccountOAuthInvalid
+		}
+	}
+	if len(payload.ClientSecret) > 4096 || strings.TrimSpace(payload.ClientSecret) != payload.ClientSecret ||
+		strings.IndexFunc(payload.ClientSecret, unicode.IsControl) >= 0 || len(payload.Scope) > 2048 {
+		return ErrAccountOAuthInvalid
+	}
+	if payload.Scope != "" {
+		// RFC 6749 scope tokens are visible ASCII except quote and backslash,
+		// separated by a single space. The service pins the exact profile set.
+		for token := range strings.SplitSeq(payload.Scope, " ") {
+			if token == "" {
+				return ErrAccountOAuthInvalid
+			}
+			for _, char := range token {
+				if char < 0x21 || char > 0x7e || char == '"' || char == '\\' {
+					return ErrAccountOAuthInvalid
+				}
+			}
 		}
 	}
 	switch payload.Status {
 	case AccountOAuthAwaiting, AccountOAuthProcessing:
 		if len(payload.State) < 32 || len(payload.State) > 512 || len(payload.Nonce) > 512 ||
-			flow.Row.Provider == "openai" && len(payload.Nonce) < 32 || len(payload.CodeVerifier) < 43 || len(payload.CodeVerifier) > 128 ||
+			(flow.Row.Provider == "openai" || flow.Row.Provider == "gemini") && len(payload.Nonce) < 32 || len(payload.CodeVerifier) < 43 || len(payload.CodeVerifier) > 128 ||
 			payload.ClientID == "" || len(payload.ClientID) > 256 || payload.RedirectURI == "" || len(payload.RedirectURI) > 2048 ||
+			flow.Row.Provider == "gemini" && (payload.ClientSecret == "" || payload.Scope == "") ||
 			payload.AccountID != 0 || payload.FailureCode != "" {
 			return ErrAccountOAuthInvalid
 		}
@@ -595,7 +611,7 @@ func (flow *AccountOAuthFlow) validatePayload(identity AuthSessionIdentity) erro
 		}
 	case AccountOAuthSucceeded, AccountOAuthFailed:
 		if flow.Row.ConsumedAt == nil || flow.Row.ConsumedAt.IsZero() || payload.State != "" || payload.Nonce != "" || payload.CodeVerifier != "" ||
-			payload.ClientID != "" || payload.RedirectURI != "" || payload.Notes != "" || payload.ClaimID != "" || payload.ClaimedAt != 0 {
+			payload.ClientID != "" || payload.ClientSecret != "" || payload.Scope != "" || payload.RedirectURI != "" || payload.Notes != "" || payload.ClaimID != "" || payload.ClaimedAt != 0 {
 			return ErrAccountOAuthInvalid
 		}
 		if payload.Status == AccountOAuthSucceeded && (payload.AccountID <= 0 || payload.FailureCode != "") ||
@@ -638,6 +654,7 @@ func (flow *AccountOAuthFlow) accountDraft() (*Account, error) {
 	case flow.Row.Provider == "anthropic" && flow.Payload.Method == "setup-token":
 		accountType = "setup-token"
 	case (flow.Row.Provider == "anthropic" || flow.Row.Provider == "openai") && flow.Payload.Method == "pkce":
+	case flow.Row.Provider == "gemini" && (flow.Payload.Method == "code_assist" || flow.Payload.Method == "google_one" || flow.Payload.Method == "ai_studio"):
 	default:
 		return nil, ErrAccountOAuthInvalid
 	}
@@ -651,6 +668,7 @@ func (flow *AccountOAuthFlow) accountDraft() (*Account, error) {
 func (payload *AccountOAuthPayload) clearExchangeSecrets() {
 	payload.Notes, payload.State, payload.Nonce, payload.CodeVerifier = "", "", "", ""
 	payload.ClientID, payload.RedirectURI, payload.ClaimID = "", "", ""
+	payload.ClientSecret, payload.Scope = "", ""
 	payload.ClaimedAt = 0
 }
 
