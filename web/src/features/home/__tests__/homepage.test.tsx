@@ -4,6 +4,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
 } from '@testing-library/react'
 import i18next, { createInstance } from 'i18next'
 import { createRef, type AnchorHTMLAttributes, type ReactNode } from 'react'
@@ -22,17 +23,29 @@ import { Home } from '..'
 import KilnEffects from '../components/kiln-effects'
 import { SiteAge } from '../components/site-age'
 import { useHomeMotion } from '../hooks/use-home-motion'
+import { useHomePageContent } from '../hooks/use-home-page-content'
 import { getSiteAgeParts } from '../lib/site-age'
 
 const state = vi.hoisted(() => ({
   content: '',
-  isLoaded: true,
+  contentRequest: null as Promise<string> | null,
+  contentApiResponse: null as Promise<{
+    success: boolean
+    data?: string
+  }> | null,
+  contentLoaded: true,
   isUrl: false,
   authenticated: false,
+  checking: false,
   siteStartedAt: 1_700_000_000,
   footerHtml: '',
   systemName: 'Kiln Test Site',
   legalLinks: false,
+}))
+
+vi.mock('../api', () => ({
+  getHomePageContent: () =>
+    state.contentApiResponse ?? Promise.resolve({ success: true, data: '' }),
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -54,7 +67,10 @@ vi.mock('@/context/theme-provider', () => ({
 }))
 vi.mock('@/stores/auth-store', () => ({
   useAuthStore: () => ({
-    auth: { user: state.authenticated ? { id: 1 } : null },
+    auth: {
+      user: state.authenticated ? { id: 1 } : null,
+      bootstrapState: state.checking ? 'checking' : 'complete',
+    },
   }),
 }))
 vi.mock('@/hooks/use-status', () => ({
@@ -74,25 +90,46 @@ vi.mock('@/hooks/use-system-config', () => ({
     demoSiteEnabled: false,
   }),
 }))
-vi.mock('../hooks', () => ({
-  useHomePageContent: () => ({
-    content: state.content,
-    isLoaded: state.isLoaded,
-    isUrl: state.isUrl,
-  }),
-}))
+vi.mock('../hooks', async () => {
+  const React = await import('react')
+  return {
+    useHomePageContent: () => {
+      const [content, setContent] = React.useState(state.content)
+      const [isLoaded, setIsLoaded] = React.useState(state.contentLoaded)
+      React.useEffect(() => {
+        let mounted = true
+        if (state.contentRequest) {
+          void state.contentRequest.then((nextContent) => {
+            if (mounted) {
+              setContent(nextContent)
+              setIsLoaded(true)
+            }
+          })
+        }
+        return () => {
+          mounted = false
+        }
+      }, [])
+      return { content, isLoaded, isUrl: state.isUrl }
+    },
+  }
+})
 
 beforeEach(async () => {
   Object.assign(state, {
     content: '',
-    isLoaded: true,
+    contentRequest: null,
+    contentApiResponse: null,
+    contentLoaded: true,
     isUrl: false,
     authenticated: false,
+    checking: false,
     siteStartedAt: 1_700_000_000,
     footerHtml: '',
     systemName: 'Kiln Test Site',
     legalLinks: false,
   })
+  localStorage.clear()
   await i18next.init({
     lng: 'en',
     fallbackLng: 'en',
@@ -103,12 +140,86 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  delete document.documentElement.dataset.customHomePage
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 describe('kiln homepage', () => {
+  test('configured homepage does not flash the default hero before its content arrives', async () => {
+    let resolveContent!: (content: string) => void
+    state.contentLoaded = false
+    state.contentRequest = new Promise((resolve) => {
+      resolveContent = resolve
+    })
+    document.documentElement.dataset.customHomePage = 'true'
+
+    render(<Home />)
+
+    expect(screen.getByText('Loading...')).toBeVisible()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Enter console' })
+    ).not.toBeInTheDocument()
+
+    await act(async () => resolveContent('<h1>Configured homepage</h1>'))
+
+    expect(
+      await screen.findByText('<h1>Configured homepage</h1>')
+    ).toBeVisible()
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+  })
+
+  test.each(['true', 'false', '__CUSTOM_HOME_PAGE__'])(
+    'never mounts an obsolete iframe while customHomePage is %s and content is pending',
+    (configured) => {
+      state.contentLoaded = false
+      state.content = 'https://old.example.test/'
+      state.isUrl = true
+      document.documentElement.dataset.customHomePage = configured
+
+      render(<Home />)
+
+      expect(screen.queryByTitle('Custom Home Page')).not.toBeInTheDocument()
+      if (configured !== 'false') {
+        expect(screen.getByText('Loading...')).toBeVisible()
+      } else {
+        expect(screen.getByRole('heading', { level: 1 })).toBeVisible()
+      }
+    }
+  )
+
+  test('an API failure cannot restore a cleared custom homepage', async () => {
+    document.documentElement.dataset.customHomePage = 'false'
+    localStorage.setItem('home_page_content', 'https://old.example.test/')
+    state.contentApiResponse = Promise.reject(new Error('offline'))
+
+    const { result } = renderHook(() => useHomePageContent())
+    await waitFor(() => expect(result.current.isLoaded).toBe(true))
+    expect(result.current.content).toBe('')
+    expect(result.current.isUrl).toBe(false)
+  })
+
+  test('the hook clears cached custom content when the API returns empty', async () => {
+    let resolveResponse!: (response: {
+      success: boolean
+      data?: string
+    }) => void
+    state.contentApiResponse = new Promise((resolve) => {
+      resolveResponse = resolve
+    })
+    localStorage.setItem('home_page_content', '<p>Cached home</p>')
+
+    const { result } = renderHook(() => useHomePageContent())
+
+    expect(result.current.content).toBe('<p>Cached home</p>')
+    await act(async () => resolveResponse({ success: true, data: '' }))
+
+    expect(result.current.content).toBe('')
+    expect(localStorage.getItem('home_page_content')).toBeNull()
+  })
+
   test('default homepage shows the glaze readout and retains console, model catalog, registration and blended attribution', () => {
     render(<Home />)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
@@ -244,6 +355,27 @@ describe('kiln homepage', () => {
     expect(copyright?.parentElement).toContainElement(timer)
   })
 
+  test('keeps the console link stable while a returning session resolves', () => {
+    state.checking = true
+    const view = render(<Home />)
+    const consoleLink = screen.getByRole('link', { name: 'Enter console' })
+    expect(consoleLink).toHaveAttribute('href', '/dashboard')
+    expect(screen.queryByText('Create account')).not.toBeInTheDocument()
+
+    state.checking = false
+    state.authenticated = true
+    view.rerender(<Home />)
+    expect(consoleLink).toHaveAttribute('href', '/dashboard')
+    expect(screen.queryByText('Create account')).not.toBeInTheDocument()
+
+    state.authenticated = false
+    view.rerender(<Home />)
+    expect(consoleLink).toHaveAttribute('href', '/sign-in')
+    expect(
+      screen.getByRole('link', { name: 'Create account' })
+    ).toHaveAttribute('href', '/sign-up')
+  })
+
   test('signed-in visitors enter the existing dashboard', () => {
     state.authenticated = true
     render(<Home />)
@@ -281,11 +413,19 @@ describe('kiln homepage', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
-  test('an unfinished content request keeps the existing loading state', () => {
-    state.isLoaded = false
+  test('a pending custom-content request keeps the default homepage actionable and replaces it when resolved', async () => {
+    document.documentElement.dataset.customHomePage = 'false'
+    state.contentLoaded = false
+    let resolveContent!: (content: string) => void
+    state.contentRequest = new Promise((resolve) => {
+      resolveContent = resolve
+    })
     render(<Home />)
-    expect(screen.getByText('Loading...')).toBeVisible()
-    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Enter console' })).toBeVisible()
+    await act(async () => resolveContent('Custom home content'))
+    expect(await screen.findByText('Custom home content')).toBeVisible()
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
   })
 })
 

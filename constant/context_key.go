@@ -88,6 +88,8 @@ const (
 	ContextKeyLanguage             ContextKey = "language"
 	ContextKeyIsStream             ContextKey = "is_stream"
 	ContextKeyResponseStreamStatus ContextKey = "response_stream_status"
+	ContextKeyUpstreamErrorDetail  ContextKey = "upstream_error_detail"
+
 	// ContextKeyGatewayErrorResponse is set only after the safe error payload
 	// reaches the client writer successfully.
 	ContextKeyGatewayErrorResponse ContextKey = "gateway_error_response"

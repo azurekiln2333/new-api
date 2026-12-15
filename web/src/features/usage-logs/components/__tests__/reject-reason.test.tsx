@@ -25,7 +25,11 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../../data/schema'
-import type { LogOtherData } from '../../types'
+import type {
+  GatewayErrorInfo,
+  LogOtherData,
+  UpstreamErrorInfo,
+} from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 
 const queryClients: QueryClient[] = []
@@ -406,6 +410,237 @@ describe('usage log gateway response', () => {
     expect(toggle).toHaveTextContent('No status')
     await user.click(toggle)
     expect(screen.getByText('Request rejected before upstream')).toBeVisible()
+  })
+})
+
+describe('usage log upstream error', () => {
+  const upstreamError = {
+    status: 429,
+    code: 'rate_limit_exceeded',
+    type: 'rate_limit_error',
+    message: 'Too many requests from this key',
+    body: '{"error":{"code":"rate_limit_exceeded"}}',
+  }
+
+  test('shows the provider refusal beside the safe gateway status for admins', async () => {
+    renderDetails(true, {
+      admin_info: {
+        gateway_error: { message: 'Too many requests', status: 429 },
+        upstream_error: upstreamError,
+      },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Upstream response/,
+    })
+
+    // The trigger names the received status; the delivered gateway status sits
+    // beside it only when the two differ, so an unchanged 429 stays quiet.
+    expect(toggle).toHaveTextContent('HTTP 429')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Too many requests from this key')).toBeNull()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('rate_limit_exceeded')).toBeVisible()
+    expect(screen.getByText('rate_limit_error')).toBeVisible()
+    expect(screen.getByText('Too many requests from this key')).toBeVisible()
+    expect(
+      screen.getByText('{"error":{"code":"rate_limit_exceeded"}}')
+    ).toBeVisible()
+    expect(screen.queryByText('Gateway status')).toBeNull()
+  })
+
+  test('compares a changed gateway status without replacing the provider status', async () => {
+    renderDetails(true, {
+      admin_info: {
+        gateway_error: { message: 'Group saturated', status: 503 },
+        upstream_error: { ...upstreamError, status: 400 },
+      },
+    })
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: /Upstream response/ })
+    )
+    // Assert the label/value pairs rather than counting repeated text: the
+    // trigger of each section also names its status, so a bare text count would
+    // pass even if the rows themselves went missing.
+    const rowValue = (label: string) =>
+      screen.getByText(label).nextElementSibling?.textContent
+    expect(rowValue('Upstream HTTP status')).toBe('HTTP 400')
+    expect(rowValue('Gateway status')).toBe('HTTP 503')
+  })
+
+  test('keeps the provider refusal admin only', () => {
+    renderDetails(false, {
+      admin_info: { upstream_error: upstreamError },
+    })
+
+    expect(
+      screen.queryByRole('button', { name: /Upstream response/ })
+    ).toBeNull()
+    expect(screen.queryByText('Too many requests from this key')).toBeNull()
+    expect(screen.queryByText('rate_limit_exceeded')).toBeNull()
+  })
+
+  test('does not invent a refusal for a log that recorded none', () => {
+    renderDetails(true, { admin_info: { reject_reason: 'policy blocked' } })
+
+    expect(
+      screen.queryByRole('button', { name: /Upstream response/ })
+    ).toBeNull()
+  })
+
+  test('ignores a malformed recorded value instead of throwing', () => {
+    // `other` is an unvalidated JSON string, so an older or hand-edited log can
+    // carry anything under this key. Only a record with a numeric status is a
+    // refusal; everything else must render as absent rather than crash.
+    renderDetails(true, {
+      admin_info: {
+        upstream_error: 'not-a-record' as unknown as UpstreamErrorInfo,
+      },
+    })
+
+    expect(
+      screen.queryByRole('button', { name: /Upstream response/ })
+    ).toBeNull()
+  })
+
+  test('ignores malformed admin error fields while preserving valid recorded strings', async () => {
+    const user = userEvent.setup()
+    for (const field of ['code', 'type', 'message', 'body'] as const) {
+      const opened = renderDetails(true, {
+        admin_info: {
+          gateway_error: {
+            message: { legacy: 'invalid gateway message' },
+          } as unknown as GatewayErrorInfo,
+          upstream_error: {
+            ...upstreamError,
+            [field]: { legacy: 'invalid provider field' },
+          } as unknown as UpstreamErrorInfo,
+        },
+      })
+
+      expect(
+        screen.queryByRole('button', { name: /Gateway response/ })
+      ).toBeNull()
+      const toggle = await screen.findByRole('button', {
+        name: /Upstream response/,
+      })
+      expect(toggle).toHaveTextContent('HTTP 429')
+      await user.click(toggle)
+
+      for (const validField of ['code', 'type', 'message', 'body'] as const) {
+        if (validField !== field) {
+          expect(screen.getByText(upstreamError[validField])).toBeVisible()
+        }
+      }
+      if (field === 'code' || field === 'type') {
+        const label = field === 'code' ? 'Error code' : 'Type'
+        expect(screen.getByText(label).nextElementSibling?.textContent).toBe(
+          'Not recorded'
+        )
+      } else {
+        const label = field === 'message' ? 'Error Message' : 'Raw response'
+        expect(screen.queryByText(label)).toBeNull()
+      }
+      opened.unmount()
+    }
+  })
+
+  test('reports an unparseable status as unknown instead of a false HTTP code', async () => {
+    renderDetails(true, {
+      admin_info: { upstream_error: { ...upstreamError, status: 0 } },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Upstream response/,
+    })
+
+    expect(toggle).toHaveTextContent('No status')
+    await user.click(toggle)
+    // No gateway error is recorded here, so the unknown status appears once in
+    // the trigger and once as this section's own status row.
+    const statusValue = screen.getByText('Upstream HTTP status')
+      .nextElementSibling?.textContent
+    expect(statusValue).toBe('No status')
+    expect(screen.getByText('rate_limit_exceeded')).toBeVisible()
+  })
+
+  test('renders a bounded 4 KiB body without breaking the dialog layout', async () => {
+    // The backend caps the excerpt at 4096 UTF-8 bytes. Use a body that fills
+    // that budget with characters that would normally force a very wide line,
+    // so the regression is layout (scroll containment), not truncation.
+    const atLimit = '{"error":{"message":"' + 'x'.repeat(4096 - 30) + '"}}'
+    expect(new TextEncoder().encode(atLimit).length).toBeLessThanOrEqual(4096)
+    renderDetails(true, {
+      admin_info: {
+        upstream_error: { ...upstreamError, body: atLimit },
+      },
+    })
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', { name: /Upstream response/ })
+    )
+
+    const body = screen.getByText(atLimit)
+    expect(body.tagName).toBe('PRE')
+    expect(body).toBeVisible()
+    // The excerpt scrolls inside its own bounded box and wraps long lines
+    // instead of widening the dialog.
+    expect(body).toHaveClass('max-h-64', 'overflow-auto', 'whitespace-pre-wrap')
+    expect(body).not.toHaveClass('truncate')
+    // It is a labelled, focusable scroll region, so a keyboard user can reach
+    // and scroll the record instead of only seeing the first screenful.
+    expect(body).toHaveAttribute('tabindex', '0')
+    expect(body.getAttribute('aria-labelledby')).toBeTruthy()
+  })
+
+  test('keeps a log recorded without code, type or body readable', async () => {
+    renderDetails(true, {
+      admin_info: { upstream_error: { status: 500 } },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Upstream response/,
+    })
+    expect(toggle).toHaveTextContent('HTTP 500')
+    await user.click(toggle)
+
+    // Absent provider fields are stated as not recorded rather than omitted,
+    // so an empty envelope is distinguishable from a rendering gap. Both
+    // values are read beside their own label to avoid counting unrelated rows.
+    const valueOf = (label: string) =>
+      screen.getByText(label).nextElementSibling?.textContent
+    expect(valueOf('Error code')).toBe('Not recorded')
+    expect(valueOf('Type')).toBe('Not recorded')
+    expect(screen.queryByText('Error Message')).toBeNull()
+    expect(screen.queryByText('Raw response')).toBeNull()
+  })
+
+  test('opens from the keyboard and keeps the expanded body in the document', async () => {
+    renderDetails(true, {
+      admin_info: { upstream_error: upstreamError },
+    })
+    const user = userEvent.setup()
+    const toggle = await screen.findByRole('button', {
+      name: /Upstream response/,
+    })
+
+    // A collapsible trigger is focusable by default (native button), so the
+    // dialog's tab order reaches it without a positive tabindex.
+    toggle.focus()
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    await user.keyboard('{Enter}')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Too many requests from this key')).toBeVisible()
+
+    await user.keyboard(' ')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Too many requests from this key')).toBeNull()
+    expect(toggle).toHaveFocus()
   })
 })
 

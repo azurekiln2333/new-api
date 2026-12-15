@@ -36,6 +36,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { ErrorMonitor } from '..'
 import { CompactDateTimeRangePicker } from '../../components/compact-date-time-range-picker'
+import { DetailsDialog } from '../../components/dialogs/details-dialog'
 import type {
   ErrorMonitorGroup,
   ErrorMonitorMetadata,
@@ -533,6 +534,140 @@ it('loads safe evidence explicitly and opens real retained rows using exact erro
       )
     ).toBe(true)
   )
+})
+
+it('shows the administrator upstream refusal on a retained log opened from the monitor', async () => {
+  const upstreamOther = JSON.stringify({
+    error_type: 'upstream_error',
+    admin_info: {
+      upstream_error: {
+        status: 429,
+        code: 'rate_limited',
+        type: 'rate_limit_error',
+        message: 'Too many requests from this key',
+        body: '{"error":{"code":"rate_limited"}}',
+      },
+      gateway_error: {
+        message: 'Upstream service is temporarily unavailable',
+        status: 429,
+      },
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation((url) => {
+    if (url === '/api/log/errors') return Promise.resolve(monitorPage([group]))
+    if (url === `/api/log/errors/${group.fingerprint}`) {
+      return Promise.resolve(monitorPage([sample]))
+    }
+    if (url.startsWith('/api/log?')) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          data: {
+            items: [{ ...retainedLog, other: upstreamOther }],
+            total: 1,
+            page: 1,
+            page_size: 20,
+          },
+        },
+      })
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  renderMonitor()
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: 'View evidence' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Error evidence' })
+  await user.click(
+    await within(dialog).findByRole('button', { name: 'Find retained logs' })
+  )
+  const matches = await within(dialog).findByRole('region', {
+    name: 'Matching retained logs',
+  })
+  await user.click(
+    await within(matches).findByRole('button', { name: 'Details' })
+  )
+  const detail = await screen.findByRole('dialog', { name: /Log Details/ })
+
+  // The monitor is administrator-only, so the retained-log viewer keeps the
+  // provider's own refusal beside the safe gateway text.
+  const toggle = await within(detail).findByRole('button', {
+    name: /Upstream response/,
+  })
+  expect(toggle).toHaveTextContent('HTTP 429')
+  await user.click(toggle)
+  expect(within(detail).getByText('rate_limited')).toBeVisible()
+  expect(within(detail).getByText('rate_limit_error')).toBeVisible()
+  expect(
+    within(detail).getByText('Too many requests from this key')
+  ).toBeVisible()
+  expect(
+    within(detail).getByText('{"error":{"code":"rate_limited"}}')
+  ).toBeVisible()
+  // The gateway's own projected message keeps its separate section, so the
+  // two copies stay distinguishable instead of one replacing the other.
+  await user.click(
+    within(detail).getByRole('button', { name: /Gateway response/ })
+  )
+  expect(
+    within(detail).getByText('Upstream service is temporarily unavailable')
+  ).toBeVisible()
+})
+
+it('keeps the refusal out of an ordinary viewer that still opens the same retained log', async () => {
+  const upstreamOther = JSON.stringify({
+    admin_info: {
+      upstream_error: {
+        status: 429,
+        code: 'rate_limited',
+        type: 'rate_limit_error',
+        message: 'Too many requests from this key',
+        body: '{"error":{"code":"rate_limited"}}',
+      },
+    },
+  })
+  // The server already strips admin_info from an ordinary projection; this
+  // guards the rendering side by mounting the detail dialog as a non-admin.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  // Same fresh pricing snapshot the other detail-dialog fixtures seed, so the
+  // dialog does not issue an unmocked status request.
+  queryClient.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <DetailsDialog
+        log={{
+          ...retainedLog,
+          username: 'ordinary-user',
+          token_name: 'ordinary-token',
+          quota: 0,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          use_time: 0,
+          is_stream: false,
+          channel_name: 'retained-channel',
+          token_id: 1,
+          group: 'default',
+          ip: '',
+          upstream_request_id: '',
+          other: upstreamOther,
+        }}
+        isAdmin={false}
+        isRoot={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    </QueryClientProvider>
+  )
+
+  const detail = await screen.findByRole('dialog', { name: /Log Details/ })
+  expect(
+    within(detail).queryByRole('button', { name: /Upstream response/ })
+  ).toBeNull()
+  expect(
+    within(detail).queryByText('Too many requests from this key')
+  ).toBeNull()
+  expect(within(detail).queryByText('rate_limited')).toBeNull()
 })
 
 it('offers evidence Retry and keeps an expired sample empty without fabricating logs', async () => {

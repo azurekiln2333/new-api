@@ -226,6 +226,31 @@ export async function listRequestPluginOptions() {
   return requireSuccess(response.data).filter((option) => option.transform)
 }
 
+type ReviewTokenOption = { id: number; name: string }
+
+export async function listReviewTokenOptions(signal: AbortSignal) {
+  const tokens = new Map<number, string>()
+  for (let page = 1; ; page++) {
+    const response = await api.get<
+      ApiResponse<{
+        items: ReviewTokenOption[]
+        total: number
+        page_size: number
+      }>
+    >('/api/request_plugin/review_tokens', {
+      params: { p: page, page_size: 50 },
+      signal,
+    })
+    const data = requireSuccess(response.data)
+    for (const { id, name } of data.items) {
+      tokens.set(id, name)
+    }
+    if (!data.items.length || page * (data.page_size || 50) >= data.total) {
+      return Array.from(tokens, ([id, name]) => ({ id, name }))
+    }
+  }
+}
+
 export async function listRequestPluginInstances() {
   const response = await api.get<
     ApiResponse<{ instances: RequestPluginInstance[] | null }>

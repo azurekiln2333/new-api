@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
+import i18n, { i18nReady } from './config'
 import { convertDetectedLanguage } from './languages'
 
 describe('convertDetectedLanguage', () => {
@@ -46,4 +47,69 @@ describe('convertDetectedLanguage', () => {
     expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
   })
+
+  test('loads the selected locale, falls back for unsupported input, and recovers on a supported choice', async () => {
+    const originalLanguage = i18n.language
+    await i18nReady
+    try {
+      for (const [language, loadingText] of [
+        ['en', 'Loading...'],
+        ['zhCN', '加载中...'],
+        ['zhTW', '載入中...'],
+        ['fr', 'Chargement...'],
+        ['ru', 'Загрузка...'],
+        ['ja', '読み込み中...'],
+        ['vi', 'Đang tải...'],
+      ]) {
+        await i18n.changeLanguage(language)
+        expect(i18n.t('Loading...')).toBe(loadingText)
+      }
+      await i18n.changeLanguage('fr')
+      expect(i18n.t('Route intelligence through the kiln.')).toBe(
+        'Acheminez l’intelligence par le four.'
+      )
+
+      await i18n.changeLanguage('unsupported')
+      expect(i18n.t('Loading...')).toBe('Loading...')
+      expect(i18n.t('Route intelligence through the kiln.')).toBe(
+        'Route intelligence through the kiln.'
+      )
+    } finally {
+      await i18n.changeLanguage(originalLanguage)
+    }
+  })
+})
+
+test('a stalled locale cannot keep the application on its boot screen', async () => {
+  const previous = localStorage.getItem('i18nextLng')
+  localStorage.setItem('i18nextLng', 'fr')
+  vi.resetModules()
+  vi.doMock('i18next', () => ({ default: i18n.createInstance() }))
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.doMock('./locales/fr.json', async () => {
+    await pending
+    return vi.importActual('./locales/fr.json')
+  })
+  try {
+    const config = await import('./config')
+    await config.i18nReady
+    expect(config.default.language).toBe('fr')
+    expect(config.default.t('Loading...')).toBe('Loading...')
+    release()
+    await vi.waitFor(() => {
+      expect(config.default.t('Loading...')).toBe('Chargement...')
+    })
+  } finally {
+    release()
+    vi.doUnmock('./locales/fr.json')
+    vi.doUnmock('i18next')
+    if (previous === null) {
+      localStorage.removeItem('i18nextLng')
+    } else {
+      localStorage.setItem('i18nextLng', previous)
+    }
+  }
 })

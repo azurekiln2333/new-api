@@ -124,11 +124,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                     },
                   ]
                 : []),
-              {
-                title: t('Audit Logs'),
-                url: '/usage-logs/audit',
-                icon: ClipboardList,
-              },
+              ...(!user || user.role < ROLE.ADMIN
+                ? [
+                    {
+                      title: t('Audit Logs'),
+                      url: '/usage-logs/audit',
+                      icon: ClipboardList,
+                    },
+                  ]
+                : []),
               {
                 title: t('Drawing Logs'),
                 url: '/usage-logs/drawing',

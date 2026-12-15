@@ -17,9 +17,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute } from '@tanstack/react-router'
+import { useTranslation } from 'react-i18next'
 
-import { Home } from '@/features/home'
+import { LoadingState } from '@/components/loading-state'
+
+function HomePending() {
+  const { t } = useTranslation()
+  return (
+    <main data-home-pending>
+      <LoadingState className='min-h-screen' message={t('Loading...')} />
+    </main>
+  )
+}
+
+export const pendingComponent = HomePending
 
 export const Route = createFileRoute('/')({
-  component: Home,
+  pendingMs: 0,
+  pendingMinMs: 150,
+  pendingComponent,
 })
