@@ -306,7 +306,17 @@ test('rankings periods retain real usage, model drawer and reload selection at d
             url.searchParams.get('model') === model
           )
         })
-        await page.getByRole('button', { name: model, exact: true }).click()
+        const modelButton = page.getByRole('button', {
+          name: model,
+          exact: true,
+        })
+        // At 375px, reloading retains the previous scroll position. The first
+        // leaderboard row can then sit underneath the fixed navigation bar;
+        // center it in the viewport before using a normal, actionable click.
+        await modelButton.evaluate((element) =>
+          element.scrollIntoView({ block: 'center' })
+        )
+        await modelButton.click()
         const drawerResponse = await drawerLoaded
         expect(drawerResponse.ok()).toBe(true)
         const usage = (await drawerResponse.json()) as {
@@ -384,7 +394,12 @@ test('rankings periods retain real usage, model drawer and reload selection at d
       await selector.focus()
       await page.keyboard.press('Enter')
       await expect(page.getByRole('listbox')).toBeVisible()
-      await page.keyboard.press('Home')
+      // Move from the selected final option through the full list with real
+      // combobox keyboard input. In the failed trace, Home left the URL on
+      // `all`, so walk the options with the select's supported arrow keys.
+      for (let index = 0; index < periods.length - 1; index++) {
+        await page.keyboard.press('ArrowUp')
+      }
       await page.keyboard.press('Enter')
       await expect
         .poll(() => new URL(page.url()).searchParams.get('period'))
