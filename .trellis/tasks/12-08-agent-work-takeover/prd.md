@@ -705,3 +705,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 ## R95 管理员操作不限流、正常点击不限流、登录只限失败尝试；R96 并发/队列/性能统一检查（2026-12-15，tab5：p2G 限流、p2H 并发、p2J 队列、p2K 性能）
 
 详见子任务 `.trellis/tasks/12-15-logic-audit/prd.md`。
+
+## R97 管理员等级与权限预设（2026-12-15，待用户确认表格后派工）
+
+方案见子任务 `.trellis/tasks/12-15-admin-roles/prd.md`：L0 Root、L1 高级管理员、L2 渠道运维、L3 客服、L4 审计员，权限开箱即用。
