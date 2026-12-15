@@ -80,13 +80,20 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		cancel()
 	}
 	for _, entry := range c.entries {
-		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
+		}
+		if attempts[entry] == nil && !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
 			continue
 		}
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
-				grant, _ := c.finishRedisPoolWait(entry, attempt)
+				grant, _, _ := c.finishRedisPoolWait(entry, attempt)
 				if grant != nil {
 					grant.Lease.Release()
 				}
@@ -100,13 +107,26 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
 		if c.client != nil {
-			grant, apiErr = c.finishRedisPoolWait(entry, attempts[entry])
+			var retry bool
+			grant, apiErr, retry = c.finishRedisPoolWait(entry, attempts[entry])
+			if retry && apiErr == nil {
+				retryPipe := c.client.Pipeline()
+				retryAttempt := c.prepareRedisPoolWait(entry, retryPipe, context.Background())
+				retryCtx, retryCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+				_, _ = retryPipe.Exec(retryCtx)
+				retryCancel()
+				grant, apiErr, _ = c.finishRedisPoolWait(entry, retryAttempt)
+			}
 		} else {
 			start := entry.candidateOffset
 			end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 			entry.candidateOffset = end % len(entry.candidates)
+			deleted := make(map[int]bool)
 			for index := start; index < end; index++ {
 				candidate := entry.candidates[index]
+				if candidate.Allocation.EntryID <= 0 {
+					continue
+				}
 				policy, release, policyErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 				if policyErr != nil {
 					continue
@@ -114,6 +134,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				current, exists := policy.allocation(candidate.Allocation.EntryID)
 				release()
 				if !exists {
+					deleted[index] = true
 					continue
 				}
 				candidate.Allocation = current
@@ -133,7 +154,31 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 				if err != nil {
 					if errors.Is(err, model.ErrChannelKeyEntryRevisionStale) {
+						// This Key can be removed between the snapshot read above and
+						// its guarded re-read. Only a confirmed removal drops the
+						// candidate; a revision change keeps it with the fresh identity.
+						fresh, releaseFresh, freshErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
+						if freshErr != nil {
+							apiErr = freshErr
+							break
+						}
+						current, exists := fresh.allocation(candidate.Allocation.EntryID)
+						releaseFresh()
+						if !exists {
+							deleted[index] = true
+							continue
+						}
+						candidate.Allocation = current
+						entry.candidates[index] = candidate
+						lease, err = acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
+					}
+					if err != nil {
+						if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
+							apiErr = err
+							break
+						}
 						continue
+					}
 					}
 					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
 						apiErr = err
@@ -149,6 +194,25 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				grant = &ChannelWaitGrant{ChannelID: candidate.ChannelID, Lease: lease, Allocation: candidate.Allocation}
 				break
 			}
+			if len(deleted) > 0 {
+				kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+				for index, candidate := range entry.candidates {
+					if !deleted[index] {
+						kept = append(kept, candidate)
+					}
+				}
+				// A removed Key must not keep blocking its shared pool for the
+				// surviving siblings, and every survivor shifted position.
+				entry.candidates = kept
+				entry.candidateOffset = 0
+			}
+		}
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
 		}
 		if grant != nil || apiErr != nil {
 			if c.client != nil {
@@ -169,33 +233,49 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, pipe redis.Pipeliner, ctx context.Context) *channelPoolWaitAttempt {
 	// Every pool retains this ticket's FIFO membership. Only admission probes
 	// rotate, so a large candidate set cannot starve its tail or lose its place.
+	if len(entry.candidates) == 0 {
+		return nil
+	}
 	start := entry.candidateOffset
 	end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 	entry.candidateOffset = end % len(entry.candidates)
 	reservations := make([]channelPoolWaitReservation, 0, end-start)
-	oldQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] {
-		oldQueues = append(oldQueues, candidate.queueKey())
+	oldQueueByIndex := make(map[int]string, end-start)
+	oldQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		oldQueueSet[candidate.queueKey()] = true
 	}
+	for index := start; index < end; index++ {
+		oldQueueByIndex[index] = entry.candidates[index].queueKey()
+	}
+	deleted := make(map[int]bool)
+	addQueueSet := make(map[string]bool)
 	seen := make(map[channelCapacityPool]bool)
 	for index := start; index < end; index++ {
 		candidate := entry.candidates[index]
-		policy, release, apiErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
-		if apiErr != nil {
+		if candidate.Allocation.EntryID <= 0 {
 			continue
 		}
-		poolID, limit, generation, initialize := policy.target(candidate.Allocation.EntryID)
-		if generation == 0 {
-			release()
+		policy, release, apiErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
+		if apiErr != nil {
 			continue
 		}
 		current, exists := policy.allocation(candidate.Allocation.EntryID)
 		if !exists {
 			release()
+			deleted[index] = true
 			continue
 		}
 		candidate.Allocation = current
 		entry.candidates[index] = candidate
+		poolID, limit, generation, initialize := policy.target(candidate.Allocation.EntryID)
+		if generation == 0 {
+			release()
+			continue
+		}
+		if oldQueueByIndex[index] != candidate.queueKey() {
+			addQueueSet[candidate.queueKey()] = true
+		}
 		if seen[candidate.poolIdentity()] {
 			release()
 			continue
@@ -211,17 +291,37 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		}
 		reservations = append(reservations, reserved)
 	}
+	if len(deleted) > 0 {
+		kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+		for index, candidate := range entry.candidates {
+			if !deleted[index] {
+				kept = append(kept, candidate)
+			}
+		}
+		entry.candidates = kept
+		entry.candidateOffset = 0
+	}
+	retainedQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		retainedQueueSet[candidate.queueKey()] = true
+	}
+	removeQueues := make([]string, 0, len(oldQueueSet))
+	for queue := range oldQueueSet {
+		if !retainedQueueSet[queue] {
+			removeQueues = append(removeQueues, queue)
+		}
+	}
+	newQueues := make([]string, 0, len(addQueueSet))
+	for queue := range addQueueSet {
+		newQueues = append(newQueues, queue)
+	}
+	if len(removeQueues) > 0 || len(newQueues) > 0 {
+		keys := append([]string{channelWaitGlobalKey}, removeQueues...)
+		keys = append(keys, newQueues...)
+		pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(removeQueues))
+	}
 	if len(reservations) == 0 {
 		return nil
-	}
-	newQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] {
-		newQueues = append(newQueues, candidate.queueKey())
-	}
-	if !slices.Equal(oldQueues, newQueues) {
-		keys := append([]string{channelWaitGlobalKey}, oldQueues...)
-		keys = append(keys, newQueues...)
-		pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(oldQueues))
 	}
 	owner := uuid.NewString()
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owner)}
@@ -234,9 +334,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	return &channelPoolWaitAttempt{reservations: reservations, owner: owner, started: time.Now(), command: pipe.Eval(ctx, channelPoolWaitAcquireLua, keys, args...)}
 }
 
-func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
+func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError, bool) {
 	if attempt == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
 	result, err := attempt.command.Int64Slice()
@@ -260,14 +360,27 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 		}
 		reserved.release()
 	}
+	if len(result) == 2 && result[0] == -2 {
+		if result[1] > 0 && result[1] <= int64(len(reservations)) {
+			stale := reservations[result[1]-1].allocation
+			if index := slices.IndexFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool {
+				return candidate.ChannelID == stale.ChannelID && candidate.Allocation.EntryID == stale.EntryID
+			}); index >= 0 {
+				entry.candidateOffset = index
+			}
+		} else {
+			entry.candidateOffset = 0
+		}
+		return nil, nil, true
+	}
 	if err != nil || len(result) != 2 || result[0] < -1 {
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable), false
 	}
 	if result[0] == -1 {
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout)
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout), false
 	}
 	if selected < 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 	reserved := reservations[selected]
 	owner = fmt.Sprintf("%s|%d", owner, reserved.allocation.EntryID)
@@ -298,7 +411,7 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 	} else {
 		go lease.maintain()
 	}
-	return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil
+	return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil, false
 }
 
 // Moving a live ticket between effective pools preserves its original global
