@@ -45,6 +45,8 @@ type KeyRouteGesture = {
 /** Exact string-ID permutations, not channel priority tiers or numeric IDs. */
 export function useModelKeyRouteDrag(options: {
   items: ModelKeyRouteItem[]
+  /** The rendered projection; all items are retained for the saved permutation. */
+  visibleItems: ModelKeyRouteItem[]
   revision: string
   enabled: boolean
   save: (entryIds: string[], revision: string) => Promise<boolean>
@@ -70,6 +72,16 @@ export function useModelKeyRouteDrag(options: {
 
   function commit(next: KeyRouteDrop, revision: string): void {
     if (!latest.current.enabled) return
+    const visible = latest.current.visibleItems
+    if (
+      !visible.some((item) => item.entry_id === next.id) ||
+      !visible.some((item) => item.entry_id === next.targetId)
+    ) {
+      return
+    }
+    // Move exactly one Key in the complete snapshot. Filtering before saving or
+    // swapping visible slots would reorder/drop hidden Keys. The untouched
+    // subsequence remains identical when the moved Key is removed.
     const ids = latest.current.items.map((item) => item.entry_id)
     const remaining = ids.filter((id) => id !== next.id)
     const targetIndex = remaining.indexOf(next.targetId)
@@ -125,6 +137,8 @@ export function useModelKeyRouteDrag(options: {
         event.clientY - current.startY
       ) < 4
     ) {
+      current.drop = null
+      setDrop(null)
       return
     }
     const bounds = list.getBoundingClientRect()
@@ -182,8 +196,10 @@ export function useModelKeyRouteDrag(options: {
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') delta = 1
     if (!delta) return
     event.preventDefault()
-    const index = latest.current.items.findIndex((item) => item.entry_id === id)
-    const target = latest.current.items[index + delta]
+    const index = latest.current.visibleItems.findIndex(
+      (item) => item.entry_id === id
+    )
+    const target = latest.current.visibleItems[index + delta]
     if (index < 0 || !target) return
     commit(
       {
@@ -195,9 +211,12 @@ export function useModelKeyRouteDrag(options: {
     )
   }
 
+  const visibleIdentity = options.visibleItems
+    .map((item) => item.entry_id)
+    .join(',')
   useEffect(() => {
     cancel()
-  }, [options.enabled, options.revision, cancel])
+  }, [options.enabled, options.revision, visibleIdentity, cancel])
   useEffect(() => {
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') cancel()

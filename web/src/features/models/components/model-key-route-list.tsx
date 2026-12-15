@@ -13,8 +13,6 @@ GNU Affero General Public License for more details.
 
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
 */
 import { GripVertical } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -42,6 +40,7 @@ import type { ModelKeyRouteOrder } from '../types'
 export function ModelKeyRouteList(props: {
   model: string
   order: ModelKeyRouteOrder
+  showDisabledKeys: boolean
   enabled: boolean
   save: (entryIds: string[], revision: string) => Promise<boolean>
   onDraggingChange: (dragging: boolean) => void
@@ -50,14 +49,20 @@ export function ModelKeyRouteList(props: {
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const visibleItems = props.showDisabledKeys
+    ? props.order.items
+    : props.order.items.filter(
+        (item) => item.channel_status === 1 && item.key_status === 1
+      )
   const drag = useModelKeyRouteDrag({
     items: props.order.items,
+    visibleItems,
     revision: props.order.revision,
     enabled: props.enabled,
     save: props.save,
     onDraggingChange: props.onDraggingChange,
   })
-  if (!props.order.items.length) {
+  if (!visibleItems.length) {
     return <EmptyState title={t('No Keys available')} className='min-h-24' />
   }
 
@@ -68,9 +73,16 @@ export function ModelKeyRouteList(props: {
       aria-label={t('Keys for {{model}}', { model: props.model })}
       className='flex flex-wrap gap-2'
     >
-      {props.order.items.map((item) => {
+      {visibleItems.map((item) => {
         const channelStatus = getChannelStatusBadge(item.channel_status)
         const keyStatus = getMultiKeyStatusBadge(item.key_status)
+        const disabled = item.channel_status !== 1 || item.key_status !== 1
+        let keyDisabledReason = t(keyStatus.label)
+        if (item.key_status === 2) {
+          keyDisabledReason = t('Key disabled (manual)')
+        } else if (item.key_status === 3) {
+          keyDisabledReason = t('Key auto-disabled')
+        }
         const keyName =
           item.key_name ||
           t('Key #{{index}}', {
@@ -97,6 +109,7 @@ export function ModelKeyRouteList(props: {
             className={cn(
               'bg-background relative flex w-full min-w-0 flex-col gap-1.5',
               'rounded-lg border p-2 sm:w-52',
+              disabled && 'bg-muted/50 text-muted-foreground',
               opensChannel && 'hover:border-ring',
               drag.sourceId !== null && 'select-none',
               drag.sourceId === item.entry_id && 'opacity-50',
@@ -112,7 +125,6 @@ export function ModelKeyRouteList(props: {
                 ]
             )}
           >
-            {/* The editor button covers the card; the drag handle is a sibling. */}
             {opensChannel && (
               <Button
                 type='button'
@@ -172,9 +184,8 @@ export function ModelKeyRouteList(props: {
                   opensChannel && 'pointer-events-none'
                 )}
               >
-                <span className='text-muted-foreground'>{t('Channel')}</span>
                 <StatusBadge
-                  label={t(channelStatus.label)}
+                  label={t('Channel disabled')}
                   variant={channelStatus.variant}
                   copyable={false}
                 />
@@ -187,9 +198,8 @@ export function ModelKeyRouteList(props: {
                   opensChannel && 'pointer-events-none'
                 )}
               >
-                <span className='text-muted-foreground'>{t('Key')}</span>
                 <StatusBadge
-                  label={t(keyStatus.label)}
+                  label={keyDisabledReason}
                   variant={keyStatus.variant}
                   copyable={false}
                 />

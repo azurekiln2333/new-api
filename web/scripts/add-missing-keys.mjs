@@ -4174,6 +4174,51 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], modelListJsonTranslations[locale])
 }
 
+const modelRoutingDisabledKeysTranslations = {
+  en: {
+    'Channel disabled': 'Channel disabled',
+    'Key auto-disabled': 'Key auto-disabled',
+    'Key disabled (manual)': 'Key disabled (manual)',
+    'Show disabled Keys': 'Show disabled Keys',
+  },
+  zh: {
+    'Channel disabled': '渠道已禁用',
+    'Key auto-disabled': '密钥已自动禁用',
+    'Key disabled (manual)': '密钥已手动禁用',
+    'Show disabled Keys': '显示已禁用的密钥',
+  },
+  'zh-TW': {
+    'Channel disabled': '渠道已停用',
+    'Key auto-disabled': '金鑰已自動停用',
+    'Key disabled (manual)': '金鑰已手動停用',
+    'Show disabled Keys': '顯示已停用的金鑰',
+  },
+  fr: {
+    'Channel disabled': 'Canal désactivé',
+    'Key auto-disabled': 'Clé désactivée automatiquement',
+    'Key disabled (manual)': 'Clé désactivée manuellement',
+    'Show disabled Keys': 'Afficher les clés désactivées',
+  },
+  ja: {
+    'Channel disabled': 'チャネルは無効です',
+    'Key auto-disabled': 'キーは自動無効化されています',
+    'Key disabled (manual)': 'キーは手動無効化されています',
+    'Show disabled Keys': '無効なキーを表示',
+  },
+  ru: {
+    'Channel disabled': 'Канал отключён',
+    'Key auto-disabled': 'Ключ отключён автоматически',
+    'Key disabled (manual)': 'Ключ отключён вручную',
+    'Show disabled Keys': 'Показывать отключённые ключи',
+  },
+  vi: {
+    'Channel disabled': 'Kênh đã tắt',
+    'Key auto-disabled': 'Khóa đã tự động tắt',
+    'Key disabled (manual)': 'Khóa đã tắt thủ công',
+    'Show disabled Keys': 'Hiển thị khóa đã tắt',
+  },
+}
+
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
 async function main() {
@@ -4184,6 +4229,9 @@ async function main() {
     translationsToApply = channelHiddenTranslations
   }
   if (keyManagerR35Only) translationsToApply = keyManagerR35Translations
+  if (process.env.MODEL_ROUTING_DISABLED_KEYS_ONLY === '1') {
+    translationsToApply = modelRoutingDisabledKeysTranslations
+  }
   if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
     translationsToApply = channel429AvoidTranslations
   }
@@ -4196,6 +4244,7 @@ async function main() {
     for (const key of rawLogCapacityOnly ||
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
+    process.env.MODEL_ROUTING_DISABLED_KEYS_ONLY === '1' ||
     keyManagerR35Only
       ? []
       : retiredWordingKeys) {
