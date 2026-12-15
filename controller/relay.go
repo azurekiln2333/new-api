@@ -1714,29 +1714,44 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	if c.Writer.Written() {
 		return
 	}
-	if middleware.RespondTaskPluginError(c, taskErr) {
-		return
+	if _, pinned := c.Get(pluginruntime.ContextKeyPinnedRoute); pinned {
+		nativeError := *taskErr
+		if !service.HasLocalTaskResponse(taskErr) {
+			nativeError = projectedUpstreamTaskError(c, taskErr)
+			if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+				nativeError.Message = strings.TrimSuffix(nativeError.Message, " (request id: "+requestID+")")
+			}
+		}
+		if middleware.RespondTaskPluginError(c, &nativeError) {
+			return
+		}
 	}
 	respondTaskError(c, taskErr)
+}
+
+func projectedUpstreamTaskError(c *gin.Context, taskErr *taskdto.TaskError) taskdto.TaskError {
+	apiErr := types.WithOpenAIError(types.OpenAIError{
+		Message: taskErr.Message,
+		Type:    "upstream_error",
+		Code:    taskErr.Code,
+	}, taskErr.StatusCode)
+	// Preserve timeout identity without trusting a nested error's provenance.
+	if taskErr.Error != nil {
+		apiErr.Err = taskErr.Error
+	}
+	safeError := service.PrepareSafeClientError(c, apiErr)
+	clientError := *taskErr
+	clientError.Code = string(safeError.GetErrorCode())
+	clientError.Message = safeError.Error()
+	clientError.Data = nil
+	return clientError
 }
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	clientError := *taskErr
 	if !service.HasLocalTaskResponse(taskErr) {
-		apiErr := types.WithOpenAIError(types.OpenAIError{
-			Message: taskErr.Message,
-			Type:    "upstream_error",
-			Code:    taskErr.Code,
-		}, taskErr.StatusCode)
-		// Preserve timeout identity without trusting a nested error's provenance.
-		if taskErr.Error != nil {
-			apiErr.Err = taskErr.Error
-		}
-		safeError := service.PrepareSafeClientError(c, apiErr)
-		clientError.Code = string(safeError.GetErrorCode())
-		clientError.Message = safeError.Error()
-		clientError.Data = nil
+		clientError = projectedUpstreamTaskError(c, taskErr)
 	} else if service.IsUpstreamFirstByteTimeout(taskErr.Error) {
 		clientError.Message = i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout)
 	} else if taskErr.StatusCode == http.StatusTooManyRequests && taskErr.Code != string(types.ErrorCodeChannelCapacitySaturated) {
