@@ -46,6 +46,80 @@ const (
 	channelCapacityIncompleteKey           = "new-api:capacity:{leases}:incomplete:v3"
 )
 
+var channelCapacityTelemetryState = struct {
+	sync.Mutex
+	active     map[int]map[int64]int
+	lostOwners map[int]int
+}{
+	active:     make(map[int]map[int64]int),
+	lostOwners: make(map[int]int),
+}
+
+func channelCapacityTrackEntry(channelID int, entryID int64) {
+	if entryID <= 0 {
+		return
+	}
+	channelCapacityTelemetryState.Lock()
+	entries := channelCapacityTelemetryState.active[channelID]
+	if entries == nil {
+		entries = make(map[int64]int)
+		channelCapacityTelemetryState.active[channelID] = entries
+	}
+	entries[entryID]++
+	channelCapacityTelemetryState.Unlock()
+}
+
+func channelCapacityReleaseEntry(channelID int, entryID int64) {
+	if entryID <= 0 {
+		return
+	}
+	channelCapacityTelemetryState.Lock()
+	entries := channelCapacityTelemetryState.active[channelID]
+	if remaining := entries[entryID] - 1; remaining > 0 {
+		entries[entryID] = remaining
+	} else {
+		delete(entries, entryID)
+	}
+	if len(entries) == 0 {
+		delete(channelCapacityTelemetryState.active, channelID)
+	}
+	channelCapacityTelemetryState.Unlock()
+}
+
+func channelCapacityMarkLostOwner(channelID int) {
+	channelCapacityTelemetryState.Lock()
+	channelCapacityTelemetryState.lostOwners[channelID]++
+	channelCapacityTelemetryState.Unlock()
+}
+
+func channelCapacityClearLostOwner(channelID int) {
+	channelCapacityTelemetryState.Lock()
+	if remaining := channelCapacityTelemetryState.lostOwners[channelID] - 1; remaining > 0 {
+		channelCapacityTelemetryState.lostOwners[channelID] = remaining
+	} else {
+		delete(channelCapacityTelemetryState.lostOwners, channelID)
+	}
+	channelCapacityTelemetryState.Unlock()
+}
+
+func channelCapacityHasLostOwner(channelID int) bool {
+	channelCapacityTelemetryState.Lock()
+	defer channelCapacityTelemetryState.Unlock()
+	return channelCapacityTelemetryState.lostOwners[channelID] > 0
+}
+
+func channelCapacityLocalEntries(channelIDs []int) map[int][]int64 {
+	channelCapacityTelemetryState.Lock()
+	defer channelCapacityTelemetryState.Unlock()
+	entries := make(map[int][]int64, len(channelIDs))
+	for _, channelID := range channelIDs {
+		for entryID := range channelCapacityTelemetryState.active[channelID] {
+			entries[channelID] = append(entries[channelID], entryID)
+		}
+	}
+	return entries
+}
+
 type channelCapacityPhase string
 
 const (
@@ -377,9 +451,12 @@ func (l *ChannelCapacityLease) retainCountingHandle() context.CancelFunc {
 func (l *ChannelCapacityLease) trackKey(entryID int64) {
 	if l.entryID == 0 && entryID > 0 {
 		l.entryID = entryID
+		channelCapacityTrackEntry(l.channelID, entryID)
 	}
 }
-func (l *ChannelCapacityLease) releaseKey() {}
+func (l *ChannelCapacityLease) releaseKey() {
+	channelCapacityReleaseEntry(l.channelID, l.entryID)
+}
 func (l *ChannelCapacityLease) releaseCountingHandle() {
 	l.handleMu.Lock()
 	if l.drained {
@@ -417,6 +494,7 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 		<-l.done
 	}
 	defer l.releaseWaitProbe()
+	defer l.releaseKey()
 	if l.client == nil {
 		return
 	}
@@ -428,8 +506,13 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 		}
 	}
 	cancel()
+	l.telemetryMu.Lock()
+	lost := l.telemetryLost
+	l.telemetryMu.Unlock()
 	if err != nil {
-		l.scheduleReleaseCleanup(true, false, channelCapacityRedisErrorClass(err))
+		l.scheduleReleaseCleanup(true, lost, channelCapacityRedisErrorClass(err))
+	} else if lost {
+		channelCapacityClearLostOwner(l.channelID)
 	}
 	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
 	_ = l.client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
@@ -439,7 +522,7 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 	// recovery tick.
 	notifyChannelWaitRelease(l.client)
 }
-func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, _ bool, errorClass string) bool {
+func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOwner bool, errorClass string) bool {
 	if l.client == nil || !l.releaseRetryStarted.CompareAndSwap(false, true) {
 		return false
 	}
@@ -449,6 +532,9 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, _ bool, err
 	deadline := time.Now().Add(channelCapacityLeaseTTL)
 	go func() {
 		defer close(cleanupDone)
+		if clearLostOwner {
+			defer channelCapacityClearLostOwner(l.channelID)
+		}
 		logChannelCapacityRedisError(l.control, l.channelID, channelCapacityReleasePhase, errorClass)
 		for time.Until(deadline) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
@@ -810,14 +896,28 @@ func (l *ChannelCapacityLease) publishTelemetryMarker() error {
 	defer cancel()
 	return channelCapacityMarkerScript.Run(ctx, l.client, []string{l.markerKey}, l.owner, channelCapacityMarkerTTL.Milliseconds()).Err()
 }
-func (l *ChannelCapacityLease) markTelemetryLost() { l.telemetryLost = true }
+func (l *ChannelCapacityLease) markTelemetryLost() {
+	l.telemetryMu.Lock()
+	first := !l.telemetryLost
+	l.telemetryLost = true
+	l.telemetryMu.Unlock()
+	if first {
+		channelCapacityMarkLostOwner(l.channelID)
+	}
+}
 func (l *ChannelCapacityLease) reconcileTelemetry(_ bool) bool {
 	ctx, cancel := context.WithTimeout(l.control, channelCapacityMarkerTimeout)
 	defer cancel()
 	if err := l.client.ZRem(ctx, l.markerKey, l.owner).Err(); err != nil {
 		return false
 	}
+	l.telemetryMu.Lock()
+	lost := l.telemetryLost
 	l.telemetryLost, l.telemetryMarker = false, false
+	l.telemetryMu.Unlock()
+	if lost {
+		channelCapacityClearLostOwner(l.channelID)
+	}
 	return true
 }
 func (l *ChannelCapacityLease) refreshUnlimited() bool {
@@ -836,7 +936,7 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 		l.telemetryRegistered = true
 		return l.reconcileTelemetry(l.telemetryMarker)
 	}
-	l.telemetryLost = true
+	l.markTelemetryLost()
 	if l.publishTelemetryMarker() == nil {
 		l.telemetryMarker = true
 	}
