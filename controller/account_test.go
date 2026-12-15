@@ -524,7 +524,12 @@ func TestCPAManagementKeyVerification(t *testing.T) {
 			path := "/api/cpa/settings"
 			input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-initial"}
 			if source {
-				response := accountManagementRequest(t, router, http.MethodPost, "/api/cpa/sources", token, "", input)
+				creation := input
+				creation.Revision = "source:create"
+				operation, err := service.CPASettingsOperation(creation)
+				require.NoError(t, err)
+				proof := issueSecurityEnrollmentProof(t, identity, operation, "password")
+				response := accountManagementRequest(t, router, http.MethodPost, "/api/cpa/sources", token, proof, input)
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				var result struct {
 					Data model.CPASourceView `json:"data"`
