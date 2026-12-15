@@ -43,7 +43,8 @@ import type { ChannelConcurrencyLastKnown, ConcurrencyReading } from '../types'
 export function ChannelConcurrencyNumber(props: {
   reading: ConcurrencyReading | null
   lastKnown: ChannelConcurrencyLastKnown | undefined
-  locale: string
+  /** Interface locale from `toIntlLocale`, absent when the tag is unusable. */
+  locale: string | undefined
 }) {
   const { t } = useTranslation()
   const live =
@@ -55,9 +56,7 @@ export function ChannelConcurrencyNumber(props: {
   if (current === undefined) {
     return <span className='text-muted-foreground'>-</span>
   }
-  const limit = live
-    ? live.limit
-    : (props.lastKnown?.limit ?? null)
+  const limit = live ? live.limit : (props.lastKnown?.limit ?? null)
   const scope = live ? live.scope : props.lastKnown?.scope
   const sampleTime = live ? live.sampleTime : (props.lastKnown?.sampleTime ?? 0)
   const label =

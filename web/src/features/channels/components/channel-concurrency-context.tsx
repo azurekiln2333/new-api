@@ -30,12 +30,12 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import { ChannelConcurrencyNumber } from './channel-concurrency-number'
 import type {
   ChannelConcurrencyEntry,
   ChannelConcurrencyLastKnown,
   ConcurrencyReading,
 } from '../types'
+import { ChannelConcurrencyNumber } from './channel-concurrency-number'
 
 export type ChannelConcurrencyContextValue = {
   entriesById: Record<number, ChannelConcurrencyEntry>
