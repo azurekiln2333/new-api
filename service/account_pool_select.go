@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // AccountPoolCandidates is the pure pre-admission filter and ordering boundary
@@ -67,4 +68,86 @@ func AccountPoolCandidates(accounts []model.Account, boundAccountIDs []int, plat
 		return cmp.Compare(left.Id, right.Id)
 	})
 	return candidates
+}
+
+// AccountPoolCandidate retains the account's own defaults separately from this
+// channel's resolved scheduling policy. It is neither a credential nor a lease.
+type AccountPoolCandidate struct {
+	Account  model.Account
+	Priority int
+	Weight   int
+}
+
+func AccountPoolBoundCandidates(accounts []model.Account, pool *dto.ChannelAccountPool, now time.Time) ([]AccountPoolCandidate, error) {
+	bindings, err := pool.NormalizedBindings()
+	if err != nil || pool == nil {
+		return nil, err
+	}
+	ids := make([]int, 0, len(bindings))
+	overrides := make(map[int]dto.ChannelAccountBinding, len(bindings))
+	for _, binding := range bindings {
+		if binding.Enabled != nil && !*binding.Enabled || binding.Weight != nil && *binding.Weight == 0 {
+			continue
+		}
+		ids = append(ids, binding.AccountID)
+		overrides[binding.AccountID] = binding
+	}
+	eligible := AccountPoolCandidates(accounts, ids, pool.Platform, now)
+	candidates := make([]AccountPoolCandidate, 0, len(eligible))
+	for _, account := range eligible {
+		binding := overrides[account.Id]
+		priority, weight := account.Priority, 1
+		if binding.Priority != nil {
+			priority = *binding.Priority
+		}
+		if binding.Weight != nil {
+			weight = *binding.Weight
+		}
+		candidates = append(candidates, AccountPoolCandidate{Account: account, Priority: priority, Weight: weight})
+	}
+	slices.SortStableFunc(candidates, func(left, right AccountPoolCandidate) int {
+		if order := cmp.Compare(left.Priority, right.Priority); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(left.Account.LastUsedAt, right.Account.LastUsedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(left.Account.Id, right.Account.Id)
+	})
+	return candidates, nil
+}
+
+// DrawAccountPoolCandidate accepts an externally drawn deterministic ticket.
+// Only the lowest priority tier participates; full/tried accounts must first be
+// removed by the admission owner. There is no all-zero fallback.
+func DrawAccountPoolCandidate(candidates []AccountPoolCandidate, ticket int) (AccountPoolCandidate, error) {
+	if len(candidates) == 0 || len(candidates) > dto.MaxChannelPoolAccounts || ticket < 0 {
+		return AccountPoolCandidate{}, dto.ErrChannelAccountPoolInvalid
+	}
+	priority := candidates[0].Priority
+	for _, candidate := range candidates {
+		priority = min(priority, candidate.Priority)
+		if candidate.Priority < 0 || candidate.Weight < 0 || candidate.Weight > dto.MaxChannelPoolWeight {
+			return AccountPoolCandidate{}, dto.ErrChannelAccountPoolInvalid
+		}
+	}
+	total := 0
+	for _, candidate := range candidates {
+		if candidate.Priority == priority {
+			total += candidate.Weight
+		}
+	}
+	if ticket >= total {
+		return AccountPoolCandidate{}, dto.ErrChannelAccountPoolInvalid
+	}
+	for _, candidate := range candidates {
+		if candidate.Priority != priority {
+			continue
+		}
+		if ticket < candidate.Weight {
+			return candidate, nil
+		}
+		ticket -= candidate.Weight
+	}
+	return AccountPoolCandidate{}, dto.ErrChannelAccountPoolInvalid
 }

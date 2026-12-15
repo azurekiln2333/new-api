@@ -1503,7 +1503,7 @@ func (channel *Channel) PreserveUpstreamSettings(previous *Channel) error {
 		}
 	}
 	changed := false
-	for _, field := range []string{"base_urls", "homepage_url"} {
+	for _, field := range []string{"base_urls", "homepage_url", "account_pool"} {
 		if _, present := submitted[field]; present {
 			continue
 		}
@@ -1542,6 +1542,9 @@ func (channel *Channel) GetStatusCodeMapping() string {
 
 func (channel *Channel) Insert() error {
 	err := DB.Session(&gorm.Session{Logger: gormlogger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := ValidateChannelAccountPool(tx, channel); err != nil {
+			return err
+		}
 		channel.ChannelInfo.KeyEntryRevision = 0
 		if err := tx.Create(channel).Error; err != nil {
 			return err
@@ -1951,7 +1954,10 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
 
-	if common.MemoryCacheEnabled && check == nil {
+	// Enabling publishes only after the locked staging check commits. An old
+	// cache must never be enabled before the owning row rejects a staged pool.
+	publishAfterCommit := check != nil || status == common.ChannelStatusEnabled
+	if common.MemoryCacheEnabled && !publishAfterCommit {
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
 			return false
@@ -1959,6 +1965,9 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 		// A request failure must not replace an admin's manual disable;
 		// otherwise automatic recovery could re-enable the channel later.
 		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
+			return false
+		}
+		if err := ValidateChannelAccountPoolStatus(channelCache, status); err != nil {
 			return false
 		}
 		if channelCache.ChannelInfo.IsMultiKey {
@@ -2002,6 +2011,9 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
 			return nil, nil
 		}
+		if err := ValidateChannelAccountPoolStatus(channel, status); err != nil {
+			return nil, err
+		}
 		// The master runs a plugin's scheduled hook when a key is disabled
 		// automatically, so another node's disable reaches it within seconds.
 		if status == common.ChannelStatusAutoDisabled && !common.IsMasterNode && channelPluginHasHook(channel, "scheduled") {
@@ -2037,16 +2049,18 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 	}
 	var written bool
 	var err error
-	if check == nil {
+	if !publishAfterCommit {
 		written, err = UpdateChannelOtherInfo(channelId, update)
 	} else {
 		written, err = UpdateChannelOtherInfoLocked(ctx, channelId, update)
 	}
 	shouldUpdateAbilities = shouldUpdateAbilities && written
-	if written && check != nil {
+	if written && publishAfterCommit {
 		// Publish only the status fields after the guarded write commits. Never
 		// let an obsolete result mutate cache before its database check.
-		bump = true
+		if check != nil {
+			bump = true
+		}
 		publishChannelStatus(&source, committed)
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -2151,12 +2165,38 @@ func channelPluginHasHook(ch *Channel, hook string) bool {
 }
 
 func EnableChannelByTag(tag string) error {
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusEnabled).Error
-	if err != nil {
-		return err
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	err := DB.Session(&gorm.Session{Logger: gormlogger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		var channels []Channel
+		if err := lockForUpdate(tx).Select("id", "type", "status", "setting").Where("tag = ?", tag).Order("id").Find(&channels).Error; err != nil {
+			return err
+		}
+		ids := make([]int, len(channels))
+		for i := range channels {
+			if err := ValidateChannelAccountPoolStatus(&channels[i], common.ChannelStatusEnabled); err != nil {
+				return err
+			}
+			ids[i] = channels[i].Id
+		}
+		for chunk := range slices.Chunk(ids, 200) {
+			if err := tx.Model(&Channel{}).Where("id IN ?", chunk).Update("status", common.ChannelStatusEnabled).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&Ability{}).Where("channel_id IN ?", chunk).Update("enabled", true).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		BumpSyncTopic(SyncTopicChannels)
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = UpdateAbilityStatusByTag(tag, true)
 	return err
 }
 
@@ -2446,6 +2486,9 @@ func (channel *Channel) NormalizeUpstreamSettings() error {
 }
 
 func (channel *Channel) ValidateSettings() error {
+	if _, err := channel.AccountPoolSettings(); err != nil {
+		return err
+	}
 	if err := channel.NormalizeUpstreamSettings(); err != nil {
 		return err
 	}
@@ -2467,6 +2510,11 @@ func (channel *Channel) ValidateSettings() error {
 	}
 	if err := common.ValidateChannelSupportedEndpoints(channel.Type, channelParams); err != nil {
 		return err
+	}
+	if channel.Type != 0 {
+		if err := channel.ValidateAccountPoolSettings(); err != nil {
+			return err
+		}
 	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {

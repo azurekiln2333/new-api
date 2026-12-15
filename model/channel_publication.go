@@ -320,6 +320,10 @@ func BatchInsertChannelsWithAudit(channels []Channel, publication BatchChannelPu
 		end := min(start+50, len(channels))
 		chunk := make([]*Channel, 0, end-start)
 		for i := start; i < end; i++ {
+			if err := ValidateChannelAccountPool(tx, &channels[i]); err != nil {
+				tx.Rollback()
+				return err
+			}
 			chunk = append(chunk, &channels[i])
 		}
 		if err := tx.Create(&chunk).Error; err != nil {
@@ -479,6 +483,9 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 		if status == common.ChannelStatusAutoDisabled && stored.Status == common.ChannelStatusManuallyDisabled {
 			return nil
 		}
+		if err := ValidateChannelAccountPoolStatus(stored, status); err != nil {
+			return err
+		}
 		info := stored.GetOtherInfo()
 		overridesKeyExhaustion := stored.ChannelInfo.IsMultiKey &&
 			status == common.ChannelStatusManuallyDisabled && reason != ChannelStatusReasonAllKeysDisabled &&
@@ -529,6 +536,8 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 // optional key/mode edit reconciled against the authoritative allocation rows in
 // the same transaction.
 type ChannelConfigEdit struct {
+	// Context optionally bounds the transaction, including staged pool CAS writes.
+	Context context.Context
 	// Apply writes the requested configuration columns onto the freshly read row.
 	// It runs inside the transaction after the row is locked, so a stale request
 	// snapshot cannot put back a key or scope another writer replaced. baseline is
@@ -561,9 +570,13 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 	defer pollingLock.Unlock()
 	var committed *Channel
 	var keyChanged bool
-	err := ChannelBudgetTransaction(context.Background(), channelID, func(tx *gorm.DB) error {
+	err := ChannelBudgetTransaction(edit.Context, channelID, func(tx *gorm.DB) error {
+		tx = tx.Session(&gorm.Session{Logger: logger.Discard})
 		var stored Channel
 		if err := tx.First(&stored, channelID).Error; err != nil {
+			return err
+		}
+		if _, err := stored.AccountPoolSettings(); err != nil {
 			return err
 		}
 		// baseline keeps the locked row as committed before this edit, so a
@@ -576,7 +589,7 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 				}
 			}
 			if edit.Apply == nil {
-				return nil
+				return ValidateChannelAccountPoolStatus(channel, channel.Status)
 			}
 			if err := edit.Apply(&baseline, channel); err != nil {
 				return err
@@ -587,6 +600,9 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 				return err
 			}
 			if err := channel.NormalizeUpstreamSettings(); err != nil {
+				return err
+			}
+			if err := channel.ValidateAccountPoolSettings(); err != nil {
 				return err
 			}
 			if channel.Type != constant.ChannelTypeOpenAI && channel.Type != constant.ChannelTypeAnthropic {

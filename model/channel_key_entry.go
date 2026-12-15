@@ -902,6 +902,9 @@ func UpdateChannelAllocationStatusChecked(ctx context.Context, selected ChannelA
 	var source Channel
 	committed, _, err := mutateChannelKeyEntries(ctx, selected.ChannelID, 0, func(_ *gorm.DB, current *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
 		source = *current
+		if err := ValidateChannelAccountPoolStatus(current, status); err != nil {
+			return nil, nil, err
+		}
 		if check != nil && !check(current) {
 			return nil, nil, nil
 		}
@@ -1131,6 +1134,9 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 		if err := tx.First(&updated, channelID).Error; err != nil {
 			return err
 		}
+		if _, err := updated.AccountPoolSettings(); err != nil {
+			return err
+		}
 		if updated.ChannelInfo.KeyEntryRevision == 0 {
 			if err := CreateChannelKeyEntries(tx, &updated); err != nil {
 				return err
@@ -1152,8 +1158,16 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 			}
 			return 0
 		})
+		before := updated
+		beforeEntries := slices.Clone(entries)
 		next, retired, err := mutate(tx, &updated, entries)
 		if err != nil {
+			return err
+		}
+		if err := ValidateChannelAccountPoolStatus(&updated, updated.Status); err != nil {
+			return err
+		}
+		if err := ValidateChannelAccountPoolEnableTransition(&before, beforeEntries, &updated, next); err != nil {
 			return err
 		}
 		if next == nil && retired == nil {

@@ -159,6 +159,9 @@ func saveManagedKeyStatus(channelID int, change func(stored *model.Channel) erro
 		if err := change(stored); err != nil {
 			return nil, err
 		}
+		if err := model.ValidateChannelAccountPoolStatus(stored, stored.Status); err != nil {
+			return nil, err
+		}
 		statusChanged, enabled = stored.Status != status, stored.Status == common.ChannelStatusEnabled
 		return map[string]any{"status": stored.Status, "channel_info": stored.ChannelInfo}, nil
 	})
@@ -996,6 +999,24 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	if addChannelRequest.Channel != nil {
+		pool, poolErr := addChannelRequest.Channel.AccountPoolSettings()
+		if poolErr != nil {
+			writeChannelAccountPoolError(c, poolErr)
+			return
+		}
+		if pool != nil {
+			if err := channelAccountPoolSessionError(c); err != nil {
+				writeChannelAccountPoolError(c, err)
+				return
+			}
+			if err := addChannelRequest.Channel.ValidateAccountPoolSettings(); err != nil {
+				writeChannelAccountPoolError(c, err)
+				return
+			}
+		}
+	}
+
 	// Binding a plugin needs the same permission on a New API channel as the
 	// type-61 channel dedicated to it.
 	if addChannelRequest.Channel != nil &&
@@ -1115,6 +1136,10 @@ func AddChannel(c *gin.Context) {
 		Audit: actor.draft("channel.create", createAuditParams, true),
 	})
 	if err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) || errors.Is(err, model.ErrChannelAccountPoolStorage) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -1267,6 +1292,10 @@ func EnableTagChannels(c *gin.Context) {
 	}
 	err = model.EnableChannelByTag(channelTag.Tag)
 	if err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -1420,17 +1449,25 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if _, err := originChannel.AccountPoolSettings(); err != nil {
+		writeChannelAccountPoolError(c, err)
+		return
+	}
 	channelToValidate := &channel.Channel
 	if channel.Type == 0 && channel.Setting != nil {
 		var setting dto.ChannelSettings
 		if common.UnmarshalJsonStr(*channel.Setting, &setting) == nil &&
 			(len(setting.SupportedEndpoints) > 0 || len(setting.BaseURLs) > 0 || setting.HomepageURL != "") {
-			checked := channel.Channel
+			checked := *channelToValidate
 			checked.Type = originChannel.Type
 			channelToValidate = &checked
 		}
 	}
-	if err := validateChannel(channelToValidate, false); err != nil {
+	if err := validateChannelAccountPoolPatch(channelToValidate); err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -1460,7 +1497,15 @@ func UpdateChannel(c *gin.Context) {
 	// Always copy the original ChannelInfo so that fields like IsMultiKey and MultiKeySize are retained.
 	channel.ChannelInfo = originChannel.ChannelInfo
 
-	if channelHasSensitiveChanges(&channel, originChannel, requestData) && !requireChannelSensitiveWrite(c) {
+	hasSensitiveChanges := channelHasSensitiveChanges(&channel, originChannel, requestData)
+	poolFieldSubmitted, err := preserveUnchangedChannelAccountPool(&channel.Channel, originChannel)
+	if err != nil {
+		writeChannelAccountPoolError(c, err)
+		return
+	}
+	// An explicit pool member is authorized against the real locked delta
+	// before sensitive-write errors can mask the Root-session requirement.
+	if !poolFieldSubmitted && hasSensitiveChanges && !requireChannelSensitiveWrite(c) {
 		return
 	}
 	// Unchanged sensitive values carry no edit intent: preserve a concurrent
@@ -1627,8 +1672,14 @@ func UpdateChannel(c *gin.Context) {
 	// updateDraft records the change set the same way regardless of which fields
 	// the request supplied; the committed row supplies the final values in Prepare.
 	auditActor := snapshotChannelAuditActor(c)
+	var poolValidationTx *gorm.DB
 	edit := model.ChannelConfigEdit{
+		Context: c.Request.Context(),
 		EditKeys: func(tx *gorm.DB, stored *model.Channel) error {
+			poolValidationTx = tx
+			if !keyChanged && !modeChanged && !toMultiKey {
+				return nil
+			}
 			if channel.ExpectedRevision != nil && *channel.ExpectedRevision != stored.ChannelInfo.KeyEntryRevision {
 				return model.ErrChannelKeyEntryRevisionStale
 			}
@@ -1680,6 +1731,9 @@ func UpdateChannel(c *gin.Context) {
 			mergedSetting := stored.Setting
 			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
+			if err := validateChannelAccountPoolEdit(c, poolValidationTx, baseline, stored, poolFieldSubmitted && hasSensitiveChanges); err != nil {
+				return err
+			}
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
 			auditBaseline = baseline
@@ -1693,11 +1747,16 @@ func UpdateChannel(c *gin.Context) {
 			return auditActor.draft("channel.update", updateAuditParams(stored, auditBaseline), true), nil
 		},
 	}
-	if !keyChanged && !modeChanged && !toMultiKey {
-		edit.EditKeys = nil
-	}
 	updated, err := model.UpdateChannelConfigAtomic(channel.Id, edit)
 	if err != nil {
+		if errors.Is(err, errChannelAccountPoolRootSessionRequired) || errors.Is(err, model.ErrChannelAccountPoolInvalid) ||
+			errors.Is(err, model.ErrChannelAccountPoolStaging) || errors.Is(err, model.ErrChannelAccountPoolStorage) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
+		if errors.Is(err, errChannelAccountPoolSensitiveWriteDenied) {
+			return
+		}
 		if keyChanged || modeChanged || toMultiKey {
 			channelKeyManageError(c, err)
 			return
@@ -1844,6 +1903,10 @@ func UpdateChannelStatus(c *gin.Context) {
 	// before the response returned.
 	changed, err := model.UpdateChannelStatusAtomic(id, req.Status, "manual operation")
 	if err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -1903,6 +1966,10 @@ func BatchUpdateChannelStatus(c *gin.Context) {
 		// channel table before responding.
 		changed, err := model.UpdateChannelStatusAtomic(id, req.Status, "manual batch operation")
 		if err != nil {
+			if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) {
+				writeChannelAccountPoolError(c, err)
+				return
+			}
 			common.ApiError(c, err)
 			return
 		}
@@ -2301,6 +2368,21 @@ func CopyChannel(c *gin.Context) {
 		common.ApiErrorT(c, "Failed to fetch channel. Please try again later")
 		return
 	}
+	pool, poolErr := origin.AccountPoolSettings()
+	if poolErr != nil {
+		writeChannelAccountPoolError(c, poolErr)
+		return
+	}
+	if pool != nil {
+		if err := channelAccountPoolSessionError(c); err != nil {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
+		if err := origin.ValidateAccountPoolSettings(); err != nil {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
+	}
 	if (origin.Type == constant.ChannelTypeTaskPlugin || len(origin.GetSetting().TaskPluginBindings()) > 0) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "task plugin channels require the task_plugin.bind permission"})
@@ -2355,6 +2437,10 @@ func CopyChannel(c *gin.Context) {
 
 	// insert
 	if err := clone.Insert(); err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) || errors.Is(err, model.ErrChannelAccountPoolStaging) || errors.Is(err, model.ErrChannelAccountPoolStorage) {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return
@@ -2639,6 +2725,14 @@ func ManageMultiKeys(c *gin.Context) {
 		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
+	}
+	if request.Action == "enable_key" || request.Action == "enable_all_keys" {
+		// Reject before legacy allocation migration or audit. The model repeats
+		// the guard against the locked post-mutation row and entry statuses.
+		if err := model.ValidateChannelAccountPoolStatus(channel, common.ChannelStatusEnabled); err != nil {
+			writeChannelAccountPoolError(c, err)
+			return
+		}
 	}
 	if request.Action != "get_key_status" {
 		if err := model.EnsureChannelKeyEntries(channel); err != nil {
