@@ -26,6 +26,7 @@ func ResolveUserUsableGroups(userGroup string, manual, specialSettings map[strin
 		groupsCopy = make(map[string]string)
 	}
 	if userGroup == "" {
+		setting.ApplyGroupDescriptions(groupsCopy)
 		return groupsCopy
 	}
 	if level, ranked := levels[userGroup]; ranked {
@@ -55,6 +56,7 @@ func ResolveUserUsableGroups(userGroup string, manual, specialSettings map[strin
 	if _, ok := groupsCopy[userGroup]; !ok {
 		groupsCopy[userGroup] = "User group"
 	}
+	setting.ApplyGroupDescriptions(groupsCopy)
 	return groupsCopy
 }
 

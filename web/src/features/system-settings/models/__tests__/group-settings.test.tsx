@@ -60,6 +60,8 @@ const defaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
+  GroupDescriptions: '{}',
+  GroupLevels: '{"default":0,"vip":1}',
   GroupGroupRatio: '{}',
   AutoGroups: '["default","vip"]',
   MaxTokenAutoGroups: 5,
@@ -86,6 +88,8 @@ const schema = z.object({
   GroupRatio: z.string(),
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
+  GroupDescriptions: z.string(),
+  GroupLevels: z.string(),
   GroupGroupRatio: z.string(),
   AutoGroups: z.string(),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
@@ -245,13 +249,17 @@ describe('group settings workspace', () => {
     expect(
       screen.queryByRole('table', { name: 'Pricing groups' })
     ).not.toBeInTheDocument()
-    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    await user.click(
+      screen.getByRole('tab', { name: 'Special usable group rules' })
+    )
     await user.click(screen.getByRole('button', { name: 'Add rule' }))
     expect(
       screen.getAllByRole('combobox', { name: 'Group name' })
     ).toHaveLength(2)
     await user.click(pricing)
-    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    await user.click(
+      screen.getByRole('tab', { name: 'Special usable group rules' })
+    )
     expect(
       screen.getAllByRole('combobox', { name: 'Group name' })
     ).toHaveLength(2)
@@ -430,30 +438,36 @@ describe('group settings workspace', () => {
   })
 })
 
-it('preserves manual drafts after saving levels and receiving unchanged group defaults', async () => {
+it('saves rank, non-global descriptions and manual drafts in one pricing batch', async () => {
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   const initial = {
     ...defaults,
+    UserUsableGroups: '{"default":"Standard access"}',
     GroupSpecialUsableGroup: '{"vip":{"+:default":"Standard"}}',
   }
   const { rerender } = render(<RatioCardFixture groupDefaults={initial} />)
-  await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+  await user.click(
+    screen.getByRole('tab', { name: 'Special usable group rules' })
+  )
   const description = screen.getByRole('textbox', { name: 'Description' })
   await user.clear(description)
   await user.type(description, 'Draft access')
   await user.click(screen.getByRole('button', { name: 'Add rule' }))
-  const level = await screen.findByRole('spinbutton', { name: 'Level for vip' })
-  fireEvent.change(level, { target: { value: '2' } })
-  await user.click(screen.getByRole('button', { name: 'Save group levels' }))
-  await waitFor(() =>
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'GroupLevels',
-      value: '{"default":0,"vip":2}',
-    })
+  await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
+  await user.click(screen.getByRole('button', { name: 'Move vip up' }))
+  await user.type(
+    screen.getAllByRole('textbox', { name: 'Group description' })[0],
+    'Members only'
   )
-
+  expect(api.put).not.toHaveBeenCalled()
   rerender(<RatioCardFixture groupDefaults={{ ...initial }} />)
+  expect(screen.getAllByRole('textbox', { name: 'Group name' })[0]).toHaveValue(
+    'vip'
+  )
+  await user.click(
+    screen.getByRole('tab', { name: 'Special usable group rules' })
+  )
   expect(
     screen
       .getAllByRole<HTMLInputElement>('textbox', { name: 'Description' })
@@ -462,16 +476,21 @@ it('preserves manual drafts after saving levels and receiving unchanged group de
   expect(screen.getAllByRole('combobox', { name: 'Group name' })).toHaveLength(
     2
   )
+  await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
   await user.click(screen.getByRole('button', { name: 'Save group settings' }))
-  await waitFor(() =>
-    expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [
-        {
-          key: 'group_ratio_setting.group_special_usable_group',
-          value: '{"vip":{"+:default":"Draft access"}}',
-        },
-      ],
-    })
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+    options: [
+      { key: 'GroupDescriptions', value: '{"vip":"Members only"}' },
+      { key: 'GroupLevels', value: '{"vip":1,"default":2}' },
+      {
+        key: 'group_ratio_setting.group_special_usable_group',
+        value: '{"vip":{"+:default":"Draft access"}}',
+      },
+    ],
+  })
+  await user.click(
+    screen.getByRole('tab', { name: 'Special usable group rules' })
   )
 
   rerender(
@@ -549,8 +568,8 @@ it('keeps unfinished manual rules when the parent echoes the current serialized 
   )
 })
 
-it('edits group levels, rejects fractions and previews the server permission result', async () => {
-  vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+it('previews the current pricing draft and hides stale results after reordering', async () => {
+  const user = userEvent.setup()
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: ['vip'] },
   })
@@ -561,74 +580,145 @@ it('edits group levels, rejects fractions and previews the server permission res
       }}
     />
   )
-  await userEvent.click(screen.getByRole('tab', { name: 'Group visibility' }))
-  const input = await screen.findByRole('spinbutton', { name: 'Level for vip' })
-  expect(input).toHaveValue(1)
-  fireEvent.change(input, { target: { value: '1.5' } })
-  expect(
-    screen.getByRole('button', { name: 'Save group levels' })
-  ).toBeDisabled()
-  fireEvent.change(input, { target: { value: '2' } })
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Save group levels' })
-  )
-  await waitFor(() =>
-    expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'GroupLevels',
-      value: '{"default":0,"vip":2}',
-    })
+  await user.click(
+    screen.getByRole('tab', { name: 'Special usable group rules' })
   )
   expect(screen.getByText('Hidden')).toBeVisible()
-  expect(api.put).not.toHaveBeenCalledWith(
-    '/api/option/',
-    expect.objectContaining({
-      key: 'group_ratio_setting.group_special_usable_group',
-    })
+  expect(
+    screen.queryByRole('button', { name: 'Preview visible groups' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
+  expect(screen.queryByText('Save group levels')).not.toBeInTheDocument()
+  expect(screen.queryByText(/Global manual grants:/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Move vip up' }))
+  await user.click(
+    screen.getByRole('combobox', { name: 'Select user group to preview' })
   )
-  const select = screen.getByRole('combobox', {
-    name: 'Select user group to preview',
-  })
-  await userEvent.click(select)
-  await userEvent.click(screen.getByRole('option', { name: 'vip' }))
-  await userEvent.click(
+  await user.click(screen.getByRole('option', { name: 'vip' }))
+  await user.click(
     screen.getByRole('button', { name: 'Preview visible groups' })
   )
   expect(await screen.findByRole('status')).toHaveTextContent('vip')
-  expect(api.post).toHaveBeenCalledWith(
-    '/api/group/preview',
-    expect.objectContaining({
-      user_group: 'vip',
-      levels: { default: 0, vip: 2 },
-      usable_groups: { default: 'Standard access', vip: 'Premium access' },
-      special_groups: { vip: { '-:default': 'remove' } },
-    })
-  )
-  fireEvent.change(input, { target: { value: '' } })
+  expect(api.post).toHaveBeenCalledWith('/api/group/preview', {
+    user_group: 'vip',
+    levels: { vip: 1, default: 2 },
+    usable_groups: { default: 'Standard access', vip: 'Premium access' },
+    special_groups: { vip: { '-:default': 'remove' } },
+  })
+  await user.click(screen.getByRole('button', { name: 'Move vip down' }))
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Save group levels' })
-  )
-  await waitFor(() =>
-    expect(api.put).toHaveBeenLastCalledWith('/api/option/', {
-      key: 'GroupLevels',
-      value: '{"default":0}',
-    })
-  )
 })
 
-it('explains global manual grants and opens their existing pricing controls', async () => {
+it('sorts legacy levels, excludes auto and keeps full-list positions while filtering', async () => {
   const user = userEvent.setup()
-  render(<Fixture />)
-  await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
-  expect(
-    await screen.findByText(
-      'Global manual grants: default, vip. These groups are available regardless of level unless explicitly hidden. Edit User selectable in Pricing groups to change this list.'
-    )
-  ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Pricing groups' }))
-  expect(screen.getByRole('tab', { name: 'Pricing groups' })).toHaveAttribute(
-    'aria-selected',
-    'true'
+  const onSave = vi.fn(async (_values: typeof defaults) => {})
+  render(
+    <Fixture
+      initial={{
+        GroupRatio: '{"auto":1,"default":1,"vip":0.8,"guest":1}',
+        GroupLevels: '{"default":99,"vip":-3,"retired":10}',
+      }}
+      onSave={onSave}
+    />
   )
-  expect(screen.getByRole('table', { name: 'Pricing groups' })).toBeVisible()
+  const table = within(screen.getByRole('table', { name: 'Pricing groups' }))
+  const headers = table.getAllByRole('columnheader')
+  expect(headers[0]).toHaveTextContent('Level')
+  expect(headers[1]).toHaveTextContent('Group name')
+  expect(
+    table
+      .getAllByRole<HTMLInputElement>('textbox', { name: 'Group name' })
+      .map((input) => input.value)
+  ).toEqual(['vip', 'default', 'guest', 'auto'])
+  const rows = table.getAllByRole('row').slice(1)
+  expect(
+    rows.map((row) => within(row).getAllByRole('cell')[0].textContent)
+  ).toEqual(['1', '2', '3', '-'])
+  for (const name of [
+    'Move vip up',
+    'Move guest down',
+    'Move auto up',
+    'Move auto down',
+  ]) {
+    expect(table.getByRole('button', { name })).toBeDisabled()
+  }
+  const search = screen.getByRole('textbox', {
+    name: 'Search groups by name or description',
+  })
+  await user.type(search, 'Standard')
+  expect(table.getAllByRole('cell')[0]).toHaveTextContent('2')
+  expect(table.getByRole('button', { name: 'Move default up' })).toBeDisabled()
+  expect(
+    table.getByRole('button', { name: 'Move default down' })
+  ).toBeDisabled()
+  await user.clear(search)
+  const move = table.getByRole('button', { name: 'Move default up' })
+  move.focus()
+  await user.keyboard('{Enter}')
+  expect(table.getAllByRole('textbox', { name: 'Group name' })[0]).toHaveValue(
+    'default'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+  const saved = onSave.mock.calls[0][0]
+  expect(JSON.parse(saved.GroupLevels)).toEqual({
+    default: 1,
+    vip: 2,
+    guest: 3,
+    retired: 10,
+  })
+  expect(saved.GroupRatio).toBe('{"auto":1,"default":1,"vip":0.8,"guest":1}')
+  expect(saved.AutoGroups).toBe(defaults.AutoGroups)
 })
+
+it('keeps legacy labels when unchecking a grant and shows independent descriptions in details', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn(async (_values: typeof defaults) => {})
+  render(
+    <Fixture
+      initial={{
+        GroupDescriptions: '{"vip":"Existing label","unknown":"Keep me"}',
+      }}
+      onSave={onSave}
+    />
+  )
+  const fields = screen.getAllByRole('textbox', { name: 'Group description' })
+  expect(fields[0]).toHaveValue('Standard access')
+  expect(fields[1]).toHaveValue('Existing label')
+  await user.click(
+    screen.getAllByRole('checkbox', { name: 'Global default visible' })[0]
+  )
+  expect(fields[0]).toBeEnabled()
+  expect(fields[0]).toHaveValue('Standard access')
+  await user.click(screen.getAllByRole('button', { name: 'Details' })[0])
+  const detail = within(await screen.findByRole('dialog'))
+  expect(detail.getByText('Standard access')).toBeVisible()
+  expect(detail.getByText('No')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+  const saved = onSave.mock.calls[0][0]
+  expect(JSON.parse(saved.UserUsableGroups)).toEqual({ vip: 'Premium access' })
+  expect(JSON.parse(saved.GroupDescriptions)).toEqual({
+    default: 'Standard access',
+    vip: 'Existing label',
+    unknown: 'Keep me',
+  })
+  expect(saved.GroupLevels).toBe(defaults.GroupLevels)
+})
+
+it.each(['{"vip":1.5}', '{"auto":1}', '{"vip":2147483648}', 'null'])(
+  'blocks invalid draft levels %s without submitting the other fields',
+  async (GroupLevels) => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+    render(<RatioCardFixture groupDefaults={{ ...defaults, GroupLevels }} />)
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    expect(
+      await screen.findByText('Group levels must map group names to integers')
+    ).toBeVisible()
+    expect(api.put).not.toHaveBeenCalled()
+  }
+)

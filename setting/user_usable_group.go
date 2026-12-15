@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -14,6 +15,9 @@ var userUsableGroups = map[string]string{
 	"default": "Default group",
 	"vip":     "VIP group",
 }
+
+// Descriptions share the lock with the legacy labels, but never grant access.
+var groupDescriptions = map[string]string{}
 var userUsableGroupsMutex sync.RWMutex
 
 func GetUserUsableGroupsCopy() map[string]string {
@@ -84,10 +88,70 @@ func UpdateGroupLevelsByJSONString(value string) error {
 	return nil
 }
 
+func GetGroupDescriptionsCopy() map[string]string {
+	userUsableGroupsMutex.RLock()
+	defer userUsableGroupsMutex.RUnlock()
+	return maps.Clone(groupDescriptions)
+}
+
+func GroupDescriptions2JSONString() string {
+	encoded, _ := common.Marshal(GetGroupDescriptionsCopy())
+	return string(encoded)
+}
+
+func ParseGroupDescriptions(value string) (map[string]string, error) {
+	if !utf8.ValidString(value) {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	var parsed map[string]*string
+	if err := common.UnmarshalJsonStr(value, &parsed); err != nil || parsed == nil {
+		return nil, common.NewMessage("Invalid parameters")
+	}
+	descriptions := make(map[string]string, len(parsed))
+	for group, desc := range parsed {
+		if group == "" || strings.TrimSpace(group) != group || desc == nil {
+			return nil, common.NewMessage("Invalid parameters")
+		}
+		// A cleared description restores the label supplied by the grant.
+		if strings.TrimSpace(*desc) != "" {
+			descriptions[group] = *desc
+		}
+	}
+	return descriptions, nil
+}
+
+func UpdateGroupDescriptionsByJSONString(value string) error {
+	descriptions, err := ParseGroupDescriptions(value)
+	if err != nil {
+		return err
+	}
+	userUsableGroupsMutex.Lock()
+	defer userUsableGroupsMutex.Unlock()
+	groupDescriptions = descriptions
+	return nil
+}
+
+// ApplyGroupDescriptions relabels only the caller's already visible groups.
+func ApplyGroupDescriptions(groups map[string]string) {
+	userUsableGroupsMutex.RLock()
+	defer userUsableGroupsMutex.RUnlock()
+	if len(groupDescriptions) == 0 {
+		return
+	}
+	for group := range groups {
+		if desc, ok := groupDescriptions[group]; ok {
+			groups[group] = desc
+		}
+	}
+}
+
 func GetUsableGroupDescription(groupName string) string {
 	userUsableGroupsMutex.RLock()
 	defer userUsableGroupsMutex.RUnlock()
 
+	if desc, ok := groupDescriptions[groupName]; ok {
+		return desc
+	}
 	if desc, ok := userUsableGroups[groupName]; ok {
 		return desc
 	}

@@ -28,14 +28,19 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useStatus } from '@/hooks/use-status'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { useSystemOptions } from '../../hooks/use-system-options'
+import type { SystemOptionsResponse } from '../../types'
 import { ApiInfoSection } from '../api-info-section'
 
 let client: QueryClient
 const rootUser = { id: 1, username: 'root', role: ROLE.SUPER_ADMIN }
+const originalSystemConfig = useSystemConfigStore.getState()
 const instances = [
   {
     node_name: 'node-a',
@@ -55,6 +60,7 @@ const instances = [
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['status'], { api_info: configuredEntries })
   useAuthStore.getState().auth.setUser(rootUser)
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, message: '', data: instances },
@@ -65,6 +71,8 @@ afterEach(() => {
   cleanup()
   client.clear()
   useAuthStore.getState().auth.setUser(null)
+  useSystemConfigStore.setState(originalSystemConfig, true)
+  window.localStorage.removeItem('status')
   vi.restoreAllMocks()
 })
 
@@ -86,10 +94,26 @@ const configuredEntries = [
   },
 ]
 
+function ApiInfoObserver() {
+  const options = useSystemOptions()
+  const data = options.data?.data.find((option) => option.key === 'console_setting.api_info')?.value ?? '[]'
+  return <ApiInfoSection enabled data={data} />
+}
+
+function PublicApiAddresses() {
+  const status = useStatus()
+  return <output aria-label='Public API addresses'>{JSON.stringify(status.status?.api_info ?? [])}</output>
+}
+
 function renderSection(data = JSON.stringify(configuredEntries)) {
+  client.setQueryData<SystemOptionsResponse>(['system-options'], {
+    success: true,
+    message: '',
+    data: [{ key: 'console_setting.api_info', value: data }],
+  })
   return render(
     <QueryClientProvider client={client}>
-      <ApiInfoSection enabled data={data} />
+      <ApiInfoObserver />
     </QueryClientProvider>
   )
 }
@@ -102,6 +126,239 @@ function savedApiInfo(payload: unknown) {
 }
 
 describe('ApiInfoSection', () => {
+  it('hides and shows one saved address immediately without a dialog or another save', async () => {
+    const put = savedApiInfo(null).spy
+    const user = userEvent.setup()
+    renderSection()
+    const row = screen.getByText(configuredEntries[0].url).closest('tr') as HTMLElement
+    await user.click(within(row).getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenLastCalledWith('/api/option/', {
+      key: 'console_setting.api_info',
+      value: JSON.stringify([{ ...configuredEntries[0], hidden: true }, configuredEntries[1]]),
+    })
+    await user.click(await within(row).findByRole('button', { name: 'Show' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put).toHaveBeenLastCalledWith('/api/option/', {
+      key: 'console_setting.api_info',
+      value: JSON.stringify([{ ...configuredEntries[0], hidden: false }, configuredEntries[1]]),
+    })
+    await waitFor(() => expect(within(row).queryByText('Hidden')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled()
+  })
+
+  it('a pending visibility save prevents repeated clicks and failure retains the saved visibility for retry', async () => {
+    const put = savedApiInfo(null).spy
+    let rejectSave!: (error: Error) => void
+    put.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+    const user = userEvent.setup()
+    renderSection()
+    const row = screen.getByText(configuredEntries[0].url).closest('tr') as HTMLElement
+    const hide = within(row).getByRole('button', { name: 'Hide' })
+    await user.click(hide)
+    expect(hide).toBeDisabled()
+    await user.click(hide)
+    expect(put).toHaveBeenCalledTimes(1)
+    await act(async () => rejectSave(new Error('Visibility save failed')))
+    await waitFor(() => expect(hide).toBeEnabled())
+    expect(within(row).queryByText('Hidden')).not.toBeInTheDocument()
+    await user.click(hide)
+    expect(await within(row).findByRole('button', { name: 'Show' })).toBeEnabled()
+    expect(put).toHaveBeenCalledTimes(2)
+  })
+
+  it('quick visibility persists only that change while preserving an unsaved reorder draft', async () => {
+    const put = savedApiInfo(null).spy
+    const user = userEvent.setup()
+    renderSection()
+    const first = screen.getByText(configuredEntries[0].url).closest('tr') as HTMLElement
+    const second = screen.getByText(configuredEntries[1].url).closest('tr') as HTMLElement
+    await user.click(within(second).getByRole('button', { name: 'Move up' }))
+    await user.click(within(first).getByRole('button', { name: 'Hide' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(JSON.parse((put.mock.calls[0][1] as { value: string }).value)).toEqual([
+      { ...configuredEntries[0], hidden: true }, configuredEntries[1],
+    ])
+    expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(JSON.parse((put.mock.calls[1][1] as { value: string }).value)).toEqual([
+      configuredEntries[1], { ...configuredEntries[0], hidden: true },
+    ])
+  })
+
+  it('does not let a new address reuse a deleted saved identity or toggle that saved address', async () => {
+    const put = savedApiInfo(null).spy
+    const user = userEvent.setup()
+    renderSection()
+    const removedRow = screen.getByText(configuredEntries[1].url).closest('tr') as HTMLElement
+    await user.click(within(removedRow).getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Add API' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox', { name: 'API URL' }), 'https://new.example.com')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Route Description' }), 'New route')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'New address')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    const newRow = screen.getByText('https://new.example.com').closest('tr') as HTMLElement
+    const hide = within(newRow).getByRole('button', { name: 'Hide' })
+    expect(hide).toBeDisabled()
+    await user.click(hide)
+    expect(put).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const stored = JSON.parse((put.mock.calls[0][1] as { value: string }).value)
+    expect(stored[0]).toEqual(configuredEntries[0])
+    expect(stored[1]).toMatchObject({ id: 13, url: 'https://new.example.com', hidden: false })
+    expect(stored).toHaveLength(2)
+    await waitFor(() => expect(within(screen.getByText('https://new.example.com').closest('tr') as HTMLElement).getByRole('button', { name: 'Hide' })).toBeEnabled())
+    const savedRow = screen.getByText('https://new.example.com').closest('tr') as HTMLElement
+    await user.click(within(savedRow).getByRole('button', { name: 'Hide' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    const hidden = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
+    expect(hidden.map((entry: { id: number; hidden?: boolean }) => [entry.id, entry.hidden ?? false])).toEqual([[7, false], [13, true]])
+  })
+
+  it('keeps new draft identities distinct from an address whose save is still pending', async () => {
+    const put = savedApiInfo(null).spy
+    let finishSave!: (value: { data: { success: boolean; message: string } }) => void
+    put.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve }))
+    const user = userEvent.setup()
+    renderSection()
+    await user.click(screen.getByRole('button', { name: 'Add API' }))
+    let dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox', { name: 'API URL' }), 'https://submitted.example.com')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Route Description' }), 'Submitted route')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'Submitted address')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const submitted = screen.getByText('https://submitted.example.com').closest('tr') as HTMLElement
+    await user.click(within(submitted).getByRole('checkbox'))
+    await user.click(screen.getByRole('button', { name: 'Delete (1)' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Add API' }))
+    dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByRole('textbox', { name: 'API URL' }), 'https://replacement.example.com')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Route Description' }), 'Replacement route')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'Replacement address')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await act(async () => finishSave({ data: { success: true, message: '' } }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled())
+    const replacement = screen.getByText('https://replacement.example.com').closest('tr') as HTMLElement
+    expect(within(replacement).getByRole('button', { name: 'Hide' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Save Settings' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    const stored = JSON.parse((put.mock.calls[1][1] as { value: string }).value)
+    expect(stored.map((entry: { id: number; url: string }) => [entry.id, entry.url])).toEqual([
+      [7, configuredEntries[0].url], [12, configuredEntries[1].url], [14, 'https://replacement.example.com'],
+    ])
+  })
+
+  it('the shortcut dialog puts Show / Hide before API URL and omits the two redundant descriptions', async () => {
+    const user = userEvent.setup()
+    renderSection()
+    await user.click(screen.getByRole('button', { name: 'Add API' }))
+    const dialog = await screen.findByRole('dialog')
+    const show = within(dialog).getByRole('switch', { name: 'Show / Hide' })
+    const url = within(dialog).getByRole('textbox', { name: 'API URL' })
+    expect(show).toBeChecked()
+    expect(show.compareDocumentPosition(url) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const labels = Array.from(dialog.querySelectorAll('label')).map((label) => label.textContent)
+    expect(labels.slice(0, 2)).toEqual(['Show / Hide', 'API URL'])
+    expect(within(dialog).queryByText('Visual indicator color for the API card')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('Bind this API domain to a system instance. One instance can serve multiple domains.')).not.toBeInTheDocument()
+  })
+
+  it('toggling Enabled saves on its own and refreshes the public consumers', async () => {
+    const put = savedApiInfo(null).spy
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <ApiInfoSection enabled data={JSON.stringify(configuredEntries)} />
+        <PublicApiAddresses />
+      </QueryClientProvider>
+    )
+
+    const enabled = screen.getByRole('switch', { name: 'Enabled' })
+    expect(enabled).toBeChecked()
+    await user.click(enabled)
+
+    // The switch commits its own option key and never the address list.
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'console_setting.api_info_enabled',
+      value: false,
+    })
+    expect(
+      put.mock.calls.some(
+        ([, body]) =>
+          (body as { key?: string }).key === 'console_setting.api_info'
+      )
+    ).toBe(false)
+    expect(enabled).not.toBeChecked()
+  })
+
+  it('a failed Enabled toggle keeps the previous switch state', async () => {
+    const put = savedApiInfo(null).spy
+    put.mockResolvedValueOnce({ data: { success: false, message: 'Rejected' } })
+    const user = userEvent.setup()
+    renderSection()
+
+    const enabled = screen.getByRole('switch', { name: 'Enabled' })
+    expect(enabled).toBeChecked()
+    await user.click(enabled)
+
+    // enabled=false only follows a committed save, so a rejection keeps it on
+    // and the address list is never written by the failed toggle.
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put).toHaveBeenCalledWith('/api/option/', {
+      key: 'console_setting.api_info_enabled',
+      value: false,
+    })
+    expect(enabled).toBeChecked()
+  })
+
+  it('the immediate save refreshes public API address consumers instead of retaining the pre-hide cache', async () => {
+    savedApiInfo(null)
+    vi.mocked(api.get).mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        message: '',
+        data: url === '/api/status' ? { api_info: [configuredEntries[1]] } : instances,
+      },
+    }))
+    const user = userEvent.setup()
+    renderSection()
+    render(<QueryClientProvider client={client}><PublicApiAddresses /></QueryClientProvider>)
+    const row = screen.getByText(configuredEntries[0].url).closest('tr') as HTMLElement
+    await user.click(within(row).getByRole('button', { name: 'Hide' }))
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Public API addresses' })).toHaveTextContent(JSON.stringify([configuredEntries[1]])))
+    expect(api.get).toHaveBeenCalledWith('/api/status')
+  })
+
+  it('a rejected visibility response leaves the address and public status unchanged', async () => {
+    const put = savedApiInfo(null).spy
+    put.mockResolvedValueOnce({ data: { success: false, message: 'Rejected' } })
+    const user = userEvent.setup()
+    renderSection()
+    render(<QueryClientProvider client={client}><PublicApiAddresses /></QueryClientProvider>)
+    const row = screen.getByText(configuredEntries[0].url).closest('tr') as HTMLElement
+    const hide = within(row).getByRole('button', { name: 'Hide' })
+    await user.click(hide)
+    await waitFor(() => expect(hide).toBeEnabled())
+    expect(within(row).queryByText('Hidden')).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Public API addresses' })).toHaveTextContent(JSON.stringify(configuredEntries))
+    expect(api.get).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled()
+  })
+
   it('hides a legacy address without losing its binding', async () => {
     const put = savedApiInfo(null)
     const user = userEvent.setup()
@@ -109,11 +366,11 @@ describe('ApiInfoSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Edit' }))
     const dialog = await screen.findByRole('dialog')
-    const visibility = within(dialog).getByRole('switch', { name: 'Hidden' })
-    expect(visibility).not.toBeChecked()
+    const visibility = within(dialog).getByRole('switch', { name: 'Show / Hide' })
+    expect(visibility).toBeChecked()
     visibility.focus()
     await user.keyboard(' ')
-    expect(visibility).toBeChecked()
+    expect(visibility).not.toBeChecked()
     await user.click(within(dialog).getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const row = screen.getByText(configuredEntries[0].url).closest('tr')
@@ -139,8 +396,8 @@ describe('ApiInfoSection', () => {
       within(row as HTMLElement).getByRole('button', { name: 'Edit' })
     )
     const dialog = await screen.findByRole('dialog')
-    const visibility = within(dialog).getByRole('switch', { name: 'Hidden' })
-    expect(visibility).toBeChecked()
+    const visibility = within(dialog).getByRole('switch', { name: 'Show / Hide' })
+    expect(visibility).not.toBeChecked()
     await user.click(visibility)
     await user.click(within(dialog).getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())

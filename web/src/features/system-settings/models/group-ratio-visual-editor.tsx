@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useMutation } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ChevronDown,
+  ChevronUp,
   Search,
   X,
   Info,
@@ -31,6 +33,7 @@ import {
   useMemo,
   useEffect,
   useCallback,
+  useRef,
   memo,
   type ReactNode,
 } from 'react'
@@ -80,13 +83,13 @@ import {
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
+import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { safeJsonParse } from '../utils/json-parser'
-import {
-  GroupLevelsEditor,
-  GroupSpecialUsableRulesEditor,
-} from './group-special-usable-editor'
+import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import { normalizeJsonString } from './utils'
 
 export type GroupSettingsSection =
   | 'pricing'
@@ -101,6 +104,8 @@ type GroupRatioVisualEditorProps = {
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
+  groupDescriptions?: string
+  groupLevels?: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -115,6 +120,22 @@ type GroupPricingRow = {
   topupRatio: string
   selectable: boolean
   description: string
+}
+
+type GroupPricingSources = {
+  groupRatio: string
+  userUsableGroups: string
+  topupGroupRatio: string
+  groupDescriptions: string
+  groupLevels: string
+}
+
+type GroupPricingPayload = {
+  GroupRatio: string
+  UserUsableGroups: string
+  TopupGroupRatio: string
+  GroupDescriptions: string
+  GroupLevels: string
 }
 
 type RegistryEntry = {
@@ -137,96 +158,180 @@ function normalizeRatio(value: unknown): number {
 }
 
 function parseRatioMap(value: string): Record<string, number> {
-  return safeJsonParse<Record<string, number>>(value, {
-    fallback: {},
-    silent: true,
-  })
+  return (
+    safeJsonParse<Record<string, number>>(value, {
+      fallback: {},
+      silent: true,
+    }) ?? {}
+  )
 }
 
 function parseUsableMap(value: string): Record<string, string> {
-  return safeJsonParse<Record<string, string>>(value, {
-    fallback: {},
-    silent: true,
-  })
+  return (
+    safeJsonParse<Record<string, string>>(value, {
+      fallback: {},
+      silent: true,
+    }) ?? {}
+  )
 }
 
 function parseNestedRatioMap(
   value: string
 ): Record<string, Record<string, number>> {
-  return safeJsonParse<Record<string, Record<string, number>>>(value, {
-    fallback: {},
-    silent: true,
-  })
+  return (
+    safeJsonParse<Record<string, Record<string, number>>>(value, {
+      fallback: {},
+      silent: true,
+    }) ?? {}
+  )
 }
 
+function parseLevelMap(value: string): Record<string, number> {
+  return (
+    safeJsonParse<Record<string, number>>(value, {
+      fallback: {},
+      silent: true,
+    }) ?? {}
+  )
+}
+
+// Rows follow the stored levels ascending; groups without a level keep their
+// relative order after ranked groups, and `auto` always comes last because it
+// cannot carry a level.
 function buildGroupPricingRows(
-  groupRatio: string,
-  userUsableGroups: string,
-  topupGroupRatio: string
+  sources: GroupPricingSources
 ): GroupPricingRow[] {
-  const ratioMap = parseRatioMap(groupRatio)
-  const usableMap = parseUsableMap(userUsableGroups)
-  const topupMap = parseRatioMap(topupGroupRatio)
+  const ratioMap = parseRatioMap(sources.groupRatio)
+  const usableMap = parseUsableMap(sources.userUsableGroups)
+  const topupMap = parseRatioMap(sources.topupGroupRatio)
+  const descriptionMap = parseUsableMap(sources.groupDescriptions)
+  const levelMap = parseLevelMap(sources.groupLevels)
   const names = new Set([
     ...Object.keys(ratioMap),
     ...Object.keys(usableMap),
     ...Object.keys(topupMap),
   ])
+  const rank = (name: string) => {
+    if (name === 'auto') return Number.MAX_SAFE_INTEGER
+    const level = levelMap[name]
+    return Number.isFinite(level) ? level : Number.MAX_SAFE_INTEGER - 1
+  }
 
-  return [...names].map((name) => ({
-    _id: createGroupPricingId(),
-    name,
-    ratio: String(normalizeRatio(ratioMap[name])),
-    topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
-    selectable: Object.hasOwn(usableMap, name),
-    description: String(usableMap[name] ?? ''),
-  }))
+  return [...names]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((name) => ({
+      _id: createGroupPricingId(),
+      name,
+      ratio: String(normalizeRatio(ratioMap[name])),
+      topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
+      selectable: Object.hasOwn(usableMap, name),
+      description: String(descriptionMap[name] ?? usableMap[name] ?? ''),
+    }))
 }
 
-function serializeGroupPricingRows(rows: GroupPricingRow[]) {
-  const groupRatio: Record<string, number> = {}
-  const userUsableGroups: Record<string, string> = {}
-  const topupGroupRatio: Record<string, number> = {}
-
+// The description column always writes GroupDescriptions, which takes
+// precedence at runtime. A selectable group keeps its stored
+// UserUsableGroups label so unchecking and rechecking a grant never rewrites
+// it, and descriptions for groups that are not in the table are preserved.
+function serializeGroupPricingRows(
+  rows: GroupPricingRow[],
+  sources: GroupPricingSources,
+  levels: Record<string, number>
+): GroupPricingPayload {
+  const ratioMap = parseRatioMap(sources.groupRatio)
+  const usableMap = parseUsableMap(sources.userUsableGroups)
+  const topupMap = parseRatioMap(sources.topupGroupRatio)
+  const descriptionMap = parseUsableMap(sources.groupDescriptions)
+  const rowByName = new Map<string, GroupPricingRow>()
   for (const row of rows) {
     const name = row.name.trim()
-    if (!name) continue
-    groupRatio[name] = normalizeRatio(row.ratio)
-    if (row.selectable) {
-      userUsableGroups[name] = row.description
-    }
-    const topup = row.topupRatio.trim()
-    if (topup !== '' && Number.isFinite(Number(topup))) {
-      topupGroupRatio[name] = Number(topup)
-    }
+    if (name && !rowByName.has(name)) rowByName.set(name, row)
+  }
+
+  // Removed and renamed rows drop their stored key. Surviving keys keep the
+  // saved order, and names the table added follow in table order, so editing
+  // one field never reorders an option that did not change.
+  const orderedNames = (stored: Record<string, unknown>) => [
+    ...Object.keys(stored).filter((name) => rowByName.has(name)),
+    ...[...rowByName.keys()].filter((name) => !Object.hasOwn(stored, name)),
+  ]
+
+  const groupRatio: Record<string, number> = {}
+  for (const name of orderedNames(ratioMap)) {
+    groupRatio[name] = normalizeRatio(
+      rowByName.get(name)?.ratio ?? ratioMap[name]
+    )
+  }
+
+  const userUsableGroups: Record<string, string> = {}
+  for (const name of orderedNames(usableMap)) {
+    const row = rowByName.get(name)
+    if (row && !row.selectable) continue
+    userUsableGroups[name] = usableMap[name] ?? row?.description ?? ''
+  }
+
+  const topupGroupRatio: Record<string, number> = {}
+  for (const name of orderedNames(topupMap)) {
+    const row = rowByName.get(name)
+    const value = Number(row?.topupRatio ?? topupMap[name])
+    if (!Number.isFinite(value)) continue
+    if (row && row.topupRatio.trim() === '') continue
+    topupGroupRatio[name] = value
+  }
+
+  const groupDescriptions: Record<string, string> = {}
+  for (const [name, description] of Object.entries(descriptionMap)) {
+    if (!rowByName.has(name)) groupDescriptions[name] = description
+  }
+  for (const [name, row] of rowByName) {
+    if (row.description.trim() === '') continue
+    // A selectable group whose description still equals its stored label needs
+    // no second copy in GroupDescriptions.
+    const savedLabel = usableMap[name] ?? row.description
+    if (row.selectable && row.description === savedLabel) continue
+    groupDescriptions[name] = row.description
   }
 
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
+    GroupDescriptions: JSON.stringify(groupDescriptions, null, 2),
+    GroupLevels: JSON.stringify(levels, null, 2),
   }
 }
 
-function groupPricingSignature(rows: GroupPricingRow[]): string {
-  const serialized = serializeGroupPricingRows(rows)
+function pricingSignature(sources: GroupPricingSources): string {
   return JSON.stringify({
-    groupRatio: parseRatioMap(serialized.GroupRatio),
-    userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
-    topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
+    groupRatio: parseRatioMap(sources.groupRatio),
+    userUsableGroups: parseUsableMap(sources.userUsableGroups),
+    topupGroupRatio: parseRatioMap(sources.topupGroupRatio),
+    groupDescriptions: parseUsableMap(sources.groupDescriptions),
+    groupLevels: parseLevelMap(sources.groupLevels),
   })
 }
 
-function sourceGroupPricingSignature(
-  groupRatio: string,
-  userUsableGroups: string,
-  topupGroupRatio: string
-): string {
-  return JSON.stringify({
-    groupRatio: parseRatioMap(groupRatio),
-    userUsableGroups: parseUsableMap(userUsableGroups),
-    topupGroupRatio: parseRatioMap(topupGroupRatio),
-  })
+// An explicit reorder makes the table order authoritative: levels become 1..N
+// while ranks for groups outside the table are preserved.
+function reindexLevels(
+  rows: GroupPricingRow[],
+  stored: Record<string, number>
+): Record<string, number> {
+  const levels: Record<string, number> = {}
+  const ranked = new Set<string>()
+  let position = 0
+  for (const row of rows) {
+    const name = row.name.trim()
+    if (!name) continue
+    ranked.add(name)
+    if (name === 'auto') continue
+    position += 1
+    levels[name] = position
+  }
+  for (const [name, level] of Object.entries(stored)) {
+    if (!ranked.has(name) && name !== 'auto') levels[name] = level
+  }
+  return levels
 }
 
 function UnknownGroupBadge() {
@@ -276,6 +381,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
+  groupDescriptions = '{}',
+  groupLevels = '{}',
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -290,16 +397,18 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
     const ratioMap = parseRatioMap(groupRatio)
     const usableMap = parseUsableMap(userUsableGroups)
     const topupMap = parseRatioMap(topupGroupRatio)
+    const descriptionMap = parseUsableMap(groupDescriptions)
     const names = new Set([
       ...Object.keys(ratioMap),
       ...Object.keys(usableMap),
       ...Object.keys(topupMap),
+      ...Object.keys(descriptionMap),
     ])
     return [...names].map((name) => ({
       name,
       ratio: normalizeRatio(ratioMap[name]),
     }))
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [groupRatio, userUsableGroups, topupGroupRatio, groupDescriptions])
 
   const registryNames = useMemo(
     () => registry.map((entry) => entry.name),
@@ -361,20 +470,31 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
             {t('Special ratio rules')}
           </TabsTrigger>
           <TabsTrigger value='visibility' className='px-3'>
-            {t('Group visibility')}
+            {t('Special usable group rules')}
           </TabsTrigger>
           <TabsTrigger value='auto' className='px-3'>
             {t('Auto group order')}
           </TabsTrigger>
         </TabsList>
       </div>
-      <TabsContent value='pricing' keepMounted>
+      <TabsContent value='pricing' keepMounted className='space-y-5'>
         <GroupPricingTable
-          groupRatio={groupRatio}
-          userUsableGroups={userUsableGroups}
-          topupGroupRatio={topupGroupRatio}
+          sources={{
+            groupRatio,
+            userUsableGroups,
+            topupGroupRatio,
+            groupDescriptions,
+            groupLevels,
+          }}
           onChange={onChange}
           onShowDetail={setDetailGroup}
+        />
+        <GroupLevelPreview
+          options={registryNames}
+          userUsableGroups={userUsableGroups}
+          groupDescriptions={groupDescriptions}
+          groupLevels={groupLevels}
+          specialGroups={groupSpecialUsableGroup}
         />
       </TabsContent>
       <TabsContent value='overrides' keepMounted>
@@ -384,17 +504,11 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           onChange={onChange}
         />
       </TabsContent>
-      <TabsContent value='visibility' keepMounted className='space-y-5'>
+      <TabsContent value='visibility' keepMounted>
         <GroupSpecialUsableRulesEditor
           value={groupSpecialUsableGroup}
           groupOptions={registryNames}
           onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
-        />
-        <GroupLevelsEditor
-          groupOptions={registryNames}
-          userUsableGroups={userUsableGroups}
-          specialGroups={groupSpecialUsableGroup}
-          onEditGlobalVisibility={() => onSectionChange('pricing')}
         />
       </TabsContent>
       <TabsContent value='auto' keepMounted>
@@ -472,6 +586,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         registry={registry}
         topupGroupRatio={topupGroupRatio}
         userUsableGroups={userUsableGroups}
+        groupDescriptions={groupDescriptions}
         groupGroupRatio={groupGroupRatio}
         autoGroups={autoGroupsList}
         groupSpecialUsableGroup={groupSpecialUsableGroup}
@@ -481,66 +596,101 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 })
 
 type GroupPricingTableProps = {
-  groupRatio: string
-  userUsableGroups: string
-  topupGroupRatio: string
+  sources: GroupPricingSources
   onChange: (field: string, value: string) => void
   onShowDetail: (name: string) => void
 }
 
+function payloadSignature(payload: GroupPricingPayload): string {
+  return JSON.stringify({
+    groupRatio: parseRatioMap(payload.GroupRatio),
+    userUsableGroups: parseUsableMap(payload.UserUsableGroups),
+    topupGroupRatio: parseRatioMap(payload.TopupGroupRatio),
+    groupDescriptions: parseUsableMap(payload.GroupDescriptions),
+    groupLevels: parseLevelMap(payload.GroupLevels),
+  })
+}
+
 function GroupPricingTable({
-  groupRatio,
-  userUsableGroups,
-  topupGroupRatio,
+  sources,
   onChange,
   onShowDetail,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
+    buildGroupPricingRows(sources)
   )
+  const [levels, setLevels] = useState<Record<string, number>>(() =>
+    parseLevelMap(sources.groupLevels)
+  )
+  const sourcesSignature = useMemo(() => pricingSignature(sources), [sources])
+  // Rows and levels are the local draft. Incoming options replace them only
+  // when they differ from what this table last emitted.
+  const appliedSignature = useRef(sourcesSignature)
 
   useEffect(() => {
-    const incomingSignature = sourceGroupPricingSignature(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio
-    )
-    setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
-        return currentRows
-      }
-      return buildGroupPricingRows(
-        groupRatio,
-        userUsableGroups,
-        topupGroupRatio
-      )
-    })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+    if (sourcesSignature === appliedSignature.current) return
+    appliedSignature.current = sourcesSignature
+    setRows(buildGroupPricingRows(sources))
+    setLevels(parseLevelMap(sources.groupLevels))
+  }, [sources, sourcesSignature])
 
   const emitRows = useCallback(
-    (nextRows: GroupPricingRow[]) => {
+    (nextRows: GroupPricingRow[], nextLevels: Record<string, number>) => {
       setRows(nextRows)
-      const serialized = serializeGroupPricingRows(nextRows)
-      onChange('GroupRatio', serialized.GroupRatio)
-      onChange('UserUsableGroups', serialized.UserUsableGroups)
-      onChange('TopupGroupRatio', serialized.TopupGroupRatio)
+      setLevels(nextLevels)
+      const payload = serializeGroupPricingRows(nextRows, sources, nextLevels)
+      appliedSignature.current = payloadSignature(payload)
+      const current: Record<keyof GroupPricingPayload, string> = {
+        GroupRatio: sources.groupRatio,
+        UserUsableGroups: sources.userUsableGroups,
+        TopupGroupRatio: sources.topupGroupRatio,
+        GroupDescriptions: sources.groupDescriptions,
+        GroupLevels: sources.groupLevels,
+      }
+      for (const field of Object.keys(payload) as Array<
+        keyof GroupPricingPayload
+      >) {
+        if (
+          normalizeJsonString(payload[field]) ===
+          normalizeJsonString(current[field])
+        ) {
+          continue
+        }
+        onChange(field, payload[field])
+      }
     },
-    [onChange]
+    [onChange, sources]
   )
 
   const updateRow = useCallback(
     (
       id: string,
       field: Exclude<keyof GroupPricingRow, '_id'>,
-      value: string | number | boolean
+      value: string | boolean
     ) => {
       emitRows(
-        rows.map((row) => (row._id === id ? { ...row, [field]: value } : row))
+        rows.map((row) => (row._id === id ? { ...row, [field]: value } : row)),
+        levels
       )
     },
-    [emitRows, rows]
+    [emitRows, rows, levels]
+  )
+
+  const moveRow = useCallback(
+    (id: string, direction: -1 | 1) => {
+      const from = rows.findIndex((row) => row._id === id)
+      const to = from + direction
+      if (from < 0 || to < 0 || to >= rows.length) return
+      const next = [...rows]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      // Moving is the only action that rewrites stored levels; every other edit
+      // keeps existing ranks untouched.
+      emitRows(next, reindexLevels(next, levels))
+    },
+    [emitRows, rows, levels]
   )
 
   const addRow = useCallback(() => {
@@ -552,24 +702,30 @@ function GroupPricingTable({
       index += 1
       name = `group_${index}`
     }
-    emitRows([
-      {
-        _id: createGroupPricingId(),
-        name,
-        ratio: '1',
-        topupRatio: '',
-        selectable: true,
-        description: '',
-      },
-      ...rows,
-    ])
-  }, [emitRows, rows])
+    emitRows(
+      [
+        {
+          _id: createGroupPricingId(),
+          name,
+          ratio: '1',
+          topupRatio: '',
+          selectable: true,
+          description: '',
+        },
+        ...rows,
+      ],
+      levels
+    )
+  }, [emitRows, rows, levels])
 
   const removeRow = useCallback(
     (id: string) => {
-      emitRows(rows.filter((row) => row._id !== id))
+      emitRows(
+        rows.filter((row) => row._id !== id),
+        levels
+      )
     },
-    [emitRows, rows]
+    [emitRows, rows, levels]
   )
 
   const duplicateNames = useMemo(() => {
@@ -584,6 +740,18 @@ function GroupPricingTable({
       .map(([name]) => name)
   }, [rows])
 
+  // Levels are shown as positions so legacy ranks stay stable until a move.
+  const levelByRowId = useMemo(() => {
+    const map = new Map<string, number>()
+    let position = 0
+    for (const row of rows) {
+      if (row.name.trim() === 'auto') continue
+      position += 1
+      map.set(row._id, position)
+    }
+    return map
+  }, [rows])
+
   const query = search.trim().toLowerCase()
   const visibleRows = rows.filter(
     (row) =>
@@ -591,6 +759,14 @@ function GroupPricingTable({
       row.name.toLowerCase().includes(query) ||
       row.description.toLowerCase().includes(query)
   )
+
+  const moveDisabled = (row: GroupPricingRow, direction: -1 | 1) => {
+    if (query) return true
+    if (row.name.trim() === 'auto') return true
+    const index = rows.findIndex((item) => item._id === row._id)
+    const neighbor = rows[index + direction]
+    return !neighbor || neighbor.name.trim() === 'auto'
+  }
 
   return (
     <Card className={sectionCardClassName}>
@@ -612,6 +788,11 @@ function GroupPricingTable({
       </CardHeader>
       <CardContent>
         <div className='flex min-w-0 flex-col gap-4'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.'
+            )}
+          </p>
           <InputGroup className='max-w-sm'>
             <InputGroupAddon>
               <Search aria-hidden='true' />
@@ -635,7 +816,7 @@ function GroupPricingTable({
             )}
           </InputGroup>
           <StaticDataTable
-            tableClassName='min-w-[760px]'
+            tableClassName='min-w-[860px]'
             tableProps={{ 'aria-label': t('Pricing groups') }}
             data={visibleRows}
             getRowKey={(row) => row._id}
@@ -662,6 +843,16 @@ function GroupPricingTable({
               />
             }
             columns={[
+              {
+                id: 'level',
+                header: t('Level'),
+                className: 'w-16',
+                cell: (row) => (
+                  <span className='text-muted-foreground text-sm tabular-nums'>
+                    {levelByRowId.get(row._id) ?? '-'}
+                  </span>
+                ),
+              },
               {
                 id: 'group',
                 header: t('Group name'),
@@ -714,8 +905,8 @@ function GroupPricingTable({
               },
               {
                 id: 'selectable',
-                header: t('User selectable'),
-                className: 'w-28 text-center',
+                header: t('Global default visible'),
+                className: 'w-32 text-center',
                 cell: (row) => (
                   <div className='flex justify-center'>
                     <Checkbox
@@ -723,7 +914,7 @@ function GroupPricingTable({
                       onCheckedChange={(checked) =>
                         updateRow(row._id, 'selectable', checked === true)
                       }
-                      aria-label={t('User selectable')}
+                      aria-label={t('Global default visible')}
                     />
                   </div>
                 ),
@@ -732,21 +923,16 @@ function GroupPricingTable({
                 id: 'description',
                 header: t('Description'),
                 className: 'min-w-56',
-                cell: (row) =>
-                  row.selectable ? (
-                    <Input
-                      value={row.description}
-                      aria-label={t('Group description')}
-                      placeholder={t('Group description')}
-                      onChange={(event) =>
-                        updateRow(row._id, 'description', event.target.value)
-                      }
-                    />
-                  ) : (
-                    <span className='text-muted-foreground px-3 text-sm'>
-                      -
-                    </span>
-                  ),
+                cell: (row) => (
+                  <Input
+                    value={row.description}
+                    aria-label={t('Group description')}
+                    placeholder={t('Group description')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'description', event.target.value)
+                    }
+                  />
+                ),
               },
               {
                 id: 'actions',
@@ -758,6 +944,31 @@ function GroupPricingTable({
                     <Button
                       variant='ghost'
                       size='sm'
+                      className='size-7 p-0'
+                      aria-label={t('Move {{group}} up', {
+                        group: row.name.trim(),
+                      })}
+                      disabled={moveDisabled(row, -1)}
+                      onClick={() => moveRow(row._id, -1)}
+                    >
+                      <ChevronUp className='h-4 w-4' />
+                    </Button>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      className='size-7 p-0'
+                      aria-label={t('Move {{group}} down', {
+                        group: row.name.trim(),
+                      })}
+                      disabled={moveDisabled(row, 1)}
+                      onClick={() => moveRow(row._id, 1)}
+                    >
+                      <ChevronDown className='h-4 w-4' />
+                    </Button>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      className='size-7 p-0'
                       onClick={() => onShowDetail(row.name.trim())}
                       disabled={!row.name.trim()}
                       aria-label={t('Details')}
@@ -767,6 +978,7 @@ function GroupPricingTable({
                     <Button
                       variant='ghost'
                       size='sm'
+                      className='size-7 p-0'
                       onClick={() => removeRow(row._id)}
                       aria-label={t('Delete')}
                     >
@@ -786,6 +998,109 @@ function GroupPricingTable({
             </p>
           )}
         </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+type GroupLevelPreviewProps = {
+  options: string[]
+  userUsableGroups: string
+  groupDescriptions: string
+  groupLevels: string
+  specialGroups: string
+}
+
+// Preview resolves the same draft the save flow submits, without persisting it.
+function GroupLevelPreview({
+  options,
+  userUsableGroups,
+  groupDescriptions,
+  groupLevels,
+  specialGroups,
+}: GroupLevelPreviewProps) {
+  const { t } = useTranslation()
+  const [previewGroup, setPreviewGroup] = useState<string | null>(null)
+  const preview = useMutation({
+    mutationFn: async (request: {
+      user_group: string
+      levels: Record<string, number>
+      usable_groups: unknown
+      special_groups: unknown
+    }) => {
+      const response = await api.post<{ success: boolean; data: string[] }>(
+        '/api/group/preview',
+        request
+      )
+      return requireServerSuccess(response.data).data
+    },
+  })
+
+  const levelMap = parseLevelMap(groupLevels)
+  const usableMap = parseUsableMap(userUsableGroups)
+  const descriptionMap = parseUsableMap(groupDescriptions)
+  const previewRequest = useMemo(
+    () => ({
+      user_group: previewGroup ?? '',
+      levels: levelMap,
+      usable_groups: Object.fromEntries(
+        Object.entries(usableMap).map(([name, label]) => [
+          name,
+          descriptionMap[name] ?? label,
+        ])
+      ),
+      special_groups: safeJsonParse<Record<string, unknown>>(specialGroups, {
+        fallback: {},
+        silent: true,
+      }),
+    }),
+    [previewGroup, levelMap, usableMap, descriptionMap, specialGroups]
+  )
+  // A result stays visible only while the draft it was computed from is intact.
+  const previewCurrent =
+    preview.variables !== undefined &&
+    JSON.stringify(preview.variables) === JSON.stringify(previewRequest)
+
+  return (
+    <Card className={sectionCardClassName}>
+      <CardHeader className={sectionHeaderClassName}>
+        <CardTitle>{t('Preview visible groups')}</CardTitle>
+        <CardDescription>
+          {t(
+            'Check which groups a user group can select with the levels and descriptions in this draft.'
+          )}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className='flex flex-wrap items-center gap-2'>
+        <Combobox
+          aria-label={t('Select user group to preview')}
+          options={options.map((group) => ({ value: group, label: group }))}
+          value={previewGroup}
+          onValueChange={(value) => {
+            setPreviewGroup(value)
+            preview.reset()
+          }}
+          placeholder={t('Select user group to preview')}
+        />
+        <Button
+          variant='outline'
+          disabled={!previewGroup || preview.isPending}
+          onClick={() => {
+            if (previewGroup) preview.mutate(previewRequest)
+          }}
+        >
+          {t('Preview visible groups')}
+        </Button>
+        {previewCurrent && preview.isError && (
+          <p role='alert' className='text-destructive text-sm'>
+            {t('Failed to load groups')}
+          </p>
+        )}
+        {previewCurrent && preview.isSuccess && (
+          <p role='status' className='text-sm break-words'>
+            {preview.data.join(', ') || t('No groups available')}
+          </p>
+        )}
       </CardContent>
     </Card>
   )
@@ -1269,6 +1584,7 @@ type GroupDetailSheetProps = {
   registry: RegistryEntry[]
   topupGroupRatio: string
   userUsableGroups: string
+  groupDescriptions: string
   groupGroupRatio: string
   autoGroups: string[]
   groupSpecialUsableGroup: string
@@ -1303,6 +1619,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     const entry = props.registry.find((item) => item.name === name)
     const topupMap = parseRatioMap(props.topupGroupRatio)
     const usableMap = parseUsableMap(props.userUsableGroups)
+    const descriptionMap = parseUsableMap(props.groupDescriptions)
     const overrideMap = parseNestedRatioMap(props.groupGroupRatio)
     const specialMap = safeJsonParse<Record<string, Record<string, string>>>(
       props.groupSpecialUsableGroup,
@@ -1343,7 +1660,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
       ratio: entry?.ratio,
       topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : null,
       selectable: Object.hasOwn(usableMap, name),
-      description: String(usableMap[name] ?? ''),
+      description: String(descriptionMap[name] ?? usableMap[name] ?? ''),
       incomingOverrides,
       outgoingOverrides,
       visibilityRules,
@@ -1354,6 +1671,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     props.registry,
     props.topupGroupRatio,
     props.userUsableGroups,
+    props.groupDescriptions,
     props.groupGroupRatio,
     props.autoGroups,
     props.groupSpecialUsableGroup,
@@ -1392,13 +1710,13 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                 </div>
                 <div className='flex justify-between'>
                   <dt className='text-muted-foreground'>
-                    {t('User selectable')}
+                    {t('Global default visible')}
                   </dt>
                   <dd className='font-medium'>
                     {detail.selectable ? t('Yes') : t('No')}
                   </dd>
                 </div>
-                {detail.selectable && detail.description && (
+                {detail.description && (
                   <div className='flex justify-between gap-4'>
                     <dt className='text-muted-foreground'>
                       {t('Description')}

@@ -4453,6 +4453,104 @@ for (const locale of followUpTranslationLocales) {
   Object.assign(newKeys[locale], fingerprintReplyTranslations[locale])
 }
 
+const groupSettingsTranslations = {
+  en: {
+    Level: 'Level',
+    'Global default visible': 'Global default visible',
+    'Group descriptions': 'Group descriptions',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      'Check which groups a user group can select with the levels and descriptions in this draft.',
+    'Preview visible groups': 'Preview visible groups',
+    'Select user group to preview': 'Select user group to preview',
+    'Failed to load groups': 'Failed to load groups',
+    'No groups available': 'No groups available',
+  },
+  zh: {
+    Level: '等级',
+    'Global default visible': '全局默认可见',
+    'Group descriptions': '分组描述',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      '表格按等级从低到高排列。移动后会按新顺序把列出的分组建模为 1、2、3；没有等级的分组不会被继承。',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      '用当前草稿的等级和描述检查某个用户分组可选的分组。',
+    'Preview visible groups': '预览可见分组',
+    'Select user group to preview': '选择要预览的用户分组',
+    'Failed to load groups': '加载分组失败',
+    'No groups available': '没有可用分组',
+  },
+  'zh-TW': {
+    Level: '等級',
+    'Global default visible': '全域預設可見',
+    'Group descriptions': '分組描述',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      '表格依等級由低到高排列。移動後會按新順序把列出的分組編號為 1、2、3；沒有等級的分組不會被繼承。',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      '用目前草稿的等級與描述檢查某個使用者分組可選的分組。',
+    'Preview visible groups': '預覽可見分組',
+    'Select user group to preview': '選擇要預覽的使用者分組',
+    'Failed to load groups': '載入分組失敗',
+    'No groups available': '沒有可用分組',
+  },
+  fr: {
+    Level: 'Niveau',
+    'Global default visible': 'Visible par défaut globalement',
+    'Group descriptions': 'Descriptions des groupes',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      'Les lignes sont triées par niveau, du plus bas au plus haut. Déplacer une ligne numérote les groupes listés 1, 2, 3 dans le nouvel ordre ; un groupe sans niveau n’est jamais hérité.',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      'Vérifiez les groupes qu’un groupe d’utilisateurs peut choisir avec les niveaux et descriptions de ce brouillon.',
+    'Preview visible groups': 'Aperçu des groupes visibles',
+    'Select user group to preview': 'Choisir le groupe d’utilisateurs à prévisualiser',
+    'Failed to load groups': 'Échec du chargement des groupes',
+    'No groups available': 'Aucun groupe disponible',
+  },
+  ja: {
+    Level: 'レベル',
+    'Global default visible': '全体で既定表示',
+    'Group descriptions': 'グループの説明',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      '行はレベルの低い順に並びます。行を移動すると、一覧のグループが新しい順に 1、2、3 と採番されます。レベルがないグループは継承されません。',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      'この下書きのレベルと説明で、ユーザーグループが選択できるグループを確認します。',
+    'Preview visible groups': '表示グループをプレビュー',
+    'Select user group to preview': 'プレビューするユーザーグループを選択',
+    'Failed to load groups': 'グループの読み込みに失敗しました',
+    'No groups available': '利用できるグループがありません',
+  },
+  ru: {
+    Level: 'Уровень',
+    'Global default visible': 'Видно по умолчанию для всех',
+    'Group descriptions': 'Описания групп',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      'Строки упорядочены по уровню от низшего к высшему. Перемещение строки нумерует группы из списка 1, 2, 3 в новом порядке; группы без уровня не наследуются.',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      'Проверьте, какие группы может выбрать группа пользователей с уровнями и описаниями из этого черновика.',
+    'Preview visible groups': 'Предпросмотр видимых групп',
+    'Select user group to preview': 'Выберите группу пользователей для предпросмотра',
+    'Failed to load groups': 'Не удалось загрузить группы',
+    'No groups available': 'Нет доступных групп',
+  },
+  vi: {
+    Level: 'Cấp',
+    'Global default visible': 'Hiển thị mặc định toàn cục',
+    'Group descriptions': 'Mô tả nhóm',
+    'Rows are sorted by level, from lowest to highest. Moving a row numbers the listed groups 1, 2, 3 in the new order; groups without a level are never inherited.':
+      'Các dòng được sắp theo cấp từ thấp đến cao. Khi di chuyển một dòng, các nhóm trong bảng được đánh số 1, 2, 3 theo thứ tự mới; nhóm không có cấp sẽ không được kế thừa.',
+    'Check which groups a user group can select with the levels and descriptions in this draft.':
+      'Kiểm tra những nhóm mà một nhóm người dùng có thể chọn với cấp và mô tả trong bản nháp này.',
+    'Preview visible groups': 'Xem trước nhóm hiển thị',
+    'Select user group to preview': 'Chọn nhóm người dùng để xem trước',
+    'Failed to load groups': 'Không tải được nhóm',
+    'No groups available': 'Không có nhóm khả dụng',
+  },
+}
+
+for (const locale of followUpTranslationLocales) {
+  Object.assign(newKeys[locale], groupSettingsTranslations[locale])
+}
+
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
 async function main() {

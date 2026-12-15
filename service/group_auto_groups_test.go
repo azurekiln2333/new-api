@@ -100,6 +100,45 @@ func TestGroupLevelsUnionAndAuthorization(t *testing.T) {
 	assert.Equal(t, 1, setting.GetGroupLevelsCopy()["vip"], "invalid settings leave permissions intact")
 }
 
+func TestGroupDescriptionsOnlyRelabelUsableGroups(t *testing.T) {
+	configureRequestAutoGroupsTest(t)
+	previousDescriptions := setting.GroupDescriptions2JSONString()
+	previousLevels := setting.GroupLevels2JSONString()
+	t.Cleanup(func() {
+		assert.NoError(t, setting.UpdateGroupDescriptionsByJSONString(previousDescriptions))
+		assert.NoError(t, setting.UpdateGroupLevelsByJSONString(previousLevels))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"manual":"Old label","legacy":"Legacy","auto":"Old auto"}`))
+	require.NoError(t, setting.UpdateGroupLevelsByJSONString(`{"default":1,"vip":2,"svip":3}`))
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{
+		"manual":"Public", "legacy":"", "auto":"Automatic", "default":"Standard", "vip":"Premium",
+		"extra":"Special", "own":"My group", "svip":"Higher tier", "unknown":"Not a grant"
+	}`))
+
+	assert.Equal(t, "Automatic", setting.GetUsableGroupDescription("auto"))
+	assert.Equal(t, "Legacy", setting.GetUsableGroupDescription("legacy"))
+	assert.Equal(t, map[string]string{"manual": "Public", "legacy": "Legacy", "auto": "Automatic"}, GetUserUsableGroups(""))
+	assert.Equal(t, map[string]string{
+		"manual": "Public", "legacy": "Legacy", "auto": "Automatic", "default": "Standard", "vip": "Premium",
+	}, GetUserUsableGroups("vip"))
+	assert.False(t, IsUserSelectableGroup("vip", "svip"))
+	assert.Equal(t, []string{"vip", "default"}, GetUserAutoGroup("vip"))
+
+	manual := map[string]string{"manual": "Preview label", "default": "Hidden"}
+	rules := map[string]string{"+:extra": "Rule label", "legacy-rule": "Legacy rule", "-:default": "remove", "-:own": "remove"}
+	assert.Equal(t, map[string]string{
+		"manual": "Public", "extra": "Special", "legacy-rule": "Legacy rule", "own": "My group",
+	}, ResolveUserUsableGroups("own", manual, rules, nil))
+
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{}`))
+	assert.Equal(t, "Old label", setting.GetUsableGroupDescription("manual"))
+	assert.Equal(t, "default", setting.GetUsableGroupDescription("default"))
+	assert.Equal(t, "default", GetUserUsableGroups("vip")["default"])
+	assert.Equal(t, map[string]string{
+		"manual": "Preview label", "extra": "Rule label", "legacy-rule": "Legacy rule", "own": "User group",
+	}, ResolveUserUsableGroups("own", manual, rules, nil))
+}
+
 func TestGroupLevelsRespectExplicitVisibility(t *testing.T) {
 	configureRequestAutoGroupsTest(t)
 	previousLevels := setting.GroupLevels2JSONString()
