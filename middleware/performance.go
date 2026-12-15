@@ -26,36 +26,39 @@ var systemOverload = func() *common.SystemOverload {
 	return common.CheckSystemOverload(common.GetSystemStatus(), common.GetPerformanceMonitorConfig(), time.Now())
 }
 
-// SystemPerformanceCheck 检查系统性能中间件。
-//
-// 非 CPU 过载（内存、磁盘）保持原有契约：任何请求都被拒绝。
-// CPU 过载时按请求体大小准入：短请求与正在运行的流继续服务，只有新的超大
-// 请求被拒绝，避免长上下文请求把整个网关在 90% 上锁死。
+// SystemPerformanceCheck leaves short requests and existing streams alone.
+// During recovery new large requests join the same FIFO until it drains.
 func SystemPerformanceCheck() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		overload := systemOverload()
-		if overload == nil {
+		if overload != nil && overload.Resource != "cpu" {
+			abortForOverload(c, overload)
+			return
+		}
+		if overload == nil && !cpuQueue.draining.Load() {
 			c.Next()
 			return
 		}
-
-		if overload.Resource == "cpu" {
-			// 只有 CPU 压力才有大小准入；其余资源仍整体熔断。
-			decompressed, _ := c.Request.Context().Value(requestDecompressedContextKey{}).(bool)
-			giant, err := isGiantRequestBody(c.Request, decompressed)
-			if err != nil {
-				// 无法确定大小时按超大请求处理：未知 Content-Length 不能成为
-				// 绕过准入的通道。
-				giant = true
-			}
-			if !giant {
-				c.Next()
-				return
-			}
-			c.Set("performance_admission", "giant_request")
+		decompressed, _ := c.Request.Context().Value(requestDecompressedContextKey{}).(bool)
+		giant, err := isGiantRequestBody(c.Request, decompressed)
+		if !giant && err == nil {
+			c.Next()
+			return
 		}
-
-		abortForOverload(c, overload)
+		c.Set("performance_admission", "giant_request")
+		if overload != nil && !common.GetPerformanceMonitorConfig().CPUQueueEnabled {
+			abortForOverload(c, overload)
+			return
+		}
+		if err != nil {
+			abortAdmission(c, http.StatusBadRequest, "invalid_request", errors.New("invalid request body"))
+			return
+		}
+		if !common.GetPerformanceMonitorConfig().CPUQueueEnabled {
+			c.Next()
+			return
+		}
+		cpuQueue.serve(c)
 	}
 }
 
@@ -97,14 +100,12 @@ func isGiantRequestBody(request *http.Request, decompressed bool) (bool, error) 
 	peeked := bytes.NewBuffer(make([]byte, 0, admissionPeekChunkBytes))
 	_, err := io.CopyN(peeked, request.Body, admissionGiantRequestBytes)
 	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, io.EOF):
+	case err == nil, errors.Is(err, io.EOF):
 		request.Body = &peekedRequestBody{
 			reader: io.MultiReader(bytes.NewReader(peeked.Bytes()), request.Body),
 			closer: request.Body,
 		}
-		return false, nil
+		return err == nil, nil
 	default:
 		return false, err
 	}
@@ -138,7 +139,12 @@ func checkSystemPerformance() *types.NewAPIError {
 // abortForOverload writes the protocol-appropriate overload error and stops the
 // request.
 func abortForOverload(c *gin.Context, overload *common.SystemOverload) {
-	err := types.NewErrorWithStatusCode(overload, types.ErrorCode(overload.Code), http.StatusServiceUnavailable)
+	abortAdmission(c, http.StatusServiceUnavailable, overload.Code, overload)
+}
+
+func abortAdmission(c *gin.Context, status int, code string, cause error) {
+	countGatewayRejection(c, code)
+	err := types.NewErrorWithStatusCode(cause, types.ErrorCode(code), status)
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/messages") {
 		c.JSON(err.StatusCode, gin.H{
 			"error": err.ToClaudeError(),

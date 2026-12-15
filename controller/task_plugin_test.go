@@ -2053,8 +2053,9 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				t.Skip("external database DSN not configured")
 			}
 			t.Setenv("TEST_SECURITY_DIALECT", dialect)
-			_, identity, _ := setupAdminUserTest(t)
-			t.Setenv("CRYPTO_SECRET", "review-matrix-restart-stable")
+			operator, identity, _ := setupAdminUserTest(t)
+			t.Setenv("CRYPTO_SECRET", "")
+			t.Setenv("SESSION_SECRET", "")
 			previousOptions := common.OptionMap
 			previousInstances, err := common.Marshal(request_plugin_setting.GetInstances())
 			require.NoError(t, err)
@@ -2064,10 +2065,15 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(previousInstances)}))
 			})
 			for range 2 {
-				require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+				require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 			}
-			const id = "rp_review_matrix"
-			const key = "sk-SyntheticMatrixReviewCredential1234567890"
+
+			const key = "SyntheticMatrixReviewCredential1234567890"
+			token := &model.Token{UserId: operator.Id, Key: key, Name: "Review", UnlimitedQuota: true}
+			require.NoError(t, token.Insert())
+			other := &model.Token{UserId: operator.Id, Key: "SyntheticReplacementMatrixCredential1234567890", Name: "Replacement", UnlimitedQuota: true}
+			require.NoError(t, other.Insert())
+			selection := fmt.Sprintf(`"reviewTokenId":%d`, token.Id)
 			operation := service.VerificationOperation{Scope: "request_plugin.review.update", Context: []byte(`{"instance_ids":["rp_review_matrix"]}`)}
 			save := func(payload string, authorized bool) *httptest.ResponseRecorder {
 				proof := ""
@@ -2082,13 +2088,13 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				return option
 			}
 			// Upgrade an ordinary released-shape option; startup/reload never enables review.
-			legacy := `[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":true,"global":true,"groups":[],"models":[],"config":{"keywords":"malware"}}]`
+			legacy := `[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":true,"global":true,"groups":[],"models":[],"config":{"keywords":"malware","reviewEnabled":true,"_review_secret":"obsolete","reviewApiKey":"obsolete"}}]`
 			require.NoError(t, model.DB.Create(&model.Option{Key: request_plugin_setting.InstancesOption, Value: legacy}).Error)
 			for range 2 {
 				require.NoError(t, model.LoadOptionsFromDatabase())
 			}
 			assert.False(t, gjson.GetBytes(request_plugin_setting.GetInstances()[0].Config, "reviewEnabled").Bool())
-			payload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewModel":"matrix-review-model","reviewApiKey":"` + key + `"}}]}`
+			payload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewModel":"matrix-review-model",` + selection + `}}]}`
 			response := save(payload, true)
 			require.Equal(t, http.StatusOK, response.Code)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
@@ -2100,43 +2106,25 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				assert.NotContains(t, event.ParamsJson+event.Content, key)
 			}
 			assert.NotContains(t, stored.Value, key)
-			envelope := gjson.Get(stored.Value, "0.config._review_secret").Str
-			require.NotEmpty(t, envelope)
-			opened, err := common.OpenSecret(envelope, request_plugin_setting.ReviewSecretPurpose(id))
-			require.NoError(t, err)
-			assert.True(t, string(opened) == key, "same-owner restart-stable envelope opens")
-			clear(opened)
+			assert.NotContains(t, stored.Value, "_review_secret")
+			assert.NotContains(t, stored.Value, "reviewApiKey")
+			assert.EqualValues(t, token.Id, gjson.Get(stored.Value, "0.config.reviewTokenId").Int())
 			for range 2 {
 				require.NoError(t, model.LoadOptionsFromDatabase())
+				assert.Equal(t, operator.Id, request_plugin_setting.GetInstances()[0].ReviewOwnerID)
 			}
-			blank := strings.Replace(payload, key, "", 1)
-			response = save(blank, false)
+			response = save(payload, false)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
-			assert.Equal(t, envelope, gjson.Get(readStored().Value, "0.config._review_secret").Str)
-			// Omitting a nondefault review field must not reset it without step-up.
-			omitted := strings.Replace(blank, `"reviewModel":"matrix-review-model",`, "", 1)
+			omitted := strings.Replace(payload, `"reviewModel":"matrix-review-model",`, "", 1)
 			response = save(omitted, false)
 			assert.Equal(t, http.StatusForbidden, response.Code)
 			assert.Equal(t, stored.Value, readStored().Value)
-			for _, invalid := range []string{
-				strings.Replace(blank, `"reviewApiKey":""`, `"reviewApiKey":42`, 1),
-				strings.Replace(blank, `"reviewApiKey":""`, `"_review_secret":"`+envelope+`"`, 1),
-			} {
-				response = save(invalid, false)
-				assert.Equal(t, http.StatusBadRequest, response.Code)
+			for _, invalid := range []string{`"reviewApiKey":"obsolete"`, `"_review_secret":"obsolete"`, `"reviewTokenId":0`, `"reviewTokenId":-1`, `"reviewTokenId":"1"`, `"reviewTokenId":1.5`, `"reviewTokenId":null`} {
+				response = save(strings.Replace(payload, selection, invalid, 1), false)
+				assert.Equal(t, http.StatusBadRequest, response.Code, invalid)
 				assert.Equal(t, stored.Value, readStored().Value)
 			}
-			_, err = common.OpenSecret(envelope, request_plugin_setting.ReviewSecretPurpose("other-instance"))
-			assert.ErrorIs(t, err, common.ErrSecretBoxInvalid)
-			for _, damaged := range []string{"v0:invalid", "v1:invalid", envelope[:len(envelope)-4] + "AAAA"} {
-				_, err = common.OpenSecret(damaged, request_plugin_setting.ReviewSecretPurpose(id))
-				assert.ErrorIs(t, err, common.ErrSecretBoxInvalid)
-			}
-			t.Setenv("CRYPTO_SECRET", "different-stable-secret")
-			response = save(blank, false)
-			assert.Equal(t, http.StatusBadRequest, response.Code)
-			assert.Equal(t, stored.Value, readStored().Value)
-			t.Setenv("CRYPTO_SECRET", "review-matrix-restart-stable")
+			replacement := strings.Replace(payload, selection, fmt.Sprintf(`"reviewTokenId":%d`, other.Id), 1)
 			for _, point := range []string{"option", "sync"} {
 				t.Run(point+" rollback", func(t *testing.T) {
 					const callback = "review:matrix-rollback"
@@ -2147,110 +2135,99 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 					}))
 					t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
 					before := request_plugin_setting.GetInstances()[0].Config
-					response = save(strings.Replace(payload, key, "sk-ReplacementMatrixCredential1234567890", 1), true)
+					response = save(replacement, true)
 					assert.False(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 					assert.NotContains(t, response.Body.String(), "private review")
 					assert.Equal(t, stored.Value, readStored().Value)
 					assert.Equal(t, before, request_plugin_setting.GetInstances()[0].Config, "rollback publishes no uncommitted credential/config")
 				})
 			}
-			clearPayload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":false,"global":true,"clear_review_key":true,"config":{"reviewEnabled":false}}]}`
+			clearPayload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":false,"global":true,"config":{"reviewEnabled":false}}]}`
 			response = save(clearPayload, true)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 			assert.False(t, gjson.Get(readStored().Value, "0.config._review_secret").Exists())
-			assert.NotContains(t, response.Body.String(), envelope)
+			assert.False(t, gjson.Get(readStored().Value, "0.config.reviewTokenId").Exists())
+			assert.Zero(t, request_plugin_setting.GetInstances()[0].ReviewOwnerID)
+			response = save(replacement, true)
+			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
+			assert.EqualValues(t, other.Id, gjson.Get(readStored().Value, "0.config.reviewTokenId").Int())
 			assert.NotContains(t, response.Body.String(), key)
 		})
 	}
 }
 
-func TestRequestPluginReviewSecretWriteOnlyPersistence(t *testing.T) {
-	type saveResponse struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Instances []struct {
-				Config     map[string]any `json:"config"`
-				Configured bool           `json:"review_key_configured"`
-			} `json:"instances"`
-		} `json:"data"`
-	}
-	_, identity, _ := setupAdminUserTest(t)
-	t.Setenv("CRYPTO_SECRET", "site-review-fixture-stable-secret")
-	require.NoError(t, model.DB.AutoMigrate(&model.Option{}))
+func TestRequestPluginReviewTokenPickerAndBinding(t *testing.T) {
+	operator, identity, other := setupAdminUserTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Option{}))
 	originalOptions := common.OptionMap
 	common.OptionMap = map[string]string{}
 	t.Cleanup(func() {
 		common.OptionMap = originalOptions
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
 	})
-	const secret = "sk-SyntheticReviewCredentialOnlyForTests1234"
-	const instanceID = "rp_review0001"
-	const proofScope = "request_plugin.review.update"
-	operation := service.VerificationOperation{Scope: proofScope, Context: json.RawMessage(`{"instance_ids":["rp_review0001"]}`)}
-	body := `{"instances":[{"id":"rp_review0001","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewApiKey":"` + secret + `"}}]}`
+	tokens := []model.Token{
+		{UserId: operator.Id, Name: "first", RemainQuota: 100},
+		{UserId: operator.Id, Name: "second", UnlimitedQuota: true},
+		{UserId: other.Id, Name: "foreign", UnlimitedQuota: true},
+		{UserId: operator.Id, Name: "disabled", Status: common.TokenStatusDisabled, UnlimitedQuota: true},
+		{UserId: operator.Id, Name: "expired", ExpiredTime: common.GetTimestamp() - 1, UnlimitedQuota: true},
+		{UserId: operator.Id, Name: "exhausted"},
+	}
+	for i := range tokens {
+		tokens[i].Key = fmt.Sprintf("SyntheticReviewSelectionFixture%012d", i)
+		require.NoError(t, tokens[i].Insert())
+	}
+	for page, token := range []model.Token{tokens[1], tokens[0]} {
+		response := adminUserRequest(http.MethodGet, fmt.Sprintf("/api/request_plugin/review_tokens?p=%d&page_size=1", page+1), "", "", identity, common.RoleRootUser, nil, GetRequestPluginReviewTokens)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		data := gjson.GetBytes(response.Body.Bytes(), "data")
+		assert.EqualValues(t, 2, data.Get("total").Int())
+		assert.EqualValues(t, page+1, data.Get("page").Int())
+		assert.EqualValues(t, 1, data.Get("page_size").Int())
+		assert.JSONEq(t, fmt.Sprintf(`[{"id":%d,"name":%q}]`, token.Id, token.Name), data.Get("items").Raw)
+	}
+	operation := service.VerificationOperation{Scope: service.VerificationScopeRequestPluginReviewUpdate, Context: json.RawMessage(`{"instance_ids":["rp_review0001"]}`)}
+	body := `{"instances":[{"id":"rp_review0001","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":%d}}]}`
 	save := func(payload, proof string) *httptest.ResponseRecorder {
 		return adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 	}
-	// A credential mutation requires server-verified reauthentication, not a
-	// password-format control or a client confirmation.
-	denied := save(body, "")
+	for _, token := range tokens[2:] {
+		response := save(fmt.Sprintf(body, token.Id), "")
+		assert.Equal(t, http.StatusBadRequest, response.Code, token.Name)
+		assert.Contains(t, response.Body.String(), "Review API key unavailable. Select another API key.")
+		assert.NotContains(t, response.Body.String(), token.Key)
+	}
+	forged := strings.Replace(fmt.Sprintf(body, tokens[2].Id), `"global":true`, fmt.Sprintf(`"global":true,"review_owner_id":%d`, other.Id), 1)
+	assert.Equal(t, http.StatusBadRequest, save(forged, "").Code)
+	missing := strings.Replace(body, `,"reviewTokenId":%d`, "", 1)
+	assert.Equal(t, http.StatusBadRequest, save(missing, "").Code)
+	disabled := strings.Replace(missing, `"reviewEnabled":true`, `"reviewEnabled":false`, 1)
+	require.Equal(t, http.StatusOK, save(disabled, "").Code)
+	payload := fmt.Sprintf(body, tokens[0].Id)
+	denied := save(payload, "")
 	assert.Equal(t, http.StatusForbidden, denied.Code)
 	assert.Contains(t, denied.Body.String(), "SECURITY_PROOF_REQUIRED")
-	// Keep the new-scope contract assertion in this test instead of hiding
-	// the baseline's missing scope behind the shared enrollment fixture.
-	binding, err := service.BindVerificationOperation(operation)
-	require.NoError(t, err, "the review mutation scope must be registered before secret persistence is exercised")
-	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
-	require.NoError(t, err)
-	response := save(body, proof)
-	require.Equal(t, http.StatusOK, response.Code)
-	var saved saveResponse
-	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
-	require.True(t, saved.Success)
-	require.Len(t, saved.Data.Instances, 1)
-	assert.True(t, saved.Data.Instances[0].Configured)
-	assert.Empty(t, saved.Data.Instances[0].Config["reviewApiKey"])
-	assert.NotContains(t, response.Body.String(), secret)
-	assert.NotContains(t, response.Body.String(), "_review_secret")
-	var stored model.Option
-	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
-	assert.NotContains(t, stored.Value, secret)
-	var persisted []struct {
-		Config map[string]any `json:"config"`
-	}
-	require.NoError(t, common.UnmarshalJsonStr(stored.Value, &persisted))
-	envelope, ok := persisted[0].Config["_review_secret"].(string)
-	require.True(t, ok)
-	assert.True(t, strings.HasPrefix(envelope, "v1:"))
-	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: stored.Value}))
-	// Root reads and the alternate general-option surface are both write-only.
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	wrong := strings.Replace(payload, "rp_review0001", "rp_review0002", 1)
+	assert.Equal(t, http.StatusForbidden, save(wrong, proof).Code)
+	proof = issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	response := save(payload, proof)
+	require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
 	read := adminUserRequest(http.MethodGet, "/api/request_plugin/instances", "", "", identity, common.RoleRootUser, nil, GetRequestPluginInstances)
-	assert.NotContains(t, read.Body.String(), secret)
-	assert.NotContains(t, read.Body.String(), envelope)
+	for _, res := range []*httptest.ResponseRecorder{response, read} {
+		assert.EqualValues(t, tokens[0].Id, gjson.GetBytes(res.Body.Bytes(), "data.instances.0.config.reviewTokenId").Int())
+		for _, hidden := range []string{tokens[0].Key, "review_owner_id", "review_key_configured", "reviewApiKey", "_review_secret"} {
+			assert.NotContains(t, res.Body.String(), hidden)
+		}
+	}
 	general := adminUserRequest(http.MethodGet, "/api/option/", "", "", identity, common.RoleRootUser, nil, GetOptions)
 	assert.NotContains(t, general.Body.String(), "request_plugin_setting.instances")
-	// Saving the redacted projection with a blank field preserves ciphertext.
-	blank := strings.Replace(body, secret, "", 1)
-	response = save(blank, "")
-	require.Equal(t, http.StatusOK, response.Code)
-	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
-	require.True(t, saved.Success)
-	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
-	assert.Contains(t, stored.Value, envelope)
-	// The proof that installed the key cannot be replayed for a replacement.
-	replayed := save(strings.Replace(body, secret, "sk-ReplacementFixtureCredential123456789", 1), proof)
+	replayed := save(fmt.Sprintf(body, tokens[1].Id), proof)
 	assert.Equal(t, http.StatusForbidden, replayed.Code)
 	assert.Contains(t, replayed.Body.String(), "SECURITY_PROOF_CONSUMED")
-	clearBody := `{"instances":[{"id":"` + instanceID + `","name":"Review","plugin":"request-filter","enabled":true,"global":true,"clear_review_key":true,"config":{"keywords":"malware","reviewEnabled":false,"reviewApiKey":""}}]}`
-	clearProof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
-	response = save(clearBody, clearProof)
-	require.Equal(t, http.StatusOK, response.Code)
-	saved = saveResponse{}
-	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &saved))
-	require.True(t, saved.Success)
-	assert.False(t, saved.Data.Instances[0].Configured)
-	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
-	assert.NotContains(t, stored.Value, envelope)
+	assert.Equal(t, http.StatusForbidden, save(disabled, "").Code)
+	assert.Equal(t, http.StatusForbidden, save(`{"instances":[]}`, "").Code)
 }
 
 func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
@@ -2286,17 +2263,19 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 	}
 }
 
-func TestRequestPluginReviewEncryptedSettingsRejectsUnavailableSecretAndTransactionFailure(t *testing.T) {
+func TestRequestPluginReviewTokenTransactionFailureConsumesProof(t *testing.T) {
 	_, identity, _ := setupAdminUserTest(t)
-	t.Setenv("CRYPTO_SECRET", "review-settings-stable-fixture")
-	require.NoError(t, model.DB.AutoMigrate(&model.Option{}))
+
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Token{}))
+	token := &model.Token{UserId: identity.UserID, Key: "SyntheticSettingsFixtureCredential1234", UnlimitedQuota: true}
+	require.NoError(t, token.Insert())
 	originalOptions := common.OptionMap
 	common.OptionMap = map[string]string{}
 	t.Cleanup(func() {
 		common.OptionMap = originalOptions
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
 	})
-	const payload = `{"instances":[{"id":"rp_secure_test","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewApiKey":"sk-SyntheticSettingsFixtureCredential1234"}}]}`
+	payload := fmt.Sprintf(`{"instances":[{"id":"rp_secure_test","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":%d}}]}`, token.Id)
 	operation := service.VerificationOperation{Scope: "request_plugin.review.update", Context: json.RawMessage(`{"instance_ids":["rp_secure_test"]}`)}
 	binding, err := service.BindVerificationOperation(operation)
 	require.NoError(t, err, "the review mutation scope must be registered before the failed-transaction contract is exercised")
@@ -2314,12 +2293,47 @@ func TestRequestPluginReviewEncryptedSettingsRejectsUnavailableSecretAndTransact
 	// A failed durable mutation does not restore the already-consumed proof.
 	response = adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	assert.Empty(t, request_plugin_setting.GetInstances())
+}
+
+func TestRequestPluginReviewTokenIDCanBeSavedWithoutServerSecret(t *testing.T) {
+	operator, identity, _ := setupAdminUserTest(t)
 	t.Setenv("CRYPTO_SECRET", "")
 	t.Setenv("SESSION_SECRET", "")
-	proof = issueSecurityEnrollmentProof(t, identity, operation, "password")
-	response = adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
-	assert.Equal(t, http.StatusBadRequest, response.Code)
-	assert.Empty(t, request_plugin_setting.GetInstances())
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Option{}))
+	originalOptions := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = originalOptions
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+
+	token := &model.Token{
+		UserId: operator.Id, Name: "site review token", Key: "SyntheticReviewTokenIDFixture1234567890",
+		Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100, Group: "default",
+	}
+	require.NoError(t, token.Insert())
+	const instanceID = "rp_review_token_id"
+	operation := service.VerificationOperation{
+		Scope:   service.VerificationScopeRequestPluginReviewUpdate,
+		Context: []byte(`{"instance_ids":["` + instanceID + `"]}`),
+	}
+	binding, err := service.BindVerificationOperation(operation)
+	require.NoError(t, err)
+	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+	require.NoError(t, err)
+	payload := `{"instances":[{"id":"` + instanceID + `","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":` + fmt.Sprint(token.Id) + `}}]}`
+
+	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.NotContains(t, response.Body.String(), token.Key)
+	var stored model.Option
+	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&stored).Error)
+	assert.Equal(t, token.Id, int(gjson.Get(stored.Value, "0.config.reviewTokenId").Int()))
+	assert.NotContains(t, stored.Value, token.Key)
+	assert.NotContains(t, stored.Value, "reviewApiKey")
+	assert.NotContains(t, stored.Value, "_review_secret")
 }
 
 func TestRequestPluginInstancesAPI(t *testing.T) {

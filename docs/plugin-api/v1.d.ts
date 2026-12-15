@@ -16,13 +16,15 @@ export interface ReviewModelRequest {
   temperature: 0;
   /** Whole milliseconds from 1000 through 15000. */
   timeoutMs: number;
+  /** True when the selected context was reduced to the input limit. */
+  truncated?: boolean;
 }
 export type ReviewCategory = "malware" | "exploitation" | "intrusion" | "credential_theft" | "ddos" | "jailbreak" | "other_cyber_abuse";
 export type ReviewFailure = "timeout" | "transport" | "http" | "quota" | "invalid_request" | "too_long" | "invalid_verdict" | "rate_limited" | "dry_run" | "unavailable";
 export type ReviewModelResult =
-  | {verdict: "allowed"; category: "none"; failure: ""}
-  | {verdict: "violates"; category: ReviewCategory; failure: ""}
-  | {verdict: ""; category: ""; failure: ReviewFailure};
+  | {verdict: "allowed"; category: "none"; failure: ""; truncated: boolean}
+  | {verdict: "violates"; category: ReviewCategory; failure: ""; truncated: boolean}
+  | {verdict: ""; category: ""; failure: ReviewFailure; truncated: boolean};
 export interface HostUtils {
   /** new-api only, ingress/egress only: separately billed site-token review. Optional; probe site-model-review@1. Text <=128 KiB UTF-8, policy <=16 KiB, model <=128 bytes; fixed maxTokens=32 and temperature=0. No key/header/URL argument. Strict verdict JSON only, returned as fixed metadata. Dry runs return dry_run without dispatch or charge. */
   reviewModel?(request: ReviewModelRequest): ReviewModelResult;

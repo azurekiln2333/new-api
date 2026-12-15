@@ -34,6 +34,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError, types.ErrOptionWithUpstreamStatusCode(resp.StatusCode))
 	}
 	if oaiError := openAIResponseError(responsesResponse.Error); oaiError != nil {
+		service.CaptureUpstreamError(c.Request.Context(), resp, responseBody)
 		if responsesFailureHasBillableWork(dto.ResponsesStreamResponse{Response: &responsesResponse}) {
 			service.MarkResponsesEncryptedWork(c)
 			info.ObserveResponseModel(responsesResponse.Model)
@@ -156,6 +157,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		failed := isResponsesFailureEvent(streamResponse)
 		sawWork = sawWork || responsesFailureHasBillableWork(streamResponse) || (!failed && isResponsesSubstantiveEvent(streamResponse))
 		if failed {
+			service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
 			terminalFailure = responsesStreamFailure(streamResponse, data, resp.StatusCode)
 			info.StreamStatus.MarkFailed(string(terminalFailure.GetErrorCode()), string(terminalFailure.GetErrorType()), terminalFailure.StatusCode)
 			if gate != nil && !gate.Committed() && !sawWork {

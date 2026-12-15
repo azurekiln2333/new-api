@@ -219,6 +219,18 @@ func validateOptionUpdate(option *OptionUpdateRequest, updates map[string]string
 		return common.NewMessage("Invalid parameters")
 	}
 	switch option.Key {
+	case "performance_setting.cpu_queue_enabled":
+		if value != "true" && value != "false" {
+			return common.NewMessage("Invalid parameters")
+		}
+	case "performance_setting.cpu_queue_max_length", "performance_setting.cpu_queue_max_wait_seconds":
+		upper := 1024
+		if option.Key == "performance_setting.cpu_queue_max_wait_seconds" {
+			upper = 3600
+		}
+		if n, err := strconv.Atoi(value); err != nil || n < 1 || n > upper {
+			return common.NewMessage("Invalid parameters")
+		}
 	case "QuotaForInviter", "QuotaForInvitee":
 		if isPositiveOptionValue(value) && !operation_setting.IsPaymentComplianceConfirmed() {
 			return common.NewMessage("Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")

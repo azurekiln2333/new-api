@@ -178,6 +178,7 @@ export function ingress(ctx, req) { const result=utils.reviewModel(req.body); re
 		{"null is not explicit zero", "temperature", nil, "invalid_request"},
 		{"whole deadline", "timeoutMs", 1500.5, "invalid_request"},
 		{"deadline ceiling", "timeoutMs", 15001, "invalid_request"},
+		{"truncated must be boolean", "truncated", "true", "invalid_request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			encoded, err := common.Marshal(base)
@@ -224,6 +225,43 @@ export function ingress(ctx, req) { const result=utils.reviewModel(req.body); re
 		}
 		assert.Contains(t, string(result.Effects), want)
 	}
+
+	for _, required := range []string{"endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs"} {
+		t.Run("truncated does not replace "+required, func(t *testing.T) {
+			encoded, err := common.Marshal(base)
+			require.NoError(t, err)
+			var input map[string]any
+			require.NoError(t, common.Unmarshal(encoded, &input))
+			delete(input, required)
+			input["truncated"] = true
+			body, err := common.Marshal(input)
+			require.NoError(t, err)
+			calls := 0
+			ctx := WithReviewModel(t.Context(), func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error) {
+				calls++
+				return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
+			})
+			result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
+			require.NoError(t, err)
+			var results []ReviewModelResult
+			require.NoError(t, common.Unmarshal(result.Effects, &results))
+			require.Len(t, results, 1)
+			assert.Equal(t, ReviewFailure("invalid_request"), results[0])
+			assert.Zero(t, calls)
+		})
+	}
+
+	truncated := base
+	truncated.Truncated = true
+	body, err := common.Marshal(truncated)
+	require.NoError(t, err)
+	ctx := WithReviewModel(t.Context(), func(_ context.Context, _ TransformContext, request ReviewModelRequest) (ReviewModelResult, error) {
+		assert.True(t, request.Truncated)
+		return ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
+	})
+	result, err := plugin.CallTransform(ctx, TransformContext{Stage: "ingress"}, TransformRequest{Body: body})
+	require.NoError(t, err)
+	assert.Contains(t, string(result.Effects), `"truncated":true`)
 }
 
 func TestEngineSiteReviewRejectsReplyReportAndValidation(t *testing.T) {

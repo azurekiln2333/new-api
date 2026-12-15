@@ -31,7 +31,7 @@ export function requestPluginDryRunInstance(
   const config = { ...instance.config }
   delete config.reviewApiKey
   delete config._review_secret
-  return { ...instance, config, clear_review_key: undefined }
+  return { ...instance, config }
 }
 
 /** Plain names of the stage hooks, in the order a request meets them. */

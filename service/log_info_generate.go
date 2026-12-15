@@ -83,6 +83,10 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": outcome})
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	// Protocol refusals can have a captured body without a public HTTP status.
+	if detail, ok := ctx.Get(string(constant.ContextKeyUpstreamErrorDetail)); ok && detail != nil {
+		other.SetAdmin("upstream_error", detail)
+	}
 	if response, ok := common.GetContextKeyType[GatewayErrorResponse](ctx, constant.ContextKeyGatewayErrorResponse); ok {
 		other.SetAdmin("gateway_error", response)
 		if response.UpstreamStatus != 0 {

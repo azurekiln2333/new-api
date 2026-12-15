@@ -2,10 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -544,5 +549,284 @@ func TestNodeSyncCapsWhatTheRegistryRowCarries(t *testing.T) {
 	assert.NotContains(t, state.Errors, "plugin-50")
 	for _, message := range state.Errors {
 		assert.Equal(t, 300, utf8.RuneCountInString(message))
+	}
+}
+
+func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
+	t.Setenv("INSTANCE_PUBLIC_IP", "")
+	settings := model.InstanceDNSSettings{TraceURL: model.DefaultTraceURL}
+	assert.Empty(t, discoverInstanceAddress(t.Context(), settings, nil))
+	settings.Enabled = true
+	for _, value := range []string{"::1", "::ffff:8.8.8.8", "127.0.0.1", "172.16.1.1", "100.64.0.1", "169.254.1.1", "192.0.2.1", "invalid"} {
+		t.Setenv("INSTANCE_PUBLIC_IP", value)
+		assert.Equal(t, instanceAddress{Source: "invalid_override"}, discoverInstanceAddress(t.Context(), settings, nil))
+	}
+	t.Setenv("INSTANCE_PUBLIC_IP", "8.8.4.4")
+	assert.Equal(t, instanceAddress{IP: "8.8.4.4", Source: "env"}, discoverInstanceAddress(t.Context(), settings, nil))
+	t.Setenv("INSTANCE_PUBLIC_IP", "")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "other_ip=1.1.1.1\nip=8.8.8.8\n")
+	}))
+	defer server.Close()
+	settings.TraceURL = server.URL
+	address := discoverInstanceAddress(t.Context(), settings, server.Client())
+	require.Equal(t, instanceAddress{IP: "8.8.8.8", Source: "trace"}, address)
+	info, err := common.Marshal(SystemInstanceInfo{BootID: "hidden-test-id", Host: SystemInstanceHostInfo{instanceAddress: address}})
+	require.NoError(t, err)
+	instance := model.SystemInstance{Info: string(info)}
+	output, err := common.Marshal(instance.ToResponse(1))
+	require.NoError(t, err)
+	assert.NotContains(t, string(output), "hidden-test-id")
+	assert.Contains(t, string(output), `"public_ip":"8.8.8.8"`)
+}
+
+func TestInstanceDNSChallengeBinding(t *testing.T) {
+	previous := common.NodeName
+	common.NodeName = "worker-a"
+	t.Cleanup(func() { common.NodeName = previous })
+	original := instanceRotationEnabled.Swap(true)
+	t.Cleanup(func() { instanceRotationEnabled.Store(original) })
+	t.Setenv("SESSION_SECRET", "")
+	challenge := make([]byte, 32)
+	_, ok := InstanceHealthResponse(challenge)
+	require.False(t, ok)
+	t.Setenv("SESSION_SECRET", "test-only")
+	proof, ok := InstanceHealthResponse(challenge)
+	require.True(t, ok)
+	node := common.GetNodeIdentity().Name
+	assert.Equal(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, instanceBootID, node)))
+	assert.NotEqual(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, "previous-boot", node)))
+	assert.NotEqual(t, proof, hex.EncodeToString(instanceHealthMAC(common.SessionSecret, challenge, instanceBootID, node+"-other")))
+	challenge[1]++
+	next, ok := InstanceHealthResponse(challenge)
+	require.True(t, ok)
+	assert.NotEqual(t, proof, next)
+}
+
+func TestInstanceDNSSettingsAndProof(t *testing.T) {
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("CRYPTO_SECRET", "")
+	value := "dummy-token-for-test"
+	input := InstanceDNSInput{InstanceDNSSettings: model.InstanceDNSSettings{ZoneID: strings.Repeat("b", 32), RecordName: "Api.Example.COM."}, Token: &value}
+	_, err := input.Settings()
+	require.Error(t, err)
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	settings, err := input.Settings()
+	require.NoError(t, err)
+	assert.Equal(t, "api.example.com", settings.RecordName)
+	assert.Equal(t, "origin_ca", settings.ProbeMode)
+	assert.Equal(t, 443, settings.Port)
+	encoded, err := common.Marshal(settings)
+	require.NoError(t, err)
+	require.NotEmpty(t, settings.SealedToken)
+	assert.NotContains(t, string(encoded), value)
+	assert.NotContains(t, string(encoded), settings.SealedToken)
+	for _, scope := range []string{VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation} {
+		_, err = securityVerificationPolicy(scope, model.UserVerificationState{Role: common.RoleAdminUser, HasPassword: true})
+		require.ErrorIs(t, err, ErrVerificationForbidden)
+		_, err = BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"invalid"}`)})
+		require.ErrorIs(t, err, ErrVerificationContextInvalid)
+		a, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"` + strings.Repeat("a", 64) + `"}`)})
+		require.NoError(t, err)
+		b, err := BindVerificationOperation(VerificationOperation{Scope: scope, Context: []byte(`{"digest":"` + strings.Repeat("b", 64) + `"}`)})
+		require.NoError(t, err)
+		assert.NotEqual(t, a.ContextHash, b.ContextHash)
+	}
+}
+
+func TestInstanceDNSRecordPagination(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	sealed, err := common.SealSecret([]byte("test-token"), model.CloudflareTokenPurpose)
+	require.NoError(t, err)
+	cf := newCloudflareDNS(model.InstanceDNSSettings{SealedToken: sealed, ZoneID: strings.Repeat("a", 32), RecordName: "api.example.org"})
+	calls := 0
+	cf.client.Transport = officialStatusTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		assert.Equal(t, "api.cloudflare.com", req.URL.Host)
+		assert.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+		assert.Equal(t, "api.example.org", req.URL.Query().Get("name.exact"))
+		page := req.URL.Query().Get("page")
+		reply := fmt.Sprintf(`{"success":true,"result":[{"id":"r%s","type":"A","name":"api.example.org"}],"result_info":{"count":1,"page":%s,"total_pages":2,"total_count":2}}`, page, page)
+		if calls == 4 {
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"600"}}, Body: io.NopCloser(strings.NewReader("test-token"))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})
+	rows, err := cf.records(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, rows, 2)
+	rows, err = cf.records(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, rows)
+	assert.NotContains(t, err.Error(), "test-token")
+	assert.Greater(t, cf.retryAfter, time.Now().Unix()+500)
+	_, err = cf.records(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, 4, calls)
+}
+
+func TestInstanceDNSHealthStreaks(t *testing.T) {
+	var state model.InstanceDNSState
+	check := func(now int64, health string, successes, failures int) {
+		t.Helper()
+		observeInstance(&state, "8.8.8.8", "boot", health, now)
+		assert.Equal(t, successes, state.Successes)
+		assert.Equal(t, failures, state.Failures)
+	}
+	check(60, "unreachable", 0, 1)
+	check(120, "unreachable", 0, 2)
+	check(125, "healthy", 1, 0)
+	check(130, "healthy", 1, 0)
+	check(180, "healthy", 1, 0)
+	check(185, "healthy", 2, 0)
+	check(190, "identity_failed", 0, 0)
+	check(195, "healthy", 1, 0)
+	check(200, "unreachable", 0, 1)
+	check(205, "stale", 0, 1)
+	check(260, "stale", 0, 2)
+	observeInstance(&state, "8.8.8.8", "restarted", "unhealthy", 266)
+	assert.Equal(t, 1, state.Failures)
+}
+
+func TestInstanceDNSRotation(t *testing.T) {
+	db := useNodeSync(t)
+	t.Setenv("CRYPTO_SECRET", "test-only")
+	ctx := t.Context()
+	tables := []any{&model.InstanceDNSSettings{}, &model.InstanceDNSState{}, &model.AuditEventOutbox{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	secret, err := common.SealSecret([]byte("test-token"), model.CloudflareTokenPurpose)
+	require.NoError(t, err)
+	settings := model.InstanceDNSSettings{ID: 1, Enabled: true, ZoneID: strings.Repeat("e", 32), RecordName: "api.example.org", Revision: "revision", BindingID: "binding", SealedToken: secret}
+	require.NoError(t, db.Create(&settings).Error)
+	require.NoError(t, db.AutoMigrate(tables...))
+	lease := model.InstanceDNSLease{TaskID: "task", RunnerID: "runner", Revision: settings.Revision}
+	require.NoError(t, db.Create(&model.SystemTaskLock{TaskID: lease.TaskID, Type: InstanceDNSTaskType, LockedBy: lease.RunnerID, LockedUntil: common.GetTimestamp() + 600}).Error)
+	remote := map[string]cloudflareRecord{}
+	var changes []string
+	client := newCloudflareDNS(settings)
+	client.client.Transport = officialStatusTransport(func(req *http.Request) (*http.Response, error) {
+		response := map[string]any{"success": true}
+		switch req.Method {
+		case http.MethodGet:
+			records := make([]cloudflareRecord, 0, len(remote))
+			for _, record := range remote {
+				records = append(records, record)
+			}
+			response["result"] = records
+			response["result_info"] = map[string]int{"count": len(records), "total_count": len(records), "page": 1, "total_pages": 1}
+		case http.MethodPost:
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.NotContains(t, string(body), `"tags"`)
+			var record cloudflareRecord
+			require.NoError(t, common.Unmarshal(body, &record))
+			require.True(t, record.Proxied)
+			require.NotEmpty(t, record.Comment)
+			assert.LessOrEqual(t, len(record.Comment), 100)
+			changes = append(changes, "add "+record.Content)
+			record.ID = fmt.Sprintf("%032x", len(changes))
+			remote[record.ID] = record
+			if len(changes) == 1 {
+				return nil, context.DeadlineExceeded
+			}
+			response["result"] = record
+		case http.MethodDelete:
+			id := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+			require.Contains(t, remote, id)
+			changes = append(changes, "remove "+remote[id].Content)
+			delete(remote, id)
+			response["result"] = map[string]string{"id": id}
+			if len(changes) == 3 {
+				// A successful delete can lack an echoed record ID. Confirm the
+				// retirement from a new inventory before reporting the outcome.
+				response["result"] = nil
+			}
+		default:
+			t.Fatalf("unexpected method %s", req.Method)
+		}
+		data, err := common.Marshal(response)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})
+	now := int64(10000)
+	addresses := map[string]string{"one": "8.8.8.8"}
+	health := map[string]string{"one": "healthy", "two": "healthy"}
+	run := func() error {
+		now += 60
+		for node, ip := range addresses {
+			info := SystemInstanceInfo{BootID: "boot-" + node, Host: SystemInstanceHostInfo{instanceAddress: instanceAddress{IP: ip}}}
+			require.NoError(t, model.UpsertSystemInstance(node, info, 1, now))
+		}
+		s, states, err := model.InstanceDNSOverview(ctx)
+		require.NoError(t, err)
+		require.Equal(t, settings.SealedToken, s.SealedToken)
+		cycle := instanceDNSCycle{cloudflareDNS: client, lease: lease, states: states}
+		return cycle.run(ctx, now, func(_ context.Context, _ model.InstanceDNSSettings, node, _, _ string) string { return health[node] })
+	}
+	require.NoError(t, run())
+	assert.Empty(t, changes)
+	require.ErrorIs(t, run(), errCloudflare)
+	require.NoError(t, run())
+	require.Equal(t, []string{"add 8.8.8.8"}, changes)
+	addresses["one"] = "8.8.4.4"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Equal(t, []string{"add 8.8.8.8", "add 8.8.4.4", "remove 8.8.8.8"}, changes)
+	_, moved, err := model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, moved["one"].RetiredID)
+	assert.Equal(t, "active", moved["one"].DNS)
+	addresses["two"] = "1.1.1.1"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Len(t, remote, 2)
+	health["two"] = "unreachable"
+	require.NoError(t, run())
+	require.NoError(t, run())
+	require.Len(t, remote, 2)
+	require.NoError(t, run())
+	require.Len(t, remote, 1)
+	assert.Equal(t, "remove 1.1.1.1", changes[4])
+	_, states, err := model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	state := states["one"]
+	stale := state
+	state.ManualOut = true
+	require.NoError(t, lease.Commit(ctx, &state, nil, 0))
+	require.ErrorIs(t, lease.Commit(ctx, &stale, nil, 0), model.ErrDNSConflict)
+	require.NoError(t, run())
+	require.Len(t, remote, 1)
+	_, states, err = model.InstanceDNSOverview(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "last_healthy", states["one"].DNS)
+	// The audit must remain intelligible after instance cleanup and unbinding.
+	for _, source := range []any{&model.SystemInstance{}, &model.InstanceDNSState{}, &model.InstanceDNSSettings{}} {
+		require.NoError(t, db.Where("1 = 1").Delete(source).Error)
+	}
+	t.Setenv("CRYPTO_SECRET", "changed")
+	var audits []model.AuditEventOutbox
+	require.NoError(t, db.Order("id").Find(&audits).Error)
+	require.Len(t, audits, 6)
+	for i, audit := range audits {
+		assert.NotContains(t, audit.ParamsJson, "test-token")
+		assert.NotContains(t, audit.ParamsJson, secret)
+		var params map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(audit.ParamsJson, &params))
+		assert.Equal(t, settings.ZoneID, params["zone_id"])
+		assert.Equal(t, settings.RecordName, params["record_name"])
+		assert.Equal(t, audit.RequestId, params["operation_id"])
+		assert.NotEmpty(t, params["node_name"])
+		assert.NotEmpty(t, params["target_ip"])
+		if i == 0 {
+			assert.Equal(t, "uncertain", params["outcome"])
+			assert.Equal(t, audits[1].RequestId, audit.RequestId)
+		} else {
+			assert.Equal(t, "applied", params["outcome"])
+			assert.NotEmpty(t, params["record_id"])
+		}
+		if i == 3 {
+			assert.Equal(t, "8.8.8.8", params["target_ip"])
+			assert.Equal(t, "8.8.4.4", params["remaining_ip"])
+		}
 	}
 }

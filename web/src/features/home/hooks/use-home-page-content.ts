@@ -32,19 +32,21 @@ const STORAGE_KEY = 'home_page_content'
  * Supports both Markdown/HTML content and iframe URLs
  */
 export function useHomePageContent(): HomePageContentResult {
-  const [content, setContent] = useState<string>('')
+  const [content, setContent] = useState<string>(() => {
+    if (document.documentElement.dataset.customHomePage === 'false') return ''
+    try {
+      return localStorage.getItem(STORAGE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
+
   const [isLoaded, setIsLoaded] = useState(false)
 
   useEffect(() => {
     let mounted = true
 
     const loadContent = async () => {
-      // Load from localStorage first for immediate display
-      const cached = localStorage.getItem(STORAGE_KEY)
-      if (cached && mounted) {
-        setContent(cached)
-      }
-
       try {
         const response = await getHomePageContent()
         const { success, data } = response
@@ -63,9 +65,7 @@ export function useHomePageContent(): HomePageContentResult {
         if (!mounted) return
         handleServerError(error, i18next.t('Failed to load home page content'))
       } finally {
-        if (mounted) {
-          setIsLoaded(true)
-        }
+        if (mounted) setIsLoaded(true)
       }
     }
 
@@ -78,5 +78,5 @@ export function useHomePageContent(): HomePageContentResult {
 
   const isUrl = isHttpUrl(content)
 
-  return { content, isLoaded, isUrl }
+  return { content, isUrl, isLoaded }
 }

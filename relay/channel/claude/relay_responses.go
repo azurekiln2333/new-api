@@ -138,11 +138,20 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return
 		}
 		if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-			if failResponsesStream(types.WithClaudeError(*claudeError, http.StatusInternalServerError)) {
-				sr.Stop(streamErr)
+			service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
+			providerErr := types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+			if failResponsesStream(providerErr) {
+				if streamErr != nil {
+					sr.Stop(streamErr)
+					return
+				}
+				// The client received the terminal event. Mark the upstream
+				// failure but keep partial usage and a nil handler error.
+				info.StreamStatus.MarkFailed(string(providerErr.GetErrorCode()), claudeError.Type, providerErr.StatusCode)
+				sr.Stop(nil)
 				return
 			}
-			streamErr = types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+			streamErr = providerErr
 			sr.Stop(streamErr)
 			return
 		}

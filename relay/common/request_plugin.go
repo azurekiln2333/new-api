@@ -32,6 +32,8 @@ type RequestPluginStep struct {
 	Action   string `json:"action"`
 	// HitAction marks a matched request-filter policy in administrator steps.
 	HitAction string `json:"hit_action,omitempty"`
+	Judgment  string `json:"judgment,omitempty"`
+	Released  *bool  `json:"released,omitempty"`
 	// RuleID is the rule a rejection names.
 	RuleID     string                 `json:"rule,omitempty"`
 	Effects    int                    `json:"effects"`
@@ -45,10 +47,13 @@ type RequestPluginStep struct {
 // RequestPluginReview holds only fixed administrator-only review metadata.
 // Public records deliberately have no field of this type.
 type RequestPluginReview struct {
-	Model    string `json:"model"`
-	Verdict  string `json:"verdict,omitempty"`
-	Category string `json:"category,omitempty"`
-	Failure  string `json:"failure,omitempty"`
+	Model     string `json:"model"`
+	Verdict   string `json:"verdict,omitempty"`
+	Category  string `json:"category,omitempty"`
+	Failure   string `json:"failure,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Reused    bool   `json:"reused,omitempty"`
+	Policy    string `json:"policy,omitempty"`
 }
 
 // RequestPluginRecord is the public log entry of a request plugin instance

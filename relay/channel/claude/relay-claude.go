@@ -347,6 +347,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
 		if err != nil {
+			if err.GetErrorType() == types.ErrorTypeClaudeError {
+				service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
+			}
 			sr.Stop(err)
 		}
 	})
@@ -366,6 +369,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+		service.CaptureUpstreamError(c.Request.Context(), httpResp, data)
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(claudeResponse.Model)

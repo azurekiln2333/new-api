@@ -407,6 +407,25 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 		}
 		step.HitAction = next.hitAction
+		if step.Review != nil && err == nil {
+			released := next.reject == nil
+			step.Released = &released
+			step.Review.Policy = "reject"
+			if released {
+				step.Review.Policy = "allow"
+				step.HitAction = "observe"
+			}
+			switch {
+			case step.Review.Failure == "invalid_verdict":
+				step.Judgment = "invalid_verdict"
+			case step.Review.Failure != "":
+				step.Judgment = "review_failed"
+			case step.Review.Verdict == "violates":
+				step.Judgment = "confirmed"
+			case step.Review.Verdict == "allowed":
+				step.Judgment = "review_passed"
+			}
+		}
 		if err != nil {
 			step.Action, step.Error, step.Detail = "fail", class, class+": "+err.Error()
 			var transformErr *jsplugin.TransformError
@@ -524,7 +543,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 			if reviewModel == "" {
 				reviewModel = "deepseek-v4.1-flash"
 			}
-			review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure}
+			review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure, Truncated: result.Truncated, Reused: result.Reused}
 		},
 	}, request)
 	if err != nil {

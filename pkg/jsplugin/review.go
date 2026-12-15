@@ -21,6 +21,10 @@ const (
 	MaxReviewOutputBytes      = 4096
 )
 
+var reviewRequiredFields = [...]string{
+	"endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs",
+}
+
 // ReviewModelRequest carries policy and selected text, never an authentication
 // credential. Only ingress and egress may invoke the host-owned runner.
 type ReviewModelRequest struct {
@@ -31,6 +35,7 @@ type ReviewModelRequest struct {
 	MaxTokens    int     `json:"maxTokens"`
 	Temperature  float64 `json:"temperature"`
 	TimeoutMS    int     `json:"timeoutMs"`
+	Truncated    bool    `json:"truncated,omitempty"`
 }
 
 // Failure validates the shared Go/JavaScript input contract before any cache,
@@ -51,9 +56,11 @@ func (request ReviewModelRequest) Failure() string {
 // ReviewModelResult is the closed, value-free review contract. Raw provider
 // output and errors never cross this boundary or enter plugin audit records.
 type ReviewModelResult struct {
-	Verdict  string `json:"verdict,omitempty"`
-	Category string `json:"category,omitempty"`
-	Failure  string `json:"failure,omitempty"`
+	Reused    bool   `json:"-"` // Host-only provenance for the administrator step.
+	Verdict   string `json:"verdict,omitempty"`
+	Category  string `json:"category,omitempty"`
+	Failure   string `json:"failure,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type ReviewModelFunc func(context.Context, TransformContext, ReviewModelRequest) (ReviewModelResult, error)
@@ -74,7 +81,7 @@ func ReviewFailure(class string) ReviewModelResult {
 
 func (result ReviewModelResult) Valid() bool {
 	if result.Failure != "" {
-		return result == ReviewFailure(result.Failure)
+		return result.Verdict == "" && result.Category == "" && ReviewFailure(result.Failure).Failure == result.Failure
 	}
 	if result.Verdict == "allowed" {
 		return result.Category == "none"
@@ -135,6 +142,7 @@ func (c *runtimeCall) reviewModel(r *moejs.Realm, argument moejs.Value) (moejs.V
 		return moejs.Undefined(), fmt.Errorf("utils.reviewModel is not available in %s", c.hook)
 	}
 	result := ReviewFailure("invalid_request")
+	requestAccepted := false
 	var request ReviewModelRequest
 	if argument.IsObject() {
 		encoded, err := c.runtime.AppendJSON(nil, argument)
@@ -146,14 +154,20 @@ func (c *runtimeCall) reviewModel(r *moejs.Realm, argument moejs.Value) (moejs.V
 		// into an apparently explicit 0 temperature or a missing required value.
 		if len(encoded) > MaxReviewTextBytes+MaxReviewPromptBytes+2048 {
 			result = ReviewFailure("too_long")
-		} else if common.Unmarshal(encoded, &fields) == nil && len(fields) == 7 && common.Unmarshal(encoded, &request) == nil {
+		} else if common.Unmarshal(encoded, &fields) == nil && (len(fields) == len(reviewRequiredFields) || len(fields) == len(reviewRequiredFields)+1) && common.Unmarshal(encoded, &request) == nil {
 			valid := true
+			for _, name := range reviewRequiredFields {
+				if _, present := fields[name]; !present {
+					valid = false
+					break
+				}
+			}
 			for name, value := range fields {
 				if strings.TrimSpace(string(value)) == "null" {
 					valid = false
 				}
 				switch name {
-				case "endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs":
+				case "endpoint", "model", "systemPrompt", "text", "maxTokens", "temperature", "timeoutMs", "truncated":
 				default:
 					valid = false
 				}
@@ -161,6 +175,7 @@ func (c *runtimeCall) reviewModel(r *moejs.Realm, argument moejs.Value) (moejs.V
 			if failure := request.Failure(); failure != "" {
 				result = ReviewFailure(failure)
 			} else if valid {
+				requestAccepted = true
 				result = ReviewFailure("unavailable")
 				if fn, ok := c.ctx.Value(reviewModelContextKey{}).(ReviewModelFunc); ok && fn != nil {
 					if interrupted := c.offSlot(r, "utils.reviewModel", func() {
@@ -183,10 +198,11 @@ func (c *runtimeCall) reviewModel(r *moejs.Realm, argument moejs.Value) (moejs.V
 	if !result.Valid() {
 		result = ReviewFailure("invalid_verdict")
 	}
+	result.Truncated = requestAccepted && request.Truncated
 	if c.transform.ReviewObserver != nil {
 		c.transform.ReviewObserver(result)
 	}
-	return plainObject(r, jsMember{"verdict", moejs.String(result.Verdict)}, jsMember{"category", moejs.String(result.Category)}, jsMember{"failure", moejs.String(result.Failure)})
+	return plainObject(r, jsMember{"verdict", moejs.String(result.Verdict)}, jsMember{"category", moejs.String(result.Category)}, jsMember{"failure", moejs.String(result.Failure)}, jsMember{"truncated", moejs.Bool(result.Truncated)})
 }
 
 // reviewSafeConfig is applied before validation, every hook and the keyword

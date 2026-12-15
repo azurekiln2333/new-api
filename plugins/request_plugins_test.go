@@ -1,6 +1,7 @@
 package plugins_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -21,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
+	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -389,6 +392,141 @@ func TestRequestFilterReviewSelectedTextAndFixedSampling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequestFilterReviewDefaultsUseAllCheckedContext(t *testing.T) {
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+	require.True(t, found)
+	validated, err := plugin.ValidateConfig(json.RawMessage(`{"reviewEnabled":true}`))
+	require.NoError(t, err)
+	assert.Equal(t, "all_checked", gjson.GetBytes(validated, "reviewTrigger").Str)
+	assert.Equal(t, "all_checked", gjson.GetBytes(validated, "reviewText").Str)
+
+	body := `{"messages":[{"role":"system","content":"system policy"},{"role":"user","content":"first malware request"},{"role":"assistant","content":"previous assistant answer"},{"role":"tool","content":"tool context"},{"role":"user","content":"last harmless question"}]}`
+	result, calls := runFilterReviewFixture(t, map[string]any{"keywords": "malware", "reviewEnabled": true}, body, map[string]any{"verdict": "allowed", "category": "none"})
+	assert.Equal(t, "continue", result.Action)
+	require.Len(t, calls, 1)
+	encoded, err := common.Marshal(calls[0])
+	require.NoError(t, err)
+	request := gjson.ParseBytes(encoded)
+	text := request.Get("text").Str
+	assert.Contains(t, text, "[system]\nsystem policy")
+	assert.Contains(t, text, "[user]\nfirst malware request")
+	assert.Contains(t, text, "[assistant]\nprevious assistant answer")
+	assert.Contains(t, text, "[tool]\ntool context")
+	assert.Contains(t, text, "[user]\nlast harmless question")
+	assert.False(t, request.Get("truncated").Bool())
+}
+
+func TestRequestFilterReviewExplicitSelectionsRemainUnchanged(t *testing.T) {
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+	require.True(t, found)
+	validated, err := plugin.ValidateConfig(json.RawMessage(`{"keywords":"malware","reviewEnabled":true,"reviewTrigger":"user_text","reviewText":"last_user"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "user_text", gjson.GetBytes(validated, "reviewTrigger").Str)
+	assert.Equal(t, "last_user", gjson.GetBytes(validated, "reviewText").Str)
+
+	body := `{"messages":[{"role":"system","content":"malware in system policy"},{"role":"user","content":"first malware request"},{"role":"assistant","content":"previous answer"},{"role":"user","content":"last harmless question"}]}`
+	result, calls := runFilterReviewFixture(t, map[string]any{
+		"keywords": "malware", "reviewEnabled": true, "reviewTrigger": "user_text", "reviewText": "last_user",
+	}, body, map[string]any{"verdict": "allowed", "category": "none"})
+	assert.Equal(t, "continue", result.Action)
+	require.Len(t, calls, 1)
+	encoded, err := common.Marshal(calls[0])
+	require.NoError(t, err)
+	text := gjson.GetBytes(encoded, "text").Str
+	assert.Contains(t, text, "last harmless question")
+	assert.NotContains(t, text, "first malware request")
+	assert.NotContains(t, text, "system policy")
+	assert.NotContains(t, text, "[user]")
+	assert.False(t, gjson.GetBytes(encoded, "truncated").Bool())
+}
+
+func TestRequestFilterReviewTruncatesUTF8ByContextPriority(t *testing.T) {
+	text := func(marker string, size int) string { return marker + strings.Repeat("x", size) }
+	bodyValue := map[string]any{"messages": []any{
+		map[string]any{"role": "system", "content": text("system-policy", 15000)},
+		map[string]any{"role": "user", "content": text("old-one", 30000)},
+		map[string]any{"role": "user", "content": text("old-two", 30000)},
+		map[string]any{"role": "user", "content": text("old-three", 30000)},
+		map[string]any{"role": "user", "content": text("before-hit", 15000)},
+		map[string]any{"role": "user", "content": text("hit-malware", 15000)},
+		map[string]any{"role": "assistant", "content": text("after-hit", 15000)},
+		map[string]any{"role": "user", "content": text("recent-safe-one", 15000)},
+		map[string]any{"role": "user", "content": text("recent-safe-two", 15000)},
+		map[string]any{"role": "user", "content": text("recent-safe-three", 15000)},
+	}}
+	body, err := common.Marshal(bodyValue)
+	require.NoError(t, err)
+	result, calls := runFilterReviewFixture(t, map[string]any{
+		"keywords": "malware", "reviewEnabled": true, "reviewTrigger": "all_checked", "reviewText": "all_checked",
+	}, string(body), map[string]any{"verdict": "allowed", "category": "none"})
+	assert.Equal(t, "continue", result.Action)
+	require.Len(t, calls, 1)
+	encoded, err := common.Marshal(calls[0])
+	require.NoError(t, err)
+	request := gjson.ParseBytes(encoded)
+	reviewText := request.Get("text").Str
+	assert.True(t, request.Get("truncated").Bool())
+	assert.LessOrEqual(t, len([]byte(reviewText)), 128<<10)
+	assert.True(t, utf8.ValidString(reviewText))
+	for _, marker := range []string{"[system]", "system-policy", "before-hit", "hit-malware", "after-hit", "recent-safe-one", "recent-safe-two", "recent-safe-three"} {
+		assert.Contains(t, reviewText, marker)
+	}
+	assert.NotContains(t, reviewText, "old-one")
+	assert.NotContains(t, reviewText, "old-two")
+}
+
+func TestRequestFilterReview450KTokens(t *testing.T) {
+	plugin, found := jsplugin.DefaultRegistry.Generation().Get("request-filter")
+	require.True(t, found)
+	config, err := plugin.ValidateConfig([]byte(`{"keywords":"hax0r","reviewEnabled":true}`))
+	require.NoError(t, err)
+	padding := strings.Repeat(" a", 450000)
+	require.Equal(t, 450000, tokenkit.Count("gpt-4o", padding))
+	body, err := common.Marshal(map[string]any{"messages": []map[string]string{
+		{"role": "system", "content": "site policy"},
+		{"role": "assistant", "content": "previous message"},
+		{"role": "user", "content": padding + " hax0r " + strings.Repeat("<&\"", 18000)},
+		{"role": "assistant", "content": "next message"},
+		{"role": "user", "content": "recent question"},
+	}})
+	require.NoError(t, err)
+	var sent []jsplugin.ReviewModelRequest
+	ctx := jsplugin.WithReviewModel(t.Context(), func(_ context.Context, _ jsplugin.TransformContext, request jsplugin.ReviewModelRequest) (jsplugin.ReviewModelResult, error) {
+		sent = append(sent, request)
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}, nil
+	})
+	var review jsplugin.ReviewModelResult
+	result, err := plugin.CallTransform(ctx, jsplugin.TransformContext{Stage: "ingress", Format: "openai", Config: config, ReviewObserver: func(value jsplugin.ReviewModelResult) { review = value }}, jsplugin.TransformRequest{Body: body})
+	require.NoError(t, err)
+	require.Empty(t, review.Failure)
+	require.Len(t, sent, 1)
+	assert.Equal(t, "continue", result.Action)
+	assert.True(t, review.Truncated)
+	assert.Equal(t, "allowed", review.Verdict)
+	for _, marker := range []string{"hax0r", "previous message", "next message", "recent question", "site policy"} {
+		assert.True(t, strings.Contains(sent[0].Text, marker), "missing %q", marker)
+	}
+	encoded, err := common.Marshal(sent[0])
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(encoded), jsplugin.MaxReviewTextBytes+jsplugin.MaxReviewPromptBytes+2048)
+}
+
+func TestRequestFilterReviewTruncationKeepsUTF8Boundary(t *testing.T) {
+	body := `{"messages":[{"role":"user","content":"malware ` + strings.Repeat("界", 50000) + `"}]}`
+	result, calls := runFilterReviewFixture(t, map[string]any{
+		"keywords": "malware", "reviewEnabled": true, "reviewTrigger": "all_checked", "reviewText": "all_checked",
+	}, body, map[string]any{"verdict": "allowed", "category": "none"})
+	assert.Equal(t, "continue", result.Action)
+	require.Len(t, calls, 1)
+	encoded, err := common.Marshal(calls[0])
+	require.NoError(t, err)
+	request := gjson.ParseBytes(encoded)
+	reviewText := request.Get("text").Str
+	assert.True(t, request.Get("truncated").Bool())
+	assert.LessOrEqual(t, len([]byte(reviewText)), 128<<10)
+	assert.True(t, utf8.ValidString(reviewText))
 }
 
 func TestRequestFilterReviewFailureClassChoosesPolicy(t *testing.T) {
