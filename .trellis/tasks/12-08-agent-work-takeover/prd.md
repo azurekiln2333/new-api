@@ -709,3 +709,7 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 ## R97 管理员等级与权限预设（2026-12-15，用户已确认按表格执行；tab6：p2M 后端、p2N 前端，工作区 new-api-admin-roles-20261215）
 
 方案见子任务 `.trellis/tasks/12-15-admin-roles/prd.md`：L0 Root、L1 高级管理员、L2 渠道运维、L3 客服、L4 审计员，权限开箱即用。
+
+## R98 一个渠道：任意客户端格式到任意上游端点（含 Gemini 专用端点，按模型/Key/渠道声明）（2026-12-15，tab7：p2Q 后端、p2R 前端，工作区 new-api-any-endpoint-20261215）
+
+详见子任务 `.trellis/tasks/12-15-any-endpoint-routing/prd.md`。
