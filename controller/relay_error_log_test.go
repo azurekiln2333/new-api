@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -27,6 +29,76 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestTaskErrorResponseSanitizesOnlyUpstreamCopies(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const privateDetail = "Provider credits exhausted; visit https://private.example/upgrade sk-task-secret"
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusTooManyRequests, http.StatusBadGateway} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "task-safe-response")
+			original := &taskdto.TaskError{Code: "provider_code", Message: privateDetail, Data: map[string]any{"detail": privateDetail}, StatusCode: status, Error: errors.New(privateDetail)}
+			before := *original
+			respondTaskError(c, original)
+			assert.Equal(t, status, response.Code)
+			assert.NotContains(t, response.Body.String(), "private.example")
+			assert.NotContains(t, response.Body.String(), "sk-task-secret")
+			assert.Contains(t, response.Body.String(), "task-safe-response")
+			assert.Equal(t, before, *original, "retry, logs and accounting must retain the original error")
+		})
+	}
+	for _, code := range []string{"invalid_request", "request_plugin_rejected"} {
+		t.Run(code, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			original := &taskdto.TaskError{Code: code, Message: "A reference image is required", Data: "validation details", LocalError: true, StatusCode: http.StatusBadRequest}
+			before := *original
+			respondTaskError(c, original)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			assert.JSONEq(t, `{"code":"`+code+`","message":"A reference image is required","data":"validation details"}`, response.Body.String())
+			assert.Equal(t, before, *original)
+		})
+	}
+}
+
+func TestMidjourneyReturnedErrorSanitizesProviderProse(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Midjourney{}))
+	originalPrice := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":0}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(originalPrice)) })
+	user := &model.User{Username: "mj-safe-owner", AffCode: "mj-safe-owner", Group: "default", Status: common.UserStatusEnabled, Quota: 100}
+	require.NoError(t, db.Create(user).Error)
+	const privateDetail = "Buy credits at https://private.example/upgrade sk-mj-secret"
+	const callback = "test:mj-returned-error"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" {
+			tx.AddError(errors.New(privateDetail))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"a small test image"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Accept-Language", i18n.LangEn)
+	c.Set(common.RequestIdKey, "mj-safe-response")
+	c.Set("id", user.Id)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mj_imagine")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	RelayMidjourney(c)
+	assert.Equal(t, http.StatusBadRequest, response.Code, "preserve the returned Midjourney error's existing HTTP mapping")
+	assert.NotContains(t, response.Body.String(), "private.example")
+	assert.NotContains(t, response.Body.String(), "sk-mj-secret")
+	assert.Contains(t, response.Body.String(), "mj-safe-response")
+	assert.Contains(t, response.Body.String(), `"code":4`)
+}
 
 func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
 	require.NoError(t, i18n.Init())
