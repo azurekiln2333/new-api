@@ -70,11 +70,14 @@ for (const width of [1440, 375]) {
       await page.clock.runFor(5000)
       await expect.poll(() => refreshStarted).toBe(true)
       await page.clock.runFor(10_000)
-      await expect(card.getByText('Stale', { exact: true })).toHaveCount(0)
+      // R60: the card shows only the number. An overdue sample keeps the last
+      // real value in the blue-purple tone and leaves the reason to the tooltip.
+      for (const text of ['Stale', 'Unavailable', 'Refresh failed']) {
+        await expect(card.getByText(text, { exact: true })).toHaveCount(0)
+      }
       const reading = card.getByLabel('0/10: Stale', { exact: true })
       await expect(reading).toHaveText('0/10')
       await expect.poll(() => reading.evaluate((element) => getComputedStyle(element).color)).not.toBe(freshColour)
-      await expect(card.getByText('Refresh failed', { exact: true })).toHaveCount(0)
       await page.clock.resume()
       await reading.hover()
       const tooltip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: 'Current requests: 0' })
@@ -97,7 +100,10 @@ for (const width of [1440, 375]) {
       await expect(current).toHaveText('0 / 10')
       await drawer.getByRole('button', { name: 'Close', exact: true }).click()
       await expect(drawer).toHaveCount(0)
-      await expect(card.getByText('Refresh failed', { exact: true })).toBeVisible()
+      // The card keeps the last count and still shows no status text; the failed
+      // refresh is only exposed through its accessible name and tooltip.
+      await expect(card.getByLabel('0/10: Last known sample; the latest refresh failed', { exact: true })).toHaveText('0/10')
+      await expect(card.getByText('Refresh failed', { exact: true })).toHaveCount(0)
       await expect(card.getByText('Stale', { exact: true })).toHaveCount(0)
     } finally {
       releaseRefresh()

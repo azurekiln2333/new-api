@@ -30,10 +30,21 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import type { ChannelConcurrencyEntry } from '../types'
+import type {
+  ChannelConcurrencyEntry,
+  ChannelConcurrencyLastKnown,
+  ConcurrencyReading,
+} from '../types'
+import { ChannelConcurrencyNumber } from './channel-concurrency-number'
 
 export type ChannelConcurrencyContextValue = {
   entriesById: Record<number, ChannelConcurrencyEntry>
+  /**
+   * Last real reading per channel, kept across an unavailable or failed
+   * refresh so a card can keep showing a number instead of a status word.
+   * Keyed by channel id, so one channel's value never stands in for another.
+   */
+  lastKnownById?: Record<number, ChannelConcurrencyLastKnown>
   /** True while the first sample of this visible set is still loading. */
   isPending: boolean
   /** True when the displayed sample is no longer current. */
@@ -41,6 +52,9 @@ export type ChannelConcurrencyContextValue = {
   /** True when the latest refresh actually failed (age alone is not failure). */
   refreshFailed: boolean
 }
+
+/** Retained per-channel sample and the live reading shape used by consumers. */
+export type { ChannelConcurrencyLastKnown, ConcurrencyReading }
 
 const EMPTY: ChannelConcurrencyContextValue = {
   entriesById: {},
@@ -51,18 +65,6 @@ const EMPTY: ChannelConcurrencyContextValue = {
 
 export const ChannelConcurrencyContext =
   createContext<ChannelConcurrencyContextValue>(EMPTY)
-
-/** Current count against the configured cap, or null when unrepresentable. */
-export type ConcurrencyReading = {
-  current: number | null
-  limit: number | null
-  scope: ChannelConcurrencyEntry['scope']
-  sampleTime: number
-  /** The sample is older than the freshness bound or its refresh failed. */
-  stale: boolean
-  /** The latest refresh failed; false for an overdue but otherwise pending sample. */
-  refreshFailed: boolean
-}
 
 /** Live reading for one channel, or null when this set has not sampled it. */
 export function useChannelConcurrencyReading(
@@ -83,15 +85,20 @@ export function useChannelConcurrencyReading(
 }
 
 /**
- * `current / cap` for one channel. An unlimited channel shows its live count
- * against an infinite cap instead of a fabricated number, an aggregate row
- * shows nothing because it owns no channel, and an unavailable sample shows as
- * unavailable rather than as zero.
+ * `current / cap` for one channel.
+ *
+ * Channel cards use `numericOnly` (R60): a fresh reading is the number in the
+ * normal foreground colour, an unavailable or overdue reading keeps that
+ * channel's last real number in a blue-purple tone, and the reason lives only in
+ * the tooltip and accessible name. A channel that has never produced a number
+ * shows a quiet dash. Other surfaces keep the status-badge presentation.
  */
 export function ChannelConcurrencyCell(props: {
   channelId: number | null
   /** Tag aggregate rows have no channel of their own to sample. */
   aggregate?: boolean
+  /** Channel cards show only the number; statuses stay in tooltip/aria. */
+  numericOnly?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const context = useContext(ChannelConcurrencyContext)
@@ -101,9 +108,23 @@ export function ChannelConcurrencyCell(props: {
   const reading = useChannelConcurrencyReading(
     props.aggregate ? null : props.channelId
   )
+  const lastKnown =
+    props.channelId === null
+      ? undefined
+      : context.lastKnownById?.[props.channelId]
 
   if (props.aggregate || props.channelId === null) {
     return <span className='text-muted-foreground'>-</span>
+  }
+
+  if (props.numericOnly) {
+    return (
+      <ChannelConcurrencyNumber
+        reading={reading}
+        lastKnown={lastKnown}
+        locale={locale}
+      />
+    )
   }
 
   if (!reading || reading.current === null) {

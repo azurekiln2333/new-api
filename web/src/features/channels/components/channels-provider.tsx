@@ -197,6 +197,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const concurrencyValue = useMemo(
     () => ({
       entriesById: concurrency.entriesById,
+      lastKnownById: concurrency.lastKnownById,
       isPending: concurrency.isPending,
       stale: concurrency.stale,
       refreshFailed: concurrency.refreshFailed,
@@ -204,6 +205,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     [
       concurrency.entriesById,
       concurrency.isPending,
+      concurrency.lastKnownById,
       concurrency.refreshFailed,
       concurrency.stale,
     ]

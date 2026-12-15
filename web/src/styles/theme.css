@@ -73,6 +73,10 @@ For commercial licensing, please contact support@quantumnous.com
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  /* Blue-purple ink for a retained concurrency number. Separate from the chart
+   * ramp because chart fills are not AA-contrast body text (light --chart-4 is
+   * 3.16:1 on the card canvas; this token is >= 6.9:1 in both schemes). */
+  --color-concurrency-muted: var(--concurrency-muted);
   --color-overview-accent-1: var(--overview-accent-1);
   --color-overview-accent-2: var(--overview-accent-2);
   --color-overview-accent-3: var(--overview-accent-3);
@@ -135,6 +139,9 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.7 0.12 280);
   --chart-4: oklch(0.68 0.19 325);
   --chart-5: oklch(0.68 0.16 155);
+  /* Stale or unavailable concurrency keeps its number; this ink is readable
+   * body text (6.97:1 on the light card canvas), not a chart fill. */
+  --concurrency-muted: oklch(0.48 0.16 288);
   /* Syntax ink is separate from chart fills: keep AA contrast on background.
    * Named presets override these tokens in both modes. */
   --json-editor-string: oklch(0.42 0.08 155);
@@ -221,6 +228,8 @@ For commercial licensing, please contact support@quantumnous.com
   --chart-3: oklch(0.76 0.13 285);
   --chart-4: oklch(0.75 0.16 325);
   --chart-5: oklch(0.76 0.14 155);
+  /* Dark canvas needs the lighter end of the same blue-purple (7.48:1). */
+  --concurrency-muted: oklch(0.8 0.11 288);
   --json-editor-string: oklch(0.84 0.08 155);
   --json-editor-number: oklch(0.84 0.09 325);
   --json-editor-keyword: oklch(0.84 0.08 250);

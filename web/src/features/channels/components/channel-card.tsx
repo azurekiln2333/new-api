@@ -156,6 +156,7 @@ function ChannelCardComponent({
             <ChannelConcurrencyCell
               channelId={row.original.id}
               aggregate={isTagRow}
+              numericOnly
             />
             {showStatusBadge && statusCell}
             {!showStatusBadge && row.original.hidden && (
