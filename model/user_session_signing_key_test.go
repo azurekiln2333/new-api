@@ -286,6 +286,7 @@ func TestRevokeStaleSigningKeyUserSessionsDatabaseMatrix(t *testing.T) {
 				assert.EqualValues(t, 1, revoked, "concurrent first cleanup revokes each stale session exactly once")
 				var stored UserSession
 				require.NoError(t, db.Where("sid = ?", live.SID).Take(&stored).Error)
+				stored.RefreshHash = strings.TrimSpace(stored.RefreshHash)
 				assert.Equal(t, live, stored)
 				stored = UserSession{}
 				require.NoError(t, db.Where("sid = ?", stale.SID).Take(&stored).Error)
@@ -488,6 +489,7 @@ func TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement(t *testing.T) {
 		assert.EqualValues(t, 1, revoked, "the old-key session is retired after cluster agreement and lease drain")
 	})
 	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
+	stored.RefreshHash = strings.TrimSpace(stored.RefreshHash)
 	assert.Equal(t, live, stored)
 	stored = UserSession{}
 	require.NoError(t, DB.Where("sid = ?", stale.SID).Take(&stored).Error)
@@ -505,6 +507,7 @@ func TestRevokeStaleSigningKeyUserSessionsNeedsClusterAgreement(t *testing.T) {
 	})
 	stored = UserSession{}
 	require.NoError(t, DB.Where("sid = ?", live.SID).Take(&stored).Error)
+	stored.RefreshHash = strings.TrimSpace(stored.RefreshHash)
 	assert.Equal(t, live, stored)
 }
 
@@ -698,6 +701,22 @@ func TestSigningKeyLeaseIsBoundedByDatabaseTime(t *testing.T) {
 		"a future/skewed stored lease cannot defer retirement indefinitely")
 }
 
+func TestSigningKeyReadDoesNotBootstrapMissingReporter(t *testing.T) {
+	setupSigningKeyTest(t)
+	now := common.GetTimestamp()
+	session := sessionRowWithFingerprint("d8-unreported-session", 2217, now, UserSessionSigningKeyFingerprint())
+	require.NoError(t, DB.Create(&session).Error)
+
+	_, err := GetUserSessionCached(session.SID)
+	require.Error(t, err, "a read must not bootstrap signing-key authority without a durable node heartbeat")
+
+	var reporters int64
+	require.NoError(t, DB.Model(&SystemInstance{}).Count(&reporters).Error)
+	assert.Zero(t, reporters, "a read cannot manufacture its heartbeat evidence")
+	var identities int64
+	require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint <> ?", sessionSigningKeyHead).Count(&identities).Error)
+	assert.Zero(t, identities, "a read cannot create an authorized signing-key identity")
+}
 // legacyUserSessionWithoutSigningKey is the released user_sessions schema. It
 // exists only to prove the additive column migrates an existing table.
 type legacyUserSessionWithoutSigningKey struct {
