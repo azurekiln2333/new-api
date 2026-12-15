@@ -40,6 +40,7 @@ type AccountUsageSnapshot struct {
 	SevenDay     *AccountUsageWindow    `json:"seven_day,omitempty"`
 	SevenDayOpus *AccountUsageWindow    `json:"seven_day_opus,omitempty"`
 	RateLimit    *AccountCodexRateLimit `json:"rate_limit,omitempty"`
+	QuotaBuckets []AccountQuotaBucket   `json:"quota_buckets,omitempty"`
 	ErrorClass   string                 `json:"error_class,omitempty"`
 	Message      string                 `json:"message,omitempty"`
 	FetchedAt    int64                  `json:"fetched_at"`
@@ -115,6 +116,8 @@ type AccountUsageFetcher struct {
 	Client        *http.Client
 	ClaudeBaseURL string
 	CodexBaseURL  string
+	// New providers always use fixed HTTPS URLs; tests replace only transport.
+	providerClient *http.Client
 }
 
 var accountUsageHTTPClient = sync.OnceValue(func() *http.Client {
@@ -137,6 +140,11 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		for _, raw := range credentials {
+			clear(raw)
+		}
+	}()
 	snapshot := &AccountUsageSnapshot{FetchedAt: time.Now().Unix()}
 	var accessToken, accountID string
 	_ = common.Unmarshal(credentials["access_token"], &accessToken)
@@ -150,13 +158,16 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if accountID == "" {
 		_ = common.Unmarshal(credentials["organization_id"], &accountID)
 	}
-	supported := account.Platform == "anthropic" && (account.Type == "oauth" || account.Type == "setup-token") || account.Platform == "openai" && account.Type == "oauth"
+	providerQuota := account.Platform == "cnb" && account.Type == "apikey" || (account.Platform == "codebuddy" || account.Platform == "workbuddy") && account.Type == "oauth"
+	supported := providerQuota || account.Platform == "anthropic" && (account.Type == "oauth" || account.Type == "setup-token") || account.Platform == "openai" && account.Type == "oauth"
 	switch {
 	case !supported:
 		snapshot.ErrorClass, snapshot.Message = "unsupported", "Plan usage is not supported for this account"
 	case account.ProxyId != nil || accountHasPendingProxy(account):
 		// Do not silently send a proxy-bound credential from a direct address.
 		snapshot.ErrorClass, snapshot.Message = "proxy", "Account proxy is unavailable"
+	case providerQuota:
+		fetcher.fetchProviderQuota(ctx, account, credentials, snapshot)
 	case accessToken == "":
 		snapshot.ErrorClass, snapshot.Message = "auth", "Access token is required"
 	case account.Platform == "openai" && accountID == "":

@@ -18,6 +18,7 @@ type AccountView struct {
 	ExtraJSON         string                       `json:"extra_json"`
 	UsageSnapshot     *AccountUsageSnapshot        `json:"usage_snapshot"`
 	ProxyPending      bool                         `json:"proxy_pending"`
+	CNB               *cnbWorkspaceMetadata        `json:"cnb,omitempty"`
 }
 
 // AccountManagementView is the only non-export account projection. Each
@@ -27,11 +28,9 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clearAccountCredentialValues(credentials)
 	view := &AccountView{Account: *account, CredentialsMasked: map[string]string{}, Extra: map[string]common.RawMessage{}, ProxyPending: accountHasPendingProxy(account)}
-	secrets := make([]string, 0, len(credentials))
-	for _, value := range credentials {
-		secrets = append(secrets, accountCredentialStrings(value)...)
-	}
+	secrets := accountSourceCredentialSecrets(account, credentials)
 	// Overlapping secrets must redact in a stable order, longest first.
 	slices.SortFunc(secrets, func(left, right string) int {
 		if len(left) != len(right) {
@@ -54,6 +53,26 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	for _, field := range []*string{&view.Name, &view.Notes, &view.Platform, &view.Type, &view.Status, &view.ErrorMessage, &view.TempUnschedulableReason} {
 		*field = redactAccountText(*field, secrets)
 	}
+	if account.Platform == "cnb" {
+		if workspace, _, err := accountCNBWorkspace(credentials); err == nil {
+			for _, field := range []*string{&workspace.Org, &workspace.Repo, &workspace.Endpoint, &workspace.UpstreamMode} {
+				*field = redactAccountText(*field, secrets)
+			}
+			if strings.Contains(workspace.Endpoint, "[redacted]") {
+				workspace.Endpoint = ""
+			}
+			if !slices.Contains([]string{"inherit", "auto", "ide", "classic"}, workspace.UpstreamMode) {
+				workspace.UpstreamMode = ""
+			}
+			registeredAt, err := common.Marshal(workspace.RegisteredAt)
+			if err != nil {
+				return nil, model.ErrAccountInvalid
+			}
+			workspace.RegisteredAt = 0
+			_ = common.Unmarshal(maskAccountMetadata("registered_at", registeredAt, secrets), &workspace.RegisteredAt)
+			view.CNB = workspace
+		}
+	}
 	if account.UsageSnapshot != "" {
 		body := []byte(account.UsageSnapshot)
 		fetchedAt := max(int64(0), account.UsageFetchedAt)
@@ -62,6 +81,8 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 			snapshot, _ = ParseClaudeAccountUsage(body, fetchedAt)
 		} else if account.Platform == "openai" {
 			snapshot, _ = ParseCodexAccountUsage(body, fetchedAt)
+		} else if account.Platform == "cnb" || account.Platform == "codebuddy" || account.Platform == "workbuddy" {
+			snapshot, _ = parseAccountProviderQuotaCache(account.Platform, body, fetchedAt)
 		}
 		if snapshot == nil {
 			// Old caches and other writers are not trusted presentation sources.
@@ -72,23 +93,7 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 			if len(body) <= 1<<20 {
 				_ = common.Unmarshal(body, &failure)
 			}
-			snapshot = &AccountUsageSnapshot{ErrorClass: failure.ErrorClass, FetchedAt: fetchedAt}
-			switch failure.ErrorClass {
-			case "auth":
-				snapshot.Message = "Access token expired"
-			case "proxy":
-				snapshot.Message = "Account proxy is unavailable"
-			case "timeout":
-				snapshot.Message = "Account usage request timed out"
-			case "network", "upstream":
-				snapshot.Message = "Failed to fetch account usage"
-			case "rate_limit":
-				snapshot.Message = "Account usage is rate limited"
-			case "unsupported":
-				snapshot.Message = "Plan usage is not supported for this account"
-			default:
-				snapshot.ErrorClass, snapshot.Message = "response", ErrAccountUsageResponse.Error()
-			}
+			snapshot = accountUsageFailure(failure.ErrorClass, fetchedAt)
 		}
 		clear(body)
 		view.UsageSnapshot = snapshot

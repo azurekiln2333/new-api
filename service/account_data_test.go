@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -417,6 +419,372 @@ func TestAccountCredentialArchivesRejectTraversalSymlinksAndDuplicateMembers(t *
 			assert.Equal(t, data, files[0].Data)
 		})
 	}
+}
+
+func TestAccountQuotaBucketsPreserveExplicitZeroAndUnknownStates(t *testing.T) {
+	zero, credits, used, remaining, resetAt := 0.0, 12.5, 3.5, 9.0, int64(1900000000)
+	snapshot := AccountUsageSnapshot{FetchedAt: 100, QuotaBuckets: []AccountQuotaBucket{
+		{ID: "cnb.credits", Kind: "credits", Label: "CNB credits", Unit: "credits", State: "known", Total: &credits, Used: &zero, Remaining: &credits, Frozen: &zero, Utilization: &zero, ResetAt: &resetAt},
+		{ID: "cnb.dev-core-hours", Kind: "core_hours", Label: "Development core hours", Unit: "core_hours", State: "partial", Used: &used, Remaining: &remaining},
+		{ID: "cnb.ci-core-hours", Kind: "core_hours", Label: "CI core hours", Unit: "core_hours", State: "unknown"},
+		{ID: "codebuddy.enterprise-credits", Kind: "credits", Label: "Enterprise credit balance", Unit: "credits", State: "unlimited"},
+	}}
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"used":0`)
+	assert.Contains(t, string(encoded), `"frozen":0`)
+	assert.Contains(t, string(encoded), `"reset_at":1900000000`)
+	var decoded AccountUsageSnapshot
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	require.Len(t, decoded.QuotaBuckets, 4)
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Used)
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Frozen)
+	assert.Nil(t, decoded.QuotaBuckets[2].Total)
+	assert.Nil(t, decoded.QuotaBuckets[3].Remaining)
+	assert.Equal(t, resetAt, *decoded.QuotaBuckets[0].ResetAt)
+	assert.Equal(t, "unknown", decoded.QuotaBuckets[2].State)
+	assert.Equal(t, "unlimited", decoded.QuotaBuckets[3].State)
+}
+
+func TestAccountUsageUnsupportedSnapshotOmitsQuotaBuckets(t *testing.T) {
+	encoded, err := common.Marshal(AccountUsageSnapshot{ErrorClass: "unsupported", Message: "Plan usage is not supported for this account", FetchedAt: 100})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "quota_buckets")
+}
+
+func TestAccountUsageCNBExactNativeUnitsAndFrozenCredits(t *testing.T) {
+	snapshot, err := ParseCNBAccountUsage(
+		[]byte(`{"credit_in_milli":{"total":"9007199254740993"},"dev_in_sec":{"total":7200},"ci_in_sec":{"total":0}}`),
+		[]byte(`{"credit_in_milli":"9007199254740992","freeze_credit_in_milli":0,"dev_in_sec":1800,"freeze_dev_in_sec":900,"ci_in_sec":0,"secret":"synthetic-provider-secret"}`), 100)
+	require.NoError(t, err)
+	require.Len(t, snapshot.QuotaBuckets, 3)
+	credits, dev, ci := snapshot.QuotaBuckets[0], snapshot.QuotaBuckets[1], snapshot.QuotaBuckets[2]
+	assert.Equal(t, "cnb.credits", credits.ID)
+	assert.Equal(t, 0.001, *credits.Remaining, "subtract exact source integers before the float64 presentation conversion")
+	assert.Equal(t, "core_hours", dev.Unit)
+	assert.Equal(t, 2.0, *dev.Total)
+	assert.Equal(t, 0.5, *dev.Used)
+	assert.Equal(t, 0.25, *dev.Frozen)
+	assert.Equal(t, 1.25, *dev.Remaining)
+	assert.Equal(t, "cnb.ci-core-hours", ci.ID)
+	assert.Zero(t, *ci.Total)
+	assert.Zero(t, *ci.Used)
+	assert.Nil(t, ci.Frozen)
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-provider-secret")
+	assert.EqualValues(t, 100, snapshot.FetchedAt)
+
+	snapshot, err = ParseCNBAccountUsage([]byte(`{"credit_in_milli":{"total":10000},"dev_in_sec":{"total":7200}}`), []byte(`{"credit_in_milli":2000,"freeze_credit_in_milli":1500}`), 101)
+	require.NoError(t, err)
+	require.Len(t, snapshot.QuotaBuckets, 1, "missing optional used resource is not zero")
+	assert.Equal(t, 6.5, *snapshot.QuotaBuckets[0].Remaining)
+	snapshot, err = ParseCNBAccountUsage([]byte(`{"credit_in_milli":{"total":0}}`), []byte(`{"credit_in_milli":0}`), 102)
+	require.NoError(t, err)
+	assert.Zero(t, *snapshot.QuotaBuckets[0].Frozen, "only absent frozen credits mean zero")
+	for _, input := range []struct{ quota, volume string }{
+		{`{}`, `{"credit_in_milli":0}`}, {`{"credit_in_milli":{"total":null}}`, `{"credit_in_milli":0}`},
+		{`{"credit_in_milli":{"total":1}}`, `{}`}, {`{"credit_in_milli":{"total":1}}`, `{"credit_in_milli":null}`},
+		{`{"credit_in_milli":{"total":1}}`, `{"credit_in_milli":0,"freeze_credit_in_milli":null}`},
+		{`{"credit_in_milli":{"total":-1}}`, `{"credit_in_milli":0}`}, {`{"credit_in_milli":{"total":"1e999999"}}`, `{"credit_in_milli":0}`},
+		{`{"credit_in_milli":{"total":"3/4"}}`, `{"credit_in_milli":0}`}, {`{"credit_in_milli":{"total":1}}`, `{"credit_in_milli":false}`},
+	} {
+		_, err := ParseCNBAccountUsage([]byte(input.quota), []byte(input.volume), 100)
+		assert.ErrorIs(t, err, ErrAccountUsageResponse)
+	}
+}
+
+func TestAccountUsageCodeBuddyWrappersSegmentsAndEnterpriseStates(t *testing.T) {
+	accounts := `[{"PackageCode":"pack-a","SlicePeriodCapacityRemainPrecise":"0","CapacityRemain":99,"SlicePeriodCapacitySizePrecise":"12.34567","DeductionEndTime":"2030-01-02T03:04:05+08:00","Description":"synthetic-provider-secret"},{"PackageCode":"pack-b","SlicePeriodCapacityRemainPrecise":"1.12567","ExpiredTime":"2030-01-02 03:04:05"},{"PackageCode":"unknown"}]`
+	wrappers := []string{
+		`{"code":0,"data":{"Response":{"Data":{"Accounts":` + accounts + `}}}}`,
+		`{"code":0,"data":{"data":{"Response":{"Data":{"Accounts":` + accounts + `}}}}}`,
+		`{"code":0,"data":{"Accounts":` + accounts + `}}`,
+		`{"code":0,"data":{"accounts":` + accounts + `}}`,
+	}
+	for _, body := range wrappers {
+		snapshot, err := ParseCodeBuddyAccountUsage([]byte(body), 100)
+		require.NoError(t, err)
+		require.Len(t, snapshot.QuotaBuckets, 3)
+		assert.Zero(t, *snapshot.QuotaBuckets[0].Remaining, "exhausted segments are retained and precise field wins")
+		assert.Equal(t, 12.34567, *snapshot.QuotaBuckets[0].Total)
+		require.NotNil(t, snapshot.QuotaBuckets[0].ExpiresAt)
+		assert.Equal(t, "partial", snapshot.QuotaBuckets[1].State)
+		assert.Equal(t, 1.12567, *snapshot.QuotaBuckets[1].Remaining)
+		assert.Nil(t, snapshot.QuotaBuckets[1].Total, "never invent a total from remaining")
+		assert.Nil(t, snapshot.QuotaBuckets[1].ExpiresAt, "timezone-less dates stay unknown")
+		assert.Equal(t, "unknown", snapshot.QuotaBuckets[2].State)
+		encoded, err := common.Marshal(snapshot)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "synthetic-provider-secret")
+		assert.NotContains(t, string(encoded), "pack-a")
+	}
+	for _, body := range []string{`{"code":0,"data":{"data":{"limitNum":-1,"credit":12}}}`, `{"enterprise":true,"unlimited":true,"segments":[]}`} {
+		snapshot, err := ParseCodeBuddyAccountUsage([]byte(body), 100)
+		require.NoError(t, err)
+		require.Len(t, snapshot.QuotaBuckets, 1)
+		assert.Equal(t, "unlimited", snapshot.QuotaBuckets[0].State)
+		assert.Nil(t, snapshot.QuotaBuckets[0].Total)
+		assert.Nil(t, snapshot.QuotaBuckets[0].Used)
+		assert.Nil(t, snapshot.QuotaBuckets[0].Remaining)
+	}
+	snapshot, err := ParseCodeBuddyAccountUsage([]byte(`{"segments":[{"remaining":0,"total":1,"expires_at":1900000000123}],"partial":true}`), 100)
+	require.NoError(t, err)
+	assert.Equal(t, "partial", snapshot.QuotaBuckets[0].State)
+	assert.EqualValues(t, 1900000000, *snapshot.QuotaBuckets[0].ExpiresAt)
+	for _, body := range []string{`{}`, `null`, `{"data":{}}`, `{"data":{"Accounts":null}}`, `{"segments":[{"remaining":-1}]}`, `{"segments":[{"remaining":2,"total":1}]}`, `{"unlimited":true,"segments":[]}`, `{"code":401,"message":"synthetic-provider-secret"}`} {
+		_, err := ParseCodeBuddyAccountUsage([]byte(body), 100)
+		assert.ErrorIs(t, err, ErrAccountUsageResponse)
+	}
+}
+
+func TestAccountUsageCodeBuddyPackageIDsSurviveReorderingAndAmountChanges(t *testing.T) {
+	first, err := ParseCodeBuddyAccountUsage([]byte(`{"data":{"Accounts":[{"PackageCode":"a","CapacityRemain":1,"Capacity":4},{"PackageCode":"b","CapacityRemain":2,"Capacity":4}]}}`), 100)
+	require.NoError(t, err)
+	second, err := ParseCodeBuddyAccountUsage([]byte(`{"data":{"Accounts":[{"PackageCode":"b","CapacityRemain":0,"Capacity":4},{"PackageCode":"a","CapacityRemain":0,"Capacity":4}]}}`), 101)
+	require.NoError(t, err)
+	assert.Equal(t, first.QuotaBuckets[0].ID, second.QuotaBuckets[1].ID)
+	assert.Equal(t, first.QuotaBuckets[1].ID, second.QuotaBuckets[0].ID)
+}
+
+func TestAccountCredentialCNBValidationAndSourceRoundTripRemainAdditive(t *testing.T) {
+	accountStoreFixture(t)
+	const valid = `{"id":"external-id","name":"readable organization","repo":"synthetic-org/repo","endpoint":"https://synthetic-workspace-9001.cnb.run/","apiKey":"synthetic-workspace-key","cnbToken":"synthetic-personal-key","registrationToken":"synthetic-registration-key","enabled":false,"unknown":9007199254740993}`
+	result, err := ImportAccountCredentialFiles(t.Context(), "cnb2api-panel", []AccountCredentialFile{{Name: "accounts.json", Data: []byte("[" + valid + `,{"org":"mismatch","repo":"other/repo","apiKey":"synthetic-bad-key"}]`)}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Created)
+	assert.Equal(t, 1, result.Failed)
+	row, err := model.GetAccount(t.Context(), result.Items[0].AccountID)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", row.Status)
+	view, err := AccountManagementView(row)
+	require.NoError(t, err)
+	require.NotNil(t, view.CNB)
+	assert.Equal(t, "synthetic-org", view.CNB.Org)
+	assert.Equal(t, "https://synthetic-workspace-9001.cnb.run", view.CNB.Endpoint)
+	assert.Equal(t, "readable organization", view.Name)
+	encoded, err := common.Marshal(view)
+	require.NoError(t, err)
+	for _, secret := range []string{"synthetic-workspace-key", "synthetic-personal-key", "synthetic-registration-key"} {
+		assert.NotContains(t, string(encoded), secret)
+	}
+	exported, err := ExportAccountCredentialFiles(t.Context(), "cnb2api-panel", []int{row.Id})
+	require.NoError(t, err)
+	assert.Contains(t, string(exported[0].Data), `"unknown":9007199254740993`)
+	assert.JSONEq(t, "["+valid+"]", string(exported[0].Data), "metadata validation does not rewrite the encrypted source")
+	for _, endpoint := range []string{"http://synthetic-9001.cnb.run", "https://user:secret@synthetic-9001.cnb.run", "https://synthetic-9001.cnb.run:443", "https://synthetic-9001.cnb.run/path", "https://synthetic-9001.cnb.run?", "https://synthetic-9001.cnb.run#", "https://127.0.0.1", "https://synthetic-9001.cnb.run.attacker.test"} {
+		_, err := NormalizeCNBWorkspaceEndpoint(endpoint)
+		assert.ErrorIs(t, err, model.ErrAccountInvalid)
+	}
+	badBuddy := `{"account":{"email":"person@synthetic.invalid","nickname":" person@synthetic.invalid "},"auth":{"accessToken":"synthetic-token","domain":"www.codebuddy.cn"}}`
+	result, err = ImportAccountCredentialFiles(t.Context(), "codebuddy2api", []AccountCredentialFile{{Name: "bad.info", Data: []byte(badBuddy)}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Failed)
+}
+
+func TestAccountUsageProviderFetchUsesCurrentRawCredentialsAndFixedHosts(t *testing.T) {
+	accountStoreFixture(t)
+	for _, scenario := range []struct{ profile, domain, platform string }{
+		{"cn-cli", "www.codebuddy.cn", "codebuddy"}, {"cn-work", "www.workbuddy.cn", "workbuddy"}, {"intl-cli", "www.codebuddy.ai", "codebuddy"}, {"intl-work", "www.workbuddy.ai", "workbuddy"},
+	} {
+		t.Run(scenario.profile, func(t *testing.T) {
+			body := `{"account":{"uid":9007199254740993},"auth":{"accessToken":"synthetic-original","domain":"` + scenario.domain + `"}}`
+			imported, err := ImportAccountCredentialFiles(t.Context(), "codebuddy2api", []AccountCredentialFile{{Name: scenario.profile + ".info", Data: []byte(body)}})
+			require.NoError(t, err)
+			require.Equal(t, 1, imported.Created)
+			id := imported.Items[0].AccountID
+			_, err = model.UpdateAccount(t.Context(), id, model.AccountInput{Credentials: map[string]common.RawMessage{"auth": common.RawMessage(`{"accessToken":"synthetic-current","domain":"` + scenario.domain + `"}`)}})
+			require.NoError(t, err)
+			calls := 0
+			fetcher := AccountUsageFetcher{providerClient: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				assert.Equal(t, "https", request.URL.Scheme)
+				assert.Equal(t, scenario.domain, request.URL.Host)
+				assert.Equal(t, "/v2/billing/meter/get-user-resource", request.URL.Path)
+				assert.Equal(t, "Bearer synthetic-current", request.Header.Get("Authorization"))
+				assert.Equal(t, "9007199254740993", request.Header.Get("X-User-ID"))
+				assert.Empty(t, request.Header.Get("Cookie"))
+				assert.Empty(t, request.Header.Get("X-Security-Proof"))
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"Accounts":[{"PackageCode":"synthetic-package","CapacityRemain":0,"Capacity":10}]}}`)), Request: request}, nil
+			})}}
+			snapshot, err := fetcher.Refresh(t.Context(), id)
+			require.NoError(t, err)
+			require.Empty(t, snapshot.ErrorClass)
+			require.Len(t, snapshot.QuotaBuckets, 1)
+			assert.Contains(t, snapshot.QuotaBuckets[0].ID, scenario.profile)
+			assert.Zero(t, *snapshot.QuotaBuckets[0].Remaining)
+			assert.Equal(t, 1, calls)
+			stored, err := model.GetAccount(t.Context(), id)
+			require.NoError(t, err)
+			view, err := AccountManagementView(stored)
+			require.NoError(t, err)
+			require.NotNil(t, view.UsageSnapshot)
+			require.Len(t, view.UsageSnapshot.QuotaBuckets, 1)
+			assert.Equal(t, snapshot.QuotaBuckets[0].ID, view.UsageSnapshot.QuotaBuckets[0].ID)
+		})
+	}
+}
+
+func TestAccountUsageProviderFailuresNeverRedirectOrInventZero(t *testing.T) {
+	accountStoreFixture(t)
+	input, err := accountCredentialInput("codebuddy2api", "account.info", common.RawMessage(`{"account":{"uid":"uid"},"auth":{"accessToken":"synthetic-private-token","domain":"www.workbuddy.ai"}}`))
+	require.NoError(t, err)
+	row, err := model.CreateAccount(t.Context(), input)
+	require.NoError(t, err)
+	for _, scenario := range []struct {
+		name        string
+		status      int
+		body, class string
+		failure     error
+	}{
+		{"auth", 401, `{"message":"synthetic-private-token"}`, "auth", nil},
+		{"rate", 429, "synthetic-private-token", "rate_limit", nil},
+		{"redirect", 307, "synthetic-private-token", "upstream", nil},
+		{"oversize", 200, strings.Repeat("x", (1<<20)+1), "response", nil},
+		{"missing", 200, `{}`, "response", nil},
+		{"timeout", 0, "", "timeout", context.DeadlineExceeded},
+		{"network", 0, "", "network", fmt.Errorf("synthetic-private-token")},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			calls := 0
+			fetcher := AccountUsageFetcher{providerClient: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				if scenario.failure != nil {
+					return nil, scenario.failure
+				}
+				return &http.Response{StatusCode: scenario.status, Header: http.Header{"Location": {"https://must-not-follow.invalid"}}, Body: io.NopCloser(strings.NewReader(scenario.body)), Request: request}, nil
+			})}}
+			snapshot, err := fetcher.Refresh(t.Context(), row.Id)
+			require.NoError(t, err)
+			assert.Equal(t, scenario.class, snapshot.ErrorClass)
+			assert.Empty(t, snapshot.QuotaBuckets)
+			assert.Equal(t, 1, calls)
+			encoded, err := common.Marshal(snapshot)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "synthetic-private-token")
+		})
+	}
+}
+
+func TestAccountUsageCNBFixedChargeRequestsAndPendingProxyFailClosed(t *testing.T) {
+	accountStoreFixture(t)
+	imported, err := ImportAccountCredentialFiles(t.Context(), "cnb2api-panel", []AccountCredentialFile{{Name: "account.json", Data: []byte(`{"org":"synthetic-org","repo":"synthetic-org/repo","endpoint":"https://ignored-workspace-9001.cnb.run","apiKey":"synthetic-workspace-key","cnbToken":"synthetic-charge-token"}`)}})
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.Created)
+	var calls atomic.Int32
+	fetcher := AccountUsageFetcher{providerClient: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		assert.Equal(t, "https", request.URL.Scheme)
+		assert.Equal(t, "api.cnb.cool", request.URL.Host)
+		assert.Equal(t, "Bearer synthetic-charge-token", request.Header.Get("Authorization"))
+		assert.NotContains(t, request.URL.String(), "ignored-workspace")
+		body := `{"credit_in_milli":{"total":10000}}`
+		switch request.URL.Path {
+		case "/synthetic-org/-/charge/quota":
+		case "/synthetic-org/-/charge/volume":
+			body = `{"credit_in_milli":2000,"freeze_credit_in_milli":1000}`
+		default:
+			t.Errorf("unexpected charge resource %s", request.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})}}
+	snapshot, err := fetcher.Refresh(t.Context(), imported.Items[0].AccountID)
+	require.NoError(t, err)
+	require.Empty(t, snapshot.ErrorClass)
+	require.Len(t, snapshot.QuotaBuckets, 1)
+	assert.Equal(t, 7.0, *snapshot.QuotaBuckets[0].Remaining)
+	assert.EqualValues(t, 2, calls.Load())
+	state, err := common.Marshal(AccountImportState{Account: AccountDataAccount{ProxyKey: common.GetPointer("synthetic-pending-proxy")}})
+	require.NoError(t, err)
+	blocked, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("pending proxy"), Platform: common.GetPointer("workbuddy"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"auth": common.RawMessage(`{"accessToken":"synthetic-no-send","domain":"www.workbuddy.ai"}`), "account": common.RawMessage(`{"uid":"uid"}`)}, ImportData: state,
+	})
+	require.NoError(t, err)
+	snapshot, err = fetcher.Refresh(t.Context(), blocked.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "proxy", snapshot.ErrorClass)
+	assert.Empty(t, snapshot.QuotaBuckets)
+	assert.EqualValues(t, 2, calls.Load(), "pending proxy-bound credentials never use direct networking")
+}
+
+func TestAccountUsageProviderRejectsObsoleteResponseAndUnresolvedTenant(t *testing.T) {
+	accountStoreFixture(t)
+	input, err := accountCredentialInput("codebuddy2api", "account.info", common.RawMessage(`{"account":{"uid":"uid"},"auth":{"accessToken":"synthetic-old-token","domain":"www.workbuddy.cn"}}`))
+	require.NoError(t, err)
+	row, err := model.CreateAccount(t.Context(), input)
+	require.NoError(t, err)
+	calls := 0
+	fetcher := AccountUsageFetcher{providerClient: &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+		calls++
+		_, err := model.UpdateAccount(t.Context(), row.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"auth": common.RawMessage(`{"accessToken":"synthetic-replacement-token","domain":"www.workbuddy.cn"}`)}})
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"data":{"Accounts":[]}}`)), Request: request}, nil
+	})}}
+	_, err = fetcher.Refresh(t.Context(), row.Id)
+	assert.ErrorIs(t, err, model.ErrAccountConflict)
+	stored, err := model.GetAccount(t.Context(), row.Id)
+	require.NoError(t, err)
+	assert.Empty(t, stored.UsageSnapshot)
+	_, err = model.UpdateAccount(t.Context(), row.Id, model.AccountInput{Credentials: map[string]common.RawMessage{"account": common.RawMessage(`{"uid":"uid","type":"ultimate"}`)}})
+	require.NoError(t, err)
+	snapshot, err := fetcher.Refresh(t.Context(), row.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "auth", snapshot.ErrorClass)
+	assert.Empty(t, snapshot.QuotaBuckets)
+	assert.Equal(t, 1, calls, "a tenant-only historical credential must not query the personal endpoint")
+}
+
+func TestAccountUsageCodeBuddyTruncationIsExplicitlyPartial(t *testing.T) {
+	segments := make([]common.RawMessage, 65)
+	for i := range segments {
+		segments[i] = common.RawMessage(fmt.Sprintf(`{"PackageCode":"package-%d","CapacityRemain":0,"Capacity":10}`, i))
+	}
+	body, err := common.Marshal(map[string]any{"data": map[string]any{"Accounts": segments}})
+	require.NoError(t, err)
+	snapshot, err := ParseCodeBuddyAccountUsage(body, 100)
+	require.NoError(t, err)
+	require.Len(t, snapshot.QuotaBuckets, 64)
+	for _, bucket := range snapshot.QuotaBuckets {
+		assert.Equal(t, "partial", bucket.State)
+		assert.Zero(t, *bucket.Remaining)
+	}
+}
+
+func TestAccountCNBOrganizationsDeduplicateQuotaAndFlagWorkspaceConflicts(t *testing.T) {
+	accountStoreFixture(t)
+	body := `{"org":"synthetic-org","repo":"synthetic-org/repo","endpoint":"https://synthetic-one-9001.cnb.run","apiKey":"synthetic-workspace","cnbToken":"synthetic-personal"}`
+	imported, err := ImportAccountCredentialFiles(t.Context(), "cnb2api-panel", []AccountCredentialFile{{Name: "one.json", Data: []byte(body)}, {Name: "two.json", Data: []byte(body)}})
+	require.NoError(t, err)
+	require.Equal(t, 2, imported.Created)
+	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Platform: "cnb"}, 0, 10)
+	require.NoError(t, err)
+	for i := range rows {
+		rows[i].UsageSnapshot = `{"quota_buckets":[{"id":"cnb.credits","kind":"credits","label":"synthetic-reflected-secret","unit":"credits","state":"known","total":10,"used":2,"remaining":8,"frozen":0}]}`
+		rows[i].UsageFetchedAt = int64(100 + i)
+	}
+	views, err := CNBOrganizationViews(rows)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Equal(t, "synthetic-org", views[0].Org)
+	assert.Len(t, views[0].AccountIDs, 2)
+	require.NotNil(t, views[0].UsageSnapshot)
+	assert.Equal(t, 10.0, *views[0].UsageSnapshot.QuotaBuckets[0].Total, "one organization grant is not summed for each account")
+	assert.EqualValues(t, 101, views[0].UsageSnapshot.FetchedAt)
+	encoded, err := common.Marshal(views)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-personal")
+	assert.NotContains(t, string(encoded), "synthetic-reflected-secret")
+	assert.NotContains(t, string(encoded), `"synthetic-workspace"`)
+	updated, err := model.UpdateAccount(t.Context(), rows[0].Id, model.AccountInput{Credentials: map[string]common.RawMessage{"endpoint": common.RawMessage(`"https://synthetic-two-9001.cnb.run"`)}})
+	require.NoError(t, err)
+	rows[0] = *updated
+	views, err = CNBOrganizationViews(rows)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.True(t, views[0].Conflict)
+	assert.Empty(t, views[0].Endpoint)
+	assert.Equal(t, "conflict", views[0].Status)
 }
 
 func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {

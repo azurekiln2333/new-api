@@ -6,6 +6,14 @@ Category: **Account & Credential Management Extension** (queued P2 after `12-10-
 
 Extend `new-api`'s Account/Credential management page (`12-10-account-store`) so it natively imports and manages credentials from all five local `*2api` projects under `D:/My2KProjects/` — **`cnb2api-panel`**, **`codearts2api`**, **`codebuddy2api`** (`codebuddy2api-main/codebuddy2api`), **`zcode2api`** (`zcode2api/ZCode2api`), and **`platform2api`** — with an **organization-card view for CNB** (`一个组织一个卡片`) and a **CNB workspace registration/exchange API** (`与工作区对换 API 接口`).
 
+## Current delivery boundary — 2026-12-13
+
+The retained backend slice is frozen for coordinator `wAC:pR` to review and commit tests first: twelve additions in `service/account_data_test.go`, plus native CNB validation/projection and CNB/CodeBuddy/WorkBuddy display-only quota normalization/fetching in seven service files. Existing credential/source paths, Sub2API and CPA contracts and the frozen v1–v3 quota wire remain unchanged. Unknown, measured zero and unlimited remain distinct. This freeze does not mark M1–M6 complete.
+
+The next independent backend deliverable is the single canonical CNB callback `POST /api/account/cnb/register`, following the external `cnb-canonical-registration-contracts-pW-20261212.md`: top-level `ok:true`, server-owned workspace port, current-token/generation recheck and endpoint/revision/audit atomicity, without legacy aliases. Existing imported account rows and source documents must survive; ambiguity must be explicit, not a silent merge.
+
+The unified Accounts / multi-CPA / daily create-update-import proof policy belongs to the separate owner on `feat/unified-accounts-multi-cpa-20261213`. This task does not edit that tree or its UI, introduce old proof requirements, or recreate the withdrawn `model/account.go` / `service/account_data.go` authorized-import seams. Cleartext export and deletion retain that owner's approved proof policy. Real SQLite/MySQL/PostgreSQL and race verification are coordinator-owned release gates; formatting or source review is not a passing test result.
+
 ## Requirements
 
 ### M1. Multi-Source Credential Importers (unified into the Account Import dialog)

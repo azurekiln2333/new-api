@@ -279,32 +279,25 @@ func accountCredentialInput(source, filename string, raw common.RawMessage) (mod
 			}
 		case "cnb2api-panel":
 			platform, kind = "cnb", "apikey"
-			var secrets map[string]common.RawMessage
-			if object["secrets"] != nil && common.Unmarshal(object["secrets"], &secrets) != nil {
+			if _, _, err := accountCNBWorkspace(object); err != nil {
 				return input, ErrAccountCredentialFileInvalid
 			}
-			for _, alias := range [][2]string{{"apiKey", "proxyKey"}, {"cnbToken", "pat"}, {"registrationToken", "registrationToken"}} {
-				outerRaw, outerPresent := object[alias[0]]
-				innerRaw, innerPresent := secrets[alias[1]]
-				var outer, inner string
-				if outerPresent && (common.GetJsonType(outerRaw) != "string" || common.Unmarshal(outerRaw, &outer) != nil) ||
-					innerPresent && (common.GetJsonType(innerRaw) != "string" || common.Unmarshal(innerRaw, &inner) != nil) ||
-					outerPresent && innerPresent && outer != inner {
+			if raw, present := object["name"]; present {
+				if common.GetJsonType(raw) != "string" || common.Unmarshal(raw, &name) != nil {
 					return input, ErrAccountCredentialFileInvalid
 				}
+				if name == "" {
+					name = strings.TrimSuffix(filename, path.Ext(filename))
+				}
 			}
-			if accountCredentialText(object, "apiKey") == "" && accountCredentialText(secrets, "proxyKey") == "" {
-				return input, ErrAccountCredentialFileInvalid
-			}
-			org, repo := accountCredentialText(object, "org"), accountCredentialText(object, "repo")
-			if org == "" {
-				org, _, _ = strings.Cut(repo, "/")
-			}
-			if !accountCNBOrganization(org) {
-				return input, ErrAccountCredentialFileInvalid
-			}
-			if mode := accountCredentialText(object, "upstreamMode"); mode != "" && !slices.Contains([]string{"inherit", "auto", "ide", "classic"}, mode) {
-				return input, ErrAccountCredentialFileInvalid
+			if raw, present := object["enabled"]; present {
+				var enabled bool
+				if common.GetJsonType(raw) != "boolean" || common.Unmarshal(raw, &enabled) != nil {
+					return input, ErrAccountCredentialFileInvalid
+				}
+				if !enabled {
+					input.Status = common.GetPointer("disabled")
+				}
 			}
 		case "codebuddy2api":
 			var auth, account map[string]common.RawMessage
@@ -318,20 +311,18 @@ func accountCredentialInput(source, filename string, raw common.RawMessage) (mod
 					account = accounts[0]
 				}
 			}
-			uid := strings.TrimSpace(accountCredentialText(account, "uid"))
-			if common.GetJsonType(account["uid"]) == "number" {
-				rawUID := bytes.TrimSpace(account["uid"])
-				numericUID, ok := new(big.Rat).SetString(string(rawUID))
-				if len(rawUID) > 256 || !ok || !numericUID.IsInt() {
+			if _, err := accountCodeBuddyUID(account); err != nil {
+				return input, ErrAccountCredentialFileInvalid
+			}
+			for _, field := range []string{"expiresAt", "lastRefreshTime"} {
+				raw, present := auth[field]
+				if !present || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					continue
+				}
+				value, err := accountQuotaRational(raw)
+				if common.GetJsonType(raw) != "number" || err != nil || value == nil || value.Sign() <= 0 || value.Cmp(new(big.Rat).SetInt64(4102444800000)) >= 0 {
 					return input, ErrAccountCredentialFileInvalid
 				}
-				uid = numericUID.Num().String()
-			}
-			email := strings.TrimSpace(accountCredentialText(account, "email"))
-			normalizedEmail := strings.ToLower(email)
-			placeholderEmail := slices.Contains([]string{"unknown", "手动添加", "未命名账号"}, normalizedEmail)
-			if uid == "" && (!strings.Contains(email, "@") || placeholderEmail || email == accountCredentialText(account, "nickname")) {
-				return input, ErrAccountCredentialFileInvalid
 			}
 			profile, err := AccountCodeBuddyProfile(auth)
 			if err != nil {
@@ -378,11 +369,16 @@ func accountCNBOrganization(org string) bool {
 // an unverified JWT claim as authentication or accept a credential-owned URL.
 func AccountCodeBuddyProfile(auth map[string]common.RawMessage) (string, error) {
 	token := accountCredentialText(auth, "accessToken", "access_token", "token")
-	if token == "" {
+	if !accountQuotaHeaderValue(token, false) {
 		return "", ErrAccountCredentialFileInvalid
 	}
 	for _, key := range []string{"accessToken", "access_token", "token", "refreshToken", "refresh_token"} {
 		if raw := auth[key]; len(raw) > 0 && string(bytes.TrimSpace(raw)) != "null" && common.GetJsonType(raw) != "string" {
+			return "", ErrAccountCredentialFileInvalid
+		}
+	}
+	for _, key := range []string{"domain", "issuer"} {
+		if raw, present := auth[key]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && common.GetJsonType(raw) != "string" {
 			return "", ErrAccountCredentialFileInvalid
 		}
 	}
@@ -395,6 +391,10 @@ func AccountCodeBuddyProfile(auth map[string]common.RawMessage) (string, error) 
 		if decoded, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
 			var claims map[string]common.RawMessage
 			if common.Unmarshal(decoded, &claims) == nil {
+				if raw, present := claims["iss"]; present && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) && common.GetJsonType(raw) != "string" {
+					clear(decoded)
+					return "", ErrAccountCredentialFileInvalid
+				}
 				issuer = accountCredentialText(claims, "iss")
 			}
 			clear(decoded)
@@ -411,7 +411,7 @@ func AccountCodeBuddyProfile(auth map[string]common.RawMessage) (string, error) 
 			hint = "https://" + hint
 		}
 		parsed, err := url.Parse(hint)
-		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Port() != "" || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(hint, "\\") || index == 0 && parsed.Path != "" && parsed.Path != "/" {
+		if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.User != nil || parsed.Port() != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.ContainsAny(hint, "\\?#%") || index == 0 && parsed.Path != "" && parsed.Path != "/" {
 			return "", ErrAccountCredentialFileInvalid
 		}
 		var current string

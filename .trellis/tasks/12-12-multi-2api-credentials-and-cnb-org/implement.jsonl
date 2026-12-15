@@ -1,0 +1,5 @@
+{"file":"AGENTS.md","reason":"Backend, security and verification requirements"}
+{"file":".trellis/tasks/12-12-multi-2api-credentials-and-cnb-org/prd.md","reason":"Parent requirement set"}
+{"file":".trellis/tasks/12-12-multi-2api-credentials-and-cnb-org/design.md","reason":"Approved first-slice boundary and contracts"}
+{"file":".trellis/tasks/12-12-multi-2api-credentials-and-cnb-org/implement.md","reason":"Execution and no-local-verification gate"}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Root session, proof and durable audit"}
