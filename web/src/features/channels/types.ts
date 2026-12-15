@@ -606,6 +606,7 @@ export type MultiKeyManageAction =
   | 'set_key_name'
   | 'set_key_remark'
   | 'set_key_protocol'
+  | 'set_key_configuration'
   | 'set_key_concurrency'
   | 'set_key_user'
   | 'set_key_quota'
@@ -629,6 +630,7 @@ export interface MultiKeyManageParams {
   page_size?: number
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
   upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
+  secret?: string // set_key_configuration: empty preserves the credential
   models?: string[] // set_key_models: empty array clears the restriction
   model_mapping?: string // Empty replaces with no mapping in replace mode.
   preserve_models?: boolean // Explicit mapping-row ordering leaves model scope untouched.
@@ -650,6 +652,26 @@ export interface MultiKeyManageParams {
   enabled?: boolean
   limit_quota?: number
   operation_id?: string
+}
+
+export interface MultiKeyConfigurationDraft {
+  name: string
+  secret: string
+  remark: string
+  reason?: string
+  upstream_protocol: ChannelUpstreamProtocol
+  max_concurrent_requests: number | null
+  concurrency_group_id: string
+  scope_mode: 'all' | 'allowlist'
+  models: string[]
+}
+
+export interface MultiKeyConfigurationResponse {
+  success: boolean
+  message?: string
+  error_code?: string
+  error_field?: string
+  data?: { revision: number; key_entry_id: string; rev: number }
 }
 
 /** Upstream models reported for one key by `fetch_key_models` / `sync_key_models`. */

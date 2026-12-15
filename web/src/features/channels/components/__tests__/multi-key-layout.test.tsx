@@ -85,7 +85,7 @@ const manyKeys: KeyStatus[] = Array.from({ length: 10 }, (_, index) => {
   let status = 1
   if (index === 1) status = 2
   if (index === 2) status = 3
-  return { index, status, scope_mode: 'all' as const }
+  return { id: String(index + 1001), rev: 1, index, status, scope_mode: 'all' as const }
 })
 
 function DialogHarness() {
@@ -131,6 +131,7 @@ beforeEach(() => {
           success: true,
           data: {
             keys: manyKeys,
+            revision: 10,
             total: 40,
             page: 1,
             page_size: 10,
@@ -201,7 +202,6 @@ test('R35 displays Key ID, Name and Key first, preserves the other columns and k
     'Key ID',
     'Name',
     'Key',
-    'Upstream protocol',
     'Allowed Models',
     'Concurrency group',
     'Remark',
@@ -277,14 +277,17 @@ test('disabled Key rows and sticky actions stay gray on hover and menu expansion
   }
 })
 
-test('opening the models editor keeps it outside the scrolling key list', async () => {
+test('opening the combined Key editor keeps its fields and sole Save outside the scrolling key list', async () => {
   const keyList = await findKeyList()
   const user = userEvent.setup()
 
   await user.click(screen.getAllByRole('button', { name: 'Open menu' })[0])
-  await user.click(await screen.findByRole('menuitem', { name: 'Set Models' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
 
-  const modelsSelect = screen.getByRole('combobox', { name: 'All models' })
+  const editor = screen.getByRole('dialog', { name: 'Edit Key' })
+  const modelsSelect = within(editor).getByRole('combobox', { name: 'All models' })
   expect(keyList).not.toContainElement(modelsSelect)
-  expect(screen.getByRole('button', { name: 'Save' })).toBeVisible()
+  expect(within(editor).getAllByRole('button', { name: 'Save' })).toHaveLength(1)
+  expect(within(editor).getAllByRole('button', { name: 'Cancel' })).toHaveLength(1)
+  expect(keyList).not.toContainElement(within(editor).getByRole('textbox', { name: 'Name' }))
 })

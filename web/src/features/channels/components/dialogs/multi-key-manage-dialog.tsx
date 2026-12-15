@@ -27,7 +27,7 @@ import {
   Layers,
   Plus,
 } from 'lucide-react'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -84,11 +84,10 @@ import {
   deleteDisabledMultiKeys,
   deduplicateMultiKeys,
   resetMultiKeyQuota,
-  setMultiKeyModels,
+  setMultiKeyConfiguration,
   setMultiKeyConcurrency,
   setMultiKeyModelMapping,
   setMultiKeyName,
-  setMultiKeyRemark,
   setMultiKeyProtocol,
   setMultiKeyQuota,
   setMultiKeyUser,
@@ -125,6 +124,7 @@ import type {
   KeyStatus,
   KeyConcurrencyGroup,
   MultiKeyManageParams,
+  MultiKeyConfigurationDraft,
   MultiKeyConfirmAction,
   MultiKeyDedupResult,
   MultiKeyModelSelection,
@@ -143,8 +143,8 @@ import {
   type ConcurrencyGroupChange,
 } from './multi-key-concurrency-groups'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
+import { MultiKeyKeyEditDialog } from './multi-key-key-edit-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
-import { MultiKeyModelsEditor } from './multi-key-models-editor'
 import { MultiKeyQuotaEditor } from './multi-key-quota-editor'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeySyncDialog } from './multi-key-sync-dialog'
@@ -263,11 +263,21 @@ export function MultiKeyManageDialog({
   }
 
   // Per-key model scope, user binding and budget editors
-  const [modelsEditor, setModelsEditor] = useState<{
+  const [configurationEditor, setConfigurationEditor] = useState<{
+    channelId: number
+    sessionId: string
+    userId: number | undefined
     keyStatus: KeyStatus
-    models: string[]
-    mappingModelAdditions?: { revision: number; models: string[] }
+    expectedRevision: number
+    mappingModelAdditions?: {
+      revision: number
+      models: string[]
+      replace?: boolean
+    }
   } | null>(null)
+  const [isSavingConfiguration, setIsSavingConfiguration] = useState(false)
+  const configurationWrite = useRef(false)
+  const configurationWasOpen = useRef(false)
   const [mappingEditor, setMappingEditor] = useState<{
     channelId: number
     keyStatus: KeyStatus
@@ -276,17 +286,7 @@ export function MultiKeyManageDialog({
   } | null>(null)
   const [showModelMapping, setShowModelMapping] = useState(false)
   const mappingOpenerRef = useRef<HTMLElement | null>(null)
-  const mappingPaneRef = useRef<HTMLDivElement>(null)
-  const modelsPaneRef = useRef<HTMLDivElement>(null)
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([])
-  const [remarkEditor, setRemarkEditor] = useState<{
-    channelId: number
-    keyStatus: KeyStatus
-    value: string
-    reason: string
-  } | null>(null)
-  const [isSavingRemark, setIsSavingRemark] = useState(false)
-  const remarkWrite = useRef(false)
   const [concurrencyEditor, setConcurrencyEditor] = useState<{
     channelId: number
     keyStatus: KeyStatus
@@ -461,7 +461,6 @@ export function MultiKeyManageDialog({
   const mutationInProgress =
     isPerformingAction ||
     isSavingMapping ||
-    isSavingRemark ||
     isSavingConcurrency ||
     isSavingName ||
     isSavingAssignment ||
@@ -470,17 +469,9 @@ export function MultiKeyManageDialog({
     isApplyingSync ||
     isDedupApplying ||
     isAppending ||
-    isSavingProtocol
+    isSavingProtocol ||
+    isSavingConfiguration
   const parsedUserId = Number(userEditor?.userId ?? '')
-  const remarkValid =
-    remarkEditor !== null &&
-    [...remarkEditor.value].length <= 255 &&
-    !remarkEditor.value.includes('\0')
-  const reasonValid =
-    remarkEditor !== null &&
-    new TextEncoder().encode(remarkEditor.reason).length <= 65535 &&
-    !remarkEditor.reason.includes('\0') &&
-    (remarkEditor.keyStatus.status !== 1 || remarkEditor.reason === '')
   const nameValid =
     nameEditor !== null &&
     [...nameEditor.value].length <= 255 &&
@@ -490,19 +481,26 @@ export function MultiKeyManageDialog({
     Number.isSafeInteger(parsedUserId) &&
     parsedUserId > 0
 
-  useEffect(() => {
-    if (showModelMapping) {
-      mappingPaneRef.current?.focus()
-      return
-    }
+  useLayoutEffect(() => {
+    if (showModelMapping) return
     const opener = mappingOpenerRef.current
     mappingOpenerRef.current = null
     if (opener?.isConnected) opener.focus()
-    else if (opener) modelsPaneRef.current?.focus()
   }, [showModelMapping])
+
+  useLayoutEffect(() => {
+    if (!configurationEditor && configurationWasOpen.current && open) {
+      bodyRef.current?.focus()
+    }
+    configurationWasOpen.current = configurationEditor !== null
+  }, [configurationEditor, open])
 
   // Reset and load data when dialog opens
   useEffect(() => {
+    setConfigurationEditor(null)
+    setShowModelMapping(false)
+    setIsSavingConfiguration(false)
+    configurationWrite.current = false
     setAppendKey('')
     setAppendName('')
     setAppendRemark('')
@@ -514,10 +512,6 @@ export function MultiKeyManageDialog({
     actionWrite.current = false
     setPendingPowerKey(null)
     setMappingEditor(null)
-    setShowModelMapping(false)
-    setRemarkEditor(null)
-    setIsSavingRemark(false)
-    remarkWrite.current = false
     setConcurrencyEditor(null)
     setIsSavingConcurrency(false)
     concurrencyWrite.current = false
@@ -548,7 +542,7 @@ export function MultiKeyManageDialog({
       setAutoDisabledCount(0)
       setRevision(undefined)
       setQuotaSupported(false)
-      setModelsEditor(null)
+      setConfigurationEditor(null)
       setResetQuotaTarget(null)
       setConfirmAction(null)
       setUnbindTarget(null)
@@ -641,12 +635,11 @@ export function MultiKeyManageDialog({
 
   const reloadAfterConflict = async () => {
     setGroupManagerOpen(false)
+    setShowModelMapping(false)
     setConcurrencyEditor(null)
     setMappingEditor(null)
-    setShowModelMapping(false)
-    setRemarkEditor(null)
     setNameEditor(null)
-    setModelsEditor(null)
+    setConfigurationEditor(null)
     setUserEditor(null)
     setQuotaEditor(null)
     setResetQuotaTarget(null)
@@ -780,7 +773,7 @@ export function MultiKeyManageDialog({
     }
   }
 
-  // Owner and model-scope changes both rebuild abilities on the server.
+  // Owner changes rebuild abilities on the server.
   const saveKeyAssignment = async (
     request: () => Promise<{
       success: boolean
@@ -803,9 +796,8 @@ export function MultiKeyManageDialog({
         }
         toast.success(getServerMessage(response) || t('Operation successful'))
         invalidateChannelRoutingQueries(queryClient)
-        setModelsEditor(null)
+        setConfigurationEditor(null)
         setMappingEditor(null)
-        setShowModelMapping(false)
         setUserEditor(null)
         await loadKeyStatus()
       } else if (isQuotaConflict(response)) {
@@ -913,43 +905,142 @@ export function MultiKeyManageDialog({
     }
   }
 
-  const saveModels = (models: string[], scopeMode: 'all' | 'allowlist') => {
-    if (!modelsEditor || !currentRow) return
-    const keyStatus = modelsEditor.keyStatus
-    void saveKeyAssignment(() =>
-      setMultiKeyModels(
-        currentRow.id,
-        keyStatus.index,
-        models,
-        keyStatus.id,
-        keyStatus.rev,
-        scopeMode
+  const saveConfiguration = async (
+    draft: MultiKeyConfigurationDraft
+  ): Promise<void> => {
+    const target = configurationEditor
+    const user = useAuthStore.getState().auth.user
+    if (
+      !open ||
+      !currentRow ||
+      !target ||
+      target.channelId !== currentRow.id ||
+      target.sessionId !== currentSessionIdRef.current ||
+      target.userId !== user?.id ||
+      !canEditSensitive ||
+      mutationInProgress ||
+      configurationWrite.current ||
+      isLoading ||
+      statusError ||
+      !target.keyStatus.id ||
+      !target.keyStatus.rev ||
+      !hasPermission(
+        user,
+        ADMIN_PERMISSION_RESOURCES.CHANNEL,
+        ADMIN_PERMISSION_ACTIONS.OPERATE
+      ) ||
+      !hasPermission(
+        user,
+        ADMIN_PERMISSION_RESOURCES.CHANNEL,
+        ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
       )
-    )
+    ) {
+      return
+    }
+    const session = editorSession.current
+    const sessionId = currentSessionId
+    configurationWrite.current = true
+    setIsSavingConfiguration(true)
+    try {
+      const response = await setMultiKeyConfiguration({
+        channelId: target.channelId,
+        keyEntryId: target.keyStatus.id,
+        expectedRev: target.keyStatus.rev,
+        expectedRevision: target.expectedRevision,
+        draft,
+      })
+      if (
+        session !== editorSession.current ||
+        sessionId !== currentSessionIdRef.current
+      ) {
+        return
+      }
+      if (isQuotaConflict(response)) {
+        await reloadAfterConflict()
+        return
+      }
+      const saved = requireServerSuccess(response).data
+      if (
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev ||
+        !Number.isSafeInteger(saved.revision) ||
+        saved.revision <= target.expectedRevision
+      ) {
+        await reloadAfterConflict()
+        return
+      }
+      setConfigurationEditor(null)
+      setMappingEditor(null)
+      setShowModelMapping(false)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      invalidateChannelRoutingQueries(queryClient)
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.pluginCredentials(target.channelId),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['channel-key-concurrency-groups', target.channelId],
+      })
+      await loadKeyStatus()
+      if (
+        session !== editorSession.current ||
+        sessionId !== currentSessionIdRef.current
+      ) {
+        return
+      }
+      try {
+        const detail = requireServerSuccess(
+          await getChannel(target.channelId)
+        ).data
+        if (
+          session === editorSession.current &&
+          sessionId === currentSessionIdRef.current &&
+          detail?.id === target.channelId
+        ) {
+          setCurrentRow(detail)
+        }
+      } catch (error: unknown) {
+        if (
+          session === editorSession.current &&
+          sessionId === currentSessionIdRef.current
+        ) {
+          handleServerError(error, t('Failed to load key status'))
+        }
+      }
+    } catch (error: unknown) {
+      if (
+        session !== editorSession.current ||
+        sessionId !== currentSessionIdRef.current
+      ) {
+        return
+      }
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else throw error
+    } finally {
+      if (
+        session === editorSession.current &&
+        sessionId === currentSessionIdRef.current
+      ) {
+        configurationWrite.current = false
+        setIsSavingConfiguration(false)
+      }
+    }
   }
 
   const openModelMapping = (
     draft?: Omit<ModelMappingDraftRequest, 'token'>,
     models?: string[]
   ) => {
-    if (
-      !currentRow ||
-      !modelsEditor?.keyStatus.id ||
-      !modelsEditor.keyStatus.rev ||
-      !canEditSensitive ||
-      isSavingAssignment ||
-      isSavingMapping
-    ) {
-      return
-    }
+    if (!configurationEditor || !canEditSensitive || mutationInProgress) return
     const opener = document.activeElement
     mappingOpenerRef.current = opener instanceof HTMLElement ? opener : null
     const token = ++mappingRequest.current
     setMappingEditor((current) => {
       if (
-        current?.channelId === currentRow.id &&
-        current.keyStatus.id === modelsEditor.keyStatus.id &&
-        current.keyStatus.rev === modelsEditor.keyStatus.rev
+        current?.channelId === configurationEditor.channelId &&
+        current.keyStatus.id === configurationEditor.keyStatus.id &&
+        current.keyStatus.rev === configurationEditor.keyStatus.rev
       ) {
         return draft
           ? {
@@ -960,13 +1051,19 @@ export function MultiKeyManageDialog({
           : { ...current, models: models ?? current.models }
       }
       return {
-        channelId: currentRow.id,
-        keyStatus: modelsEditor.keyStatus,
+        channelId: configurationEditor.channelId,
+        keyStatus: configurationEditor.keyStatus,
         models,
         draftRequest: draft ? { ...draft, token } : undefined,
       }
     })
     setShowModelMapping(true)
+  }
+
+  const closeModelMapping = () => {
+    mappingRequest.current += 1
+    if (!configurationEditor) setMappingEditor(null)
+    setShowModelMapping(false)
   }
 
   const saveMapping = async (
@@ -1055,24 +1152,22 @@ export function MultiKeyManageDialog({
         ...currentRow,
         models: savedMapping.channel_models.join(','),
       })
-      setModelsEditor((current) =>
+      setConfigurationEditor((current) =>
         current?.keyStatus.id === savedMapping.key_entry_id
           ? {
               ...current,
+              expectedRevision: savedMapping.revision,
               keyStatus: {
                 ...current.keyStatus,
                 rev: savedMapping.rev,
                 model_mapping: savedMapping.model_mapping,
                 model_mapping_mode: savedMapping.model_mapping_mode ?? mode,
                 effective_model_mapping: savedMapping.effective_model_mapping,
-                models: savedMapping.models,
-                scope_mode: savedMapping.scope_mode,
               },
-              models: models ?? current.models,
               mappingModelAdditions: {
                 revision: savedMapping.rev,
-                models:
-                  models === undefined && !preserveModels ? mappingModels : [],
+                models: models ?? (preserveModels ? [] : mappingModels),
+                replace: models !== undefined,
               },
             }
           : current
@@ -1169,27 +1264,6 @@ export function MultiKeyManageDialog({
         setIsSavingConcurrency(false)
       }
     }
-  }
-
-  const saveConcurrencyGroup = (groupId: string) => {
-    const target = concurrencyEditor
-    if (
-      !target ||
-      target.channelId !== currentRow?.id ||
-      !target.keyStatus.id ||
-      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
-      target.keyStatus.rev == null ||
-      !Number.isSafeInteger(target.keyStatus.rev) ||
-      target.keyStatus.rev <= 0
-    ) {
-      return
-    }
-    void saveGroupChange({
-      action: 'set_key_concurrency_group',
-      concurrency_group_id: groupId,
-      key_entry_id: target.keyStatus.id,
-      expected_rev: target.keyStatus.rev,
-    })
   }
 
   const saveConcurrency = async (limit: number | null) => {
@@ -1322,77 +1396,6 @@ export function MultiKeyManageDialog({
       if (session === editorSession.current) {
         nameWrite.current = false
         setIsSavingName(false)
-      }
-    }
-  }
-
-  const saveRemark = async () => {
-    if (
-      !remarkEditor ||
-      !canEditSensitive ||
-      !remarkValid ||
-      !reasonValid ||
-      remarkWrite.current
-    ) {
-      return
-    }
-    const target = remarkEditor
-    if (!target.keyStatus.id || !target.keyStatus.rev) return
-    const session = editorSession.current
-    remarkWrite.current = true
-    setIsSavingRemark(true)
-    try {
-      const response = requireServerSuccess(
-        await setMultiKeyRemark({
-          channelId: target.channelId,
-          keyEntryId: target.keyStatus.id,
-          expectedRev: target.keyStatus.rev,
-          remark: target.value,
-          reason: target.reason,
-        })
-      )
-      if (session !== editorSession.current) return
-      const saved = response.data
-      if (
-        !saved ||
-        saved.key_entry_id !== target.keyStatus.id ||
-        typeof saved.remark !== 'string' ||
-        typeof saved.reason !== 'string' ||
-        !Number.isSafeInteger(saved.rev) ||
-        saved.rev <= target.keyStatus.rev
-      ) {
-        throw new Error('Channel key configuration changed, reload and retry')
-      }
-      setKeys((current) =>
-        current.map((key) =>
-          key.id === saved.key_entry_id
-            ? {
-                ...key,
-                rev: saved.rev,
-                remark: saved.remark,
-                reason: saved.reason,
-              }
-            : key
-        )
-      )
-      setRevision(saved.revision)
-      setRemarkEditor(null)
-      toast.success(getServerMessage(response) || t('Operation successful'))
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.lists(),
-      })
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
-      })
-      void loadKeyStatus()
-    } catch (error: unknown) {
-      if (session !== editorSession.current) return
-      if (isQuotaConflict(error)) await reloadAfterConflict()
-      else handleServerError(error, t('Operation failed'))
-    } finally {
-      if (session === editorSession.current) {
-        remarkWrite.current = false
-        setIsSavingRemark(false)
       }
     }
   }
@@ -2246,9 +2249,7 @@ export function MultiKeyManageDialog({
           draftRequest={mappingEditor.draftRequest}
           isSaving={isSavingMapping}
           onCancel={() => {
-            mappingRequest.current += 1
-            if (modelsEditor) setShowModelMapping(false)
-            else setMappingEditor(null)
+            closeModelMapping()
           }}
           onSave={(value, mode, models, preserveModels) =>
             void saveMapping(value, mode, models, preserveModels)
@@ -2525,92 +2526,50 @@ export function MultiKeyManageDialog({
               </p>
             )}
 
-          <Dialog
-            open={open && canEditSensitive && modelsEditor !== null}
-            onOpenChange={(next) => {
-              if (next || isSavingAssignment || isSavingMapping) return
-              if (showModelMapping) {
-                setShowModelMapping(false)
-                return
-              }
-              setModelsEditor(null)
-              setMappingEditor(null)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next && open) bodyRef.current?.focus()
-            }}
-            title={showModelMapping ? t('Model Mapping') : t('Allowed Models')}
-            contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
-            bodyClassName='flex h-full min-h-0 flex-col'
-          >
-            <div
-              ref={modelsPaneRef}
-              tabIndex={-1}
-              hidden={showModelMapping}
-              className={
-                showModelMapping
-                  ? 'hidden'
-                  : 'flex h-full min-h-0 flex-col outline-none'
-              }
-            >
-              {modelsEditor && currentRow && (
-                <MultiKeyModelsEditor
-                  key={`${modelsEditor.keyStatus.id ?? modelsEditor.keyStatus.index}:${modelsEditor.models.join(',')}`}
-                  channelId={currentRow.id}
-                  keyIndex={modelsEditor.keyStatus.index}
-                  keyEntryId={modelsEditor.keyStatus.id}
-                  expectedRev={modelsEditor.keyStatus.rev}
-                  initialScopeMode={modelsEditor.keyStatus.scope_mode}
-                  channelModels={channelModels}
-                  channelModelMapping={currentRow.model_mapping ?? undefined}
-                  keyModelMapping={modelsEditor.keyStatus.model_mapping}
-                  keyModelMappingMode={
-                    modelsEditor.keyStatus.model_mapping_mode
-                  }
-                  effectiveModelMapping={
-                    modelsEditor.keyStatus.effective_model_mapping
-                  }
-                  initialModels={modelsEditor.models}
-                  mappingModelAdditions={modelsEditor.mappingModelAdditions}
-                  isSaving={isSavingAssignment || isSavingMapping}
-                  onUpstreamModelsChange={setDiscoveredModels}
-                  onEditMapping={
-                    modelsEditor.keyStatus.id && modelsEditor.keyStatus.rev
-                      ? (models) => openModelMapping(undefined, models)
-                      : undefined
-                  }
-                  onHintClick={(from, to, models) =>
-                    openModelMapping({ from, to, focus: 'to' }, models)
-                  }
-                  onCancel={() => {
-                    setModelsEditor(null)
-                    setMappingEditor(null)
-                  }}
-                  onConflict={() => void reloadAfterConflict()}
-                  onSave={saveModels}
-                />
-              )}
-            </div>
-            {/* Keep both editors mounted while navigating within this draft. */}
-            <div
-              ref={mappingPaneRef}
-              tabIndex={-1}
-              hidden={!showModelMapping}
-              className={
-                showModelMapping
-                  ? 'flex h-full min-h-0 flex-col gap-2 outline-none'
-                  : 'hidden'
-              }
-            >
-              {modelsEditor && mappingEditorContent}
-            </div>
-          </Dialog>
+          {open &&
+            canEditSensitive &&
+            configurationEditor &&
+            configurationEditor.channelId === currentRow.id &&
+            configurationEditor.sessionId === currentSessionId &&
+            configurationEditor.userId === currentUser?.id && (
+              <MultiKeyKeyEditDialog
+                key={`${configurationEditor.channelId}:${configurationEditor.keyStatus.id}:${configurationEditor.sessionId}`}
+                channelId={configurationEditor.channelId}
+                keyStatus={configurationEditor.keyStatus}
+                channelModels={channelModels}
+                channelModelMapping={currentRow.model_mapping ?? undefined}
+                groups={visibleGroups}
+                protocolSupported={supportsChannelUpstreamPool(currentRow.type)}
+                isSaving={isSavingConfiguration || isSavingMapping}
+                mappingOpen={showModelMapping}
+                mappingContent={mappingEditorContent}
+                mappingModelAdditions={
+                  configurationEditor.mappingModelAdditions
+                }
+                onEditMapping={(models) => openModelMapping(undefined, models)}
+                onHintClick={(from, to, models) =>
+                  openModelMapping({ from, to, focus: 'to' }, models)
+                }
+                onUpstreamModelsChange={setDiscoveredModels}
+                onCloseMapping={closeModelMapping}
+                disabled={isLoading || !!statusError}
+                onCancel={() => {
+                  mappingRequest.current += 1
+                  setMappingEditor(null)
+                  setShowModelMapping(false)
+                  setConfigurationEditor(null)
+                }}
+                onClosed={() => bodyRef.current?.focus()}
+                onConflict={() => void reloadAfterConflict()}
+                onSave={saveConfiguration}
+              />
+            )}
 
           <Dialog
             open={
               open &&
               canEditSensitive &&
-              !modelsEditor &&
+              !configurationEditor &&
               mappingEditor !== null &&
               mappingEditor.channelId === currentRow.id
             }
@@ -2621,157 +2580,13 @@ export function MultiKeyManageDialog({
               }
             }}
             onOpenChangeComplete={(next) => {
-              if (!next && open && !modelsEditor) bodyRef.current?.focus()
+              if (!next && open) bodyRef.current?.focus()
             }}
             title={t('Model Mapping')}
             contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
             bodyClassName='flex h-full min-h-0 flex-col gap-2'
           >
-            {!modelsEditor && mappingEditorContent}
-          </Dialog>
-
-          {nameEditorDialog}
-
-          <Dialog
-            open={
-              open &&
-              canEditSensitive &&
-              concurrencyEditor !== null &&
-              concurrencyEditor.channelId === currentRow.id
-            }
-            onOpenChange={(next) => {
-              if (!next && !isSavingConcurrency) setConcurrencyEditor(null)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next && open) bodyRef.current?.focus()
-            }}
-            title={t('Key concurrency limit')}
-          >
-            {concurrencyEditor && (
-              <MultiKeyConcurrencyEditor
-                key={`${concurrencyEditor.channelId}:${concurrencyEditor.keyStatus.id}:${concurrencyEditor.keyStatus.rev}:${currentSessionId}`}
-                keyStatus={concurrencyEditor.keyStatus}
-                groups={visibleGroups}
-                onSaveGroup={saveConcurrencyGroup}
-                isSaving={isSavingConcurrency}
-                onCancel={() => setConcurrencyEditor(null)}
-                onSave={(limit) => void saveConcurrency(limit)}
-              />
-            )}
-          </Dialog>
-          <Dialog
-            open={
-              open &&
-              canEditSensitive &&
-              remarkEditor !== null &&
-              remarkEditor.channelId === currentRow.id
-            }
-            onOpenChange={(next) => {
-              if (!next && !isSavingRemark) setRemarkEditor(null)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next && open) bodyRef.current?.focus()
-            }}
-            title={t('Remark')}
-            footer={
-              <>
-                <Button
-                  type='button'
-                  variant='outline'
-                  disabled={isSavingRemark}
-                  onClick={() =>
-                    setRemarkEditor((current) =>
-                      current ? { ...current, value: '' } : current
-                    )
-                  }
-                >
-                  {t('Clear')}
-                </Button>
-                <Button
-                  type='button'
-                  variant='outline'
-                  disabled={isSavingRemark}
-                  onClick={() => setRemarkEditor(null)}
-                >
-                  {t('Cancel')}
-                </Button>
-                <Button
-                  type='button'
-                  disabled={isSavingRemark || !remarkValid || !reasonValid}
-                  onClick={() => void saveRemark()}
-                >
-                  {isSavingRemark && (
-                    <Loader2
-                      className='mr-2 h-4 w-4 animate-spin'
-                      aria-hidden
-                    />
-                  )}
-                  {t('Save')}
-                </Button>
-              </>
-            }
-          >
-            {remarkEditor && (
-              <div className='space-y-2'>
-                <Label htmlFor='allocation-remark'>{t('Remark')}</Label>
-                <Textarea
-                  id='allocation-remark'
-                  value={remarkEditor.value}
-                  disabled={isSavingRemark}
-                  aria-invalid={!remarkValid}
-                  aria-describedby='allocation-remark-length'
-                  onChange={(event) =>
-                    setRemarkEditor((current) =>
-                      current
-                        ? { ...current, value: event.target.value }
-                        : current
-                    )
-                  }
-                />
-                <p
-                  id='allocation-remark-length'
-                  className='text-muted-foreground text-xs'
-                >
-                  {[...remarkEditor.value].length} / 255
-                </p>
-                <Label htmlFor='key-disabled-reason'>
-                  {t('Disabled Reason')}
-                </Label>
-                <Textarea
-                  id='key-disabled-reason'
-                  value={remarkEditor.reason}
-                  disabled={
-                    isSavingRemark || remarkEditor.keyStatus.status === 1
-                  }
-                  aria-invalid={!reasonValid}
-                  aria-describedby={
-                    remarkEditor.keyStatus.status === 1
-                      ? 'key-disabled-reason-help'
-                      : undefined
-                  }
-                  onChange={(event) =>
-                    setRemarkEditor((current) =>
-                      current
-                        ? { ...current, reason: event.target.value }
-                        : current
-                    )
-                  }
-                />
-                {remarkEditor.keyStatus.status === 1 && (
-                  <p
-                    id='key-disabled-reason-help'
-                    className='text-muted-foreground text-xs'
-                  >
-                    {t('Disable this key before editing its disabled reason.')}
-                  </p>
-                )}
-                {(!remarkValid || !reasonValid) && (
-                  <p role='alert' className='text-destructive text-sm'>
-                    {t('Invalid parameters')}
-                  </p>
-                )}
-              </div>
-            )}
+            {!configurationEditor && mappingEditorContent}
           </Dialog>
 
           {/* Keep editors in the modal tree, but outside the fixed-height
@@ -2937,16 +2752,6 @@ export function MultiKeyManageDialog({
                       </>
                     ),
                   },
-                  ...(supportsChannelUpstreamPool(currentRow.type)
-                    ? [
-                        {
-                          id: 'upstream-protocol',
-                          header: t('Upstream protocol'),
-                          className: `${stickyHeadClassName} min-w-[180px]`,
-                          cell: renderProtocolSelect,
-                        },
-                      ]
-                    : []),
                   {
                     id: 'models',
                     header: t('Allowed Models'),
@@ -3113,8 +2918,7 @@ export function MultiKeyManageDialog({
                           setShowModelMapping(false)
                           setDiscoveredModels([])
                           setNameEditor(null)
-                          setRemarkEditor(null)
-                          setModelsEditor(null)
+                          setConfigurationEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
                           setMappingEditor({
@@ -3122,65 +2926,35 @@ export function MultiKeyManageDialog({
                             keyStatus,
                           })
                         }}
-                        onEditModels={(keyStatus) => {
-                          setConcurrencyEditor(null)
-                          setShowModelMapping(false)
-                          setDiscoveredModels([])
-                          setNameEditor(null)
-                          setRemarkEditor(null)
+                        onEdit={(keyStatus) => {
+                          if (
+                            !canEditSensitive ||
+                            mutationInProgress ||
+                            isLoading ||
+                            statusError ||
+                            !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+                            !Number.isSafeInteger(keyStatus.rev) ||
+                            (keyStatus.rev ?? 0) < 1 ||
+                            !Number.isSafeInteger(revision) ||
+                            (revision ?? 0) < 1
+                          ) {
+                            return
+                          }
                           setMappingEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(null)
-                          setModelsEditor({
-                            keyStatus,
-                            models: keyStatus.models ?? [],
-                          })
-                        }}
-                        onEditConcurrency={(keyStatus) => {
-                          setNameEditor(null)
-                          setMappingEditor(null)
-                          setShowModelMapping(false)
-                          setModelsEditor(null)
-                          setRemarkEditor(null)
-                          setUserEditor(null)
-                          setQuotaEditor(null)
-                          setConcurrencyEditor({
+                          setConfigurationEditor({
                             channelId: currentRow.id,
+                            sessionId: currentSessionId,
+                            userId: currentUser?.id,
                             keyStatus,
-                          })
-                        }}
-                        onEditRemark={(keyStatus) => {
-                          setConcurrencyEditor(null)
-                          setMappingEditor(null)
-                          setModelsEditor(null)
-                          setNameEditor(null)
-                          setUserEditor(null)
-                          setQuotaEditor(null)
-                          setRemarkEditor({
-                            channelId: currentRow.id,
-                            keyStatus,
-                            value: keyStatus.remark ?? '',
-                            reason: keyStatus.reason ?? '',
-                          })
-                        }}
-                        onEditName={(keyStatus) => {
-                          setConcurrencyEditor(null)
-                          setMappingEditor(null)
-                          setModelsEditor(null)
-                          setRemarkEditor(null)
-                          setUserEditor(null)
-                          setQuotaEditor(null)
-                          setNameEditor({
-                            channelId: currentRow.id,
-                            keyStatus,
-                            value: keyStatus.name ?? '',
+                            expectedRevision: revision ?? 0,
                           })
                         }}
                         onEditUser={(keyStatus) => {
                           setConcurrencyEditor(null)
                           setNameEditor(null)
-                          setRemarkEditor(null)
-                          setModelsEditor(null)
+                          setConfigurationEditor(null)
                           setQuotaEditor(null)
                           setUserEditor({
                             keyStatus,
@@ -3191,8 +2965,7 @@ export function MultiKeyManageDialog({
                         onEditQuota={(keyStatus) => {
                           setConcurrencyEditor(null)
                           setNameEditor(null)
-                          setRemarkEditor(null)
-                          setModelsEditor(null)
+                          setConfigurationEditor(null)
                           setUserEditor(null)
                           setQuotaEditor(keyStatus)
                         }}

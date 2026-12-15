@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,13 @@ export function MultiKeyConcurrencyEditor(props: {
   isSaving: boolean
   onCancel: () => void
   onSave: (value: number | null) => void
+  embedded?: boolean
+  invalidField?: string
+  onDraftChange?: (
+    value: number | null,
+    groupId: string,
+    valid: boolean
+  ) => void
   groups?: KeyConcurrencyGroup[]
   onSaveGroup?: (groupId: string) => void
 }) {
@@ -55,19 +62,29 @@ export function MultiKeyConcurrencyEditor(props: {
   const [inherit, setInherit] = useState(initial === null)
   const [limitText, setLimitText] = useState(String(initial ?? 0))
   const parsed = Number(limitText)
-  const valid =
-    (groupId !== '' && groups.some((group) => group.id === groupId)) ||
-    (groupId === '' &&
-      (inherit ||
-        (/^\d+$/.test(limitText) &&
-          Number.isSafeInteger(parsed) &&
-          parsed >= 0 &&
-          parsed <= 1000000)))
+  const limitValid =
+    inherit ||
+    (/^\d+$/.test(limitText) &&
+      Number.isSafeInteger(parsed) &&
+      parsed >= 0 &&
+      parsed <= 1000000)
+  const groupValid =
+    groupId === '' || groups.some((group) => group.id === groupId)
+  // A named group overrides, but never erases, the saved fallback policy.
+  const valid = props.embedded
+    ? limitValid && groupValid
+    : (groupId !== '' && groupValid) || (groupId === '' && limitValid)
   const value = inherit ? null : parsed
+  const notifyDraftChange = useEffectEvent(() => {
+    props.onDraftChange?.(value, groupId, valid)
+  })
+  useLayoutEffect(() => {
+    notifyDraftChange()
+  }, [value, groupId, valid])
 
   return (
     <div className='space-y-4'>
-      {props.onSaveGroup && (
+      {(props.onSaveGroup || props.embedded) && (
         <div className='space-y-2'>
           <Label htmlFor='key-concurrency-group'>
             {t('Concurrency group')}
@@ -83,6 +100,9 @@ export function MultiKeyConcurrencyEditor(props: {
             <SelectTrigger
               id='key-concurrency-group'
               className='w-full min-w-0'
+              aria-invalid={
+                !groupValid || props.invalidField === 'concurrency_group_id'
+              }
             >
               <SelectValue />
             </SelectTrigger>
@@ -111,7 +131,7 @@ export function MultiKeyConcurrencyEditor(props: {
           id='key-concurrency-inherit'
           checked={inherit}
           onCheckedChange={setInherit}
-          disabled={props.isSaving || groupId !== ''}
+          disabled={props.isSaving || (!props.embedded && groupId !== '')}
         />
       </div>
       <div className='space-y-2'>
@@ -120,8 +140,12 @@ export function MultiKeyConcurrencyEditor(props: {
           id='key-concurrency-limit'
           inputMode='numeric'
           value={limitText}
-          disabled={inherit || props.isSaving || groupId !== ''}
-          aria-invalid={!valid}
+          disabled={
+            inherit || props.isSaving || (!props.embedded && groupId !== '')
+          }
+          aria-invalid={
+            !limitValid || props.invalidField === 'max_concurrent_requests'
+          }
           aria-describedby='key-concurrency-description'
           onChange={(event) => setLimitText(event.target.value)}
         />
@@ -141,38 +165,40 @@ export function MultiKeyConcurrencyEditor(props: {
           </p>
         )}
       </div>
-      <div className='flex justify-end gap-2'>
-        <Button
-          variant='outline'
-          disabled={props.isSaving}
-          onClick={props.onCancel}
-        >
-          {t('Cancel')}
-        </Button>
-        <Button
-          disabled={
-            props.isSaving ||
-            !valid ||
-            (value === initial && groupId === initialGroup)
-          }
-          onClick={() => {
-            if (!valid) return
-            if (
-              props.onSaveGroup &&
-              (groupId !== '' || (initialGroup !== '' && value === initial))
-            ) {
-              props.onSaveGroup(groupId)
-            } else {
-              props.onSave(value)
+      {!props.embedded && (
+        <div className='flex justify-end gap-2'>
+          <Button
+            variant='outline'
+            disabled={props.isSaving}
+            onClick={props.onCancel}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button
+            disabled={
+              props.isSaving ||
+              !valid ||
+              (value === initial && groupId === initialGroup)
             }
-          }}
-        >
-          {props.isSaving && (
-            <Loader2 className='mr-2 size-4 animate-spin' aria-hidden />
-          )}
-          {t('Save')}
-        </Button>
-      </div>
+            onClick={() => {
+              if (!valid) return
+              if (
+                props.onSaveGroup &&
+                (groupId !== '' || (initialGroup !== '' && value === initial))
+              ) {
+                props.onSaveGroup(groupId)
+              } else {
+                props.onSave(value)
+              }
+            }}
+          >
+            {props.isSaving && (
+              <Loader2 className='mr-2 size-4 animate-spin' aria-hidden />
+            )}
+            {t('Save')}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2, RefreshCw } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -49,11 +49,23 @@ type MultiKeyModelsEditorProps = {
   /** A nonempty saved list always takes precedence over a legacy all mode. */
   initialModels: string[]
   /** Sources committed by a mapping save; merge without resetting the draft. */
-  mappingModelAdditions?: { revision: number; models: string[] }
+  mappingModelAdditions?: {
+    revision: number
+    models: string[]
+    replace?: boolean
+  }
   channelModelMapping?: string
   keyModelMapping?: string
   keyModelMappingMode?: KeyModelMappingMode
   effectiveModelMapping?: string
+  embedded?: boolean
+  invalid?: boolean
+  onDraftChange?: (
+    models: string[],
+    scopeMode: 'all' | 'allowlist',
+    invalid: boolean,
+    fetching: boolean
+  ) => void
   isSaving: boolean
   onCancel: () => void
   onConflict: () => void
@@ -77,11 +89,28 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   } | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
+  const notifyDraftChange = useEffectEvent(() => {
+    props.onDraftChange?.(
+      allModels ? [] : models,
+      allModels ? 'all' : 'allowlist',
+      modelListInvalid,
+      isFetching
+    )
+  })
+  useLayoutEffect(() => {
+    notifyDraftChange()
+  }, [models, allModels, modelListInvalid, isFetching])
 
   useLayoutEffect(() => {
     const additions = props.mappingModelAdditions
-    if (!additions || additions.models.length === 0) return
-    setModels((current) => [...new Set([...current, ...additions.models])])
+    if (!additions || (!additions.replace && additions.models.length === 0)) {
+      return
+    }
+    setModels((current) =>
+      additions.replace
+        ? additions.models
+        : [...new Set([...current, ...additions.models])]
+    )
     setAllModels(false)
   }, [props.mappingModelAdditions])
 
@@ -192,7 +221,13 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   )
 
   return (
-    <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>
+    <div
+      className={
+        props.embedded
+          ? 'flex min-w-0 flex-col gap-2 rounded-md border p-3'
+          : 'flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'
+      }
+    >
       <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
         <p className='text-sm font-medium'>
           {t('Allowed Models')} #{props.keyEntryId ?? props.keyIndex + 1}
@@ -290,36 +325,40 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           >
             {t('Remove mapped targets')}
           </Button>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            disabled={props.isSaving}
-            onClick={props.onCancel}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            size='sm'
-            disabled={props.isSaving || isFetching || modelListInvalid}
-            onClick={() => {
-              if (props.isSaving || isFetching || modelListInvalid) return
-              props.onSave(
-                allModels ? [] : models,
-                allModels ? 'all' : 'allowlist'
-              )
-            }}
-          >
-            {props.isSaving && (
-              <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
-            )}
-            {t('Save')}
-          </Button>
+          {!props.embedded && (
+            <>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={props.isSaving}
+                onClick={props.onCancel}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                disabled={props.isSaving || isFetching || modelListInvalid}
+                onClick={() => {
+                  if (props.isSaving || isFetching || modelListInvalid) return
+                  props.onSave(
+                    allModels ? [] : models,
+                    allModels ? 'all' : 'allowlist'
+                  )
+                }}
+              >
+                {props.isSaving && (
+                  <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
+                )}
+                {t('Save')}
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
-      <ScrollArea className='min-h-0 flex-1'>
+      <ScrollArea className={props.embedded ? 'min-w-0' : 'min-h-0 flex-1'}>
         <div className='space-y-3 pr-3'>
           <div className='flex items-center gap-2'>
             <Switch
@@ -332,6 +371,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           </div>
           <ModelListEditor
             options={options}
+            aria-invalid={props.invalid}
             compareOptions={compareModelOptions}
             selected={models}
             onInvalidChange={setModelListInvalid}

@@ -57,6 +57,8 @@ import type {
   KeyConcurrencyGroup,
   MultiKeyDedupResult,
   MultiKeyManageParams,
+  MultiKeyConfigurationDraft,
+  MultiKeyConfigurationResponse,
   MultiKeyModelSelection,
   MultiKeyModelSyncResult,
   MultiKeyProtocolResponse,
@@ -723,6 +725,43 @@ export async function setMultiKeyProtocol(params: {
     expected_rev: params.expectedRev,
     upstream_protocol: params.upstreamProtocol,
   }) as Promise<MultiKeyProtocolResponse>
+}
+
+/** Atomically save one stable allocation's editable configuration. */
+export async function setMultiKeyConfiguration(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  expectedRevision: number
+  draft: Partial<MultiKeyConfigurationDraft>
+}): Promise<MultiKeyConfigurationResponse> {
+  if (
+    !/^[1-9]\d*$/.test(params.keyEntryId) ||
+    !Number.isSafeInteger(params.expectedRev) ||
+    params.expectedRev < 1 ||
+    !Number.isSafeInteger(params.expectedRevision) ||
+    params.expectedRevision < 1
+  ) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_configuration',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    expected_revision: params.expectedRevision,
+    secret: params.draft.secret,
+    name: params.draft.name,
+    remark: params.draft.remark,
+    ...(params.draft.reason !== undefined
+      ? { reason: params.draft.reason }
+      : {}),
+    upstream_protocol: params.draft.upstream_protocol,
+    max_concurrent_requests: params.draft.max_concurrent_requests,
+    concurrency_group_id: params.draft.concurrency_group_id,
+    scope_mode: params.draft.scope_mode,
+    models: params.draft.models,
+  }) as Promise<MultiKeyConfigurationResponse>
 }
 
 /**

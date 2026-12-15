@@ -48,11 +48,8 @@ type MultiKeyTableRowActionsProps = {
   quotaAvailable: boolean
   onAction: (action: MultiKeyConfirmAction) => void
   isPowerPending?: boolean
-  onEditModels: (keyStatus: KeyStatus) => void
+  onEdit: (keyStatus: KeyStatus) => void
   onEditMapping?: (keyStatus: KeyStatus) => void
-  onEditConcurrency?: (keyStatus: KeyStatus) => void
-  onEditName?: (keyStatus: KeyStatus) => void
-  onEditRemark?: (keyStatus: KeyStatus) => void
   onEditUser: (keyStatus: KeyStatus) => void
   onUnbind: (keyStatus: KeyStatus) => void
   onEditQuota: (keyStatus: KeyStatus) => void
@@ -63,6 +60,11 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
   const { t } = useTranslation()
   const keyStatus = props.keyStatus
   const isEnabled = keyStatus.status === 1
+  const canEdit =
+    props.canManage &&
+    /^[1-9]\d*$/.test(keyStatus.id ?? '') &&
+    Number.isSafeInteger(keyStatus.rev) &&
+    (keyStatus.rev ?? 0) > 0
   let powerIcon = isEnabled ? (
     <PowerOff className='size-4' aria-hidden />
   ) : (
@@ -143,13 +145,13 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
         <DropdownMenuGroup>
           <DropdownMenuItem
             onClick={() => {
-              if (!props.canManage) return
-              props.onEditModels(keyStatus)
+              if (!canEdit) return
+              props.onEdit(keyStatus)
             }}
-            disabled={!props.canManage}
+            disabled={!canEdit}
             title={noPermissionTitle}
           >
-            {t('Set Models')}
+            {t('Edit')}
           </DropdownMenuItem>
           {props.onEditMapping && (
             <DropdownMenuItem
@@ -161,42 +163,6 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
               }}
             >
               {t('Model Mapping')}
-            </DropdownMenuItem>
-          )}
-          {props.onEditConcurrency && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditConcurrency?.(keyStatus)
-              }}
-            >
-              {t('Key concurrency limit')}
-            </DropdownMenuItem>
-          )}
-          {props.onEditName && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditName?.(keyStatus)
-              }}
-            >
-              {t('Name')}
-            </DropdownMenuItem>
-          )}
-          {props.onEditRemark && (
-            <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
-              title={noPermissionTitle}
-              onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
-                props.onEditRemark?.(keyStatus)
-              }}
-            >
-              {t('Remark')}
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
