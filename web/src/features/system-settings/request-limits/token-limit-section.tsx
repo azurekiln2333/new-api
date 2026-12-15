@@ -32,6 +32,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -41,6 +42,7 @@ import { useUpdateOption } from '../hooks/use-update-option'
 const tokenLimitSchema = z.object({
   token_setting: z.object({
     max_user_tokens: z.number().min(1),
+    public_usage_enabled: z.boolean(),
   }),
 })
 
@@ -49,6 +51,7 @@ type TokenLimitFormInput = z.input<typeof tokenLimitSchema>
 
 type NormalizedTokenLimitValues = {
   'token_setting.max_user_tokens': number
+  'token_setting.public_usage_enabled': boolean
 }
 
 type TokenLimitSectionProps = {
@@ -60,6 +63,7 @@ const buildFormDefaults = (
 ): TokenLimitFormInput => ({
   token_setting: {
     max_user_tokens: defaults['token_setting.max_user_tokens'],
+    public_usage_enabled: defaults['token_setting.public_usage_enabled'],
   },
 })
 
@@ -67,6 +71,7 @@ const normalizeFormValues = (
   values: TokenLimitFormValues
 ): NormalizedTokenLimitValues => ({
   'token_setting.max_user_tokens': values.token_setting.max_user_tokens,
+  'token_setting.public_usage_enabled': values.token_setting.public_usage_enabled,
 })
 
 export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
@@ -83,12 +88,14 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
   }, [defaultValues, form])
 
   const onSubmit = async (values: TokenLimitFormValues) => {
-    const key = 'token_setting.max_user_tokens' as const
     const normalized = normalizeFormValues(values)
-    const value = normalized[key]
-    if (value !== defaultValues[key]) {
-      await updateOption.mutateAsync({ key, value })
-    }
+    const changed = (
+      ['token_setting.max_user_tokens', 'token_setting.public_usage_enabled'] as const
+    )
+      .filter((key) => normalized[key] !== defaultValues[key])
+      .map((key) => ({ key, value: normalized[key] }))
+    if (changed.length === 0) return
+    await updateOption.mutateAsync(changed)
   }
 
   return (
@@ -123,6 +130,32 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
                   )}
                 </FormDescription>
                 <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='token_setting.public_usage_enabled'
+            render={({ field }) => (
+              <FormItem className='flex min-w-0 flex-row items-center justify-between gap-4 py-2.5'>
+                <div className='min-w-0 space-y-0.5'>
+                  <FormLabel htmlFor='token-setting-public-usage-enabled'>
+                    {t('Public API Key usage lookup')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.'
+                    )}
+                  </FormDescription>
+                </div>
+                <FormControl>
+                  <Switch
+                    id='token-setting-public-usage-enabled'
+                    name={field.name}
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
               </FormItem>
             )}
           />

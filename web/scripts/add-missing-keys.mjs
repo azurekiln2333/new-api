@@ -4402,6 +4402,220 @@ for (const locale of followUpTranslationLocales) {
 
 const keyManagerR35Only = process.env.KEY_MANAGER_R35_ONLY === '1'
 
+const keyUsageTranslations = {
+  en: {
+    'API Key Usage': 'API Key Usage',
+    'Look up usage': 'Look up usage',
+    'Enter your API key': 'Enter your API key',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.',
+    'Public key usage lookup is disabled.':
+      'Public key usage lookup is disabled.',
+    'Lookup failed': 'Lookup failed',
+    'Public API Key usage lookup': 'Public API Key usage lookup',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.',
+    Consumed: 'Consumed',
+    Refunded: 'Refunded',
+    'Prompt tokens': 'Prompt tokens',
+    'Completion tokens': 'Completion tokens',
+    'Last 24 hours': 'Last 24 hours',
+    'Last 7 days': 'Last 7 days',
+    'Recent Usage': 'Recent Usage',
+    'No recent usage': 'No recent usage',
+    'Usage for {{window}}': 'Usage for {{window}}',
+    'Totals include verified retained history.' :
+      'Totals include verified retained history.',
+    'Quota Source': 'Quota Source',
+    'Remaining Quota': 'Remaining Quota',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      'Check the remaining quota, status, expiration and recent usage of one API key without signing in.',
+  },
+  zh: {
+    'API Key Usage': 'API Key 用量',
+    'Look up usage': '查询用量',
+    'Enter your API key': '输入你的 API Key',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      '密钥仅通过请求体发送，不会出现在 URL 中，也不会保存在此页面。',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      '该密钥不可用。请检查密钥值、有效期、状态和允许的 IP 地址。',
+    'Public key usage lookup is disabled.': '公开密钥用量查询已关闭。',
+    'Lookup failed': '查询失败',
+    'Public API Key usage lookup': '公开 API Key 用量查询',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      '任何人都可在 /key-usage 免登录查看某个密钥的剩余额度、状态、有效期和近期用量。密钥、所有者与渠道信息不会显示。',
+    Consumed: '消耗',
+    Refunded: '退还',
+    'Prompt tokens': '输入 Token',
+    'Completion tokens': '输出 Token',
+    'Last 24 hours': '最近 24 小时',
+    'Last 7 days': '最近 7 天',
+    'Recent Usage': '近期用量',
+    'No recent usage': '暂无近期用量',
+    'Usage for {{window}}': '{{window}} 用量',
+    'Totals include verified retained history.': '总计包含已核实的留存历史。',
+    'Quota Source': '额度来源',
+    'Remaining Quota': '剩余额度',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      '免登录查看单个 API Key 的剩余额度、状态、有效期和近期用量。',
+  },
+  'zh-TW': {
+    'API Key Usage': 'API Key 用量',
+    'Look up usage': '查詢用量',
+    'Enter your API key': '輸入你的 API Key',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      '金鑰僅透過請求內容傳送，不會出現在 URL 中，也不會保存在此頁面。',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      '此金鑰無法使用。請檢查金鑰值、有效期、狀態與允許的 IP 位址。',
+    'Public key usage lookup is disabled.': '公開金鑰用量查詢已關閉。',
+    'Lookup failed': '查詢失敗',
+    'Public API Key usage lookup': '公開 API Key 用量查詢',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      '任何人都可在 /key-usage 免登入查看某個金鑰的剩餘額度、狀態、有效期與近期用量。金鑰、擁有者與通道資訊不會顯示。',
+    Consumed: '消耗',
+    Refunded: '退還',
+    'Prompt tokens': '輸入 Token',
+    'Completion tokens': '輸出 Token',
+    'Last 24 hours': '最近 24 小時',
+    'Last 7 days': '最近 7 天',
+    'Recent Usage': '近期用量',
+    'No recent usage': '暫無近期用量',
+    'Usage for {{window}}': '{{window}} 用量',
+    'Totals include verified retained history.': '總計包含已核實的留存歷史。',
+    'Quota Source': '額度來源',
+    'Remaining Quota': '剩餘額度',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      '免登入查看單一 API Key 的剩餘額度、狀態、有效期與近期用量。',
+  },
+  fr: {
+    'API Key Usage': 'Utilisation de la clé API',
+    'Look up usage': 'Consulter l’utilisation',
+    'Enter your API key': 'Saisissez votre clé API',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      'La clé est transmise uniquement dans le corps de la requête ; elle n’apparaît jamais dans l’URL et n’est pas conservée sur cette page.',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      'Cette clé est indisponible. Vérifiez sa valeur, son expiration, son état et les adresses IP autorisées.',
+    'Public key usage lookup is disabled.':
+      'La consultation publique de l’utilisation des clés est désactivée.',
+    'Lookup failed': 'Échec de la consultation',
+    'Public API Key usage lookup':
+      'Consultation publique de l’utilisation des clés API',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      'Toute personne disposant d’une clé peut consulter son quota restant, son état, son expiration et son utilisation récente sur /key-usage sans se connecter. Les clés, les propriétaires et les canaux restent masqués.',
+    Consumed: 'Consommé',
+    Refunded: 'Remboursé',
+    'Prompt tokens': 'Tokens d’entrée',
+    'Completion tokens': 'Tokens de sortie',
+    'Last 24 hours': 'Dernières 24 heures',
+    'Last 7 days': '7 derniers jours',
+    'Recent Usage': 'Utilisation récente',
+    'No recent usage': 'Aucune utilisation récente',
+    'Usage for {{window}}': 'Utilisation sur {{window}}',
+    'Totals include verified retained history.':
+      'Les totaux incluent l’historique conservé et vérifié.',
+    'Quota Source': 'Source du quota',
+    'Remaining Quota': 'Quota restant',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      'Consultez le quota restant, l’état, l’expiration et l’utilisation récente d’une clé API sans vous connecter.',
+  },
+  ja: {
+    'API Key Usage': 'API Key の使用量',
+    'Look up usage': '使用量を確認',
+    'Enter your API key': 'API Key を入力',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      'キーはリクエスト本文でのみ送信され、URL には表示されず、このページにも保存されません。',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      'このキーは利用できません。キーの値、有効期限、状態、許可された IP アドレスを確認してください。',
+    'Public key usage lookup is disabled.':
+      '公開キー使用量の照会は無効です。',
+    'Lookup failed': '照会に失敗しました',
+    'Public API Key usage lookup': '公開 API Key 使用量の照会',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      'キーを持つ誰でも、/key-usage でサインインせずにそのキーの残りクォータ、状態、有効期限、最近の使用量を確認できます。キー、所有者、チャネルは表示されません。',
+    Consumed: '消費',
+    Refunded: '返還',
+    'Prompt tokens': '入力トークン',
+    'Completion tokens': '出力トークン',
+    'Last 24 hours': '過去 24 時間',
+    'Last 7 days': '過去 7 日間',
+    'Recent Usage': '最近の使用量',
+    'No recent usage': '最近の使用量はありません',
+    'Usage for {{window}}': '{{window}} の使用量',
+    'Totals include verified retained history.':
+      '合計には検証済みの保存履歴が含まれます。',
+    'Quota Source': 'クォータのソース',
+    'Remaining Quota': '残りクォータ',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      'サインインせずに、1 つの API Key の残りクォータ、状態、有効期限、最近の使用量を確認できます。',
+  },
+  ru: {
+    'API Key Usage': 'Использование ключа API',
+    'Look up usage': 'Проверить использование',
+    'Enter your API key': 'Введите ключ API',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      'Ключ передаётся только в теле запроса, никогда не попадает в URL и не сохраняется на этой странице.',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      'Этот ключ недоступен. Проверьте значение ключа, срок действия, состояние и разрешённые IP-адреса.',
+    'Public key usage lookup is disabled.':
+      'Публичная проверка использования ключей отключена.',
+    'Lookup failed': 'Не удалось выполнить проверку',
+    'Public API Key usage lookup': 'Публичная проверка использования ключа API',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      'Любой владелец ключа может без входа посмотреть на /key-usage остаток квоты, состояние, срок действия и недавнее использование. Ключи, владельцы и каналы не раскрываются.',
+    Consumed: 'Израсходовано',
+    Refunded: 'Возвращено',
+    'Prompt tokens': 'Токены запроса',
+    'Completion tokens': 'Токены ответа',
+    'Last 24 hours': 'Последние 24 часа',
+    'Last 7 days': 'Последние 7 дней',
+    'Recent Usage': 'Недавнее использование',
+    'No recent usage': 'Нет недавнего использования',
+    'Usage for {{window}}': 'Использование за {{window}}',
+    'Totals include verified retained history.':
+      'Итоги включают проверенную сохранённую историю.',
+    'Quota Source': 'Источник квоты',
+    'Remaining Quota': 'Остаток квоты',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      'Посмотрите остаток квоты, состояние, срок действия и недавнее использование одного ключа API без входа.',
+  },
+  vi: {
+    'API Key Usage': 'Mức sử dụng khóa API',
+    'Look up usage': 'Tra cứu mức sử dụng',
+    'Enter your API key': 'Nhập khóa API của bạn',
+    'The key is sent in the request body only, is never placed in the URL, and is not stored in this page.':
+      'Khóa chỉ được gửi trong phần thân yêu cầu, không xuất hiện trong URL và không được lưu trên trang này.',
+    'This key is unavailable. Check the key value, expiration, status and allowed IP addresses.':
+      'Khóa này không khả dụng. Hãy kiểm tra giá trị khóa, thời hạn, trạng thái và các địa chỉ IP được phép.',
+    'Public key usage lookup is disabled.':
+      'Tính năng tra cứu công khai mức sử dụng khóa đã tắt.',
+    'Lookup failed': 'Tra cứu thất bại',
+    'Public API Key usage lookup': 'Tra cứu công khai mức sử dụng khóa API',
+    'Lets anyone with a key read that key’s remaining quota, status, expiration and recent usage at /key-usage without signing in. Keys, owners and channels stay hidden.':
+      'Bất kỳ ai có khóa đều có thể xem hạn mức còn lại, trạng thái, thời hạn và mức sử dụng gần đây của khóa đó tại /key-usage mà không cần đăng nhập. Khóa, chủ sở hữu và kênh không được hiển thị.',
+    Consumed: 'Đã dùng',
+    Refunded: 'Đã hoàn',
+    'Prompt tokens': 'Token đầu vào',
+    'Completion tokens': 'Token đầu ra',
+    'Last 24 hours': '24 giờ qua',
+    'Last 7 days': '7 ngày qua',
+    'Recent Usage': 'Sử dụng gần đây',
+    'No recent usage': 'Chưa có sử dụng gần đây',
+    'Usage for {{window}}': 'Mức sử dụng trong {{window}}',
+    'Totals include verified retained history.':
+      'Tổng số bao gồm lịch sử còn lưu đã được xác minh.',
+    'Quota Source': 'Nguồn hạn mức',
+    'Remaining Quota': 'Hạn mức còn lại',
+    'Check the remaining quota, status, expiration and recent usage of one API key without signing in.':
+      'Xem hạn mức còn lại, trạng thái, thời hạn và mức sử dụng gần đây của một khóa API mà không cần đăng nhập.',
+  },
+}
+
+for (const [locale, translations] of Object.entries(keyUsageTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys

@@ -305,6 +305,12 @@ type accessTokenRequestAudit struct {
 // authentication (for example, rate limiting). It does not grant authentication.
 func AccessTokenAudit() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// This endpoint authenticates only an API key in its JSON body. Do not
+		// interpret a supplied bearer as a dashboard PAT before its own limits.
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/key-usage/lookup" {
+			c.Next()
+			return
+		}
 		raw, present := authorizationToken(c.GetHeader("Authorization"))
 		if present {
 			_, internal, _ := service.ParseDashboardAccessToken(raw)

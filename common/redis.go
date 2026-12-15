@@ -163,10 +163,19 @@ func RedisHSetObj(key string, obj any, expiration time.Duration) error {
 }
 
 func RedisHGetObj(key string, obj any) error {
+	return RedisHGetObjWithContext(context.Background(), key, obj)
+}
+
+// RedisHGetObjWithContext keeps caller cancellation on bounded management reads.
+// Required fields are checked against the same HGETALL snapshot before decoding;
+// optional historical fields retain the legacy decoder's behavior.
+func RedisHGetObjWithContext(ctx context.Context, key string, obj any, requiredFields ...string) error {
+	if RDB == nil {
+		return errors.New("Redis client is not initialized")
+	}
 	if DebugEnabled {
 		SysLog(LogText("Redis HGETALL: key=%s", key))
 	}
-	ctx := context.Background()
 
 	result, err := RDB.HGetAll(ctx, key).Result()
 	if err != nil {
@@ -174,7 +183,10 @@ func RedisHGetObj(key string, obj any) error {
 	}
 
 	if len(result) == 0 {
-		return fmt.Errorf("key %s not found in Redis", key)
+		return fmt.Errorf("key %s not found in Redis: %w", key, redis.Nil)
+	}
+	for _, field := range requiredFields {
+		if _, exists := result[field]; !exists { return errors.New("Redis hash is incomplete") }
 	}
 
 	// Handle both pointer and non-pointer values
