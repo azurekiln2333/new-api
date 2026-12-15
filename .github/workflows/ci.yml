@@ -2296,6 +2296,15 @@ jobs:
         if: ${{ !cancelled() && steps.e2e_dependencies.outcome == 'success' }}
         working-directory: e2e/web
         run: |
+          set -euo pipefail
+          # Browser dependencies use Ubuntu repositories, not the runner's Microsoft feed.
+          # Keep that feed's 403 from blocking both apt updates, then restore it on exit.
+          homepage_microsoft_source=/etc/apt/sources.list.d/microsoft-prod.list
+          if [ -f "$homepage_microsoft_source" ]; then
+            test ! -e "$homepage_microsoft_source.homepage-disabled"
+            sudo mv "$homepage_microsoft_source" "$homepage_microsoft_source.homepage-disabled"
+            trap 'sudo mv "$homepage_microsoft_source.homepage-disabled" "$homepage_microsoft_source"' EXIT
+          fi
           sudo apt-get update
           sudo apt-get install -y libwayland-server0 ffmpeg
           bunx playwright install --with-deps chromium webkit

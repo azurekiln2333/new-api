@@ -12,7 +12,7 @@ import '@/styles/kiln-home.css'
 
 const KilnEffects = lazy(() => import('./kiln-effects'))
 
-export function KilnHome(props: { isAuthenticated: boolean }) {
+export function KilnHome(props: { showGuestActions: boolean }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const heroRef = useRef<HTMLElement>(null)
@@ -59,9 +59,7 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
                 size='lg'
                 className='kiln-primary-action'
                 render={
-                  <Link
-                    to={props.isAuthenticated ? '/dashboard' : '/sign-in'}
-                  />
+                  <Link to={props.showGuestActions ? '/sign-in' : '/dashboard'} />
                 }
               >
                 {t('Enter console')}
@@ -76,7 +74,7 @@ export function KilnHome(props: { isAuthenticated: boolean }) {
                 {t('View models')}
                 <ArrowUpRight aria-hidden='true' />
               </Button>
-              {!props.isAuthenticated && (
+              {props.showGuestActions && (
                 <Link className='kiln-signup-action' to='/sign-up'>
                   {t('Create account')} <ArrowUpRight aria-hidden='true' />
                 </Link>
