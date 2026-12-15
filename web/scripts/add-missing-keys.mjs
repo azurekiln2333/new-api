@@ -5948,6 +5948,15 @@ const auditRuntimeCopy = {
     'Нет аккаунтов, заблокированных автоматической проверкой.',
     'Không có tài khoản bị kiểm duyệt tự động khóa.',
   ],
+  'No persistent signing key is configured. The audit chain cannot be verified.':
+    [
+      '未配置固定签名密钥，无法验证审计链。',
+      '未設定固定簽章金鑰，無法驗證稽核鏈。',
+      'Aucune clé de signature persistante n’est configurée. La chaîne d’audit ne peut pas être vérifiée.',
+      '永続的な署名キーが設定されていないため、監査チェーンを検証できません。',
+      'Постоянный ключ подписи не настроен. Невозможно проверить цепочку аудита.',
+      'Chưa cấu hình khóa ký cố định. Không thể xác minh chuỗi kiểm toán.',
+    ],
   'No session turns': [
     '没有会话轮次',
     '沒有工作階段輪次',
@@ -6050,6 +6059,14 @@ const auditRuntimeCopy = {
       'Фоновая проверка приостанавливается при превышении порога CPU и не задерживает запросы шлюза.',
       'Kiểm duyệt nền tạm dừng khi CPU cổng vượt ngưỡng và không làm chậm yêu cầu chuyển tiếp.',
     ],
+  'The signing key changed. The audit chain cannot be verified.': [
+    '签名密钥已变更，无法验证审计链。',
+    '簽章金鑰已變更，無法驗證稽核鏈。',
+    'La clé de signature a changé. La chaîne d’audit ne peut pas être vérifiée.',
+    '署名キーが変更されたため、監査チェーンを検証できません。',
+    'Ключ подписи изменился. Невозможно проверить цепочку аудита.',
+    'Khóa ký đã thay đổi. Không thể xác minh chuỗi kiểm toán.',
+  ],
   Turn: ['轮次', '輪次', 'Tour', 'ターン', 'Ход', 'Lượt'],
   Unban: [
     '解封',
