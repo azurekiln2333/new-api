@@ -119,7 +119,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     viewAccess,
     userScope,
   } = useLogsViewScope()
-  const { autoRefresh, detailDialogCount, userInfoDialogOpen, affinityDialogOpen } = useUsageLogsContext()
+  const {
+    autoRefresh,
+    detailDialogCount,
+    userInfoDialogOpen,
+    affinityDialogOpen,
+  } = useUsageLogsContext()
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
@@ -291,7 +296,11 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     enabled: logCategory === 'common',
     visible: visibility.visible,
     firstPage: pagination.pageIndex === 0,
-    dialogOpen: detailTarget !== null || detailDialogCount > 0 || userInfoDialogOpen || affinityDialogOpen,
+    dialogOpen:
+      detailTarget !== null ||
+      detailDialogCount > 0 ||
+      userInfoDialogOpen ||
+      affinityDialogOpen,
     fetching: isFetching,
     reducedMotion,
     viewKey: hashKey(logsQueryKey),
@@ -302,7 +311,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     logCategory,
     isAdmin,
     isRoot,
-    showBillingSource
+    showBillingSource,
+    userScope
   )
   const isLoadingData = isLoading || (isFetching && !data)
 
@@ -498,6 +508,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       {detailLog && (
         <DetailsDialog
           log={detailLog}
+          userScope={userScope}
           isAdmin={isAdmin}
           isRoot={isRoot}
           open

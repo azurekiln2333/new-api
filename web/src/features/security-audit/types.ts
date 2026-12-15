@@ -93,6 +93,7 @@ export interface ChangedSetting {
 export interface RawRequestRef {
   ref: string
   status: string
+  session_id?: string
   captured_bytes: number
   truncated: boolean
   created_at?: number

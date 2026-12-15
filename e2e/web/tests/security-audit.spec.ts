@@ -234,7 +234,12 @@ test.describe('security audit console', () => {
         )
       })
       await page.getByLabel('Action', { exact: true }).fill('option.update')
-      await page.getByRole('button', { name: 'Search', exact: true }).click()
+      const auditLogPanel = page
+        .getByRole('tabpanel')
+        .filter({ has: page.getByLabel('Action', { exact: true }) })
+      await auditLogPanel
+        .getByRole('button', { name: 'Search', exact: true })
+        .click()
       const filteredResponse = await filtered
       expect(filteredResponse.ok()).toBe(true)
       const filteredBody = await filteredResponse.json() as { data: AuditList }

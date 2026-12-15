@@ -32,6 +32,7 @@ import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toIntlLocale } from '@/i18n/languages'
+import { downloadBlob } from '@/lib/download'
 import { formatBytes, formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -60,6 +61,7 @@ type ViewMode = 'structured' | 'tree' | 'raw'
 interface RequestContentViewerProps {
   payload: unknown
   rawText?: string
+  rawBytes?: ArrayBuffer
   rawOnly?: boolean
   capturedBytes?: number
   truncated?: boolean
@@ -148,6 +150,22 @@ export function RequestContentViewer(props: RequestContentViewerProps) {
           tooltip={t('Copy whole request')}
           aria-label={t('Copy whole request')}
         />
+        {props.rawBytes && (
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => {
+              if (!props.rawBytes) return
+              downloadBlob(
+                'request.bin',
+                new Blob([props.rawBytes], { type: 'application/octet-stream' })
+              )
+            }}
+          >
+            {t('Download')}
+          </Button>
+        )}
       </div>
       <p className='text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums'>
         {summary.map((field) => (
@@ -258,21 +276,24 @@ function ViewButton(props: {
 }
 
 function Highlighted(props: { text: string; query: string }) {
-  if (!props.query.trim()) return <>{props.text}</>
+  if (!props.query.trim()) return props.text
+  let offset = 0
   return (
     <>
-      {splitSearchSegments(props.text, props.query).map((segment, index) =>
-        segment.match ? (
+      {splitSearchSegments(props.text, props.query).map((segment) => {
+        const key = offset
+        offset += segment.text.length
+        return segment.match ? (
           <mark
-            key={index}
+            key={key}
             className='rounded-sm bg-amber-200 text-inherit dark:bg-amber-500/40'
           >
             {segment.text}
           </mark>
         ) : (
-          <span key={index}>{segment.text}</span>
+          <span key={key}>{segment.text}</span>
         )
-      )}
+      })}
     </>
   )
 }
@@ -459,11 +480,13 @@ function JsonTreeView(props: { payload: unknown; query: string }) {
   })
   useEffect(() => {
     if (!searching) return
-    if (virtual) virtualizer.scrollToOffset(0)
-    else
+    if (virtual) {
+      virtualizer.scrollToOffset(0)
+    } else {
       parentRef.current
         ?.querySelector('mark')
         ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
   }, [rows, searching, virtual, virtualizer])
   const visible = virtual
     ? virtualizer
@@ -585,11 +608,13 @@ function RawJsonView(props: { text: string; query: string; virtual: boolean }) {
   })
   useEffect(() => {
     if (firstHit < 0) return
-    if (props.virtual) virtualizer.scrollToIndex(firstHit, { align: 'start' })
-    else
+    if (props.virtual) {
+      virtualizer.scrollToIndex(firstHit, { align: 'start' })
+    } else {
       parentRef.current
         ?.querySelector('mark')
         ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
   }, [firstHit, props.query, props.virtual, virtualizer])
   return (
     <div className='min-w-0 space-y-1'>

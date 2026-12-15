@@ -32,6 +32,7 @@ import { RequestContentSection } from '@/features/usage-logs/components/dialogs/
 import { hasPermission } from '@/lib/admin-permissions'
 import dayjs from '@/lib/dayjs'
 import { formatTimestamp } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditDetail } from '../api'
@@ -49,6 +50,7 @@ import { ChangedSettingsDiff } from './audit-primitives'
 export function AuditDetailDialog(props: {
   eventId: string | null
   onOpenChange: (open: boolean) => void
+  onOpenSession?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const eventId = props.eventId
@@ -56,9 +58,10 @@ export function AuditDetailDialog(props: {
   // Reading the linked raw request needs the log grant. An audit-only reader
   // still gets the audit row, so the flag is part of the request, not of the
   // permission check that decides whether this dialog opens at all.
-  const canReadRawRequest = !!user && hasPermission(user, 'log', 'read')
+  const canReadRawRequest =
+    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
   const query = useQuery({
-    queryKey: ['security-audit-detail', user?.id, eventId, canReadRawRequest],
+    queryKey: ['security-audit-detail', user?.id, user?.role, eventId, canReadRawRequest],
     queryFn: ({ signal }) =>
       getAuditDetail(eventId ?? '', { includeRaw: canReadRawRequest, signal }),
     enabled: eventId != null,
@@ -89,6 +92,7 @@ export function AuditDetailDialog(props: {
         <AuditDetailBody
           detail={detail}
           canReadRawRequest={canReadRawRequest}
+          onOpenSession={props.onOpenSession}
         />
       )}
     </Dialog>
@@ -98,6 +102,7 @@ export function AuditDetailDialog(props: {
 function AuditDetailBody(props: {
   detail: AuditDetail
   canReadRawRequest: boolean
+  onOpenSession?: (sessionId: string) => void
 }) {
   const { t } = useTranslation()
   const detail = props.detail
@@ -206,10 +211,12 @@ function AuditDetailBody(props: {
               metadata={{
                 ref: raw.ref,
                 status: raw.status,
+                session_id: raw.session_id,
                 captured_bytes: raw.captured_bytes,
                 truncated: raw.truncated,
               }}
               summary={{ endpoint: detail.route, createdAt: raw.created_at }}
+              onOpenSession={props.onOpenSession}
             />
           </div>
         ) : (

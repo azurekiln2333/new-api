@@ -16,8 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import {
+  useInfiniteQuery,
+  useQuery,
+  type InfiniteData,
+} from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -39,18 +43,27 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { getAllLogs, getLogRequestSession } from '../../api'
 import { parseLogOther } from '../../lib/format'
-import type { RequestContentMetadata, RequestSessionTurn } from '../../types'
+import type {
+  AdminLogUserScope,
+  RequestContentMetadata,
+  RequestPluginAdminStep,
+  RequestSessionTurn,
+  RequestSessionWindow,
+} from '../../types'
 import { RequestPluginAdminSteps } from '../request-plugin-record'
+import { useOptionalUsageLogsContext } from '../usage-logs-provider'
 import { RequestContentSection } from './request-content-section'
 
 interface RequestLogLink {
   metadata: RequestContentMetadata
   summary: { model?: string; endpoint?: string; createdAt?: number }
+  steps: RequestPluginAdminStep[]
 }
 
 /** Request IDs resolve through the authorized log projection; they are not refs. */
 async function requestLogLink(
   requestId: string,
+  userScope: AdminLogUserScope,
   signal?: AbortSignal
 ): Promise<RequestLogLink | null> {
   const response = requireServerSuccess(
@@ -58,6 +71,7 @@ async function requestLogLink(
       {
         request_id: requestId,
         match_mode: 'exact',
+        user_scope: userScope,
         p: 1,
         page_size: 1,
       },
@@ -70,9 +84,10 @@ async function requestLogLink(
   if (!row || !('other' in row) || !('model_name' in row)) return null
   const other = parseLogOther(row.other)
   const metadata = other?.admin_info?.request_content
-  if (!metadata?.ref) return null
+  if (!metadata?.ref && !other?.admin_info?.request_plugins?.length) return null
   return {
-    metadata,
+    metadata: metadata ?? {},
+    steps: other?.admin_info?.request_plugins ?? [],
     summary: {
       model: row.model_name,
       endpoint: other?.request_path,
@@ -85,17 +100,48 @@ async function requestLogLink(
 export function RequestContentDialog(props: {
   requestId?: string
   sessionId?: string
+  userScope?: AdminLogUserScope
+  onOpenSession?: (sessionId: string) => void
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
+  const viewerSession = useAuthStore((state) => state.auth.session?.sid)
   const canRead =
     !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const viewerKey = [
+    user?.id,
+    user?.role,
+    viewerSession,
+    canRead,
+    props.userScope ?? 'all',
+  ]
+  const identity = JSON.stringify([
+    ...viewerKey,
+    props.requestId,
+    props.sessionId,
+    props.open,
+  ])
+  const [linkedSession, setLinkedSession] = useState<{
+    identity: string
+    id: string
+  }>()
+  const sessionId =
+    props.sessionId ??
+    (linkedSession?.identity === identity ? linkedSession.id : undefined)
+  const setDetailDialogCount =
+    useOptionalUsageLogsContext()?.setDetailDialogCount
+  useEffect(() => {
+    if (!props.open || !setDetailDialogCount) return
+    setDetailDialogCount((count) => count + 1)
+    return () => setDetailDialogCount((count) => Math.max(0, count - 1))
+  }, [props.open, setDetailDialogCount])
   const request = useQuery({
-    queryKey: ['request-content-link', user?.id, props.requestId],
-    queryFn: ({ signal }) => requestLogLink(props.requestId ?? '', signal),
-    enabled: props.open && canRead && !!props.requestId && !props.sessionId,
+    queryKey: ['request-content-link', ...viewerKey, props.open, props.requestId],
+    queryFn: ({ signal }) =>
+      requestLogLink(props.requestId ?? '', props.userScope ?? 'all', signal),
+    enabled: props.open && canRead && !!props.requestId && !sessionId,
     retry: false,
     staleTime: 0,
     gcTime: 0,
@@ -103,14 +149,31 @@ export function RequestContentDialog(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  const session = useInfiniteQuery({
-    queryKey: ['request-content-session', user?.id, props.sessionId],
+  const sessionQueryKey = [
+    'request-content-session',
+    ...viewerKey,
+    props.open,
+    sessionId,
+  ] as const
+  const session = useInfiniteQuery<
+    RequestSessionWindow,
+    Error,
+    InfiniteData<RequestSessionWindow>,
+    typeof sessionQueryKey,
+    string | undefined
+  >({
+    queryKey: sessionQueryKey,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
-      getLogRequestSession(props.sessionId ?? '', pageParam, signal),
+      getLogRequestSession(
+        sessionId ?? '',
+        pageParam,
+        signal,
+        props.userScope ?? 'all'
+      ),
     getNextPageParam: (lastPage) =>
       lastPage.has_more ? lastPage.next_cursor : undefined,
-    enabled: props.open && canRead && !!props.sessionId,
+    enabled: props.open && canRead && !!sessionId,
     retry: false,
     staleTime: 0,
     gcTime: 0,
@@ -118,23 +181,47 @@ export function RequestContentDialog(props: {
     refetchOnWindowFocus: false,
     meta: { errorToast: false },
   })
-  const turns = session.data?.pages.flatMap((page) => page.turns) ?? []
+  const turns = useMemo(() => {
+    const bySequence = new Map<number, RequestSessionTurn>()
+    for (const page of session.data?.pages ?? []) {
+      for (const turn of page.turns) {
+        const previous = bySequence.get(turn.turn_seq)
+        if (
+          !previous ||
+          turn.created_at > previous.created_at ||
+          (turn.created_at === previous.created_at && turn.ref >= previous.ref)
+        ) {
+          bySequence.set(turn.turn_seq, turn)
+        }
+      }
+    }
+    return Array.from(bySequence.values()).sort(
+      (a, b) => a.turn_seq - b.turn_seq
+    )
+  }, [session.data])
   const contextTurns = session.data?.pages[0]?.context?.turns ?? []
-  const loading = props.sessionId ? session.isPending : request.isPending
-  const failed = props.sessionId
+  const loading = sessionId ? session.isPending : request.isPending
+  const failed = sessionId
     ? session.isError && !session.data
     : request.isError
-  const retry = props.sessionId
+  const retry = sessionId
     ? () => void session.refetch()
     : () => void request.refetch()
-  const title = props.sessionId ? t('Session') : t('Original Request')
+  const title = sessionId ? t('Session') : t('Original Request')
+  const openSession = (nextSessionId: string) => {
+    if (props.onOpenSession) props.onOpenSession(nextSessionId)
+    else setLinkedSession({ identity, id: nextSessionId })
+  }
 
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (!open) setLinkedSession(undefined)
+        props.onOpenChange(open)
+      }}
       title={title}
-      description={props.sessionId ?? props.requestId}
+      description={sessionId ?? props.requestId}
       descriptionClassName='sr-only'
       contentClassName='min-w-0 sm:max-w-3xl'
       contentHeight='min(72dvh, 720px)'
@@ -152,30 +239,29 @@ export function RequestContentDialog(props: {
           onRetry={retry}
         />
       )}
-      {canRead && !props.sessionId && request.isSuccess && !request.data && (
+      {canRead && !sessionId && request.isSuccess && !request.data && (
         <EmptyState
           title={t('Original request content is no longer available')}
           className='min-h-40'
         />
       )}
       {canRead &&
-        !props.sessionId &&
+        !sessionId &&
         request.data &&
-        (request.data.metadata.status === 'invalid' ? (
-          <RequestContentSection
-            key={`${props.requestId}:${request.data.metadata.ref}`}
-            metadata={request.data.metadata}
-            summary={request.data.summary}
-            rawOnly
-          />
-        ) : (
-          <RequestContentSection
-            key={`${props.requestId}:${request.data.metadata.ref}`}
-            metadata={request.data.metadata}
-            summary={request.data.summary}
-          />
-        ))}
-      {canRead && props.sessionId && session.data && (
+        request.data.steps.length > 0 && (
+          <RequestPluginAdminSteps steps={request.data.steps} />
+        )}
+      {canRead && !sessionId && request.data && (
+        <RequestContentSection
+          key={`${identity}:${request.data.metadata.ref}`}
+          metadata={request.data.metadata}
+          summary={request.data.summary}
+          rawOnly={request.data.metadata.status === 'invalid'}
+          userScope={props.userScope}
+          onOpenSession={openSession}
+        />
+      )}
+      {canRead && sessionId && !session.isPending && session.data && (
         <div className='min-w-0 space-y-2'>
           {contextTurns.length > 0 && (
             <section className='space-y-1 rounded-md border border-dashed p-2'>
@@ -183,13 +269,21 @@ export function RequestContentDialog(props: {
                 {t('Context')}
               </h3>
               {contextTurns.map((turn) => (
-                <SessionTurn key={`${turn.turn_seq}:${turn.ref}`} turn={turn} />
+                <SessionTurn
+                  key={`${identity}:context:${turn.turn_seq}`}
+                  turn={turn}
+                  userScope={props.userScope}
+                />
               ))}
             </section>
           )}
           {turns.length ? (
             turns.map((turn) => (
-              <SessionTurn key={`${turn.turn_seq}:${turn.ref}`} turn={turn} />
+              <SessionTurn
+                key={`${identity}:${turn.turn_seq}`}
+                turn={turn}
+                userScope={props.userScope}
+              />
             ))
           ) : (
             <EmptyState title={t('No session turns')} className='min-h-40' />
@@ -219,12 +313,27 @@ export function RequestContentDialog(props: {
   )
 }
 
-function SessionTurn(props: { turn: RequestSessionTurn }) {
+function SessionTurn(props: {
+  turn: RequestSessionTurn
+  userScope?: AdminLogUserScope
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [open, setOpen] = useState(false)
   const turn = props.turn
   const byteCount = turn.total_bytes
+  const steps = turn.findings.filter(
+    (finding): finding is RequestPluginAdminStep => {
+      if (!finding || typeof finding !== 'object') return false
+      const step = finding as Partial<RequestPluginAdminStep>
+      return (
+        typeof step.instance === 'string' &&
+        typeof step.plugin === 'string' &&
+        typeof step.stage === 'string' &&
+        (step.findings == null || Array.isArray(step.findings))
+      )
+    }
+  )
   return (
     <Collapsible
       open={open}
@@ -274,19 +383,19 @@ function SessionTurn(props: { turn: RequestSessionTurn }) {
             ))}
           </ul>
         )}
-        {!!turn.findings?.length && (
-          <RequestPluginAdminSteps steps={turn.findings} />
-        )}
+        {steps.length > 0 && <RequestPluginAdminSteps steps={steps} />}
         <RequestContentSection
           key={`${turn.request_id}:${turn.ref}`}
           metadata={{
             ref: turn.ref,
             status: turn.status,
             captured_bytes: byteCount,
+            body_sha256: turn.body_sha256,
             truncated: false,
           }}
           summary={{ createdAt: turn.created_at }}
           rawOnly
+          userScope={props.userScope}
         />
       </CollapsibleContent>
     </Collapsible>

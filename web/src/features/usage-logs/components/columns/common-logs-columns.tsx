@@ -79,7 +79,7 @@ import {
   getLogTypeConfig,
   isPerCallBilling,
 } from '../../lib/utils'
-import type { LogOtherData } from '../../types'
+import type { AdminLogUserScope, LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
@@ -88,7 +88,10 @@ import {
   RequestPluginLogMarker,
 } from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
-import { useUsageLogsContext } from '../usage-logs-provider'
+import {
+  useOptionalUsageLogsContext,
+  useUsageLogsContext,
+} from '../usage-logs-provider'
 
 interface DetailSegment {
   text: string
@@ -362,7 +365,8 @@ function buildTypeDetailSegments(
 export function useCommonLogsColumns(
   isAdmin: boolean,
   isRoot: boolean,
-  showBillingSource = false
+  showBillingSource = false,
+  userScope: AdminLogUserScope = 'all'
 ): ColumnDef<UsageLog>[] {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -919,9 +923,10 @@ export function useCommonLogsColumns(
         cell: function DetailsCell({ row }) {
           const { t, i18n } = useTranslation()
           const [dialogOpen, setDialogOpen] = useState(false)
-          const { setDetailDialogCount } = useUsageLogsContext()
+          const setDetailDialogCount =
+            useOptionalUsageLogsContext()?.setDetailDialogCount
           useEffect(() => {
-            if (!dialogOpen) return
+            if (!dialogOpen || !setDetailDialogCount) return
             setDetailDialogCount((count) => count + 1)
             return () => setDetailDialogCount((count) => Math.max(0, count - 1))
           }, [dialogOpen, setDetailDialogCount])
@@ -994,6 +999,7 @@ export function useCommonLogsColumns(
               </button>
               <DetailsDialog
                 log={log}
+                userScope={userScope}
                 isAdmin={isAdmin}
                 isRoot={isRoot}
                 open={dialogOpen}
@@ -1045,5 +1051,5 @@ export function useCommonLogsColumns(
     return orderedColumns
     // Log formatters read currency settings from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isAdmin, isRoot, showBillingSource, currency, locale])
+  }, [t, isAdmin, isRoot, showBillingSource, userScope, currency, locale])
 }

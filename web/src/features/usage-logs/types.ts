@@ -285,6 +285,8 @@ export interface RequestSessionMessage {
 }
 
 export interface RequestSessionTurn {
+  /** Compatibility display value; turn_seq owns ordering and identity. */
+  turn: number
   turn_seq: number
   request_id: string
   ref: string
@@ -293,14 +295,14 @@ export interface RequestSessionTurn {
   total_bytes: number
   body_sha256: string
   messages: RequestSessionMessage[]
-  findings?: RequestPluginAdminStep[] | null
+  findings: unknown[]
 }
 
 export interface RequestSessionWindow {
   turns: RequestSessionTurn[]
   next_cursor: string
   has_more: boolean
-  context?: { turns?: RequestSessionTurn[] | null } | null
+  context: { turns: RequestSessionTurn[] }
 }
 
 export interface LogOtherData {
