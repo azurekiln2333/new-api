@@ -83,6 +83,11 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": outcome})
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	if ctx.Request != nil {
+		if upstreamError, ok := UpstreamErrorFromContext(ctx.Request.Context()); ok {
+			other.SetAdmin("upstream_error", upstreamError)
+		}
+	}
 	if response, ok := common.GetContextKeyType[GatewayErrorResponse](ctx, constant.ContextKeyGatewayErrorResponse); ok {
 		other.SetAdmin("gateway_error", response)
 		if response.UpstreamStatus != 0 {

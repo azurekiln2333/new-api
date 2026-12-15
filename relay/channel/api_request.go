@@ -729,6 +729,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		return nil, apiErr
 	}
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	// Bind this attempt's diagnostic sink before dispatching: the shared
+	// RelayErrorHandler capture point of relay requests and channel tests
+	// writes the provider's own failure here for the administrator log.
+	service.InstallUpstreamErrorCapture(c, info)
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a

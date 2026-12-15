@@ -441,6 +441,14 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return
 	}
 	CloseResponseBodyGracefully(resp)
+	// One capture point serves relay requests and the channel test: both reach
+	// the provider's refusal through this handler. It records the provider's
+	// own wording for administrators and never changes the client copy.
+	var capturedCode any
+	capturedType, capturedMessage := "", ""
+	defer func() {
+		CaptureUpstreamError(ctx, resp.StatusCode, resp.Header, responseBody, capturedCode, capturedType, capturedMessage)
+	}()
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
@@ -466,6 +474,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
+			capturedCode, capturedType, capturedMessage = oaiError.Code, oaiError.Type, oaiError.Message
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
@@ -474,6 +483,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		}
 	}
 	message := errResponse.ToMessage()
+	capturedMessage = message
 	if message == "" {
 		// The body parsed as JSON but carried no usable error message; log the
 		// raw body so the upstream failure remains diagnosable.

@@ -58,9 +58,12 @@ type testResult struct {
 	diagnosticResponse  string
 	diagnosticMessage   string
 	diagnosticTruncated bool
-	promptTokens        int
-	completionTokens    int
-	consumedUsage       bool
+	// upstreamError is the provider's own failure, captured by the same path the
+	// relay error log uses, before the gateway projected the safe client text.
+	upstreamError    *service.UpstreamError
+	promptTokens     int
+	completionTokens int
+	consumedUsage    bool
 }
 
 const channelTestDiagnosticBodyLimit = 16 << 10
@@ -782,6 +785,9 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 		outcome.diagnosticResponse = diagnosticResponse
 		outcome.diagnosticMessage = diagnosticMessage
 		outcome.diagnosticTruncated = diagnosticTruncated
+		if outcome.context != nil && outcome.context.Request != nil {
+			outcome.upstreamError, _ = service.UpstreamErrorFromContext(outcome.context.Request.Context())
+		}
 		if outcome.localErr != nil {
 			outcome.diagnosticMessage, _ = sanitizeChannelTestResponseBody([]byte(outcome.localErr.Error()), false, diagnosticHeaders, channel, info)
 		} else if outcome.newAPIError != nil {
@@ -1584,11 +1590,15 @@ func findChannelTestQuotedValueEnd(text string, start int, quote byte, escaped b
 }
 
 func channelTestDiagnosticFields(result testResult) gin.H {
-	return gin.H{
+	fields := gin.H{
 		"upstream_status":         result.upstreamStatus,
 		"response_body":           result.diagnosticResponse,
 		"response_body_truncated": result.diagnosticTruncated,
 	}
+	if result.upstreamError != nil {
+		fields["upstream_error"] = result.upstreamError
+	}
+	return fields
 }
 
 func TestChannel(c *gin.Context) {

@@ -165,6 +165,13 @@ func MaskCredential(credential string) string {
 	return common.MaskCredential(credential)
 }
 
+// RedactInlineSecrets removes credentials embedded in an otherwise ordinary
+// free-text field, such as a provider error message or a rendered audit line.
+// The surrounding text is preserved so the field stays diagnosable.
+func RedactInlineSecrets(value string) string {
+	return maskAuditInlineText(value)
+}
+
 // maskAuditInlineText removes credentials embedded in a free-text field such as
 // content or a user agent, keeping the surrounding text intact.
 func maskAuditInlineText(value string) string {
