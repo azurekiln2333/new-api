@@ -213,3 +213,10 @@ Every free Pi takes frontend work first. Where the backend is not merged yet, th
 | components/ui/card.tsx and styles/index.css only | wAC:p1A after perf PRs | MD3 outlined surfaces at the token/primitive level only. Per-feature shadow cleanup is done by each area owner in its own PRs. |
 
 Backend pieces of these items follow after the UI, filled in by the same team.
+
+### R57 settings continuation — 2026-12-13 approved scope
+
+- The settings owner continues only in `E:/MyNewProjects/Temp/new-api-settings-regroup-20261212`, preserving every existing WIP edit. Root `wAC:pJ` owns commits and publication; this worker does not occupy the local verification wrapper or push.
+- Apply the approved settings locale payload directly to all seven locale JSON files, preserving every original key and value, including `Client presets appear in the Import configuration dialog on API Keys.`. This current instruction replaces the historical generator-wait requirement; `add-missing-keys.mjs` stays unchanged.
+- Complete misc-console-ux M2c: one Console Content announcements page holds the existing Notice and announcement-list editors with distinct Site Pop-up Notice / Announcement List headings, the original option keys and save/features, an auto-sizing bounded Notice editor, and a preserving redirect from the old site/notice URL.
+- Keep notification host/hooks/NoticePanel under p1G ownership and leave Timeline/store frozen. No unrelated layout or default-behavior change. Write regression tests before source implementation and hand root separate test/source manifests with exact source-bound red reasons; runtime validation remains root-scheduled.

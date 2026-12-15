@@ -19,11 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { AuthSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import { BasicAuthSection } from './basic-auth-section'
-import { BotProtectionSection } from './bot-protection-section'
-import { CustomOAuthSection } from './custom-oauth/custom-oauth-section'
-import { OAuthDomainsSection } from './oauth-domains-section'
-import { OAuthSection } from './oauth-section'
 import { PasskeySection } from './passkey-section'
+import { UnifiedOAuthSection } from './unified-oauth-section'
 
 const AUTH_SECTIONS = [
   {
@@ -50,10 +47,11 @@ const AUTH_SECTIONS = [
   },
   {
     id: 'oauth',
-    titleKey: 'OAuth Integrations',
+    titleKey: 'OAuth',
     build: (settings: AuthSettings) => (
-      <OAuthSection
+      <UnifiedOAuthSection
         serverAddress={settings.ServerAddress}
+        allowedOrigins={settings['oauth.allowed_origins']}
         defaultValues={{
           GitHubOAuthEnabled: settings.GitHubOAuthEnabled,
           GitHubClientId: settings.GitHubClientId,
@@ -106,36 +104,6 @@ const AUTH_SECTIONS = [
             settings['passkey.attachment_preference'],
         }}
       />
-    ),
-  },
-  {
-    id: 'bot-protection',
-    titleKey: 'Bot Protection',
-    build: (settings: AuthSettings) => (
-      <BotProtectionSection
-        defaultValues={{
-          TurnstileCheckEnabled: settings.TurnstileCheckEnabled,
-          TurnstileSiteKey: settings.TurnstileSiteKey,
-          TurnstileSecretKey: settings.TurnstileSecretKey,
-        }}
-      />
-    ),
-  },
-  {
-    id: 'oauth-domains',
-    titleKey: 'OAuth login domains',
-    build: (settings: AuthSettings) => (
-      <OAuthDomainsSection
-        allowedOrigins={settings['oauth.allowed_origins']}
-        serverAddress={settings.ServerAddress}
-      />
-    ),
-  },
-  {
-    id: 'custom-oauth',
-    titleKey: 'Custom OAuth',
-    build: (settings: AuthSettings) => (
-      <CustomOAuthSection serverAddress={settings.ServerAddress} />
     ),
   },
 ] as const

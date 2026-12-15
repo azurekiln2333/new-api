@@ -129,6 +129,9 @@ export function ChatSettingsSection({
 
   return (
     <SettingsSection title={t('Chat Presets')}>
+      <p className='text-muted-foreground text-sm'>
+        {t('Client presets appear in the Import configuration dialog on API Keys.')}
+      </p>
       <Form {...form}>
         {/* eslint-disable-next-line react-hooks/refs */}
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>

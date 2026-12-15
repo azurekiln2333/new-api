@@ -178,7 +178,6 @@ export type SystemTaskFilters = {
 }
 
 export type SiteSettings = {
-  Notice: string
   SystemName: string
   Logo: string
   Footer: string
@@ -249,6 +248,7 @@ export type AuthSettings = {
 }
 
 export type ContentSettings = {
+  Notice: string
   'console_setting.api_info': string
   'console_setting.announcements': string
   'console_setting.faq': string
@@ -482,6 +482,9 @@ export type LogStorageSummaryData = {
 }
 
 export type SecuritySettings = {
+  TurnstileCheckEnabled: boolean
+  TurnstileSiteKey: string
+  TurnstileSecretKey: string
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number

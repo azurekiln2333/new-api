@@ -245,13 +245,13 @@ describe('group settings workspace', () => {
     expect(
       screen.queryByRole('table', { name: 'Pricing groups' })
     ).not.toBeInTheDocument()
-    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    await user.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
     await user.click(screen.getByRole('button', { name: 'Add rule' }))
     expect(
       screen.getAllByRole('combobox', { name: 'Group name' })
     ).toHaveLength(2)
     await user.click(pricing)
-    await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+    await user.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
     expect(
       screen.getAllByRole('combobox', { name: 'Group name' })
     ).toHaveLength(2)
@@ -438,11 +438,12 @@ it('preserves manual drafts after saving levels and receiving unchanged group de
     GroupSpecialUsableGroup: '{"vip":{"+:default":"Standard"}}',
   }
   const { rerender } = render(<RatioCardFixture groupDefaults={initial} />)
-  await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+  await user.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
   const description = screen.getByRole('textbox', { name: 'Description' })
   await user.clear(description)
   await user.type(description, 'Draft access')
   await user.click(screen.getByRole('button', { name: 'Add rule' }))
+  await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
   const level = await screen.findByRole('spinbutton', { name: 'Level for vip' })
   fireEvent.change(level, { target: { value: '2' } })
   await user.click(screen.getByRole('button', { name: 'Save group levels' }))
@@ -454,6 +455,7 @@ it('preserves manual drafts after saving levels and receiving unchanged group de
   )
 
   rerender(<RatioCardFixture groupDefaults={{ ...initial }} />)
+  await user.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
   expect(
     screen
       .getAllByRole<HTMLInputElement>('textbox', { name: 'Description' })
@@ -561,7 +563,11 @@ it('edits group levels, rejects fractions and previews the server permission res
       }}
     />
   )
-  await userEvent.click(screen.getByRole('tab', { name: 'Group visibility' }))
+  await userEvent.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
+  expect(screen.getByText('Hidden')).toBeVisible()
+  expect(screen.queryByRole('spinbutton', { name: 'Level for vip' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Preview visible groups' })).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('tab', { name: 'Pricing groups' }))
   const input = await screen.findByRole('spinbutton', { name: 'Level for vip' })
   expect(input).toHaveValue(1)
   fireEvent.change(input, { target: { value: '1.5' } })
@@ -578,7 +584,9 @@ it('edits group levels, rejects fractions and previews the server permission res
       value: '{"default":0,"vip":2}',
     })
   )
+  await userEvent.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
   expect(screen.getByText('Hidden')).toBeVisible()
+  await userEvent.click(screen.getByRole('tab', { name: 'Pricing groups' }))
   expect(api.put).not.toHaveBeenCalledWith(
     '/api/option/',
     expect.objectContaining({
@@ -616,10 +624,16 @@ it('edits group levels, rejects fractions and previews the server permission res
   )
 })
 
-it('explains global manual grants and opens their existing pricing controls', async () => {
+it('keeps global manual grants with their pricing controls and out of the special rules tab', async () => {
   const user = userEvent.setup()
   render(<Fixture />)
-  await user.click(screen.getByRole('tab', { name: 'Group visibility' }))
+  const manualGrants = await screen.findByText(
+    'Global manual grants: default, vip. These groups are available regardless of level unless explicitly hidden. Edit User selectable in Pricing groups to change this list.'
+  )
+  expect(manualGrants).toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'Special usable group rules' }))
+  expect(manualGrants).not.toBeVisible()
+  await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
   expect(
     await screen.findByText(
       'Global manual grants: default, vip. These groups are available regardless of level unless explicitly hidden. Edit User selectable in Pricing groups to change this list.'

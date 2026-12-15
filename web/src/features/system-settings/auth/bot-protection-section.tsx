@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -33,7 +34,10 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { useStatus } from '@/hooks/use-status'
+import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 
+import { FormNavigationGuard } from '../components/form-navigation-guard'
 import {
   SettingsForm,
   SettingsSwitchContent,
@@ -60,20 +64,46 @@ export function BotProtectionSection({
 }: BotProtectionSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-
+  const queryClient = useQueryClient()
+  const confirmedSiteKey = useRef<string | undefined>(undefined)
+  const { status } = useStatus()
+  // The options endpoint redacts *Key values, including the public site key.
+  // Read that public value from status without changing unrelated Security
+  // sections or replacing fields the administrator has already edited.
+  const siteKey = status?.turnstile_site_key
+  const savedEnabled = defaultValues.TurnstileCheckEnabled
+  const savedSiteKey = typeof siteKey === 'string' ? siteKey : defaultValues.TurnstileSiteKey
+  const savedSecretKey = defaultValues.TurnstileSecretKey
   const form = useForm<BotProtectionFormValues>({
     resolver: zodResolver(botProtectionSchema),
-    defaultValues,
+    defaultValues: { ...defaultValues, TurnstileSiteKey: savedSiteKey },
   })
+  // Subscribe to dirty fields so react-hook-form can preserve them when a
+  // delayed status response supplies the public key.
+  const isDirty = Object.keys(form.formState.dirtyFields).length > 0
 
   useEffect(() => {
-    form.reset(defaultValues)
-  }, [defaultValues, form])
+    let publicSiteKey = savedSiteKey
+    if (confirmedSiteKey.current !== undefined) {
+      if (savedSiteKey === confirmedSiteKey.current) {
+        confirmedSiteKey.current = undefined
+      } else {
+        // A read started before the successful PUT is not an acknowledgment of
+        // that save. Retain its confirmed value until status catches up.
+        publicSiteKey = confirmedSiteKey.current
+      }
+    }
+    form.reset({
+      TurnstileCheckEnabled: savedEnabled,
+      TurnstileSiteKey: publicSiteKey,
+      TurnstileSecretKey: savedSecretKey,
+    }, { keepDirtyValues: true })
+  }, [savedEnabled, savedSiteKey, savedSecretKey, form])
 
   const onSubmit = async (data: BotProtectionFormValues) => {
     const updates = Object.entries(data).filter(
       ([key, value]) =>
-        value !== defaultValues[key as keyof BotProtectionFormValues]
+        value !== form.formState.defaultValues?.[key as keyof BotProtectionFormValues]
     )
     const turnstileEnableUpdate = updates.find(
       ([key, value]) => key === 'TurnstileCheckEnabled' && value === true
@@ -85,18 +115,33 @@ export function BotProtectionSection({
         ]
       : updates
 
-    await updateOption.mutateAsync(
-      orderedUpdates.map(([key, value]) => ({ key, value: value ?? '' }))
-    )
+    try {
+      await updateOption.mutateAsync(
+        orderedUpdates.map(([key, value]) => ({ key, value: value ?? '' }))
+      )
+      const savedKey = updates.find(([key]) => key === 'TurnstileSiteKey')
+      if (savedKey) {
+        const confirmed = String(savedKey[1] ?? '')
+        confirmedSiteKey.current = queryClient.getQueryData<StatusData>(STATUS_QUERY_KEY)?.turnstile_site_key === confirmed
+          ? undefined
+          : confirmed
+      }
+      // Status can finish loading while this PUT is pending. Preserve its
+      // public-key hydration rather than resetting to the submit-time snapshot.
+      form.reset(form.getValues())
+    } catch {
+      // The mutation reports the failure. Retain the draft for retry.
+    }
   }
 
   return (
     <SettingsSection title={t('Bot Protection')}>
+      <FormNavigationGuard when={isDirty} />
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)} autoComplete='off'>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={form.formState.isSubmitting || updateOption.isPending}
           />
           <FormField
             control={form.control}
@@ -115,6 +160,7 @@ export function BotProtectionSection({
                   <Switch
                     checked={field.value}
                     onCheckedChange={field.onChange}
+                    disabled={form.formState.isSubmitting}
                   />
                 </FormControl>
               </SettingsSwitchItem>
@@ -131,6 +177,7 @@ export function BotProtectionSection({
                   <Input
                     placeholder={t('Your Turnstile site key')}
                     autoComplete='off'
+                    disabled={form.formState.isSubmitting}
                     {...field}
                   />
                 </FormControl>
@@ -150,6 +197,7 @@ export function BotProtectionSection({
                     type='password'
                     placeholder={t('Your Turnstile secret key')}
                     autoComplete='new-password'
+                    disabled={form.formState.isSubmitting}
                     {...field}
                   />
                 </FormControl>

@@ -361,20 +361,26 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
             {t('Special ratio rules')}
           </TabsTrigger>
           <TabsTrigger value='visibility' className='px-3'>
-            {t('Group visibility')}
+            {t('Special usable group rules')}
           </TabsTrigger>
           <TabsTrigger value='auto' className='px-3'>
             {t('Auto group order')}
           </TabsTrigger>
         </TabsList>
       </div>
-      <TabsContent value='pricing' keepMounted>
+      <TabsContent value='pricing' keepMounted className='space-y-5'>
         <GroupPricingTable
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
           topupGroupRatio={topupGroupRatio}
           onChange={onChange}
           onShowDetail={setDetailGroup}
+        />
+        <GroupLevelsEditor
+          groupOptions={registryNames}
+          userUsableGroups={userUsableGroups}
+          specialGroups={groupSpecialUsableGroup}
+          onEditGlobalVisibility={() => onSectionChange('pricing')}
         />
       </TabsContent>
       <TabsContent value='overrides' keepMounted>
@@ -384,17 +390,11 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           onChange={onChange}
         />
       </TabsContent>
-      <TabsContent value='visibility' keepMounted className='space-y-5'>
+      <TabsContent value='visibility' keepMounted>
         <GroupSpecialUsableRulesEditor
           value={groupSpecialUsableGroup}
           groupOptions={registryNames}
           onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
-        />
-        <GroupLevelsEditor
-          groupOptions={registryNames}
-          userUsableGroups={userUsableGroups}
-          specialGroups={groupSpecialUsableGroup}
-          onEditGlobalVisibility={() => onSectionChange('pricing')}
         />
       </TabsContent>
       <TabsContent value='auto' keepMounted>

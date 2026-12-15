@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Trash2, Save, ChevronUp, ChevronDown } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Eye, EyeOff, Plus, Trash2, Save, ChevronUp, ChevronDown } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -47,7 +47,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -158,6 +157,8 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   const updateOption = useUpdateOption()
   const apiInfoSchema = createApiInfoSchema(t)
   const parsedApiInfoList = useMemo(() => parseApiInfoList(data), [data])
+  const visibilitySavePending = useRef(false)
+  const allocatedId = useRef(0)
   const [draftApiInfoList, setDraftApiInfoList] = useState<ApiInfo[] | null>(
     null
   )
@@ -258,6 +259,32 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
     }
   }
 
+  const handleToggleVisibility = async (apiInfo: ApiInfo) => {
+    if (visibilitySavePending.current || updateOption.isPending) return
+    if (!parsedApiInfoList.some((entry) => entry.id === apiInfo.id)) return
+
+    const hidden = !Boolean(apiInfo.hidden)
+    // Only visibility is an immediate save. Unsubmitted edits, new rows,
+    // deletions and display ordering remain in the existing explicit draft.
+    const submitted = parsedApiInfoList.map((entry) =>
+      entry.id === apiInfo.id ? { ...entry, hidden } : entry
+    )
+    visibilitySavePending.current = true
+    try {
+      await updateOption.mutateAsync({
+        key: 'console_setting.api_info',
+        value: JSON.stringify(submitted),
+      })
+      setDraftApiInfoList((current) => current?.map((entry) =>
+        entry.id === apiInfo.id ? { ...entry, hidden } : entry
+      ) ?? null)
+    } catch (error) {
+      handleServerError(error, t('Failed to save API info'))
+    } finally {
+      visibilitySavePending.current = false
+    }
+  }
+
   const handleAdd = () => {
     setEditingApiInfo(null)
     form.reset({
@@ -346,7 +373,15 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
       )
       toast.success(t('API info updated. Click "Save Settings" to apply.'))
     } else {
-      const newId = Math.max(...apiInfoList.map((item) => item.id), 0) + 1
+      // Keep a high-water mark for submitted rows too: a pending save can
+      // still persist an address that has since been removed from the draft.
+      const newId = Math.max(
+        allocatedId.current,
+        ...parsedApiInfoList.map((item) => item.id),
+        ...apiInfoList.map((item) => item.id),
+        0
+      ) + 1
+      allocatedId.current = newId
       setDraftApiInfoList([...apiInfoList, { id: newId, ...next }])
       toast.success(t('API info added. Click "Save Settings" to apply.'))
     }
@@ -354,16 +389,18 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
   }
 
   const handleSaveAll = async () => {
+    if (visibilitySavePending.current || updateOption.isPending) return
+    const submitted = apiInfoList
     try {
       // parseApiInfoList already gives every row a distinct positive id, so the
       // list is persisted as-is and legacy rows stop depending on array
       // position from this save on.
       const result = await updateOption.mutateAsync({
         key: 'console_setting.api_info',
-        value: JSON.stringify(apiInfoList),
+        value: JSON.stringify(submitted),
       })
       if (result.success) {
-        setDraftApiInfoList(null)
+        setDraftApiInfoList((current) => current === submitted ? null : current)
       }
     } catch (error) {
       handleServerError(error, t('Failed to save API info'))
@@ -414,6 +451,7 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
           <SettingsSwitchField
             checked={isEnabled}
             onCheckedChange={handleToggleEnabled}
+            disabled={updateOption.isPending}
             label={t('Enabled')}
             className='py-0'
           />
@@ -551,13 +589,28 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
               id: 'actions',
               header: t('Actions'),
               cell: (apiInfo) => (
-                <StaticRowActions
-                  editLabel={t('Edit')}
-                  deleteLabel={t('Delete')}
-                  menuLabel={t('Open menu')}
-                  onEdit={() => handleEdit(apiInfo)}
-                  onDelete={() => handleDelete(apiInfo)}
-                />
+                <div className='flex items-center justify-end gap-1'>
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon-sm'
+                    aria-label={t(apiInfo.hidden ? 'Show' : 'Hide')}
+                    title={t(apiInfo.hidden ? 'Show' : 'Hide')}
+                    disabled={updateOption.isPending || !parsedApiInfoList.some((entry) => entry.id === apiInfo.id)}
+                    onClick={() => void handleToggleVisibility(apiInfo)}
+                  >
+                    {apiInfo.hidden ? <Eye aria-hidden='true' /> : <EyeOff aria-hidden='true' />}
+                  </Button>
+                  <StaticRowActions
+                    editLabel={t('Edit')}
+                    deleteLabel={t('Delete')}
+                    menuLabel={t('Open menu')}
+                    onEdit={() => handleEdit(apiInfo)}
+                    onDelete={() => handleDelete(apiInfo)}
+                    editDisabled={updateOption.isPending}
+                    deleteDisabled={updateOption.isPending}
+                  />
+                </div>
               ),
             },
           ]}
@@ -592,6 +645,21 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
             onSubmit={form.handleSubmit(handleSubmitForm)}
             className='space-y-4'
           >
+            <FormField
+              control={form.control}
+              name='hidden'
+              render={({ field }) => (
+                <FormItem>
+                  <SettingsSwitchField
+                    controlId={`${API_INFO_FORM_ID}-hidden`}
+                    label={`${t('Show')} / ${t('Hide')}`}
+                    checked={!field.value}
+                    onCheckedChange={(show) => field.onChange(!show)}
+                  />
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <FormField
               control={form.control}
               name='url'
@@ -641,21 +709,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
             />
             <FormField
               control={form.control}
-              name='hidden'
-              render={({ field }) => (
-                <FormItem>
-                  <SettingsSwitchField
-                    controlId={`${API_INFO_FORM_ID}-hidden`}
-                    label={t('Hidden')}
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
               name='node_name'
               render={({ field }) => (
                 <FormItem>
@@ -688,11 +741,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FormDescription>
-                    {t(
-                      'Bind this API domain to a system instance. One instance can serve multiple domains.'
-                    )}
-                  </FormDescription>
                   {canReadInstances && instancesQuery.isLoading && (
                     <LoadingState inline size='sm' message={t('Loading...')} />
                   )}
@@ -748,9 +796,6 @@ export function ApiInfoSection({ enabled, data }: ApiInfoSectionProps) {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <FormDescription>
-                    {t('Visual indicator color for the API card')}
-                  </FormDescription>
                   <FormMessage />
                 </FormItem>
               )}

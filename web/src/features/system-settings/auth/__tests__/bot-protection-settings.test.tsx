@@ -56,9 +56,11 @@ let testI18n: i18n
 
 function Fixture() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
-  const [client] = useState(
-    () => new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-  )
+  const [client] = useState(() => {
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    queryClient.setQueryData(['status'], { turnstile_site_key: '' })
+    return queryClient
+  })
 
   return (
     <I18nextProvider i18n={testI18n}>
@@ -89,6 +91,9 @@ beforeEach(async () => {
     fallbackLng: 'en',
     resources: { en: { translation: {} }, zh },
     interpolation: { escapeValue: false },
+  })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { turnstile_site_key: '' } },
   })
   vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
 })

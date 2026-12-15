@@ -240,6 +240,7 @@ const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
 type OAuthSectionProps = {
   defaultValues: FlatOAuthDefaults
   serverAddress: string
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 export function OAuthSection(props: OAuthSectionProps) {
@@ -282,6 +283,11 @@ export function OAuthSection(props: OAuthSectionProps) {
     resolver: zodResolver(oauthSchema),
     defaultValues: formDefaults,
   })
+  const isDirty = form.formState.isDirty
+  const onDirtyChange = props.onDirtyChange
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
 
   const baselineRef = useRef<FlatOAuthDefaults>(props.defaultValues)
   const baselineSerializedRef = useRef<string>(
@@ -361,12 +367,20 @@ export function OAuthSection(props: OAuthSectionProps) {
       return
     }
 
-    await updateOption.mutateAsync(
-      changedKeys.map((key) => ({ key, value: normalized[key] }))
-    )
+    try {
+      await updateOption.mutateAsync(
+        changedKeys.map((key) => ({ key, value: normalized[key] }))
+      )
+    } catch {
+      // The mutation reports the error. Both workspace drafts remain available
+      // for retry rather than leaking a rejected submit promise.
+      return
+    }
 
+    // The received-props snapshot excludes server-redacted secrets. Keep it
+    // separate from the submitted baseline so saving another panel cannot
+    // reset this panel's draft just because a secret is absent from options.
     baselineRef.current = normalized
-    baselineSerializedRef.current = JSON.stringify(normalized)
     form.reset(buildFormDefaults(normalized))
   }
 
@@ -377,7 +391,7 @@ export function OAuthSection(props: OAuthSectionProps) {
 
   return (
     <>
-      <FormNavigationGuard when={form.formState.isDirty} />
+      {!onDirtyChange && <FormNavigationGuard when={isDirty} />}
 
       <SettingsSection title={t('OAuth Integrations')}>
         <Form {...form}>
@@ -388,17 +402,19 @@ export function OAuthSection(props: OAuthSectionProps) {
               isSaving={form.formState.isSubmitting}
               isResetDisabled={!form.formState.isDirty}
             />
-            <FormDirtyIndicator isDirty={form.formState.isDirty} />
+            {!onDirtyChange && <FormDirtyIndicator isDirty={isDirty} />}
 
-            <Tabs value={activeTab} onValueChange={setActiveTab}>
-              <TabsList className='grid w-full grid-cols-6'>
-                <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>
-                <TabsTrigger value='discord'>{t('Discord')}</TabsTrigger>
-                <TabsTrigger value='oidc'>{t('OIDC')}</TabsTrigger>
-                <TabsTrigger value='telegram'>{t('Telegram')}</TabsTrigger>
-                <TabsTrigger value='linuxdo'>{t('LinuxDO')}</TabsTrigger>
-                <TabsTrigger value='wechat'>{t('WeChat')}</TabsTrigger>
-              </TabsList>
+            <Tabs value={activeTab} onValueChange={setActiveTab} className='min-w-0'>
+              <div className='min-w-0 overflow-x-auto pb-1'>
+                <TabsList className='grid w-full min-w-max grid-cols-6'>
+                  <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>
+                  <TabsTrigger value='discord'>{t('Discord')}</TabsTrigger>
+                  <TabsTrigger value='oidc'>{t('OIDC')}</TabsTrigger>
+                  <TabsTrigger value='telegram'>{t('Telegram')}</TabsTrigger>
+                  <TabsTrigger value='linuxdo'>{t('LinuxDO')}</TabsTrigger>
+                  <TabsTrigger value='wechat'>{t('WeChat')}</TabsTrigger>
+                </TabsList>
+              </div>
 
               <TabsContent value='github' className={oauthTabContentClassName}>
                 <OAuthSetupGuide
