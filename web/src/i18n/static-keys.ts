@@ -26,6 +26,9 @@ export const STATIC_I18N_KEYS = [
   // Storage retention validation errors returned by the backend.
   'Retention must be a whole number of days between 0 and 36500',
   'Request content limit must be between 256 and 134217728 bytes',
+  // Channel model-list JSON validation messages selected dynamically.
+  'Models must be a JSON array of unique non-empty strings',
+  'Model names cannot contain commas',
   // Channel capability labels and validation messages passed to t() dynamically.
   'Inherit existing routing',
   'Chat Completions only',

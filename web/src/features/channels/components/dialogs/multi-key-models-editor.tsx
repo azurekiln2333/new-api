@@ -20,7 +20,6 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -36,6 +35,7 @@ import {
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict } from '../../lib/quota-operation'
 import type { KeyModelMappingMode } from '../../types'
+import { ModelListEditor } from '../model-list-editor'
 
 type MultiKeyModelsEditorProps = {
   channelId: number
@@ -70,6 +70,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
       : props.initialModels.length === 0
   )
   const [models, setModels] = useState<string[]>(props.initialModels)
+  const [modelsJsonInvalid, setModelsJsonInvalid] = useState(false)
   const [upstreamModels, setUpstreamModels] = useState<string[] | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
@@ -249,13 +250,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           <Button
             type='button'
             size='sm'
-            disabled={props.isSaving || isFetching}
-            onClick={() =>
+            disabled={props.isSaving || isFetching || modelsJsonInvalid}
+            onClick={() => {
+              if (modelsJsonInvalid) return
               props.onSave(
                 allModels ? [] : models,
                 allModels ? 'all' : 'allowlist'
               )
-            }
+            }}
           >
             {props.isSaving && (
               <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
@@ -276,7 +278,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             />
             <Label htmlFor='allocation-all-models'>{t('All models')}</Label>
           </div>
-          <MultiSelect
+          <ModelListEditor
+            onInvalidChange={setModelsJsonInvalid}
             options={options}
             compareOptions={compareModelOptions}
             selected={models}

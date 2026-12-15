@@ -244,6 +244,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
   type ModelMappingBatchResult,
@@ -571,6 +572,7 @@ export function ChannelMutateDrawer({
   const [modelConfiguration, setModelConfiguration] = useState<{
     pluginKey?: string
   } | null>(null)
+  const [modelsJsonInvalid, setModelsJsonInvalid] = useState(false)
   const [paramOverrideEditorOpen, setParamOverrideEditorOpen] = useState(false)
   const [advancedCustomEditorOpen, setAdvancedCustomEditorOpen] =
     useState(false)
@@ -1342,6 +1344,7 @@ export function ChannelMutateDrawer({
   useLayoutEffect(() => {
     if (!open) {
       setModelConfiguration(null)
+      setModelsJsonInvalid(false)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       setInitializedDetailGeneration(null)
@@ -1365,6 +1368,7 @@ export function ChannelMutateDrawer({
       initialModelMappingRef.current = ''
       initialStatusCodeMappingRef.current = ''
       setModelConfiguration(null)
+      setModelsJsonInvalid(false)
       setProviderTarget(null)
       setChoosingProvider(false)
       setConfigurationSection('connection')
@@ -2062,6 +2066,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
+      if (modelsJsonInvalid) return
       if (isEditing && !isChannelDetailReady) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
@@ -2224,6 +2229,7 @@ export function ChannelMutateDrawer({
       }
     },
     [
+      modelsJsonInvalid,
       isEditing,
       pluginLogin,
       boundTaskPlugin,
@@ -3903,7 +3909,11 @@ export function ChannelMutateDrawer({
                   </div>
                   {siteModelCatalogStatus}
                   <FormControl>
-                    <MultiSelect
+                    <ModelListEditor
+                      key={detailOpening.generation}
+                      disabled={isSubmitting}
+                      rejectCommas
+                      onInvalidChange={setModelsJsonInvalid}
                       options={modelOptions}
                       compareOptions={compareModelOptions}
                       selected={currentModelsArray}
@@ -6033,6 +6043,7 @@ export function ChannelMutateDrawer({
                 type='submit'
                 disabled={
                   isSubmitting ||
+                  modelsJsonInvalid ||
                   (!isEditing && !canEditSensitive) ||
                   (isEditing && !isChannelDetailReady)
                 }

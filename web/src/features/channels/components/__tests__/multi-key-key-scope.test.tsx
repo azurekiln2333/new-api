@@ -26,6 +26,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -778,6 +779,222 @@ test('a single static channel converts to multiple allocations without requestin
     )
   }
   expect(get).not.toHaveBeenCalled()
+})
+
+test('Key model JSON edits round-trip and save the byte-identical picker array and stable scope payload', async () => {
+  const payloads: unknown[] = []
+  for (const mode of ['picker', 'json']) {
+    const post = await renderDialog([
+      keyStatus({
+        id: '1001',
+        rev: 3,
+        scope_mode: 'allowlist',
+        models: ['model-b'],
+      }),
+    ])
+    const user = userEvent.setup()
+    await selectKeyMenuAction(user, 'Set Models')
+    const editor = within(
+      screen.getByRole('dialog', { name: 'Allowed Models' })
+    )
+    if (mode === 'picker') {
+      const input = editor.getByRole('combobox', { name: 'Select models' })
+      await user.click(input)
+      await user.click(screen.getByRole('option', { name: 'model-a' }))
+      if (input.getAttribute('aria-expanded') === 'true') {
+        await user.keyboard('{Escape}')
+      }
+    } else {
+      await user.click(editor.getByRole('tab', { name: 'JSON' }))
+      const json = editor.getByRole('textbox', { name: 'Models' })
+      expect(json).toHaveValue('[\n  "model-b"\n]')
+      fireEvent.input(json, {
+        target: { value: '["model-b", "model-a"]' },
+      })
+      await user.click(editor.getByRole('tab', { name: 'Picker' }))
+      expect(editor.getByRole('button', { name: 'model-b' })).toBeVisible()
+      expect(editor.getByRole('button', { name: 'model-a' })).toBeVisible()
+      await user.click(editor.getByRole('tab', { name: 'JSON' }))
+      expect(editor.getByRole('textbox', { name: 'Models' })).toHaveValue(
+        '[\n  "model-b",\n  "model-a"\n]'
+      )
+    }
+    expect(editor.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    await user.click(editor.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        {
+          channel_id: 7,
+          action: 'set_key_models',
+          key_entry_id: '1001',
+          expected_rev: 3,
+          key_index: undefined,
+          scope_mode: 'allowlist',
+          models: ['model-b', 'model-a'],
+        },
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+    const writes = post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_models'
+    )
+    expect(writes).toHaveLength(1)
+    payloads.push(writes[0][1])
+    expect(channel.models).toBe('model-a,model-b')
+    cleanup()
+    client.clear()
+    vi.restoreAllMocks()
+  }
+  expect(payloads[1]).toEqual(payloads[0])
+  expect(JSON.stringify(payloads[1])).toBe(JSON.stringify(payloads[0]))
+})
+
+test.each(['all', 'allowlist'] as const)(
+  'toggling JSON and Picker without editing preserves the empty %s Key scope',
+  async (scopeMode) => {
+    const post = await renderDialog([
+      keyStatus({ id: '1001', rev: 3, scope_mode: scopeMode, models: [] }),
+    ])
+    const user = userEvent.setup()
+    await selectKeyMenuAction(user, 'Set Models')
+    const editor = within(
+      screen.getByRole('dialog', { name: 'Allowed Models' })
+    )
+    await user.click(editor.getByRole('tab', { name: 'JSON' }))
+    expect(editor.getByRole('textbox', { name: 'Models' })).toHaveValue('[]')
+    await user.click(editor.getByRole('tab', { name: 'Picker' }))
+    expect(editor.getByRole('switch', { name: 'All models' })).toHaveAttribute(
+      'aria-checked',
+      String(scopeMode === 'all')
+    )
+    await user.click(editor.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/multi_key/manage',
+        expect.objectContaining({
+          action: 'set_key_models',
+          key_entry_id: '1001',
+          expected_rev: 3,
+          scope_mode: scopeMode,
+          models: [],
+        }),
+        expect.objectContaining({ singleUseAuthorization: true })
+      )
+    )
+  }
+)
+
+test('invalid Key model JSON blocks Save until a valid empty array restores the explicit allowlist', async () => {
+  const post = await renderDialog([
+    keyStatus({
+      id: '1001',
+      rev: 3,
+      scope_mode: 'allowlist',
+      models: ['model-a'],
+    }),
+  ])
+  const user = userEvent.setup()
+  await selectKeyMenuAction(user, 'Set Models')
+  const editor = within(screen.getByRole('dialog', { name: 'Allowed Models' }))
+  await user.click(editor.getByRole('tab', { name: 'JSON' }))
+  const json = editor.getByRole('textbox', { name: 'Models' })
+  const save = editor.getByRole('button', { name: 'Save' })
+  for (const value of [
+    '[',
+    'null',
+    '{}',
+    '[false]',
+    '[""]',
+    '[" "]',
+    '["model-a", "model-a"]',
+    '["model-a", " model-a "]',
+  ]) {
+    fireEvent.input(json, { target: { value } })
+    expect(json).toHaveValue(value)
+    expect(json).toHaveAttribute('aria-invalid', 'true')
+    expect(editor.getByRole('alert')).toBeVisible()
+    expect(save).toBeDisabled()
+    expect(editor.getByRole('tab', { name: 'Picker' })).toBeDisabled()
+    await user.click(save)
+    expect(
+      post.mock.calls.some(
+        ([, body]) => (body as { action: string }).action === 'set_key_models'
+      )
+    ).toBe(false)
+  }
+  fireEvent.input(json, { target: { value: '[]' } })
+  expect(editor.queryByRole('alert')).not.toBeInTheDocument()
+  expect(save).toBeEnabled()
+  await user.click(save)
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'set_key_models',
+        key_entry_id: '1001',
+        expected_rev: 3,
+        scope_mode: 'allowlist',
+        models: [],
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test('Key JSON mode follows mapping additions and disables both edit modes during Save', async () => {
+  const props = {
+    channelId: 7,
+    keyIndex: 0,
+    keyEntryId: '1001',
+    expectedRev: 3,
+    initialScopeMode: 'allowlist' as const,
+    channelModels: ['model-a'],
+    initialModels: ['model-a'],
+    isSaving: false,
+    onCancel: vi.fn(),
+    onConflict: vi.fn(),
+    onSave: vi.fn(),
+  }
+  const view = render(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor {...props} />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('tab', { name: 'JSON' }))
+  fireEvent.input(screen.getByRole('textbox', { name: 'Models' }), {
+    target: { value: '["model-a", "draft-model"]' },
+  })
+  const additions = { revision: 4, models: ['mapping-alias'] }
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor
+        {...props}
+        mappingModelAdditions={additions}
+        isSaving
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByRole('textbox', { name: 'Models' })).toHaveValue(
+    '[\n  "model-a",\n  "draft-model",\n  "mapping-alias"\n]'
+  )
+  expect(screen.getByRole('textbox', { name: 'Models' })).toBeDisabled()
+  for (const name of ['Picker', 'JSON']) {
+    expect(screen.getByRole('tab', { name })).toBeDisabled()
+  }
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  expect(props.onSave).not.toHaveBeenCalled()
+  view.rerender(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor {...props} mappingModelAdditions={additions} />
+    </I18nextProvider>
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(props.onSave).toHaveBeenCalledExactlyOnceWith(
+    ['model-a', 'draft-model', 'mapping-alias'],
+    'allowlist'
+  )
 })
 
 test('an empty explicit allowlist means no models and is submitted with the stable identity', async () => {
