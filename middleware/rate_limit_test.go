@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,11 +246,21 @@ func TestCriticalRateLimitScopesIsolateBusinessFlows(t *testing.T) {
 			ip := fmt.Sprintf("198.18.0.%d", criticalRateLimitTestIPs.Add(1))
 			otherAddr := fmt.Sprintf("198.18.1.%d:12345", criticalRateLimitTestIPs.Add(1))
 			scopes := []struct {
-				path  string
-				scope CriticalRateLimitScope
+				path    string
+				scope   CriticalRateLimitScope
+				failure bool
 			}{
-				{"/register", CriticalScopeRegistration}, {"/refresh", CriticalScopeRefresh},
-				{"/logout", CriticalScopeLogout}, {"/login", CriticalScopeLogin}, {"/panel", CriticalScopePanel},
+				{"/register", CriticalScopeRegistration, false}, {"/login", CriticalScopeLogin, true}, {"/panel", CriticalScopePanel, false},
+			}
+			// Session maintenance is never IP-limited: every tab refreshes on a
+			// timer and the session check itself rejects invalid cookies.
+			engine := gin.New()
+			require.NoError(t, engine.SetTrustedProxies(nil))
+			for _, scope := range []CriticalRateLimitScope{CriticalScopeRefresh, CriticalScopeLogout} {
+				engine.GET("/session-"+fmt.Sprint(scope), CriticalRateLimitFor(scope), func(c *gin.Context) { c.Status(http.StatusUnauthorized) })
+				for attempt := range 30 {
+					assert.Equal(t, http.StatusUnauthorized, performRateLimitRequest(engine, "/session-"+fmt.Sprint(scope), ip+":12345").Code, "session maintenance %d is never rate limited", attempt+1)
+				}
 			}
 			// Separate engines share the same store, as nodes using one Redis
 			// database do. Neither route instances nor client claims reset it.
@@ -257,9 +268,21 @@ func TestCriticalRateLimitScopesIsolateBusinessFlows(t *testing.T) {
 			for _, engine := range engines {
 				require.NoError(t, engine.SetTrustedProxies(nil))
 				for _, scope := range scopes {
+					failure := scope.failure
 					handler := CriticalRateLimitFor(scope.scope)
 					if scope.scope == CriticalScopePanel {
 						handler = CriticalRateLimit()
+					}
+					if failure {
+						// Login only spends the bucket when the handler rejects the
+						// credential.
+						engine.GET(scope.path, handler, func(c *gin.Context) {
+							if scope.scope == CriticalScopeLogin {
+								MarkLoginAttemptFailed(c)
+							}
+							c.Status(http.StatusUnauthorized)
+						})
+						continue
 					}
 					engine.GET(scope.path, handler, func(c *gin.Context) { c.Status(http.StatusNoContent) })
 				}
@@ -275,14 +298,22 @@ func TestCriticalRateLimitScopesIsolateBusinessFlows(t *testing.T) {
 					request.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", attempt+1))
 					engines[attempt%len(engines)].ServeHTTP(recorder, request)
 					if attempt < 2 {
-						assert.Equal(t, http.StatusNoContent, recorder.Code, scope.path)
+						want := http.StatusNoContent
+						if scope.failure {
+							want = http.StatusUnauthorized
+						}
+						assert.Equal(t, want, recorder.Code, scope.path)
 						continue
 					}
 					assert.Equal(t, http.StatusTooManyRequests, recorder.Code, scope.path)
 					assert.Equal(t, "47", recorder.Header().Get("Retry-After"))
 					assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, recorder.Body.String())
 				}
-				assert.Equal(t, http.StatusNoContent, performRateLimitRequest(engines[0], scope.path, otherAddr).Code,
+				wantOther := http.StatusNoContent
+				if scope.failure {
+					wantOther = http.StatusUnauthorized
+				}
+				assert.Equal(t, wantOther, performRateLimitRequest(engines[0], scope.path, otherAddr).Code,
 					"a different client IP has an independent allowance")
 			}
 		})
@@ -507,4 +538,193 @@ func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "1", webCount)
 	})
+}
+
+func TestAuthenticatedAdminsAreExemptFromConsoleRateLimits(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	previousGAEnable, previousGANum, previousGADuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	previousSearchEnable, previousSearchNum, previousSearchDuration := common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 47
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 1, 47
+	common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration = true, 1, 47
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = previousGAEnable, previousGANum, previousGADuration
+		common.SearchRateLimitEnable, common.SearchRateLimitNum, common.SearchRateLimitDuration = previousSearchEnable, previousSearchNum, previousSearchDuration
+	})
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			admin := func(c *gin.Context) {
+				c.Set("id", 4242)
+				c.Set("role", common.RoleAdminUser)
+			}
+			user := func(c *gin.Context) {
+				c.Set("id", 5252)
+				c.Set("role", common.RoleCommonUser)
+			}
+			noContent := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+			engine := gin.New()
+			require.NoError(t, engine.SetTrustedProxies(nil))
+			// One route per protected surface, each behind its own bucket.
+			engine.GET("/panel", admin, GlobalAPIRateLimit(), CriticalRateLimit(), UserCriticalRateLimit("access-token"), noContent)
+			engine.GET("/search", admin, GlobalAPIRateLimit(), SearchRateLimit(), noContent)
+			engine.GET("/verification", admin, GlobalAPIRateLimit(), EmailVerificationRateLimit(), noContent)
+			engine.GET("/user-panel", user, GlobalAPIRateLimit(), CriticalRateLimit(), noContent)
+			engine.POST("/refresh", SessionCookieOriginGuard(), CriticalRateLimitFor(CriticalScopeRefresh), noContent)
+			engine.GET("/relay", func(c *gin.Context) {
+				c.Set("id", 4242)
+				c.Set("role", common.RoleAdminUser)
+				c.Set("token_id", 9)
+				c.Set(RouteTagKey, "relay")
+				c.Next()
+			}, GlobalAPIRateLimit(), CriticalRateLimit(), SearchRateLimit(), noContent)
+
+			for attempt := range 200 {
+				for _, path := range []string{"/panel", "/search", "/verification"} {
+					response := performRateLimitRequest(engine, path, "192.0.2.9:12345")
+					require.Equal(t, http.StatusNoContent, response.Code, "%s admin attempt %d", path, attempt+1)
+				}
+				response := performRateLimitRequest(engine, "/user-panel", "192.0.2.9:12345")
+				require.Equal(t, http.StatusNoContent, response.Code, "ordinary user console panel attempt %d", attempt+1)
+			}
+			for attempt := range 2 {
+				response := performRateLimitRequest(engine, "/relay", "192.0.2.9:12345")
+				if attempt == 0 {
+					require.Equal(t, http.StatusNoContent, response.Code)
+					continue
+				}
+				require.Equal(t, http.StatusTooManyRequests, response.Code, "admin-owned relay tokens keep /v1 limits")
+			}
+		})
+	}
+}
+
+func TestLoginAttemptRateLimitCountsOnlyRejectedCredentials(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 3, 47
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+	})
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			engine := gin.New()
+			require.NoError(t, engine.SetTrustedProxies(nil))
+			engine.POST("/login", LoginAttemptRateLimit(), func(c *gin.Context) {
+				var request struct {
+					Username string `json:"username"`
+					Password string `json:"password"`
+				}
+				_ = common.DecodeJson(c.Request.Body, &request)
+				if request.Password == "correct" {
+					common.ApiSuccess(c, gin.H{})
+					return
+				}
+				MarkLoginAttemptFailed(c)
+				common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			})
+			login := func(ip, username, password string) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, username, password)))
+				request.RemoteAddr = ip + ":12345"
+				request.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, request)
+				return recorder
+			}
+			status := func(recorder *httptest.ResponseRecorder) int {
+				var body struct {
+					Success bool `json:"success"`
+				}
+				_ = common.Unmarshal(recorder.Body.Bytes(), &body)
+				if body.Success {
+					return http.StatusOK
+				}
+				if recorder.Code == http.StatusOK {
+					return http.StatusUnauthorized
+				}
+				return recorder.Code
+			}
+			// Successful sign-ins never spend the IP or account allowance.
+			for range 20 {
+				require.Equal(t, http.StatusOK, status(login("192.0.2.10", "alice", "correct")))
+			}
+			// Failed credentials are counted by IP and by account.
+			for attempt := range 3 {
+				require.Equal(t, http.StatusUnauthorized, status(login("192.0.2.10", "alice", "wrong")), "failure %d", attempt+1)
+			}
+			require.Equal(t, http.StatusTooManyRequests, login("192.0.2.10", "alice", "correct").Code, "the IP bucket blocks after three failures")
+			// A different IP still hits the exhausted account bucket.
+			require.Equal(t, http.StatusTooManyRequests, login("192.0.2.11", "alice", "correct").Code, "the account bucket blocks after three failures")
+			// Another account from a fresh IP is unaffected.
+			require.Equal(t, http.StatusOK, status(login("192.0.2.12", "bob", "correct")))
+			// An admin signed in on the console is not locked by other users' failures.
+			engine.GET("/admin-login-check", func(c *gin.Context) {
+				c.Set("id", 4242)
+				c.Set("role", common.RoleAdminUser)
+			}, LoginAttemptRateLimit(), func(c *gin.Context) {
+				MarkLoginAttemptFailed(c)
+				common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+			})
+			response := performRateLimitRequest(engine, "/admin-login-check", "192.0.2.10:12345")
+			require.NotEqual(t, http.StatusTooManyRequests, response.Code, "admin console session keeps the login bucket exempt")
+		})
+	}
+}
+
+func TestPreAuthRateLimitAbortsBeforeHandlerAndPreservesStreaming(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	previousGAEnable, previousGANum, previousGADuration := common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 47
+	common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = true, 1, 47
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+		common.GlobalApiRateLimitEnable, common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration = previousGAEnable, previousGANum, previousGADuration
+	})
+
+	registerCalls := 0
+	engine := gin.New()
+	require.NoError(t, engine.SetTrustedProxies(nil))
+	engine.POST("/register", CriticalRateLimitFor(CriticalScopeRegistration), func(c *gin.Context) {
+		registerCalls++
+		c.Status(http.StatusCreated)
+	})
+	engine.GET("/admin-stream", func(c *gin.Context) {
+		c.Set("id", 4242)
+		c.Set("role", common.RoleAdminUser)
+	}, GlobalAPIRateLimit(), func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("data: ping\n\n")
+		c.Writer.Flush()
+	})
+
+	ip := fmt.Sprintf("198.18.99.%d:12345", criticalRateLimitTestIPs.Add(1))
+	req1 := httptest.NewRequest(http.MethodPost, "/register", nil)
+	req1.RemoteAddr = ip
+	rec1 := httptest.NewRecorder()
+	engine.ServeHTTP(rec1, req1)
+	require.Equal(t, http.StatusCreated, rec1.Code)
+	require.Equal(t, 1, registerCalls)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/register", nil)
+	req2.RemoteAddr = ip
+	rec2 := httptest.NewRecorder()
+	engine.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusTooManyRequests, rec2.Code)
+	assert.Equal(t, 1, registerCalls, "rate-limited anonymous request must never execute the registration handler")
+
+	streamRec := performRateLimitRequest(engine, "/admin-stream", ip)
+	require.Equal(t, http.StatusOK, streamRec.Code)
+	assert.True(t, streamRec.Flushed, "GlobalAPIRateLimit must not swallow Flush() on SSE streams")
+	assert.Contains(t, streamRec.Body.String(), "data: ping")
 }

@@ -55,9 +55,13 @@ func TestInstanceHealthHasIndependentRateLimit(t *testing.T) {
 			other := gin.New()
 			require.NoError(t, other.SetTrustedProxies(nil))
 			SetApiRouter(other)
-			ip := fmt.Sprintf("198.19.20.%d", panelRateLimitTestIPs.Add(1))
+			seq := panelRateLimitTestIPs.Add(1)
+			ip := fmt.Sprintf("198.19.20.%d", seq)
+			badReset := fmt.Sprintf(`{"email":"instance-health-%d@example.com","token":"wrong-reset-code"}`, seq)
+			// A rejected credential spends the login bucket; an empty body is request
+			// validation and never counts.
 			login := func() int {
-				return panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`).Code
+				return panelRateLimitRequest(engine, http.MethodPost, "/api/user/reset", ip, badReset).Code
 			}
 			assert.Equal(t, http.StatusOK, login())
 			probe := func(target http.Handler) int {
@@ -70,6 +74,8 @@ func TestInstanceHealthHasIndependentRateLimit(t *testing.T) {
 			}
 			assert.Equal(t, http.StatusTooManyRequests, probe(engine))
 			assert.Equal(t, http.StatusBadRequest, probe(other))
+			// The login bucket is independent of the instance-health bucket: the
+			// earlier credential failure already exhausted it.
 			assert.Equal(t, http.StatusTooManyRequests, login())
 		})
 	}

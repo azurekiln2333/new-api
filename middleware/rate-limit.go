@@ -1,15 +1,20 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
@@ -129,6 +134,28 @@ func redisFixedWindowTake(ctx context.Context, key string, maxRequestNum int, du
 	return allowedValue == 1, count, ttlSeconds, nil
 }
 
+// rateLimitBypassRole reports whether the request is an authenticated console
+// administrator or root. The role comes only from the server-side auth
+// context written by UserAuth/AdminAuth/RootAuth/TryUserAuth. Relay tokens
+// keep their bucket: TokenAuth writes the token owner's id and the relay
+// route tag, so a relay request is never treated as a console admin. API-key
+// credentials on console routes (TokenAuthReadOnly, which also sets token_id
+// without writing the owner's role) likewise never qualify: they carry a
+// token_id, and their role is never part of the dashboard auth context.
+func rateLimitBypassRole(c *gin.Context) bool {
+	if c.GetInt("id") <= 0 {
+		return false
+	}
+	if c.GetString(RouteTagKey) == "relay" || c.GetInt("token_id") > 0 {
+		return false
+	}
+	role := c.GetInt("role")
+	if !common.IsValidateRole(role) || role < common.RoleAdminUser {
+		return false
+	}
+	return true
+}
+
 func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
 	allowed, _, ttlSeconds, err := redisFixedWindowTake(
 		c.Request.Context(),
@@ -192,14 +219,178 @@ func writeRateLimited(c *gin.Context, retryAfterSeconds int64) {
 func rateLimitFactory(maxRequestNum int, duration int64, mark string) func(c *gin.Context) {
 	if common.RedisEnabled {
 		return func(c *gin.Context) {
+			if rateLimitBypassRole(c) {
+				c.Next()
+				return
+			}
 			redisRateLimiter(c, maxRequestNum, duration, mark)
 		}
 	}
 	// It's safe to call multi times.
 	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 	return func(c *gin.Context) {
+		if rateLimitBypassRole(c) {
+			c.Next()
+			return
+		}
 		memoryRateLimiter(c, maxRequestNum, duration, mark)
 	}
+}
+
+// bufferedResponseWriter captures status, body and header mutations so a
+// post-handler bucket decision never leaks partial output or headers into the
+// committed response.
+type bufferedResponseWriter struct {
+	gin.ResponseWriter
+	status int
+	body   []byte
+	header http.Header
+}
+
+func newBufferedResponseWriter(w gin.ResponseWriter) *bufferedResponseWriter {
+	return &bufferedResponseWriter{ResponseWriter: w, header: make(http.Header)}
+}
+
+func (w *bufferedResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *bufferedResponseWriter) WriteHeader(status int) {
+	if w.status != 0 {
+		return
+	}
+	w.status = status
+}
+
+func (w *bufferedResponseWriter) WriteHeaderNow() {}
+
+func (w *bufferedResponseWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.body = append(w.body, data...)
+	return len(data), nil
+}
+
+func (w *bufferedResponseWriter) WriteString(data string) (int, error) {
+	return w.Write([]byte(data))
+}
+
+func (w *bufferedResponseWriter) Status() int {
+	return w.status
+}
+
+func (w *bufferedResponseWriter) Size() int {
+	return len(w.body)
+}
+
+func (w *bufferedResponseWriter) Written() bool {
+	return w.status != 0
+}
+
+func (w *bufferedResponseWriter) Flush() {}
+
+func (w *bufferedResponseWriter) commit() {
+	if w.status == 0 {
+		return
+	}
+	for key, values := range w.header {
+		w.ResponseWriter.Header()[key] = values
+	}
+	w.ResponseWriter.WriteHeader(w.status)
+	if len(w.body) > 0 {
+		_, _ = w.ResponseWriter.Write(w.body)
+	}
+}
+
+// peekConsoleSubject checks whether an incoming request carries a valid,
+// enabled console session JWT or scoped personal access token BEFORE an
+// unauthenticated IP limiter runs. Doing this ahead of the limiter lets
+// authenticated console callers bypass IP buckets without wrapping c.Writer
+// (preserving SSE Flush() and streaming downloads) and rejects rate-limited
+// anonymous traffic BEFORE the handler executes (preventing side effects on
+// rate-limited requests like /api/user/register).
+//
+// It never trusts client-supplied role claims and skips sk-* relay keys.
+func peekConsoleSubject(c *gin.Context) (role int, ok bool) {
+	if c.GetString(RouteTagKey) == "relay" || c.GetInt("token_id") > 0 {
+		return 0, false
+	}
+	if c.GetInt("id") > 0 {
+		return c.GetInt("role"), true
+	}
+	raw, hasAuth := authorizationToken(c.GetHeader("Authorization"))
+	if !hasAuth || strings.HasPrefix(raw, "sk-") || model.DB == nil {
+		return 0, false
+	}
+	user, _, credentialKind, err := classifyDashboardCredential(c)
+	if err != nil || credentialKind == dashboardCredentialUnmatched || user == nil {
+		return 0, false
+	}
+	if user.Status != common.UserStatusEnabled || !validUserInfo(user.Username, user.Role) {
+		return 0, false
+	}
+	if credentialKind == dashboardCredentialPAT {
+		lookup := requestAccessTokenLookup(c)
+		if lookup == nil || !enforceAccessTokenRoute(c, lookup, false) {
+			return 0, false
+		}
+	}
+	return user.Role, true
+}
+
+func isAdminOrRootRole(role int) bool {
+	return common.IsValidateRole(role) && role >= common.RoleAdminUser
+}
+
+// preAuthRateLimit runs an IP-keyed bucket mounted before authentication.
+// Valid console callers (or admins only when adminOnly is true) are detected
+// before rate limiting so their response writer is never buffered (keeping SSE
+// Flush() intact), while rate-limited anonymous callers are rejected before
+// the route handler ever runs.
+func preAuthRateLimit(limit func(c *gin.Context), adminOnly bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, started := c.Get(accessTokenAuditContextKey); !started {
+			defer finishAccessTokenAudit(c)
+		}
+		if adminOnly {
+			if rateLimitBypassRole(c) {
+				c.Next()
+				return
+			}
+			if role, ok := peekConsoleSubject(c); ok && isAdminOrRootRole(role) {
+				c.Next()
+				return
+			}
+		} else {
+			if rateLimitConsoleSubject(c) {
+				c.Next()
+				return
+			}
+			if _, ok := peekConsoleSubject(c); ok {
+				c.Next()
+				return
+			}
+		}
+		limit(c)
+	}
+}
+
+// rateLimitConsoleSubject reports whether the request is a signed-in console
+// account (any role) rather than an anonymous caller or a relay token. The
+// shared per-IP console buckets exist to throttle anonymous traffic; a signed
+// in user's own actions are bounded by the per-user buckets instead.
+//
+// A personal access token is a dashboard credential: UserAuth/TryUserAuth
+// authenticate it as the owner and set their role, and it is not a token_id.
+// Relay API keys and TokenAuthReadOnly keys carry token_id, so they keep
+// their IP buckets and an admin-owned relay key never becomes a console
+// subject.
+func rateLimitConsoleSubject(c *gin.Context) bool {
+	if rateLimitBypassRole(c) {
+		return true
+	}
+	return c.GetInt("id") > 0 && c.GetInt("token_id") == 0 && c.GetString(RouteTagKey) != "relay"
 }
 
 // GlobalWebRateLimit limits dashboard pages and other fallback paths per IP.
@@ -232,14 +423,14 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 func InstanceHealthRateLimit() gin.HandlerFunc {
 	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 	mark := "instance-health:" + common.NodeName + ":"
-	return func(c *gin.Context) {
+	return preAuthRateLimit(func(c *gin.Context) {
 		memoryRateLimiter(c, 10, 60, mark)
-	}
+	}, true)
 }
 
 func GlobalAPIRateLimit() func(c *gin.Context) {
 	if common.GlobalApiRateLimitEnable {
-		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
+		return preAuthRateLimit(rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA"), false)
 	}
 	return defNext
 }
@@ -283,7 +474,35 @@ func CriticalRateLimitFor(scope CriticalRateLimitScope) gin.HandlerFunc {
 		panic("invalid critical rate limit scope")
 	}
 	if common.CriticalRateLimitEnable {
-		return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, mark)
+		limit := rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, mark)
+		switch scope {
+		case CriticalScopeLogin:
+			// Login has its own failed-attempt bucket; see LoginAttemptRateLimit.
+			return LoginAttemptRateLimit()
+		case CriticalScopeRegistration:
+			// Anonymous only: an administrator signed in is exempt, and
+			// rate-limited anonymous calls abort before the handler runs.
+			return preAuthRateLimit(limit, true)
+		case CriticalScopeRefresh, CriticalScopeLogout:
+			// Session maintenance runs on a timer in every open tab and is
+			// already authenticated by the refresh cookie or access token. An
+			// IP bucket here only locks out shared addresses, so this scope no
+			// longer limits; revoked or invalid sessions are rejected by the
+			// session check itself.
+			return defNext
+		case CriticalScopePanel:
+			// Per-IP panel bucket only throttles anonymous traffic (e.g.
+			// /api/ratio_config); signed-in console actions are bounded by
+			// each account's own buckets and the administrator exemption.
+			return func(c *gin.Context) {
+				if rateLimitConsoleSubject(c) {
+					c.Next()
+					return
+				}
+				limit(c)
+			}
+		}
+		return limit
 	}
 	return defNext
 }
@@ -319,6 +538,10 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 				c.Abort()
 				return
 			}
+			if rateLimitBypassRole(c) {
+				c.Next()
+				return
+			}
 			userRedisRateLimiter(c, maxRequestNum, duration, redisUserRateLimitKey(mark, userID))
 		}
 	}
@@ -329,6 +552,10 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 		if userID == 0 {
 			c.Status(http.StatusUnauthorized)
 			c.Abort()
+			return
+		}
+		if rateLimitBypassRole(c) {
+			c.Next()
 			return
 		}
 		key := fmt.Sprintf("%s:user:%d", mark, userID)
@@ -361,4 +588,165 @@ func SearchRateLimit() func(c *gin.Context) {
 		return defNext
 	}
 	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR")
+}
+
+// loginAttemptFailedKey records an explicit rejected-credential outcome. Only
+// handlers that checked a credential call MarkLoginAttemptFailed; every other
+// response (validation, OAuth redirect, configuration error, successful
+// sign-in or challenge hand-out) leaves the login allowance untouched.
+const loginAttemptFailedKey = "login_attempt_failed"
+
+// MarkLoginAttemptFailed records that the request presented a rejected
+// credential (wrong password, second-factor code, passkey assertion or reset
+// token). The IP and account login allowances are charged for it.
+func MarkLoginAttemptFailed(c *gin.Context) {
+	c.Set(loginAttemptFailedKey, true)
+}
+
+// loginAttemptAccountKey derives the per-account failure bucket from the
+// submitted account identifier. The identifier is never echoed in a response;
+// the hash keeps the key free of raw usernames and email addresses.
+func loginAttemptAccountKey(identifier string) string {
+	digest := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identifier))))
+	return "CT:account:" + hex.EncodeToString(digest[:16])
+}
+
+// loginRequestAccounts reads the account identifiers the login alternatives
+// submit (username or email) without consuming the body the handler needs.
+// It is best-effort: an unreadable body simply skips the account bucket while
+// the IP bucket still applies.
+func loginRequestAccounts(c *gin.Context) []string {
+	if c.Request == nil || c.Request.Body == nil {
+		return nil
+	}
+	originalBody := c.Request.Body
+	body, err := io.ReadAll(io.LimitReader(originalBody, 64<<10))
+	if err != nil {
+		return nil
+	}
+	c.Request.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(body), originalBody),
+		Closer: originalBody,
+	}
+	var fields struct {
+		Username string `json:"username"`
+		Email    string `json:"email"`
+	}
+	if common.Unmarshal(body, &fields) != nil {
+		return nil
+	}
+	var accounts []string
+	for _, value := range []string{fields.Username, fields.Email} {
+		if value = strings.TrimSpace(value); value != "" {
+			accounts = append(accounts, value)
+		}
+	}
+	return accounts
+}
+
+// loginAttemptExceeded reports whether a bucket is already exhausted without
+// consuming an attempt, along with the remaining window for Retry-After.
+func loginAttemptExceeded(ctx context.Context, key string, redisKey string, max int, duration int64) (bool, int64) {
+	if common.RedisEnabled {
+		value, err := common.RDB.Get(ctx, redisKey).Int()
+		if err != nil {
+			return false, duration
+		}
+		if value < max {
+			return false, duration
+		}
+		ttl, err := common.RDB.TTL(ctx, redisKey).Result()
+		if err != nil || ttl <= 0 {
+			return true, duration
+		}
+		return true, int64(ttl.Seconds())
+	}
+	return inMemoryRateLimiter.Count(key, duration) >= max, duration
+}
+
+func chargeLoginAttempt(ctx context.Context, key string, redisKey string, max int, duration int64) (bool, int64) {
+	if common.RedisEnabled {
+		allowed, _, ttl, err := redisFixedWindowTake(ctx, redisKey, max, duration)
+		if err != nil {
+			logger.LogError(ctx, common.LogText("rate limit check failed (key=%s): %v", redisKey, err))
+			return false, 0
+		}
+		return allowed, ttl
+	}
+	return inMemoryRateLimiter.Request(key, max, duration), duration
+}
+
+// LoginAttemptRateLimit protects the login, second-factor, passkey and password
+// reset entry points with failed-attempt limits by IP and by account, as OWASP
+// requires, without penalising successful sign-ins.
+//
+// Only a request whose handler called MarkLoginAttemptFailed spends an
+// allowance. A successful login, a challenge hand-out, an OAuth redirect, a
+// malformed body or a server error never does. When either the IP bucket
+// (the historical CriticalScopeLogin key "CT") or the account bucket is
+// already exhausted, the request is rejected before the credential is checked.
+// A console administrator already signed in is exempt like every other bucket.
+//
+// /api/user/login and its alternatives are mounted anonymously; the account
+// bucket is keyed by the submitted username/email, never by a request claim
+// the client could choose to skip the bucket.
+func LoginAttemptRateLimit() gin.HandlerFunc {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	max := common.CriticalRateLimitNum
+	duration := common.CriticalRateLimitDuration
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	return func(c *gin.Context) {
+		if _, started := c.Get(accessTokenAuditContextKey); !started {
+			defer finishAccessTokenAudit(c)
+		}
+		if rateLimitBypassRole(c) {
+			c.Next()
+			return
+		}
+		if role, ok := peekConsoleSubject(c); ok && isAdminOrRootRole(role) {
+			c.Next()
+			return
+		}
+		ctx := c.Request.Context()
+		accounts := loginRequestAccounts(c)
+		ipKey := "CT" + c.ClientIP()
+		ipRedisKey := redisIPRateLimitKey("CT", c.ClientIP())
+		if exceeded, ttl := loginAttemptExceeded(ctx, ipKey, ipRedisKey, max, duration); exceeded {
+			writeRateLimited(c, ttl)
+			return
+		}
+		for _, account := range accounts {
+			key := loginAttemptAccountKey(account)
+			if exceeded, ttl := loginAttemptExceeded(ctx, key, redisRateLimitNamespace+":"+key, max, duration); exceeded {
+				writeRateLimited(c, ttl)
+				return
+			}
+		}
+		capture := newBufferedResponseWriter(c.Writer)
+		original := c.Writer
+		c.Writer = capture
+		c.Next()
+		c.Writer = original
+		if !rateLimitBypassRole(c) && c.GetBool(loginAttemptFailedKey) {
+			allowed, ttl := chargeLoginAttempt(ctx, ipKey, ipRedisKey, max, duration)
+			if !allowed {
+				writeRateLimited(c, ttl)
+				return
+			}
+			for _, account := range accounts {
+				key := loginAttemptAccountKey(account)
+				allowed, ttl := chargeLoginAttempt(ctx, key, redisRateLimitNamespace+":"+key, max, duration)
+				if !allowed {
+					writeRateLimited(c, ttl)
+					return
+				}
+			}
+		}
+		capture.commit()
+	}
 }
