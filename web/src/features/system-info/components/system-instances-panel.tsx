@@ -825,7 +825,7 @@ export function SystemInstancesPanel() {
     <>
       <section
         ref={visibility.ref}
-        className='bg-card overflow-hidden rounded-lg border shadow-xs'
+        className='bg-card overflow-hidden rounded-lg border shadow-none'
       >
         <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
           <div className='min-w-0'>
