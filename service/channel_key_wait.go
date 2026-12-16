@@ -93,7 +93,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		}
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
-				grant, _, _ := c.finishRedisPoolWait(entry, attempt)
+				grant, _ := c.finishRedisPoolWait(entry, attempt)
 				if grant != nil {
 					grant.Lease.Release()
 				}
@@ -107,16 +107,9 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
 		if c.client != nil {
-			var retry bool
-			grant, apiErr, retry = c.finishRedisPoolWait(entry, attempts[entry])
-			if retry && apiErr == nil {
-				retryPipe := c.client.Pipeline()
-				retryAttempt := c.prepareRedisPoolWait(entry, retryPipe, context.Background())
-				retryCtx, retryCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
-				_, _ = retryPipe.Exec(retryCtx)
-				retryCancel()
-				grant, apiErr, _ = c.finishRedisPoolWait(entry, retryAttempt)
-			}
+			// Candidate revisions were refreshed before the atomic acquisition.
+			// A Redis ownership mismatch must fail this attempt, even after draining.
+			grant, apiErr = c.finishRedisPoolWait(entry, attempts[entry])
 		} else {
 			if len(entry.candidates) == 0 {
 				pending = append(pending, entry)
@@ -332,9 +325,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	return &channelPoolWaitAttempt{reservations: reservations, owner: owner, started: time.Now(), command: pipe.Eval(ctx, channelPoolWaitAcquireLua, keys, args...)}
 }
 
-func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError, bool) {
+func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
 	if attempt == nil {
-		return nil, nil, false
+		return nil, nil
 	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
 	result, err := attempt.command.Int64Slice()
@@ -358,27 +351,14 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 		}
 		reserved.release()
 	}
-	if len(result) == 2 && result[0] == -2 {
-		if result[1] > 0 && result[1] <= int64(len(reservations)) {
-			stale := reservations[result[1]-1].allocation
-			if index := slices.IndexFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool {
-				return candidate.ChannelID == stale.ChannelID && candidate.Allocation.EntryID == stale.EntryID
-			}); index >= 0 {
-				entry.candidateOffset = index
-			}
-		} else {
-			entry.candidateOffset = 0
-		}
-		return nil, nil, true
-	}
 	if err != nil || len(result) != 2 || result[0] < -1 {
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable), false
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	if result[0] == -1 {
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout), false
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout)
 	}
 	if selected < 0 {
-		return nil, nil, false
+		return nil, nil
 	}
 	reserved := reservations[selected]
 	owner = fmt.Sprintf("%s|%d", owner, reserved.allocation.EntryID)
@@ -409,7 +389,7 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 	} else {
 		go lease.maintain()
 	}
-	return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil, false
+	return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil
 }
 
 // Moving a live ticket between effective pools preserves its original global
