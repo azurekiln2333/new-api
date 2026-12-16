@@ -1120,6 +1120,96 @@ func managedProxyDataFixture(t *testing.T) (model.AuthSessionIdentity, func(stri
 	}
 }
 
+func TestManagedProxyDataImportReordersBackupUpdatesAtomically(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		intermediate bool
+		cycle        bool
+		auditFailure bool
+	}{
+		{name: "reverse edge"},
+		{name: "reverse through unchanged proxy", intermediate: true},
+		{name: "reject final cycle", cycle: true},
+		{name: "audit failure rolls back reversal", auditFailure: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			identity, audit := managedProxyDataFixture(t)
+			payload := ProxyDataPayload{
+				Type: "sub2api-data", Version: 1, Accounts: []AccountDataAccount{},
+				Proxies: []AccountDataProxy{
+					{Name: "Primary", Protocol: "http", Host: "z-primary.invalid", Port: 8080,
+						FallbackMode: "proxy", BackupProxyName: "Backup"},
+					{Name: "Backup", Protocol: "http", Host: "a-backup.invalid", Port: 8080},
+				},
+			}
+			if test.intermediate {
+				payload.Proxies = append(payload.Proxies, AccountDataProxy{
+					Name: "Intermediate", Protocol: "http", Host: "m-intermediate.invalid", Port: 8080,
+					FallbackMode: "proxy", BackupProxyName: "Primary",
+				})
+			}
+			_, err := ImportManagedProxyData(t.Context(), payload, identity, audit("proxy.import"))
+			require.NoError(t, err)
+			before, total, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+			require.NoError(t, err)
+			if !test.cycle {
+				payload.Proxies[0].FallbackMode, payload.Proxies[0].BackupProxyName = "none", ""
+			}
+			payload.Proxies[1].FallbackMode, payload.Proxies[1].BackupProxyName = "proxy", "Primary"
+			if test.intermediate {
+				payload.Proxies[1].BackupProxyName = "Intermediate"
+				payload.Proxies = payload.Proxies[:2] // The intermediate edge stays outside the import.
+			}
+			if test.auditFailure {
+				const callback = "test:proxy-data-audit-failure"
+				require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "AuditEventOutbox" {
+						tx.AddError(errors.New("synthetic audit failure"))
+					}
+				}))
+				t.Cleanup(func() { _ = model.DB.Callback().Create().Remove(callback) })
+			}
+
+			result, err := ImportManagedProxyData(t.Context(), payload, identity, audit("proxy.import"))
+			if test.cycle {
+				require.ErrorIs(t, err, model.ErrProxyInvalid)
+			} else if test.auditFailure {
+				require.ErrorIs(t, err, model.ErrProxyStorage)
+			} else {
+				require.NoError(t, err, "a valid final graph must not be rejected for a temporary cycle")
+				assert.Zero(t, result.ProxyCreated)
+				assert.Equal(t, 2, result.ProxyReused)
+			}
+			after, count, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+			require.NoError(t, err)
+			assert.Equal(t, total, count)
+			var events int64
+			require.NoError(t, model.DB.Model(&model.AuditEventOutbox{}).Where("action = ?", "proxy.import").Count(&events).Error)
+			if test.cycle || test.auditFailure {
+				assert.Equal(t, before, after, "rejection rolls back every proxy field")
+				assert.EqualValues(t, 1, events, "rejected imports leave no audit event")
+				return
+			}
+			byName := make(map[string]model.Proxy, len(after))
+			for _, row := range after {
+				byName[row.Name] = row
+			}
+			primary, backup := byName["Primary"], byName["Backup"]
+			assert.Nil(t, primary.BackupProxyId)
+			assert.Equal(t, "none", primary.FallbackMode)
+			assert.Equal(t, "proxy", backup.FallbackMode)
+			if test.intermediate {
+				intermediate := byName["Intermediate"]
+				assert.Equal(t, &intermediate.Id, backup.BackupProxyId)
+				assert.Equal(t, &primary.Id, intermediate.BackupProxyId)
+			} else {
+				assert.Equal(t, &primary.Id, backup.BackupProxyId)
+			}
+			assert.EqualValues(t, 2, events, "one successful reversal adds one audit event")
+		})
+	}
+}
+
 func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {
 	identity, audit := managedProxyDataFixture(t)
 	const backupName = "Data backup"
