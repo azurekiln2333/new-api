@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -106,7 +107,7 @@ type responsesWSCallState struct {
 	controls      chan responsesWSControl
 	done          chan struct{}
 	admissionWait *middleware.AdmissionWait
-	cancelEventID string
+	cancelEventID atomic.Pointer[string]
 	streamID      string
 	terminal      *responsesWSMessage
 	// A nonzero closeCode ends the connection after this request.
@@ -199,7 +200,8 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 				// Only an accepted control can cancel admission. While queued,
 				// the slot stays occupied and Cancel publishes its ID to the worker.
 				if (streamID == "" || streamID == state.streamID) && !ojson.GetBytesNoCopy(message, "response_id").Exists() {
-					state.cancelEventID = envelope.EventID
+					eventID := envelope.EventID
+					state.cancelEventID.Store(&eventID)
 					state.admissionWait.Cancel()
 				}
 			case <-state.done:
@@ -295,8 +297,8 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 	})
 	if apiErr == nil && state.admissionWait.Cancelled() {
 		event := gin.H{"type": "response.cancelled", "response": gin.H{"status": "cancelled", "output": []any{}}}
-		if state.cancelEventID != "" {
-			event["event_id"] = state.cancelEventID
+		if cancelID := state.cancelEventID.Load(); cancelID != nil && *cancelID != "" {
+			event["event_id"] = *cancelID
 		}
 		if streamID != "" {
 			event["stream_id"] = streamID

@@ -161,8 +161,12 @@ func ReportCurrentSystemInstance() error {
 		},
 		Sync: NodeSyncStates(),
 	}
-	if address := reportedAddress.Load(); address != nil {
-		info.Host.instanceAddress = *address
+	// Read the local override on every heartbeat, including before the watcher starts.
+	info.Host.instanceAddress = configuredInstanceAddress()
+	if info.Host.Source == "" && instanceRotationEnabled.Load() {
+		if address := reportedAddress.Load(); address != nil && address.Source != "env" && address.Source != "invalid_override" {
+			info.Host.instanceAddress = *address
+		}
 	}
 	if instanceRotationEnabled.Load() && strings.TrimSpace(os.Getenv("SESSION_SECRET")) != "" {
 		info.BootID = instanceBootID

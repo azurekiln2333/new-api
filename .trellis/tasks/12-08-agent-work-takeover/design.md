@@ -6,30 +6,20 @@ This is the parent coordination task for inherited deliverables. Its direct work
 
 Current user instructions and the active Trellis workflow take precedence over historical session notes. In particular, the old session's refusal to create Trellis tasks was superseded by the user's explicit 2026-12-08 approval. Closed supervisors receive no continuation messages. Existing Pi assignments are preserved; this task does not reset their sessions or change their models merely to acknowledge the handoff.
 
-The user's 2026-12-09 follow-up explicitly requires implementation and review to
-run in the four existing Pi panes, active dispatch verification, closing the
-retired Codex pane after handoff, and attention to long contexts. Preserve a
-checkpoint around 80 assistant turns. On more than 100 turns, interruption,
-connection failure or 429, preserve the session and worktree, issue `/new`,
-restore `newapi/gpt-6.1-sol` with thinking `max`, and redispatch the complete
-owned task. After three failed redispatches caused by concurrency/rate limits,
-switch only the affected Pi to `newapi/deepseek-v4.1-flash`; the next new task
-starts on sol again. A submitted prompt is not proof of execution: inspect live
-state and actual tool/output progress. Root retains Git and CI coordination.
+The user's 2026-12-16 model update requires every Pi across all workspaces to
+use `newapi/deepseek-v4.1-flash-1214` with thinking `max`. Existing GPT Pi
+panes were switched, and the user-level Pi settings now select this model for
+new sessions. On more than 100 turns, interruption, connection failure or 429,
+preserve the session and worktree, issue `/new`, set this DeepSeek model and
+`max`, and redispatch the complete owned task. Keep the configured 20 retries
+and do not return Pi to GPT. A submitted prompt is not proof of execution:
+inspect live state and actual tool/output progress. Root retains Git and CI
+coordination.
 
-The user's original Pi rules explicitly request very long context (600k–900k)
-and complete relevant source, callers, interfaces and tests. Preserve that
-context; do not impose a supervisor-invented 200k reset threshold. Measure
-turns and actual errors, retain useful checkpoints, and recover under the
-failure/100-turn rules above. Avoid unrelated log dumps and repeated content
-that do not improve task understanding.
-
-Section 0 of the original rules also requires at least 600,000 actual input
-plus cache-read tokens before editing, with complete relevant source reloaded
-after recovery. Apply that minimum before further edits or final source-review
-conclusions. Read complete source in bounded consecutive tool chunks as needed;
-do not use cumulative terminal counters, repeated logs, generated output or
-dependencies to stand in for the requested source context.
+Read the complete relevant sources, interfaces, callers and tests in batches
+that fit the selected model. Preserve useful checkpoints and reload the task
+and relevant code after compaction. Do not carry over token minimums from
+other models or count repeated logs and generated output as source review.
 
 ## Ownership and dependency flow
 

@@ -60,15 +60,20 @@ func publicIPv4(text string) bool {
 	return ip.To4() != nil && ip.String() == text && ip.IsGlobalUnicast() && (&common.SSRFProtection{}).IsIPAccessAllowed(ip)
 }
 
-func discoverInstanceAddress(ctx context.Context, settings model.InstanceDNSSettings, client *http.Client) instanceAddress {
-	if !settings.Enabled {
+func configuredInstanceAddress() instanceAddress {
+	override := strings.TrimSpace(os.Getenv("INSTANCE_PUBLIC_IP"))
+	if override == "" {
 		return instanceAddress{}
 	}
-	if override := strings.TrimSpace(os.Getenv("INSTANCE_PUBLIC_IP")); override != "" {
-		if !publicIPv4(override) {
-			return instanceAddress{Source: "invalid_override"}
-		}
-		return instanceAddress{IP: override, Source: "env"}
+	if !publicIPv4(override) {
+		return instanceAddress{Source: "invalid_override"}
+	}
+	return instanceAddress{IP: override, Source: "env"}
+}
+
+func discoverInstanceAddress(ctx context.Context, settings model.InstanceDNSSettings, client *http.Client) instanceAddress {
+	if address := configuredInstanceAddress(); address.Source != "" || !settings.Enabled {
+		return address
 	}
 	failure := instanceAddress{Source: "unavailable"}
 	endpoint, err := url.Parse(settings.TraceURL)
