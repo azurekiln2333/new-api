@@ -108,12 +108,13 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				if policyErr != nil {
 					continue
 				}
-				target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation)
+				target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation, true)
 				release()
 				if apiErr != nil {
 					continue
 				}
-				_ = target
+				candidate.Allocation = target.allocation
+				entry.candidates[index] = candidate
 				identity := candidate.poolIdentity()
 				if blocked[identity] {
 					continue
@@ -176,7 +177,7 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		if apiErr != nil {
 			continue
 		}
-		target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation)
+		target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation, true)
 		if apiErr != nil {
 			release()
 			continue
