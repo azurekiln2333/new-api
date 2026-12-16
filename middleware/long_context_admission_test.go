@@ -565,72 +565,75 @@ func TestAdmissionCPUQueueCancelTurn(t *testing.T) {
 }
 
 func TestAdmissionCPUQueueRecovery(t *testing.T) {
+	previousConfig := common.GetPerformanceMonitorConfig()
+	defer common.SetPerformanceMonitorConfig(previousConfig)
+	cfg := previousConfig
+	cfg.CPUQueueEnabled = true
+	cfg.CPUQueueMaxLength = 4
+	cfg.CPUQueueMaxWaitSeconds = 60
+	common.SetPerformanceMonitorConfig(cfg)
 	synctest.Test(t, func(t *testing.T) {
-		var busy atomic.Bool
+		var busy, allowHead atomic.Bool
 		busy.Store(true)
 		previous := systemOverload
 		defer func() { systemOverload = previous }()
 		systemOverload = func() *common.SystemOverload {
-			if busy.Load() {
+			if busy.Load() && !allowHead.Swap(false) {
 				return &common.SystemOverload{Resource: "cpu", Code: "system_cpu_overloaded"}
 			}
 			return nil
 		}
 		engine := gin.New()
-		started := make(chan string, 5)
+		started := make(chan string, 16)
 		finish := make(chan struct{})
-		defer func() { close(finish); synctest.Wait() }()
+		var pending sync.WaitGroup
+		defer func() {
+			busy.Store(false)
+			close(finish)
+			pending.Wait()
+		}()
 		engine.POST("/queue", SystemPerformanceCheck(), func(c *gin.Context) {
 			started <- c.Query("id")
 			<-finish
 		})
 		body := overloadBytes(int(admissionGiantRequestBytes))
-		for i := range 4 {
-			go engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/queue?id="+strconv.Itoa(i), bytes.NewReader(body)))
+		launch := func(id string) {
+			pending.Go(func() {
+				engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/queue?id="+id, bytes.NewReader(body)))
+			})
 			synctest.Wait()
 		}
+		for i := range cfg.CPUQueueMaxLength {
+			launch(strconv.Itoa(i))
+		}
+		require.Equal(t, cfg.CPUQueueMaxLength, GetAdmissionStats().Depth)
 		require.Empty(t, started)
 
-		// Once CPU recovers, the head enters immediately and the next request is
-		// paced out even while earlier long-running LLM requests stay in flight.
+		// Renewed pressure after a single admission must pause the remaining FIFO.
+		for i := range 2 {
+			allowHead.Store(true)
+			time.Sleep(cpuQueueOverloadPollInterval)
+			synctest.Wait()
+			require.Len(t, started, 1)
+			assert.Equal(t, strconv.Itoa(i), <-started)
+			launch(strconv.Itoa(i + cfg.CPUQueueMaxLength))
+			require.Equal(t, cfg.CPUQueueMaxLength, GetAdmissionStats().Depth)
+			require.Empty(t, started)
+		}
+
+		// The queue is full and the next poll is a second away. A healthy
+		// arrival must pass and wake the FIFO without waiting for upstream I/O.
+		before := GetGatewayRejections()["cpu_queue_full"]
 		busy.Store(false)
-		time.Sleep(cpuQueueOverloadPollInterval)
+		for i := range 11 {
+			launch("incoming-" + strconv.Itoa(i))
+			time.Sleep(50 * time.Millisecond)
+		}
 		synctest.Wait()
-		require.Len(t, started, 1)
-		assert.Equal(t, "0", <-started)
-
-		time.Sleep(cpuQueueDrainInterval)
-		synctest.Wait()
-		require.Len(t, started, 1)
-		assert.Equal(t, "1", <-started)
-
-		// Renewed CPU pressure pauses draining for remaining queued requests.
-		busy.Store(true)
-		time.Sleep(cpuQueueDrainInterval)
-		synctest.Wait()
-		require.Empty(t, started)
-
-		// After CPU clears again, the remaining backlog drains at the pacing
-		// interval without waiting for long in-flight requests to finish.
-		busy.Store(false)
-		time.Sleep(cpuQueueOverloadPollInterval)
-		synctest.Wait()
-		require.Len(t, started, 1)
-		assert.Equal(t, "2", <-started)
-
-		time.Sleep(cpuQueueDrainInterval)
-		synctest.Wait()
-		require.Len(t, started, 1)
-		assert.Equal(t, "3", <-started)
-
-		// Draining exits immediately once the queue is empty, even while all 4
-		// long-running requests are still open (>5s upstream I/O).
+		assert.Equal(t, before, GetGatewayRejections()["cpu_queue_full"])
+		assert.Zero(t, GetAdmissionStats().Depth)
 		assert.False(t, cpuQueue.draining.Load())
-		time.Sleep(15 * time.Second)
-		go engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/queue?id=4", bytes.NewReader(body)))
-		synctest.Wait()
-		require.Len(t, started, 1)
-		assert.Equal(t, "4", <-started)
+		assert.Len(t, started, 15, "all requests should have reached the still-blocked upstream")
 	})
 }
 
