@@ -131,9 +131,14 @@ const (
 //
 // eventTime is optional: omit it to timestamp the event at enqueue time, or pass
 // the mutation timestamp when the caller already computed it.
+// ErrAuditEventIDRequired is returned when a caller passes an audit draft
+// without an event id: the outbox keys rows by event id, so the obligation
+// cannot be stored and the caller must roll its business transaction back.
+var ErrAuditEventIDRequired = errors.New("audit event id is required")
+
 func EnqueueAuditEventTx(tx *gorm.DB, draft AuditEventDraft, eventTime ...int64) (string, error) {
-	if draft.EventId == "" {
-		return "", nil
+	if strings.TrimSpace(draft.EventId) == "" {
+		return "", ErrAuditEventIDRequired
 	}
 	// The outbox row is durable storage: redact before encoding so no credential
 	// is ever persisted in the queue either.

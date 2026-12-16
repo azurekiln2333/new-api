@@ -40,6 +40,18 @@ func InitBatchUpdater() {
 	})
 }
 
+func batchDeltaSaturate(old, value int) int {
+	sum := old + value
+	if (value > 0 && sum < old) || (value < 0 && sum > old) {
+		common.SysError(common.LogText("batch update overflow: old=%d value=%d", old, value))
+		if value > 0 {
+			return math.MaxInt
+		}
+		return math.MinInt
+	}
+	return sum
+}
+
 func addNewRecord(type_ int, id int, value int) {
 	batchUpdateLocks[type_].Lock()
 	defer batchUpdateLocks[type_].Unlock()
@@ -48,17 +60,24 @@ func addNewRecord(type_ int, id int, value int) {
 		batchUpdateStores[type_][id] = value
 		return
 	}
+	batchUpdateStores[type_][id] = batchDeltaSaturate(old, value)
+}
 
-	sum := old + value
-	if (value > 0 && sum < old) || (value < 0 && sum > old) {
-		common.SysError(common.LogText("batch update overflow: type=%d id=%d old=%d value=%d", type_, id, old, value))
-		if value > 0 {
-			sum = math.MaxInt
-		} else {
-			sum = math.MinInt
-		}
+// requeueBatchDelta puts a delta that could not be written back into the
+// pending store, so a failed flush cannot lose quota, usage, token balance or
+// request-count accounting.
+func requeueBatchDelta(type_ int, id int, value int) {
+	if value == 0 {
+		return
 	}
-	batchUpdateStores[type_][id] = sum
+	batchUpdateLocks[type_].Lock()
+	defer batchUpdateLocks[type_].Unlock()
+	old, ok := batchUpdateStores[type_][id]
+	if !ok {
+		batchUpdateStores[type_][id] = value
+		return
+	}
+	batchUpdateStores[type_][id] = batchDeltaSaturate(old, value)
 }
 
 func batchUpdate() {
@@ -94,12 +113,13 @@ func batchUpdate() {
 		for key, value := range store {
 			switch i {
 			case BatchUpdateTypeTokenQuota:
-				err := increaseTokenQuota(key, value)
-				if err != nil {
-					common.SysLog(common.LogText("failed to batch update token quota: %s", err.Error()))
+				if err := increaseTokenQuota(key, value); err != nil {
+					requeueBatchDelta(i, key, value)
 				}
 			case BatchUpdateTypeChannelUsedQuota:
-				updateChannelUsedQuota(key, value)
+				if err := updateChannelUsedQuota(key, value); err != nil {
+					requeueBatchDelta(i, key, value)
+				}
 			}
 		}
 	}
@@ -119,7 +139,11 @@ func batchUpdate() {
 		userIDs[key] = struct{}{}
 	}
 	for key := range userIDs {
-		updateUserQuotaUsedQuotaAndRequestCount(key, userQuotaStore[key], usedQuotaStore[key], requestCountStore[key])
+		if err := updateUserQuotaUsedQuotaAndRequestCount(key, userQuotaStore[key], usedQuotaStore[key], requestCountStore[key]); err != nil {
+			requeueBatchDelta(BatchUpdateTypeUserQuota, key, userQuotaStore[key])
+			requeueBatchDelta(BatchUpdateTypeUsedQuota, key, usedQuotaStore[key])
+			requeueBatchDelta(BatchUpdateTypeRequestCount, key, requestCountStore[key])
+		}
 	}
 	common.SysLog(common.LogText("batch update finished"))
 }
