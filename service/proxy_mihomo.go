@@ -102,6 +102,7 @@ func (client MihomoClient) Sync(ctx context.Context) (*MihomoSyncResult, error) 
 		name := "managed-node-" + strconv.Itoa(node.Id) + "-" + generationSuffix
 		mapping["name"] = name
 		mapping["server"], mapping["port"], mapping["type"] = node.Server, node.Port, node.Type
+		delete(mapping, "udp")
 		config.Proxies = append(config.Proxies, mapping)
 		password, err := proxy.OpenPassword()
 		if err != nil || len(password) == 0 || len(password) > 255 || len(proxy.Username) == 0 || len(proxy.Username) > 255 {
