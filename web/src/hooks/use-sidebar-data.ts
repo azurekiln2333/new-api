@@ -209,6 +209,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
               ]
             : []),
           {
+            title: t('Proxies'),
+            url: '/proxies',
+            icon: ServerCog,
+            requiredRole: ROLE.SUPER_ADMIN,
+          },
+          {
             title: t('Models'),
             url: '/models/routing',
             activeUrls: ['/models/metadata'],

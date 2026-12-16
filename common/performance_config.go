@@ -24,7 +24,7 @@ func init() {
 		CPUQueueMaxWaitSeconds: 60,
 		CPUThreshold:           90,
 		MemoryThreshold:        90,
-		DiskThreshold:          90,
+		DiskThreshold:          95,
 	})
 }
 

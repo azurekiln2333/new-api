@@ -43,6 +43,9 @@ test('CPU admission settings persist and the monitor reports gateway rejections'
     const stats = await (await statsResponse).json()
     expect(stats.data.admission.oldest_wait_ms).toEqual(expect.any(Number))
     expect(stats.data.admission.oldest_wait_ms).toBeGreaterThanOrEqual(0)
+    expect(stats.data.admission.limit).toBe(23)
+    const queueLimit = page.locator('dt').filter({ hasText: /^Maximum queue length$/ })
+    await expect(queueLimit.locator('xpath=following-sibling::dd')).toHaveText('23')
     const lastWaitValue = page
       .getByText('Last queue wait (ms)', { exact: true })
       .locator('xpath=following-sibling::dd')

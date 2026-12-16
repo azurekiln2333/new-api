@@ -1,0 +1,314 @@
+import { api } from '@/lib/api'
+import { downloadBlob } from '@/lib/download'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+
+import type {
+  ClashImportInput,
+  ClashImportResult,
+  MihomoSettings,
+  ProxyDataPayload,
+  ProxyImportResult,
+  ProxyInput,
+  ProxyBatchCreateResult,
+  ProxyNode,
+  ProxyPage,
+  ProxyQuery,
+  ProxySubscription,
+  ProxyView,
+} from './types'
+
+interface Envelope<T> {
+  success: boolean
+  data?: T
+  message?: string
+  message_key?: string
+}
+
+function resultData<T>(value: Envelope<T>): T {
+  requireServerSuccess(value)
+  if (value.data === undefined || value.data === null) {
+    throw createServerError(value)
+  }
+  return value.data
+}
+
+function proofOptions(proof: string, signal: AbortSignal) {
+  return {
+    signal,
+    singleUseAuthorization: true,
+    headers: { 'X-Security-Proof': proof },
+  }
+}
+
+function toProxyWireInput(
+  input: ProxyInput
+): Omit<ProxyInput, 'clear_username'> {
+  const { clear_username, ...payload } = input
+  if (clear_username) payload.username = ''
+  return payload
+}
+
+export async function getProxies(
+  params: ProxyQuery,
+  signal?: AbortSignal
+): Promise<ProxyPage<ProxyView>> {
+  const response = await api.get<Envelope<ProxyPage<ProxyView>>>(
+    '/api/proxy/',
+    {
+      params,
+      signal,
+      disableDuplicate: true,
+    }
+  )
+  return resultData(response.data)
+}
+
+export async function getProxy(
+  id: number,
+  signal?: AbortSignal
+): Promise<ProxyView> {
+  const response = await api.get<Envelope<ProxyView>>(`/api/proxy/${id}`, {
+    signal,
+    disableDuplicate: true,
+  })
+  return resultData(response.data)
+}
+
+export async function saveProxy(
+  id: number | undefined,
+  input: ProxyInput,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyView> {
+  const options = proofOptions(proof, signal)
+  const wireInput = toProxyWireInput(input)
+  const response =
+    id === undefined
+      ? await api.post<Envelope<ProxyView>>('/api/proxy/', wireInput, options)
+      : await api.put<Envelope<ProxyView>>(
+          `/api/proxy/${id}`,
+          wireInput,
+          options
+        )
+  return resultData(response.data)
+}
+
+export async function deleteProxy(
+  id: number,
+  proof: string,
+  signal: AbortSignal
+): Promise<void> {
+  const response = await api.delete<Envelope<unknown>>(
+    `/api/proxy/${id}`,
+    proofOptions(proof, signal)
+  )
+  requireServerSuccess(response.data)
+}
+
+export async function batchDeleteProxies(
+  ids: number[],
+  proof: string,
+  signal: AbortSignal
+): Promise<number> {
+  const response = await api.post<Envelope<number>>(
+    '/api/proxy/batch/delete',
+    { ids },
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function batchCreateProxies(
+  data: string,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyBatchCreateResult> {
+  const response = await api.post<Envelope<ProxyBatchCreateResult>>(
+    '/api/proxy/batch/create',
+    { data },
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function testProxy(
+  id: number,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyTestResult> {
+  const response = await api.post<Envelope<ProxyTestResult>>(
+    `/api/proxy/${id}/test`,
+    {},
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function checkProxyQuality(
+  id: number,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyQualityResult> {
+  const response = await api.post<Envelope<ProxyQualityResult>>(
+    `/api/proxy/${id}/quality`,
+    {},
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+/** Accept the raw sub2api DataPayload restricted to its proxy-only subset. */
+export async function importProxies(
+  payload: ProxyDataPayload,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyImportResult> {
+  const response = await api.post<Envelope<ProxyImportResult>>(
+    '/api/proxy/import',
+    payload,
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function exportProxies(
+  ids: number[],
+  proof: string,
+  signal: AbortSignal
+): Promise<void> {
+  const response = await api.post<Blob>(
+    '/api/proxy/export',
+    { ids },
+    {
+      ...proofOptions(proof, signal),
+      responseType: 'blob',
+    }
+  )
+  const contentDisposition = response.headers['content-disposition'] as
+    | string
+    | undefined
+  const filename =
+    contentDisposition?.match(/filename="?([^";]+)"?/i)?.[1] ?? 'proxies.json'
+  downloadBlob(filename, response.data)
+}
+
+export async function getProxySubscriptions(
+  page = 1,
+  signal?: AbortSignal
+): Promise<ProxyPage<ProxySubscription>> {
+  const response = await api.get<Envelope<ProxyPage<ProxySubscription>>>(
+    '/api/proxy/subscriptions',
+    { params: { p: page, page_size: 100 }, signal, disableDuplicate: true }
+  )
+  return resultData(response.data)
+}
+
+export async function getProxyNodes(
+  id: number,
+  page = 1,
+  signal?: AbortSignal
+): Promise<ProxyPage<ProxyNode>> {
+  const response = await api.get<Envelope<ProxyPage<ProxyNode>>>(
+    `/api/proxy/subscriptions/${id}/nodes`,
+    { params: { p: page, page_size: 100 }, signal, disableDuplicate: true }
+  )
+  return resultData(response.data)
+}
+
+export async function getMihomoSettings(
+  signal?: AbortSignal
+): Promise<MihomoSettings> {
+  const response = await api.get<Envelope<MihomoSettings>>(
+    '/api/proxy/mihomo',
+    {
+      signal,
+      disableDuplicate: true,
+    }
+  )
+  return resultData(response.data)
+}
+
+export async function importClash(
+  input: ClashImportInput,
+  proof: string,
+  signal: AbortSignal
+): Promise<ClashImportResult> {
+  const response = await api.post<Envelope<ClashImportResult>>(
+    '/api/proxy/subscriptions/import',
+    input,
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function setProxyNodeEnabled(
+  id: number,
+  enabled: boolean,
+  proof: string,
+  signal: AbortSignal
+): Promise<ProxyNode> {
+  const response = await api.post<Envelope<ProxyNode>>(
+    `/api/proxy/nodes/${id}/enable`,
+    { enabled },
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function saveMihomoSettings(
+  input: Partial<MihomoSettings> & { secret?: string; clear_secret?: boolean },
+  proof: string,
+  signal: AbortSignal
+): Promise<MihomoSettings> {
+  const response = await api.put<Envelope<MihomoSettings>>(
+    '/api/proxy/mihomo',
+    input,
+    proofOptions(proof, signal)
+  )
+  return resultData(response.data)
+}
+
+export async function synchronizeMihomo(
+  proof: string,
+  signal: AbortSignal
+): Promise<{ enabled: boolean; applied: number }> {
+  const response = await api.post<
+    Envelope<{ enabled: boolean; applied: number }>
+  >('/api/proxy/mihomo/sync', {}, proofOptions(proof, signal))
+  return resultData(response.data)
+}
+
+export interface ProxyTestResult {
+  success: boolean
+  latency_ms: number
+  exit_ip: string
+  country: string
+  country_code?: string
+  region?: string
+  city?: string
+  checked_at: number
+}
+
+export interface ProxyQualityResult {
+  proxy_id: number
+  exit_ip: string
+  country: string
+  country_code?: string
+  score: number
+  grade: string
+  passed_count: number
+  warn_count: number
+  failed_count: number
+  challenge_count: number
+  checked_at: number
+  items: {
+    target: string
+    status: string
+    http_status: number
+    latency_ms: number
+    error_class?: string
+  }[]
+}

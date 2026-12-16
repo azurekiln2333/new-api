@@ -56,10 +56,28 @@ var announcementPublicationMutex sync.Mutex
 var requestContentCapacityPublicationMutex sync.Mutex
 
 func AllOption() ([]*Option, error) {
+	if DB == nil {
+		return nil, ErrProxyStorage
+	}
 	var options []*Option
-	var err error
-	err = DB.Find(&options).Error
-	return options, err
+	if DB.Session(&gorm.Session{Logger: logger.Discard}).Not(map[string]any{"key": proxyMihomoOptionKeys}).Find(&options).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	keys := make([]string, 0, len(options))
+	for _, option := range options {
+		keys = append(keys, option.Key)
+	}
+	private, err := proxyMihomoOptionKeysFor(DB, keys)
+	if err != nil {
+		return nil, err
+	}
+	public := options[:0]
+	for _, option := range options {
+		if _, excluded := private[option.Key]; !excluded {
+			public = append(public, option)
+		}
+	}
+	return public, nil
 }
 
 func InitOptionMap() {
@@ -257,6 +275,15 @@ func LoadOptionsFromDatabase() error {
 	announcementPublicationMutex.Lock()
 	defer announcementPublicationMutex.Unlock()
 	options, err := AllOption()
+	common.OptionMapRWMutex.RLock()
+	previousOptions := maps.Clone(common.OptionMap)
+	common.OptionMapRWMutex.RUnlock()
+	var publicOptions map[string]string
+	if err == nil {
+		// Classify the old publication too: skipping restored private rows does
+		// not remove an alias which an earlier build already hydrated.
+		publicOptions, err = FilterProxyMihomoOptions(previousOptions)
+	}
 	if err != nil {
 		// An uncertain reload cannot authorize capacity eviction.
 		requestContentCapacityPublicationMutex.Lock()
@@ -266,6 +293,13 @@ func LoadOptionsFromDatabase() error {
 		requestContentCapacityPublicationMutex.Unlock()
 		return err
 	}
+	common.OptionMapRWMutex.Lock()
+	for key := range previousOptions {
+		if _, public := publicOptions[key]; !public {
+			delete(common.OptionMap, key)
+		}
+	}
+	common.OptionMapRWMutex.Unlock()
 	defer func() {
 		if err := refreshRequestPolicySnapshot(); err != nil {
 			common.SysError(common.LogText("invalid request policy: %s", err.Error()))
@@ -324,6 +358,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
+	if IsProxyMihomoOption(key) {
+		return ErrProxyInvalid
+	}
 	if IsCPAOption(key) || key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
@@ -493,7 +530,7 @@ func UpdateOption(key string, value string) error {
 		writeDB = DB.Session(&gorm.Session{Logger: logger.Discard})
 	}
 	if err := writeDB.Transaction(func(tx *gorm.DB) error {
-		if err := writeNonCPAOption(tx, key, value); err != nil {
+		if err := writeNonProxyMihomoOption(tx, Option{Key: key, Value: value}); err != nil {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicOptions)
@@ -558,7 +595,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		for k, v := range values {
 			// Same portable checked upsert as UpdateOption: a failed write aborts
 			// the transaction instead of being silently ignored.
-			if err := writeNonCPAOption(tx, k, v); err != nil {
+			if err := writeNonProxyMihomoOption(tx, Option{Key: k, Value: v}); err != nil {
 				return err
 			}
 		}
@@ -649,7 +686,7 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 			if allowAuditRetention {
 				err = writeAuditRetentionOption(tx, option.Key, option.Value)
 			} else {
-				err = writeNonCPAOption(tx, option.Key, option.Value)
+				err = writeNonProxyMihomoOption(tx, option)
 			}
 			if err != nil {
 				return &OptionUpdateError{Key: option.Key, Err: err}
@@ -776,9 +813,19 @@ func updateOptionMap(key string, value string) error {
 }
 
 func updateOptionMapLocked(key string, value string) (err error) {
+	if IsProxyMihomoOption(key) {
+		delete(common.OptionMap, key)
+		return nil
+	}
 	if IsCPAOption(key) || key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		delete(common.OptionMap, key)
 		return nil
+	}
+	// A committed ordinary save may publish before the first full hydration
+	// created the runtime snapshot (tests and early startup callers do this).
+	// Deleting from a nil map is safe, assigning to one is not.
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
 	}
 	common.OptionMap[key] = value
 
