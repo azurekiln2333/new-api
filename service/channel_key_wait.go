@@ -40,8 +40,6 @@ type channelPoolWaitReservation struct {
 	allocation model.ChannelAllocation
 	pool       channelCapacityPool
 	limit      int
-	generation int64
-	initialize int
 	policy     *channelPoolPolicy
 	release    func()
 }
@@ -110,13 +108,12 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				if policyErr != nil {
 					continue
 				}
-				current, exists := policy.allocation(candidate.Allocation.EntryID)
+				target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation)
 				release()
-				if !exists {
+				if apiErr != nil {
 					continue
 				}
-				candidate.Allocation = current
-				entry.candidates[index] = candidate
+				_ = target
 				identity := candidate.poolIdentity()
 				if blocked[identity] {
 					continue
@@ -179,32 +176,23 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		if apiErr != nil {
 			continue
 		}
-		poolID, limit, generation, initialize := policy.target(candidate.Allocation.EntryID)
-		if generation == 0 {
+		target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation)
+		if apiErr != nil {
 			release()
 			continue
 		}
-		current, exists := policy.allocation(candidate.Allocation.EntryID)
-		if !exists {
-			release()
-			continue
-		}
-		candidate.Allocation = current
+		candidate.Allocation = target.allocation
 		entry.candidates[index] = candidate
 		if seen[candidate.poolIdentity()] {
 			release()
 			continue
 		}
 		seen[candidate.poolIdentity()] = true
-		if poolID != candidate.poolIdentity().entryID {
-			release()
-			continue
-		}
-		reserved := channelPoolWaitReservation{allocation: candidate.Allocation, pool: candidate.poolIdentity(), limit: limit, generation: generation, policy: policy, release: release}
-		if initialize {
-			reserved.initialize = 1
-		}
-		reservations = append(reservations, reserved)
+		// Stale or deleted entries that fail to resolve are skipped without
+		// releasing the valid reservation ahead of them; they never occupy a
+		// pool identity, so the FIFO order of the remaining candidates holds.
+		resolved := ChannelWaitCandidate{ChannelID: target.allocation.ChannelID, Allocation: target.allocation}
+		reservations = append(reservations, channelPoolWaitReservation{allocation: target.allocation, pool: resolved.poolIdentity(), limit: target.limit, policy: policy, release: release})
 	}
 	if len(reservations) == 0 {
 		return nil
@@ -223,8 +211,8 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, channelPoolPolicies.bootID}
 	for _, reserved := range reservations {
 		candidate := ChannelWaitCandidate{ChannelID: reserved.allocation.ChannelID, Allocation: reserved.allocation}
-		keys = append(keys, candidate.queueKey(), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID), channelCapacityKey(reserved.pool.channelID), channelCapacityControlKey(reserved.pool.channelID), candidate.busyKey())
-		args = append(args, reserved.limit, reserved.generation, reserved.initialize, reserved.pool.entryID, reserved.allocation.EntryID)
+		keys = append(keys, candidate.queueKey(), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID), channelCapacityKey(reserved.pool.channelID), candidate.busyKey())
+		args = append(args, reserved.limit, reserved.allocation.EntryID)
 	}
 	return &channelPoolWaitAttempt{reservations: reservations, owner: owner, started: time.Now(), command: pipe.Eval(ctx, channelPoolWaitAcquireLua, keys, args...)}
 }
@@ -246,12 +234,9 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 		if err != nil {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionCleanupTimeout)
 			member := fmt.Sprintf("%s|%d", owner, reserved.allocation.EntryID)
-			_, _ = channelPoolReleaseScript.Run(cleanupCtx, c.client, []string{channelCapacityKey(reserved.pool.channelID), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID), channelCapacityControlKey(reserved.pool.channelID)}, member, reserved.generation, reserved.pool.entryID).Result()
+			_, _ = channelPoolReleaseScript.Run(cleanupCtx, c.client, []string{channelCapacityKey(reserved.pool.channelID), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID)}, member).Result()
 			_, _ = channelWaitProbeScript.Run(cleanupCtx, c.client, []string{ChannelWaitCandidate{ChannelID: reserved.pool.channelID, Allocation: reserved.allocation}.busyKey()}, member, "release", channelWaitNotifications).Result()
 			cleanupCancel()
-		}
-		if len(result) == 2 && result[0] == -2 && result[1] == int64(index+1) {
-			reserved.policy.drain(entry.ctx)
 		}
 		reserved.release()
 	}
@@ -270,7 +255,7 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 	// The random owner itself remains unchanged across replay and release.
 	lease := newChannelCapacityLease(entry.leaseCtx, reserved.pool.channelID)
 	lease.client, lease.key, lease.owner, lease.done = c.client, channelCapacityKey(reserved.pool.channelID), owner, make(chan struct{})
-	lease.pool, lease.poolKey, lease.poolGeneration = &reserved.pool, channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID), reserved.generation
+	lease.pool, lease.poolKey = &reserved.pool, channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID)
 	reserved.policy.attachLease(lease, reserved.release)
 	lease.leaseExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())
 	lease.waitCoordinator = c
@@ -313,6 +298,11 @@ end
 return 1
 `
 
+// Candidate blocks: KEYS[4+(index-1)*4 .. +3] are queue, pool owner ZSET,
+// member ZSET (channelCapacityKey), busy gate; ARGV[6+(index-1)*2 .. +1] are
+// limit and entryID. The live ZSETs are authoritative: no generation or
+// recorded count is consulted, and a stale gate or dead boot never blocks the
+// head ticket.
 const channelPoolWaitAcquireLua = `
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
@@ -320,50 +310,29 @@ local receipt=redis.call('HMGET',KEYS[3],'owner','index','probe')
 if receipt[1] then
   local index=tonumber(receipt[2])
   local probe=tonumber(receipt[3])
-  if receipt[1]~=ARGV[2] or not index or index<1 or index>(#KEYS-3)/5 or (probe~=0 and probe~=1) then return {-2,0} end
-  local i=4+(index-1)*5
-  local a=6+(index-1)*5
-  local member=ARGV[2]..'|'..ARGV[a+4]
-  if redis.call('HGET',KEYS[i+3],'retired:'..ARGV[5])=='1' then return {-3,index} end
-  if redis.call('HGET',KEYS[i+3],'generation')~=ARGV[a+1] then return {-2,index} end
+  if receipt[1]~=ARGV[2] or not index or index<1 or index>(#KEYS-3)/4 or (probe~=0 and probe~=1) then return {-2,0} end
+  local i=4+(index-1)*4
+  local a=6+(index-1)*2
+  local member=ARGV[2]..'|'..ARGV[a+1]
   local ownerKey=KEYS[i+1]
   if tonumber(ARGV[a])<=0 then ownerKey=KEYS[i+2] end
   local expiry=redis.call('ZSCORE',ownerKey,member)
   if not expiry or tonumber(expiry)<=now then return {-2,index} end
   if probe==1 then
-    local gate=redis.call('HMGET',KEYS[i+4],'probe','probe_until')
+    local gate=redis.call('HMGET',KEYS[i+3],'probe','probe_until')
     if gate[1]~=member or (tonumber(gate[2]) or 0)<=now then return {-2,index} end
   end
   return {index,probe}
 end
 local expiry=redis.call('ZSCORE',KEYS[1],ARGV[1])
 if not expiry or tonumber(expiry)<=now then return {-1,0} end
-for i=4,#KEYS,5 do
-  local index=(i-4)/5+1
-  local a=6+(index-1)*5
-  local member=ARGV[2]..'|'..ARGV[a+4]
-  local generation=redis.call('HGET',KEYS[i+3],'generation')
-  if redis.call('HGET',KEYS[i+3],'retired:'..ARGV[5])=='1' then return {-3,index} end
-  if not generation then
-    if ARGV[a+2]~='1' then return {-2,index} end
-    redis.call('HSET',KEYS[i+3],'generation',ARGV[a+1])
-  elseif tonumber(generation)<tonumber(ARGV[a+1]) then
-    redis.call('HSET',KEYS[i+3],'generation',ARGV[a+1])
-  elseif generation~=ARGV[a+1] then return {-2,index} end
-  local field=ARGV[a+3]
-  if redis.call('HGET',KEYS[i+3],field..':generation')~=ARGV[a+1] then
-    redis.call('DEL',KEYS[i+1])
-    redis.call('HSET',KEYS[i+3],field..':generation',ARGV[a+1],field..':count',0)
-  end
-  local count=tonumber(redis.call('HGET',KEYS[i+3],field..':count') or '0')
-  if redis.call('EXISTS',KEYS[i+1])==0 and count>0 and ARGV[a+2]~='1' then return {-2,index} end
-  local removed=redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
-  local current=redis.call('ZCARD',KEYS[i+1])
-  if removed>0 or current~=count then
-    if ARGV[a+2]~='1' then return {-2,index} end
-    count=current
-    redis.call('HSET',KEYS[i+3],field..':count',count)
-  end
+for i=4,#KEYS,4 do
+  local index=(i-4)/4+1
+  local a=6+(index-1)*2
+  local limit=tonumber(ARGV[a])
+  local member=ARGV[2]..'|'..ARGV[a+1]
+  redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
+  redis.call('ZREMRANGEBYSCORE',KEYS[i+2],'-inf',now)
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do
     local alive=redis.call('ZSCORE',KEYS[1],head)
@@ -372,26 +341,25 @@ for i=4,#KEYS,5 do
     head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   end
   if head==ARGV[1] then
-    local gate=redis.call('HMGET',KEYS[i+4],'until','probe_until')
-    local limit=tonumber(ARGV[a])
+    local gate=redis.call('HMGET',KEYS[i+3],'until','probe_until')
+    local count=redis.call('ZCARD',KEYS[i+1])
     if now>=(tonumber(gate[1]) or 0) and now>=(tonumber(gate[2]) or 0) and (limit<=0 or count<limit) then
       if limit>0 then
         redis.call('ZADD',KEYS[i+1],now+tonumber(ARGV[3]),member)
         redis.call('PEXPIRE',KEYS[i+1],ARGV[3])
-        redis.call('HSET',KEYS[i+3],field..':count',count+1)
       end
       redis.call('ZADD',KEYS[i+2],now+tonumber(ARGV[3]),member)
       redis.call('PEXPIRE',KEYS[i+2],ARGV[3])
       local probe=0
       if gate[1] then
-        redis.call('HSET',KEYS[i+4],'probe',member,'probe_until',now+tonumber(ARGV[3]))
-        redis.call('PEXPIRE',KEYS[i+4],600000)
+        redis.call('HSET',KEYS[i+3],'probe',member,'probe_until',now+tonumber(ARGV[3]))
+        redis.call('PEXPIRE',KEYS[i+3],600000)
         probe=1
       end
       redis.call('HSET',KEYS[3],'owner',ARGV[2],'index',index,'probe',probe)
       redis.call('PEXPIRE',KEYS[3],ARGV[3])
       redis.call('ZREM',KEYS[1],ARGV[1]); redis.call('ZREM',KEYS[2],ARGV[1])
-      for j=4,#KEYS,5 do redis.call('ZREM',KEYS[j],ARGV[1]) end
+      for j=4,#KEYS,4 do redis.call('ZREM',KEYS[j],ARGV[1]) end
       redis.call('PUBLISH',ARGV[4],'grant')
       return {index,probe}
     end
