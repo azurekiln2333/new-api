@@ -322,6 +322,13 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 		}
 		return channelWaitContextError(entry.ctx)
 	}
+	if globalChannelWaitShuttingDown.Load() {
+		c.mu.Unlock()
+		if c.client != nil {
+			c.removeRedis(entry)
+		}
+		return channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	defer c.mu.Unlock()
 	if c.client == nil {
 		userCount := 0

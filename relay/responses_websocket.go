@@ -1206,7 +1206,7 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 					code = err.(*websocket.CloseError).Code
 				}
-				s.releaseIdleConnectionLease()
+				s.releaseIdleConnectionLease(target)
 				s.shutdown(code, "upstream connection closed")
 				return
 			}
@@ -1235,12 +1235,18 @@ func (s *responsesWSSession) tryReserveCurrent(state *responsesWSCallState) bool
 }
 
 // releaseIdleConnectionLease frees the upstream slot once an idle upstream
-// socket has closed and the session is shutting down for that reason.
-func (s *responsesWSSession) releaseIdleConnectionLease() {
+// socket has closed and the session is shutting down for that reason. Only the
+// lease belonging to closedTarget is released, preventing a closing reader from
+// releasing a lease installed for a newer target connection.
+func (s *responsesWSSession) releaseIdleConnectionLease(closedTarget *websocket.Conn) {
 	if s.ctx.Err() != nil {
 		return
 	}
 	s.connectionMu.Lock()
+	if s.target != closedTarget {
+		s.connectionMu.Unlock()
+		return
+	}
 	lease := s.targetLease
 	s.targetLease = nil
 	stop := s.stopLeaseClose

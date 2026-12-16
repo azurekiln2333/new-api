@@ -122,20 +122,19 @@ const (
 	AuditDeliveryTimeout = 10 * time.Second
 )
 
-// EnqueueAuditEventTx writes one audit obligation on the caller's transaction and
-// returns the event id. It joins the business commit, so a committed write can
-// never lose its audit event, and an enqueue failure rolls the business write back.
-//
-// An empty draft.EventId keeps the previous "no audit" behaviour for callers that
-// do not opt in. Otherwise exactly one row is written per business transaction.
-//
-// eventTime is optional: omit it to timestamp the event at enqueue time, or pass
-// the mutation timestamp when the caller already computed it.
 // ErrAuditEventIDRequired is returned when a caller passes an audit draft
 // without an event id: the outbox keys rows by event id, so the obligation
 // cannot be stored and the caller must roll its business transaction back.
 var ErrAuditEventIDRequired = errors.New("audit event id is required")
 
+// EnqueueAuditEventTx writes one audit obligation on the caller's transaction and
+// returns the event id. It joins the business commit, so a committed write can
+// never lose its audit event, and an enqueue failure rolls the business write back.
+//
+// draft.EventId is required; a blank event id returns ErrAuditEventIDRequired.
+//
+// eventTime is optional: omit it to timestamp the event at enqueue time, or pass
+// the mutation timestamp when the caller already computed it.
 func EnqueueAuditEventTx(tx *gorm.DB, draft AuditEventDraft, eventTime ...int64) (string, error) {
 	if strings.TrimSpace(draft.EventId) == "" {
 		return "", ErrAuditEventIDRequired
