@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,95 @@ const (
 	UpstreamErrorMessagesOption = "UpstreamErrorMessages"
 )
 
+// UpstreamErrorMessagesOption stores per-category overrides; the custom rules
+// below store administrator-defined matching. Neither forwards upstream text.
+const UpstreamErrorCustomRulesOption = "UpstreamErrorCustomRules"
+
+const (
+	RelayApiEnabledOption          = "RelayApiEnabled"
+	RelayApiDisabledMessageOption  = "RelayApiDisabledMessage"
+	DefaultRelayApiDisabledMessage = "API service is temporarily unavailable for maintenance"
+	maxUpstreamErrorCustomRules    = 50
+)
+
+// UpstreamErrorCustomRule matches a structured upstream error and chooses the
+// safe response shown to the client. It never overrides retry/health unless
+// skip_retry or skip_auto_disable is set.
+type UpstreamErrorCustomRule struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Enabled          bool   `json:"enabled"`
+	MatchStatusCodes string `json:"match_status_codes"`
+	MatchType        string `json:"match_type"`
+	MatchPattern     string `json:"match_pattern"`
+	ChannelIDs       []int  `json:"channel_ids,omitempty"`
+	ResponseStatus   int    `json:"response_status"`
+	ResponseCode     string `json:"response_code"`
+	ResponseMessage  string `json:"response_message"`
+	SkipRetry        bool   `json:"skip_retry"`
+	SkipAutoDisable  bool   `json:"skip_auto_disable"`
+
+	expression   *regexp.Regexp
+	statusCodes  map[int]struct{}
+	channelIDSet map[int]struct{}
+}
+
+func (rule *UpstreamErrorCustomRule) matchesChannel(channelID int) bool {
+	if rule == nil {
+		return false
+	}
+	if len(rule.channelIDSet) == 0 {
+		return true
+	}
+	if channelID <= 0 {
+		return false
+	}
+	_, ok := rule.channelIDSet[channelID]
+	return ok
+}
+
+// MatchUpstreamErrorCustomRules returns the first enabled rule (in configured
+// order) whose status and text match. It ignores whether the status was a real
+// HTTP response so SSE/WS events and HTTP errors classify identically.
+func (snapshot *RequestPolicySnapshot) MatchUpstreamErrorCustomRules(status int, code, errorType, message string, channelID int) *UpstreamErrorCustomRule {
+	if snapshot == nil || len(snapshot.UpstreamErrorCustomRules) == 0 {
+		return nil
+	}
+	texts := []string{message, code, errorType}
+	for index := range snapshot.UpstreamErrorCustomRules {
+		rule := &snapshot.UpstreamErrorCustomRules[index]
+		if !rule.Enabled || !rule.matchesChannel(channelID) {
+			continue
+		}
+		if len(rule.statusCodes) > 0 {
+			if _, ok := rule.statusCodes[status]; !ok {
+				continue
+			}
+		}
+		matched := false
+		if rule.expression != nil {
+			for _, text := range texts {
+				if text != "" && rule.expression.MatchString(text) {
+					matched = true
+					break
+				}
+			}
+		} else {
+			pattern := strings.ToLower(rule.MatchPattern)
+			for _, text := range texts {
+				if text != "" && strings.Contains(strings.ToLower(text), pattern) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			return rule
+		}
+	}
+	return nil
+}
+
 var upstreamErrorMessageDefinitions = [...]struct {
 	category   UpstreamErrorCategory
 	messageKey string
@@ -70,6 +160,9 @@ type RequestPolicySnapshot struct {
 	DisableKeywords                 []string
 	AutoDisable                     bool
 	UpstreamErrorMessages           map[UpstreamErrorCategory]string
+	UpstreamErrorCustomRules        []UpstreamErrorCustomRule
+	RelayApiEnabled                 bool
+	RelayApiDisabledMessage         string
 	Options                         map[string]string
 }
 
@@ -110,6 +203,333 @@ func (snapshot *RequestPolicySnapshot) UpstreamErrorMessageDescriptors(language 
 		})
 	}
 	return descriptors
+}
+
+// parseUpstreamErrorCustomRules validates every rule and compiles its matcher
+// once per snapshot. Unknown JSON fields, oversized values and unsafe patterns
+// reject the entire option so a bad save never reaches the runtime snapshot.
+func parseUpstreamErrorCustomRules(value string) ([]UpstreamErrorCustomRule, error) {
+	invalid := common.NewMessage("Invalid parameters")
+	if len(value) > 128*1024 || !utf8.ValidString(value) {
+		return nil, invalid
+	}
+	if strings.TrimSpace(value) == "" {
+		value = "[]"
+	}
+	var rawRules []map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(value, &rawRules); err != nil {
+		return nil, invalid
+	}
+	if len(rawRules) > maxUpstreamErrorCustomRules {
+		return nil, invalid
+	}
+	rules := make([]UpstreamErrorCustomRule, 0, len(rawRules))
+	seenIDs := make(map[string]struct{}, len(rawRules))
+	for _, raw := range rawRules {
+		if raw == nil {
+			return nil, invalid
+		}
+		rule, err := parseUpstreamErrorCustomRule(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, duplicate := seenIDs[rule.ID]; duplicate {
+			return nil, invalid
+		}
+		seenIDs[rule.ID] = struct{}{}
+		rules = append(rules, rule)
+	}
+	encoded, err := common.Marshal(rules)
+	if err != nil || len(encoded) > 128*1024 {
+		return nil, invalid
+	}
+	return rules, nil
+}
+
+func parseUpstreamErrorCustomRule(raw map[string]json.RawMessage) (UpstreamErrorCustomRule, error) {
+	invalid := common.NewMessage("Invalid parameters")
+	rule := UpstreamErrorCustomRule{Enabled: true}
+	for key := range raw {
+		switch key {
+		case "id", "name", "enabled", "match_status_codes", "match_type", "match_pattern", "channel_ids", "response_status", "response_code", "response_message", "skip_retry", "skip_auto_disable":
+		default:
+			return rule, invalid
+		}
+	}
+	decode := func(key string, target any) error {
+		value, exists := raw[key]
+		if !exists {
+			return nil
+		}
+		if err := common.Unmarshal(value, target); err != nil {
+			return invalid
+		}
+		return nil
+	}
+	for _, field := range []struct {
+		key    string
+		target any
+	}{
+		{"id", &rule.ID}, {"name", &rule.Name}, {"enabled", &rule.Enabled},
+		{"match_type", &rule.MatchType}, {"match_pattern", &rule.MatchPattern},
+		{"response_status", &rule.ResponseStatus}, {"response_code", &rule.ResponseCode},
+		{"response_message", &rule.ResponseMessage}, {"skip_retry", &rule.SkipRetry},
+		{"skip_auto_disable", &rule.SkipAutoDisable},
+	} {
+		if err := decode(field.key, field.target); err != nil {
+			return rule, err
+		}
+	}
+	if !validCustomRuleIdentifier(rule.ID) {
+		return rule, invalid
+	}
+	if strings.TrimSpace(rule.Name) == "" || len(rule.Name) > 128 || !validCustomRuleText(rule.Name) {
+		return rule, invalid
+	}
+	switch rule.MatchType {
+	case "", "contains":
+		rule.MatchType = "contains"
+	case "regex":
+	default:
+		return rule, invalid
+	}
+	if strings.TrimSpace(rule.MatchPattern) == "" || len(rule.MatchPattern) > 512 || !utf8.ValidString(rule.MatchPattern) {
+		return rule, invalid
+	}
+	for _, character := range rule.MatchPattern {
+		if unicode.IsControl(character) {
+			return rule, invalid
+		}
+	}
+	if rule.MatchType == "regex" {
+		if !safeRegexPattern(rule.MatchPattern) {
+			return rule, invalid
+		}
+		expression, err := regexp.Compile(rule.MatchPattern)
+		if err != nil {
+			return rule, invalid
+		}
+		rule.expression = expression
+	}
+	if strings.TrimSpace(rule.ResponseCode) == "" {
+		rule.ResponseCode = "upstream_custom_error"
+	}
+	if !validCustomRuleIdentifier(rule.ResponseCode) {
+		return rule, invalid
+	}
+	if strings.TrimSpace(rule.ResponseMessage) == "" || utf8.RuneCountInString(rule.ResponseMessage) > 1024 || !validCustomRuleText(rule.ResponseMessage) {
+		return rule, invalid
+	}
+	if rule.ResponseStatus != 0 && (rule.ResponseStatus < 400 || rule.ResponseStatus > 599) {
+		return rule, invalid
+	}
+	if value, exists := raw["match_status_codes"]; exists {
+		codes, err := parseCustomRuleStatusCodes(value)
+		if err != nil {
+			return rule, err
+		}
+		if len(codes) > 0 {
+			rule.MatchStatusCodes = formatCustomRuleStatusCodes(codes)
+			rule.statusCodes = codes
+		}
+	}
+	if value, exists := raw["channel_ids"]; exists && string(value) != "null" {
+		var ids []int
+		if err := common.Unmarshal(value, &ids); err != nil || len(ids) > 500 {
+			return rule, invalid
+		}
+		rule.channelIDSet = make(map[int]struct{}, len(ids))
+		for _, id := range ids {
+			if id <= 0 {
+				return rule, invalid
+			}
+			if _, exists := rule.channelIDSet[id]; !exists {
+				rule.channelIDSet[id] = struct{}{}
+				rule.ChannelIDs = append(rule.ChannelIDs, id)
+			}
+		}
+	}
+	return rule, nil
+}
+
+func validCustomRuleIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > 64 {
+		return false
+	}
+	for _, character := range value {
+		if character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '_' || character == ':' || character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validCustomRuleText(value string) bool {
+	if !utf8.ValidString(value) {
+		return false
+	}
+	for _, character := range value {
+		if unicode.IsControl(character) || unicode.In(character, unicode.Cf) {
+			return false
+		}
+	}
+	return true
+}
+
+// safeRegexPattern rejects backreferences and nested quantifiers (a group that
+// already repeats being repeated again), the classic catastrophic-backtracking
+// constructs. The project regexp engine is linear for ordinary patterns; this
+// lexical guard refuses stacked repetition regardless.
+func safeRegexPattern(pattern string) bool {
+	if strings.Count(pattern, "(") > 64 {
+		return false
+	}
+	inClass := false
+	groupHasQuantifier := []bool{false}
+	previousQuantified := false
+	for index := 0; index < len(pattern); index++ {
+		character := pattern[index]
+		if character == '\\' {
+			if index+1 < len(pattern) && strings.ContainsRune("123456789", rune(pattern[index+1])) {
+				return false
+			}
+			index++
+			previousQuantified = false
+			continue
+		}
+		if inClass {
+			if character == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch character {
+		case '[':
+			inClass = true
+			previousQuantified = false
+		case '(':
+			groupHasQuantifier = append(groupHasQuantifier, false)
+			previousQuantified = false
+		case ')':
+			if len(groupHasQuantifier) > 1 {
+				nested := groupHasQuantifier[len(groupHasQuantifier)-1]
+				groupHasQuantifier = groupHasQuantifier[:len(groupHasQuantifier)-1]
+				if nested {
+					groupHasQuantifier[len(groupHasQuantifier)-1] = true
+				}
+			}
+			previousQuantified = false
+		case '*', '+', '?':
+			if previousQuantified || groupHasQuantifier[len(groupHasQuantifier)-1] {
+				return false
+			}
+			previousQuantified = true
+		case '{':
+			if !validRegexRepeatPattern(pattern, index) || previousQuantified || groupHasQuantifier[len(groupHasQuantifier)-1] {
+				return false
+			}
+			previousQuantified = true
+		case '|':
+			previousQuantified = false
+		default:
+			previousQuantified = false
+		}
+	}
+	return true
+}
+
+func validRegexRepeatPattern(pattern string, start int) bool {
+	for index := start + 1; index < len(pattern); index++ {
+		character := pattern[index]
+		if character == '}' {
+			return index > start+1
+		}
+		if (character >= '0' && character <= '9') || character == ',' {
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+func parseCustomRuleStatusCodes(value json.RawMessage) (map[int]struct{}, error) {
+	invalid := common.NewMessage("Invalid parameters")
+	var text string
+	if err := common.Unmarshal(value, &text); err != nil {
+		var list []int
+		if err := common.Unmarshal(value, &list); err != nil {
+			return nil, invalid
+		}
+		parts := make([]string, 0, len(list))
+		for _, code := range list {
+			parts = append(parts, strconv.Itoa(code))
+		}
+		text = strings.Join(parts, ",")
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
+	codes := make(map[int]struct{})
+	for part := range strings.SplitSeq(text, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, invalid
+		}
+		lowText, highText, hasRange := strings.Cut(part, "-")
+		low, err := strconv.Atoi(strings.TrimSpace(lowText))
+		if err != nil || low < 100 || low > 599 {
+			return nil, invalid
+		}
+		high := low
+		if hasRange {
+			high, err = strconv.Atoi(strings.TrimSpace(highText))
+			if err != nil || high < low || high > 599 {
+				return nil, invalid
+			}
+		}
+		for code := low; code <= high; code++ {
+			codes[code] = struct{}{}
+		}
+	}
+	if len(codes) == 0 {
+		return nil, invalid
+	}
+	return codes, nil
+}
+
+func formatCustomRuleStatusCodes(codes map[int]struct{}) string {
+	ordered := make([]int, 0, len(codes))
+	for code := range codes {
+		ordered = append(ordered, code)
+	}
+	slices.Sort(ordered)
+	parts := make([]string, 0, len(ordered))
+	for index := 0; index < len(ordered); {
+		start := ordered[index]
+		end := start
+		for index+1 < len(ordered) && ordered[index+1] == end+1 {
+			index++
+			end = ordered[index]
+		}
+		if start == end {
+			parts = append(parts, strconv.Itoa(start))
+		} else {
+			parts = append(parts, strconv.Itoa(start)+"-"+strconv.Itoa(end))
+		}
+		index++
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseRelayApiDisabledMessage(value string) (string, error) {
+	if len(value) > 8*1024 || !utf8.ValidString(value) {
+		return "", common.NewMessage("Invalid parameters")
+	}
+	if utf8.RuneCountInString(value) > 1024 || !validCustomRuleText(value) {
+		return "", common.NewMessage("Invalid parameters")
+	}
+	return strings.TrimSpace(value), nil
 }
 
 func parseUpstreamErrorMessages(value string) (map[UpstreamErrorCategory]string, error) {
@@ -177,6 +597,13 @@ func NormalizeUpstreamErrorMessages(value, language string) (string, error) {
 }
 
 var requestPolicySnapshot atomic.Pointer[RequestPolicySnapshot]
+
+// ReplaceRequestPolicySnapshot swaps the live policy snapshot and returns the
+// previous one so tests can restore it.
+func ReplaceRequestPolicySnapshot(snapshot *RequestPolicySnapshot) *RequestPolicySnapshot {
+	return requestPolicySnapshot.Swap(snapshot)
+}
+
 var requestPolicyOptionMutex sync.Mutex
 var requestPolicyDefaults = requestPolicyDefaultOptions()
 
@@ -223,6 +650,9 @@ func requestPolicyDefaultOptions() map[string]string {
 		}
 	}
 	defaults[UpstreamErrorMessagesOption] = "{}"
+	defaults[UpstreamErrorCustomRulesOption] = "[]"
+	defaults[RelayApiEnabledOption] = "true"
+	defaults[RelayApiDisabledMessageOption] = ""
 	defaults["RetryTimes"] = strconv.Itoa(common.RetryTimes)
 	defaults["UpstreamFirstByteTimeoutSeconds"] = "0"
 	defaults["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
@@ -241,10 +671,16 @@ func IsRequestPolicyOption(key string) bool {
 	switch key {
 	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
 		return true
-	case "UpstreamFirstByteTimeoutSeconds", UpstreamErrorMessagesOption:
+	case "UpstreamFirstByteTimeoutSeconds", UpstreamErrorMessagesOption, UpstreamErrorCustomRulesOption:
 		return true
 	}
 	return false
+}
+
+// IsRelayApiSwitchOption reports the external API master switch options. They
+// are published through the same option map and sync topic as the policy.
+func IsRelayApiSwitchOption(key string) bool {
+	return key == RelayApiEnabledOption || key == RelayApiDisabledMessageOption
 }
 
 func CurrentRequestPolicy() *RequestPolicySnapshot {
@@ -264,7 +700,7 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 
 	raw := make(map[string]string)
 	for key, value := range defaults {
-		if IsRequestPolicyOption(key) {
+		if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 			raw[key] = value
 		}
 	}
@@ -280,6 +716,27 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 		return nil, err
 	}
 	raw[UpstreamErrorMessagesOption] = string(messageJSON)
+	customRules, err := parseUpstreamErrorCustomRules(raw[UpstreamErrorCustomRulesOption])
+	if err != nil {
+		return nil, err
+	}
+	snapshot.UpstreamErrorCustomRules = customRules
+	customJSON, err := common.Marshal(customRules)
+	if err != nil {
+		return nil, err
+	}
+	raw[UpstreamErrorCustomRulesOption] = string(customJSON)
+	relayEnabled, err := strconv.ParseBool(raw[RelayApiEnabledOption])
+	if err != nil {
+		return nil, fmt.Errorf("invalid boolean: %s", RelayApiEnabledOption)
+	}
+	snapshot.RelayApiEnabled = relayEnabled
+	disabledMessage, err := parseRelayApiDisabledMessage(raw[RelayApiDisabledMessageOption])
+	if err != nil {
+		return nil, err
+	}
+	snapshot.RelayApiDisabledMessage = disabledMessage
+	raw[RelayApiDisabledMessageOption] = disabledMessage
 	affinityFields := map[string]string{}
 	for key, value := range raw {
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
@@ -425,8 +882,20 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 		}
 		values[UpstreamErrorMessagesOption] = normalized
 	}
+	if value, exists := values[RelayApiDisabledMessageOption]; exists {
+		message, err := parseRelayApiDisabledMessage(value)
+		if err != nil {
+			return err
+		}
+		values[RelayApiDisabledMessageOption] = message
+	}
 	options := maps.Clone(CurrentRequestPolicy().Options)
+	relaySwitch := map[string]string{}
 	for key, value := range values {
+		if IsRelayApiSwitchOption(key) {
+			relaySwitch[key] = value
+			continue
+		}
 		if !IsRequestPolicyOption(key) {
 			return fmt.Errorf("not a request policy option: %s", key)
 		}
@@ -436,8 +905,35 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 	if err != nil {
 		return err
 	}
+	if _, exists := values[UpstreamErrorCustomRulesOption]; exists {
+		values[UpstreamErrorCustomRulesOption] = snapshot.Options[UpstreamErrorCustomRulesOption]
+	}
+	var switchSnapshot *RequestPolicySnapshot
+	if len(relaySwitch) > 0 {
+		switchOptions := maps.Clone(snapshot.Options)
+		for key, value := range relaySwitch {
+			if key == RelayApiDisabledMessageOption {
+				value = values[key]
+			}
+			switchOptions[key] = value
+		}
+		switchSnapshot, err = BuildRequestPolicy(switchOptions)
+		if err != nil {
+			return err
+		}
+		for key := range relaySwitch {
+			if key == RelayApiDisabledMessageOption {
+				values[key] = switchSnapshot.Options[key]
+				continue
+			}
+			values[key] = switchSnapshot.Options[key]
+		}
+	}
+	stored := make(map[string]string, len(values)+len(relaySwitch))
+	maps.Copy(stored, values)
+	maps.Copy(stored, relaySwitch)
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		for key, value := range values {
+		for key, value := range stored {
 			option := Option{Key: key}
 			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
 				return err
@@ -450,6 +946,9 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 	}); err != nil {
 		return err
 	}
+	for key, value := range relaySwitch {
+		values[key] = value
+	}
 	BumpSyncTopic(SyncTopicOptions)
 	for key, value := range values {
 		if err := updateOptionMap(key, value); err != nil {
@@ -457,5 +956,8 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 		}
 	}
 	requestPolicySnapshot.Store(snapshot)
+	if switchSnapshot != nil {
+		requestPolicySnapshot.Store(switchSnapshot)
+	}
 	return nil
 }

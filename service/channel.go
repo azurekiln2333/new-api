@@ -115,6 +115,9 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if types.IsSkipRetryError(err) {
 		return false
 	}
+	if rule := MatchedUpstreamErrorCustomRule(nil, err); rule != nil && rule.SkipAutoDisable {
+		return false
+	}
 	if operation_setting.ShouldDisableByStatusCode(err.StatusCode) {
 		return true
 	}

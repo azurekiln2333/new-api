@@ -19,9 +19,27 @@ export type UpstreamErrorMessageDescriptor = {
   overridden: boolean
 }
 
+export type UpstreamErrorCustomRule = {
+  id: string
+  name: string
+  enabled: boolean
+  match_status_codes: string
+  match_type: 'contains' | 'regex'
+  match_pattern: string
+  channel_ids: number[]
+  response_status: number
+  response_code: string
+  response_message: string
+  skip_retry: boolean
+  skip_auto_disable: boolean
+}
+
 export type PolicyConfig = {
   options: Record<string, string>
   upstream_error_messages: UpstreamErrorMessageDescriptor[]
+  upstream_error_custom_rules: UpstreamErrorCustomRule[]
+  relay_api_enabled: boolean
+  relay_api_disabled_message: string
 }
 export type PolicyDecision = { action: string; reason: string; source: string }
 export type PolicyEvent = {

@@ -44,6 +44,37 @@ func IsChannelFailure(err *types.NewAPIError) bool {
 
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
+// DecideRelayRetry is the single retry decision for relay attempts. The reason
+// is recorded in the request policy decision events of the log details.
+// MatchedUpstreamErrorCustomRule returns the first enabled administrator rule
+// matching this error, if the error is an upstream-shaped failure. Retry and
+// health decisions keep using the original error; the rule only adds the
+// administrator's skip_retry/skip_auto_disable choice on top.
+func MatchedUpstreamErrorCustomRule(c *gin.Context, err *types.NewAPIError) *model.UpstreamErrorCustomRule {
+	if err == nil || RelayErrorSource(err) == "local" {
+		return nil
+	}
+	if err.GetErrorType() == types.ErrorTypeNewAPIError && RelayErrorSource(err) != "upstream" {
+		return nil
+	}
+	if _, ok := err.Err.(*safeUpstreamErrorProjection); ok {
+		return nil
+	}
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	status, received := err.GetUpstreamStatusCode()
+	if !received || status <= 0 {
+		status = err.StatusCode
+	}
+	code, errorType, message, ok := upstreamErrorEnvelope(err)
+	if !ok {
+		code, errorType, message = string(err.GetErrorCode()), string(err.GetErrorType()), err.Error()
+	}
+	channelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	return MatchUpstreamErrorCustomRule(status, code, errorType, message, channelID)
+}
+
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
 	if common.IsSiteReview(c) {
 		return PolicyDecision{Action: "stop", Reason: "review_attempt_limit", Source: "system"}
@@ -92,6 +123,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	}
 	if types.IsSkipRetryError(err) {
 		return PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
+	}
+	if rule := MatchedUpstreamErrorCustomRule(c, err); rule != nil && rule.SkipRetry {
+		return PolicyDecision{Action: "stop", Reason: "custom_rule_skip_retry", Source: "request_policy"}
 	}
 	if retryTimes <= 0 {
 		return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}
@@ -187,7 +221,7 @@ func DeferRelayErrorLog(c *gin.Context, channelID int, apiError *types.NewAPIErr
 }
 
 func TakeDeferredRelayErrorLog(c *gin.Context) *DeferredRelayErrorLog {
-	if c == nil {
+	if c == nil || c.Request == nil {
 		return nil
 	}
 	value, _ := c.Get(string(constant.ContextKeyDeferRelayErrorLog))
@@ -340,7 +374,7 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
-	publicError := prepareSafeClientError(err, i18n.LangEn, c.GetString(common.RequestIdKey))
+	publicError := prepareSafeClientError(c, err, i18n.LangEn, c.GetString(common.RequestIdKey))
 	if call := common.SiteReviewFrom(c); call != nil {
 		publicError = types.NewErrorWithStatusCode(errors.New("site model review failed"), types.ErrorCodeBadResponseStatusCode, err.StatusCode, types.ErrOptionWithSkipRetry())
 	}
