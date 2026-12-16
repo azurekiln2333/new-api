@@ -28,6 +28,7 @@ const (
 var (
 	ErrUserSessionInvalid               = errors.New("user session is invalid")
 	ErrUserSessionInactive              = errors.New("user session is inactive")
+	ErrUserSessionAuthorityUnavailable  = errors.New("session signing authority is unavailable on this node")
 	ErrUserSessionRefreshInvalid        = errors.New("user session refresh token is invalid")
 	ErrUserSessionRefreshRace           = errors.New("user session refresh is already in progress")
 	ErrUserSessionRefreshReuse          = errors.New("user session refresh token was reused")
@@ -273,7 +274,9 @@ func GetUserSessionCached(sid string) (*UserSession, error) {
 		return nil, ErrUserSessionInvalid
 	}
 	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
-		return nil, err
+		// No session has been read yet. Keep the original denial for model
+		// callers, but distinguish it from a missing or revoked session.
+		return nil, fmt.Errorf("%w: %w", ErrUserSessionAuthorityUnavailable, err)
 	}
 	if common.RedisEnabled {
 		entry, err := getUserSessionCache(sid)
