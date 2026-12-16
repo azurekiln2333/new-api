@@ -74,8 +74,11 @@ record and forbidden patterns.
 `model/channel_capacity_policy.go` inserts the participant row with
 `clause.OnConflict{DoNothing: true}` and never reads or locks the `channels`
 row. `beginChannelPoolPolicy(ctx, channelID)` in
-`service/channel_capacity_policy.go` calls it once per boot outside the
-process mutex and never gates admission on the result.
+`service/channel_capacity_policy.go` schedules it once per boot per `channelID`
+outside the process mutex and never checks the result. The first request for each
+cold channelID still waits synchronously for the INSERT to return (independent
+admission timeout, default 3000 ms, may cover connection-pool wait); first access
+to two channels performs two inserts.
 `channelPoolPolicy.resolveTarget(ctx, allocation, matchEntryOnly)` resolves a
 fresh read-only snapshot per request; `matchEntryOnly=true` is only for queued
 waiters (`service/channel_key_wait.go`), direct admission passes `false`.
@@ -91,9 +94,20 @@ polls nothing. Per-request admission performs no database transaction and no
 `lockForUpdate` on `channels` / `options` / `users`, and never waits on durable
 participant, generation or pending-fingerprint state. Lua scripts must pass
 `KEYS[]` in the exact positions they read and must not return a false error
-for unlimited channels or a Key pool switch. `UpdateChannelCapacityParticipant`
-and `RetireChannelCapacityParticipantTx` are explicit administrative/fixture
-tooling only, never on the admission path.
+for unlimited channels or a Key pool switch.
+`UpdateChannelCapacityParticipant` and `RetireChannelCapacityParticipantTx` are
+explicit administrative/fixture tooling only, never on the admission path.
+
+**Known baseline gap (keep the prohibition; do not claim compliance yet):**
+`service/channel_key_capacity.go:155` and `service/channel_key_wait.go:111,180`
+resolve targets through `service/channel_capacity_policy.go:150`; the baseline
+`model/channel_key_entry.go:773,776` still opens a transaction and calls
+`lockForUpdate` on the channel row (`model/locking.go:20-24,34-35` skips it
+only on SQLite). On MySQL/PostgreSQL another transaction holding that channel row
+blocks admission before Redis is acquired. The SQLite-only, Redis-disabled
+pre-warmed fixture at `service/channel_capacity_test.go:2501,2508-2509,2544-2552`
+cannot prove the two networked databases. Record this call-site and two-database
+evidence gap until code removes the lock.
 
 ### 4. Validation and error matrix
 
