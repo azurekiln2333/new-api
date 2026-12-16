@@ -1993,9 +1993,11 @@ func TestChannelCapacityFailover(t *testing.T) {
 		selected, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		require.True(t, ok)
 		var channelReads atomic.Int32
+		type admissionReadKey struct{}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), admissionReadKey{}, true))
 		const callback = "test:first_capacity_admission_channel_reads"
 		require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-			if tx.Statement.Context == c.Request.Context() && tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Channel]() {
+			if tx.Statement.Context != nil && tx.Statement.Context.Value(admissionReadKey{}) != nil && tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Channel]() {
 				channelReads.Add(1)
 			}
 		}))
