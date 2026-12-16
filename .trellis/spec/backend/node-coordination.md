@@ -92,8 +92,12 @@ their own. Durable participant rows are visibility metadata only, never drain
 proof; `channelPoolPolicy.drain` is a no-op and `FlushChannelCapacityDrains`
 polls nothing. Per-request admission performs no database transaction and no
 `lockForUpdate` on `channels` / `options` / `users`, and never waits on durable
-participant, generation or pending-fingerprint state. Lua scripts must pass
-`KEYS[]` in the exact positions they read and must not return a false error
+participant, generation or pending-fingerprint state (this refers to other
+nodes' persisted drain state; the local synchronous registration INSERT that
+the first request per channel per boot waits for, bounded by the admission
+timeout, is described above and in `p0-incident-guardrails.md`).
+Lua scripts must pass `KEYS[]` in the exact positions they read and must not
+return a false error
 for unlimited channels or a Key pool switch.
 `UpdateChannelCapacityParticipant` and `RetireChannelCapacityParticipantTx` are
 explicit administrative/fixture tooling only, never on the admission path.
@@ -124,7 +128,8 @@ evidence gap until code removes the lock.
 
 Good: admission runs a single Redis Lua acquire and resolves a read-only
 snapshot; a dead boot's ZSET entries expire and the pool self-heals. Base: a
-live boot registers its participant row once with an idempotent insert. Bad:
+live boot registers each `channelID`'s participant row once per boot with an
+idempotent insert. Bad:
 `SELECT ... FROM channels FOR UPDATE` inside a per-request transaction, a
 TTL-less SQL `boot_id` drain barrier, or a background poller over all channels
 (the pre-#176 P0 regression).
