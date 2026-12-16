@@ -33,7 +33,11 @@ import {
   HoverCardContent,
   HoverCardTrigger,
 } from '@/components/ui/hover-card'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   Tooltip,
   TooltipContent,
@@ -84,9 +88,9 @@ describe('MD3 outlined console surfaces', () => {
     expect(mergedClasses('border border-border shadow-none shadow-sm')).toMatch(
       /(^|\s)shadow-sm(\s|$)/
     )
-    expect(mergedClasses('border border-border shadow-none shadow-sm')).not.toMatch(
-      /(^|\s)shadow-none(\s|$)/
-    )
+    expect(
+      mergedClasses('border border-border shadow-none shadow-sm')
+    ).not.toMatch(/(^|\s)shadow-none(\s|$)/)
   })
 
   test('floating console layers open with outlined borders instead of shadows', async () => {

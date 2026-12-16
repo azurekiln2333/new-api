@@ -75,9 +75,12 @@ vi.mock('@/features/subscriptions/api', () => ({
   })),
 }))
 
-vi.mock('@/features/subscriptions/components/dialogs/subscription-purchase-dialog', () => ({
-  SubscriptionPurchaseDialog: () => null,
-}))
+vi.mock(
+  '@/features/subscriptions/components/dialogs/subscription-purchase-dialog',
+  () => ({
+    SubscriptionPurchaseDialog: () => null,
+  })
+)
 
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
@@ -103,9 +106,7 @@ describe('SubscriptionPlansCard recommended tier', () => {
     expect(
       within(starterCard as HTMLElement).getByText('Recommended')
     ).toBeVisible()
-    expect(
-      within(proCard as HTMLElement).queryByText('Recommended')
-    ).toBeNull()
+    expect(within(proCard as HTMLElement).queryByText('Recommended')).toBeNull()
 
     // Both cards are flat MD3 outlines. The DOM keeps every utility the
     // component passed, so assert on the tailwind-merge result: a surviving
