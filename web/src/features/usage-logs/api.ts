@@ -103,7 +103,10 @@ export const getAllLogs = (params: GetLogsParams = {}, signal?: AbortSignal) =>
   fetchLogs('/api/log', params, true, signal)
 
 export const getUserLogs = (
-  params: Omit<GetLogsParams, 'username' | 'channel' | 'user_scope' | 'audit_filter'> = {},
+  params: Omit<
+    GetLogsParams,
+    'username' | 'channel' | 'user_scope' | 'audit_filter'
+  > = {},
   signal?: AbortSignal
 ) => fetchLogs('/api/log', selfLogParams(params), false, signal)
 
@@ -113,7 +116,10 @@ export const getLogStats = (
 ) => fetchLogStats('/api/log', params, true, signal)
 
 export const getUserLogStats = (
-  params: Omit<GetLogStatsParams, 'username' | 'channel' | 'user_scope' | 'audit_filter'> = {},
+  params: Omit<
+    GetLogStatsParams,
+    'username' | 'channel' | 'user_scope' | 'audit_filter'
+  > = {},
   signal?: AbortSignal
 ) => fetchLogStats('/api/log', selfLogParams(params), false, signal)
 

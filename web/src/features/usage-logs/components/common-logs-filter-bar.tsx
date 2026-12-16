@@ -755,7 +755,10 @@ export function CommonLogsFilterBar<TData>(
           )
         }
       >
-        <SelectTrigger aria-label={t('Security audit outcome')} className='h-8 w-[190px]'>
+        <SelectTrigger
+          aria-label={t('Security audit outcome')}
+          className='h-8 w-[190px]'
+        >
           <SelectValue placeholder={t('Security audit outcome')}>
             <span className='truncate'>
               {filters.auditFilter
@@ -823,10 +826,12 @@ export function CommonLogsFilterBar<TData>(
         </>
       }
       mobileFilterCount={
-        [filters.model, filters.group, hasTypeFilter, filters.auditFilter].filter(
-          Boolean
-        ).length +
-        expandedFilterCount
+        [
+          filters.model,
+          filters.group,
+          hasTypeFilter,
+          filters.auditFilter,
+        ].filter(Boolean).length + expandedFilterCount
       }
       hasAdvancedActiveFilters={hasExpandedFilters}
       advancedFilterCount={expandedFilterCount}

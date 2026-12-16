@@ -57,7 +57,13 @@ const usageLogsSearchSchema = z.object({
   match: z.enum(['fuzzy', 'exact']).optional().catch(undefined),
   // Administrator security audit outcome filter; other viewers ignore it.
   auditFilter: z
-    .enum(['word_blocked', 'word_observed', 'review_rejected', 'review_allowed', 'review_failed'])
+    .enum([
+      'word_blocked',
+      'word_observed',
+      'review_rejected',
+      'review_allowed',
+      'review_failed',
+    ])
     .optional()
     .catch(undefined),
   startTime: z.number().optional(),
