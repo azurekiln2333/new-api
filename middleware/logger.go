@@ -16,9 +16,8 @@ func RouteTag(tag string) gin.HandlerFunc {
 		c.Set(RouteTagKey, tag)
 		c.Next()
 		// Authentication can abort before request diagnostics start.
-		if tag == "relay" && c.IsAborted() && unrecordedRelayError(c, c.Writer.Status()) &&
-			c.GetInt("channel_id") == 0 && !common.RequestBodyReadAttempted(c) {
-			countUnreadGatewayRejection(c, c.Writer.Status())
+		if tag == "relay" && c.IsAborted() {
+			recordUnreadGatewayRejectionIfNeeded(c)
 		}
 	}
 }

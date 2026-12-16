@@ -680,7 +680,7 @@ export function PerformanceSection(props: Props) {
                 </dd>
               </div>
               <div>
-                <dt>{t('Current admission limit')}</dt>
+                <dt>{t('Maximum queue length')}</dt>
                 <dd>{formatNumber(stats.admission.limit)}</dd>
               </div>
             </dl>
