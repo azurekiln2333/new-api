@@ -284,6 +284,10 @@ func main() {
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
 
+	// Queue tickets are removed before the HTTP server drains so a rolling
+	// restart leaves no dead waiter at the head of a shared Redis queue.
+	service.ShutdownChannelWaiters(context.Background())
+
 	// SSE streams may run for minutes; give them time to finish before forced exit
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)

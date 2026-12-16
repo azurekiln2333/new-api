@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/klauspost/compress/zstd"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -1574,6 +1575,20 @@ func compactRequestContentManifest(manifest *LogRequestManifest) (string, error)
 
 const requestRawQueueBytes = 32 << 20
 
+// requestRawQueueBudget is the byte ceiling for accepted raw writes. The
+// configured per-request capture limit wins when an administrator raises it
+// above the default budget.
+func requestRawQueueBudget() int64 {
+	limit := operation_setting.GetLogSetting().RequestContentMaxBytes
+	if limit <= 0 {
+		return requestRawQueueBytes
+	}
+	return max(int64(requestRawQueueBytes), int64(limit))
+}
+
+// requestContentDropTimeout bounds the drop-marker write on a slow database.
+const requestContentDropTimeout = 10 * time.Second
+
 type requestRawWrite struct {
 	raw   common.RequestContentRaw
 	body  io.ReadCloser
@@ -1616,9 +1631,10 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 		return
 	}
 	startRequestRawWriter()
+	budget := requestRawQueueBudget()
 	requestRawWriter.Lock()
 	charge := size + int64(len(raw.Segments))*256 + 512
-	accepted := !requestRawWriter.closing && size == raw.TotalBytes && size > 0 && charge <= requestRawQueueBytes-requestRawWriter.bytes
+	accepted := !requestRawWriter.closing && size == raw.TotalBytes && size > 0 && charge <= budget-requestRawWriter.bytes
 	if accepted {
 		select {
 		case requestRawWriter.queue <- requestRawWrite{raw: raw, body: body, bytes: charge}:
@@ -1641,13 +1657,13 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 		return
 	}
 	dropBytes := int64(512)
-	if dropBytes > requestRawQueueBytes {
+	if dropBytes > budget {
 		requestRawDropOverflow.Add(1)
 		return
 	}
 	for {
 		current := requestRawDropBytes.Load()
-		if current+dropBytes > requestRawQueueBytes {
+		if current+dropBytes > budget {
 			requestRawDropOverflow.Add(1)
 			return
 		}
@@ -1665,6 +1681,14 @@ func enqueueRequestRaw(snapshot *common.RequestContentSnapshot) {
 }
 
 func markRequestRawDropped(ctx context.Context, raw *common.RequestContentRaw) error {
+	// A slow database must not turn the durable drop marker into a deferred
+	// recovery; give the write a deadline of its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestContentDropTimeout)
+	defer cancel()
+	return markRequestRawDroppedWithContext(ctx, raw)
+}
+
+func markRequestRawDroppedWithContext(ctx context.Context, raw *common.RequestContentRaw) error {
 	if raw == nil || DB == nil || LOG_DB == nil || !ValidLogRequestContentRef(raw.Ref) || raw.RequestID == "" || raw.UserID <= 0 || raw.TokenID < 0 {
 		return errRequestContentStorage
 	}
@@ -1819,8 +1843,10 @@ func runRequestRawDropWriter() {
 	defer close(requestRawWriter.dropDone)
 	for raw := range requestRawDropQueue {
 		requestRawDropBytes.Add(-512)
-		ctx, cancel := context.WithTimeout(context.Background(), requestContentWriteTimeout)
-		markRequestRawDropped(ctx, &raw)
+		ctx, cancel := context.WithTimeout(context.Background(), requestContentDropTimeout)
+		if err := markRequestRawDropped(ctx, &raw); err != nil {
+			common.SysLog(common.LogText("request raw drop marker deferred: ref=%s err=%v", raw.Ref, err))
+		}
 		cancel()
 		requestRawWriter.Lock()
 		requestRawWriter.pending--
@@ -1888,17 +1914,19 @@ func writeRequestRawJob(job requestRawWrite) {
 		requestRawWriter.bytes -= job.bytes
 		requestRawWriter.Unlock()
 		if recover() != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), requestContentWriteTimeout)
-			markRequestRawDropped(ctx, &job.raw)
+			ctx, cancel := context.WithTimeout(context.Background(), requestContentDropTimeout)
+			_ = markRequestRawDropped(ctx, &job.raw)
 			cancel()
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := storeRequestRaw(ctx, &job.raw, job.body); err != nil {
-		dropCtx, dropCancel := context.WithTimeout(context.Background(), requestContentWriteTimeout)
+		dropCtx, dropCancel := context.WithTimeout(context.Background(), requestContentDropTimeout)
 		defer dropCancel()
-		markRequestRawDropped(dropCtx, &job.raw)
+		if dropErr := markRequestRawDropped(dropCtx, &job.raw); dropErr != nil {
+			common.SysLog(common.LogText("request raw drop marker deferred: ref=%s err=%v", job.raw.Ref, dropErr))
+		}
 	}
 }
 

@@ -1,7 +1,9 @@
 package model
 
 import (
+	"errors"
 	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,4 +262,74 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	cached, err = cacheGetTokenByKey(token.Key)
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
+}
+
+// A failed flush must keep every queued delta so the next pass cannot lose
+// quota, used quota, request count, token balance or channel usage.
+func TestBatchUpdateRequeuesFailedStore(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	common.BatchUpdateEnabled = true
+
+	user := createReserveTestUser(t, 500)
+	token := createReserveTestToken(t, 300)
+	channel := Channel{Name: "batch-fail-channel", Key: "sk-batch-fail", Status: common.ChannelStatusEnabled, UsedQuota: 0}
+	require.NoError(t, DB.Create(&channel).Error)
+
+	var fail atomic.Bool
+	fail.Store(true)
+	callback := "test:batch_update_failure"
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if fail.Load() {
+			_ = tx.AddError(errors.New("injected batch update failure"))
+		}
+	}))
+	t.Cleanup(func() { _ = DB.Callback().Update().Remove(callback) })
+
+	require.NoError(t, DecreaseUserQuota(user.Id, 120, false))
+	UpdateUserUsedQuota(user.Id, 120)
+	UpdateUserUsedQuotaAndRequestCount(user.Id, 30)
+	require.NoError(t, DecreaseTokenQuota(token.Id, token.Key, 40))
+	UpdateChannelUsedQuota(channel.Id, 120)
+
+	batchUpdate() // every write above fails and must be requeued.
+
+	assert.Equal(t, 500, getUserQuotaFromDB(t, user.Id), "failed quota delta stays pending")
+	assert.Equal(t, 0, getTokenFromDB(t, token.Id).UsedQuota, "failed token delta stays pending")
+
+	fail.Store(false)
+	batchUpdate()
+
+	assert.Equal(t, 500-120, getUserQuotaFromDB(t, user.Id))
+	var got User
+	require.NoError(t, DB.Select("used_quota", "request_count").First(&got, user.Id).Error)
+	assert.Equal(t, 150, got.UsedQuota)
+	assert.Equal(t, 1, got.RequestCount)
+	reloadedToken := getTokenFromDB(t, token.Id)
+	assert.Equal(t, 300-40, reloadedToken.RemainQuota)
+	assert.Equal(t, 40, reloadedToken.UsedQuota)
+	var gotChannel Channel
+	require.NoError(t, DB.Select("used_quota").First(&gotChannel, channel.Id).Error)
+	assert.Equal(t, int64(120), gotChannel.UsedQuota)
+}
+
+// Requeueing into a store that already holds a larger opposite or same sign
+// delta must saturate instead of wrapping.
+func TestRequeueBatchDeltaSaturates(t *testing.T) {
+	resetBatchUpdateTestState(t)
+
+	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MaxInt-5)
+	requeueBatchDelta(BatchUpdateTypeUserQuota, 1, 10)
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
+	assert.Equal(t, math.MaxInt, batchUpdateStores[BatchUpdateTypeUserQuota][1])
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
+	batchUpdateStores[BatchUpdateTypeUserQuota] = make(map[int]int)
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	addNewRecord(BatchUpdateTypeUserQuota, 2, math.MinInt+5)
+	requeueBatchDelta(BatchUpdateTypeUserQuota, 2, -10)
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
+	assert.Equal(t, math.MinInt, batchUpdateStores[BatchUpdateTypeUserQuota][2])
+	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
 }

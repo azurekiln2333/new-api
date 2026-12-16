@@ -60,7 +60,6 @@ func ScanScheduledPlugins(ctx context.Context) error {
 			return err
 		}
 		scheduledPlugins.scan(channels, time.Now())
-		return nil
 	}
 	return nil
 }
@@ -168,7 +167,9 @@ func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now 
 	entry := s.entries[key]
 	identity := scheduledKeyIdentity(plugin, line)
 	if entry == nil || !entry.running && entry.identity != identity {
-		entry = &pluginScheduledEntry{identity: identity}
+		// An entry created here is seen by the scan that clears flags, so it is
+		// kept or dropped on that scan's own terms.
+		entry = &pluginScheduledEntry{identity: identity, seen: true}
 		s.entries[key] = entry
 	}
 	// A sync scan can see this disable before DisableChannel gets here and

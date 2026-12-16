@@ -26,7 +26,17 @@ const (
 	channelWaitNotifications    = "new-api:channel-wait:wake"
 	channelWaitRecoveryInterval = time.Second
 	channelWaitCandidateBatch   = 256
+	// channelWaitShutdownTimeout bounds the graceful shutdown sweep that removes
+	// this node's queued Redis tickets before the HTTP server drains.
+	channelWaitShutdownTimeout = 2 * time.Second
 )
+
+// channelWaitTicketLeaseTTL bounds how long a queued Redis ticket stays at
+// the head of a queue without a renewal from its gateway. A ticket that is
+// lost to SIGKILL or a crash expires within this lease instead of the full
+// wait deadline, so peers are not blocked for minutes. Live waiters keep
+// their ticket alive through the coordinator's periodic renewal pipeline.
+var channelWaitTicketLeaseTTL = 10 * time.Second
 
 // ChannelWaitCandidate contains a policy-approved candidate snapshot. A grant is
 // an admission reservation, not authorization: the caller must revalidate its
@@ -70,6 +80,7 @@ type channelWaitEntry struct {
 	id              string
 	userID          int
 	ctx             context.Context
+	cancel          context.CancelFunc
 	leaseCtx        context.Context
 	deadline        time.Time
 	candidates      []ChannelWaitCandidate
@@ -110,6 +121,14 @@ var localChannelWait = newChannelWaitCoordinator(nil)
 var redisChannelWait = struct {
 	sync.Mutex
 	coordinator *channelWaitCoordinator
+}{}
+
+// detachedChannelWaitCoordinators holds coordinators from direct registration
+// that the global shutdown sweep also clears. Entries are added and removed by
+// register and remove (or the sweep); the map is keyed by coordinator pointer.
+var detachedChannelWaitCoordinators = struct {
+	sync.Mutex
+	coordinator map[*channelWaitCoordinator]struct{}
 }{}
 
 func currentChannelWaitCoordinator() *channelWaitCoordinator {
@@ -208,7 +227,10 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 	if w.ticketID == "" {
 		w.ticketID = uuid.NewString()
 	}
-	entry := &channelWaitEntry{id: w.ticketID, sequence: w.sequence, userID: w.userID, ctx: waitCtx, leaseCtx: ctx, deadline: deadline, candidates: slices.Clone(candidates), result: make(chan channelWaitResult, 1)}
+	var entryCancel context.CancelFunc
+	waitCtx, entryCancel = context.WithCancel(waitCtx)
+	defer entryCancel()
+	entry := &channelWaitEntry{id: w.ticketID, sequence: w.sequence, userID: w.userID, ctx: waitCtx, cancel: entryCancel, leaseCtx: ctx, deadline: deadline, candidates: slices.Clone(candidates), result: make(chan channelWaitResult, 1)}
 	if apiErr := w.coordinator.register(entry, w.maxTotal, w.maxUser); apiErr != nil {
 		return nil, apiErr
 	}
@@ -267,6 +289,9 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 	if entry.ctx.Err() != nil {
 		return channelWaitContextError(entry.ctx)
 	}
+	if globalChannelWaitShuttingDown.Load() {
+		return channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	if common.RedisEnabled && c.client == nil {
 		logChannelWaitRedisError(entry, channelCapacityQueueRegisterPhase, "coordinator_missing")
 		return channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
@@ -277,7 +302,7 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 			keys = append(keys, candidate.queueKey())
 		}
 		ctx, cancel := context.WithTimeout(entry.ctx, channelCapacityAdmissionTimeout())
-		registered, err := channelWaitRegisterScript.Run(ctx, c.client, keys, entry.id, time.Until(entry.deadline).Milliseconds(), maxTotal, maxUser, entry.sequence).Int64()
+		registered, err := channelWaitRegisterScript.Run(ctx, c.client, keys, entry.id, time.Until(entry.deadline).Milliseconds(), maxTotal, maxUser, entry.sequence, channelWaitTicketLeaseTTL.Milliseconds()).Int64()
 		cancel()
 		if err != nil {
 			logChannelWaitRedisError(entry, channelCapacityQueueRegisterPhase, channelCapacityRedisErrorClass(err))
@@ -297,6 +322,13 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 		}
 		return channelWaitContextError(entry.ctx)
 	}
+	if globalChannelWaitShuttingDown.Load() {
+		c.mu.Unlock()
+		if c.client != nil {
+			c.removeRedis(entry)
+		}
+		return channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	defer c.mu.Unlock()
 	if c.client == nil {
 		userCount := 0
@@ -312,6 +344,14 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 			c.nextSequence++
 			entry.sequence = c.nextSequence
 		}
+	}
+	if localChannelWait != c && (c.client == nil || c != currentChannelWaitCoordinatorLocked()) {
+		detachedChannelWaitCoordinators.Lock()
+		if detachedChannelWaitCoordinators.coordinator == nil {
+			detachedChannelWaitCoordinators.coordinator = make(map[*channelWaitCoordinator]struct{})
+		}
+		detachedChannelWaitCoordinators.coordinator[c] = struct{}{}
+		detachedChannelWaitCoordinators.Unlock()
 	}
 	c.entries = append(c.entries, entry)
 	slices.SortStableFunc(c.entries, func(a, b *channelWaitEntry) int {
@@ -339,7 +379,13 @@ func (c *channelWaitCoordinator) remove(entry *channelWaitEntry) {
 		return
 	}
 	c.entries = slices.Delete(c.entries, index, index+1)
+	empty := len(c.entries) == 0
 	c.mu.Unlock()
+	if empty {
+		detachedChannelWaitCoordinators.Lock()
+		delete(detachedChannelWaitCoordinators.coordinator, c)
+		detachedChannelWaitCoordinators.Unlock()
+	}
 	if c.client != nil {
 		c.removeRedis(entry)
 	}
@@ -347,14 +393,10 @@ func (c *channelWaitCoordinator) remove(entry *channelWaitEntry) {
 }
 
 func (c *channelWaitCoordinator) removeRedis(entry *channelWaitEntry) {
-	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
-	for _, candidate := range entry.candidates {
-		keys = append(keys, candidate.queueKey())
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 	defer cancel()
 	// On coordinator failure the server-side expiry remains authoritative.
-	_, _ = channelWaitRemoveScript.Run(ctx, c.client, keys, entry.id, channelWaitNotifications).Result()
+	_, _ = channelWaitRemoveScript.Run(ctx, c.client, channelWaitEntryKeys(entry), entry.id, channelWaitNotifications).Result()
 }
 
 func (c *channelWaitCoordinator) run() {
@@ -372,6 +414,7 @@ func (c *channelWaitCoordinator) run() {
 		case <-ticker.C:
 		case <-notifications:
 		}
+		c.renewTickets()
 		c.mu.Lock()
 		diagnostics := c.dispatchLocked(time.Now())
 		empty := len(c.entries) == 0
@@ -384,6 +427,133 @@ func (c *channelWaitCoordinator) run() {
 			return
 		}
 	}
+}
+
+// renewTickets keeps this node's live Redis queue tickets alive within the
+// short ticket lease. One pipeline renews every ticket; the Lua script never
+// revives a ticket that was removed or already expired, so a ticket whose
+// gateway died still lets the queue head move on within the lease.
+func (c *channelWaitCoordinator) renewTickets() {
+	if c.client == nil {
+		return
+	}
+	leaseMS := channelWaitTicketLeaseTTL.Milliseconds()
+	shutdown := globalChannelWaitShuttingDown.Load()
+	c.mu.Lock()
+	entries := make([]*channelWaitEntry, 0, len(c.entries))
+	for _, entry := range c.entries {
+		if entry.ctx.Err() != nil {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	c.mu.Unlock()
+	if len(entries) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
+	defer cancel()
+	if shutdown {
+		pipe := c.client.Pipeline()
+		for _, entry := range entries {
+			pipe.Eval(ctx, channelWaitRemoveLua, channelWaitEntryKeys(entry), entry.id, channelWaitNotifications)
+		}
+		_, _ = pipe.Exec(ctx)
+		for _, entry := range entries {
+			c.remove(entry)
+		}
+		return
+	}
+	pipe := c.client.Pipeline()
+	hasCmd := false
+	for _, entry := range entries {
+		remaining := time.Until(entry.deadline).Milliseconds()
+		if remaining <= 0 {
+			continue
+		}
+		pipe.Eval(ctx, channelWaitRenewLua, channelWaitEntryKeys(entry), entry.id, remaining, leaseMS)
+		hasCmd = true
+	}
+	if hasCmd {
+		_, _ = pipe.Exec(ctx)
+	}
+}
+
+// ShutdownChannelWaiters removes this node's queued waiters from both the local
+// coordinator and Redis, then wakes peers so a freed queue head is dispatched
+// immediately. The server calls it on SIGINT/SIGTERM before http.Server.Shutdown,
+// so a rolling restart leaves no ticket that would block the cluster queue.
+var globalChannelWaitShuttingDown atomic.Bool
+
+func ShutdownChannelWaiters(ctx context.Context) {
+	globalChannelWaitShuttingDown.Store(true)
+	defer globalChannelWaitShuttingDown.Store(false)
+	shutdownContext, shutdownCancel := context.WithTimeout(ctx, channelWaitShutdownTimeout)
+	defer shutdownCancel()
+	shutdownErr := channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	// Every queued waiter is delivered a terminal result and its wait context
+	// is cancelled, so callers parked on either channel return promptly.
+	releaseEntries := func(c *channelWaitCoordinator, entries []*channelWaitEntry) {
+		if len(entries) == 0 {
+			return
+		}
+		for _, entry := range entries {
+			select {
+			case entry.result <- channelWaitResult{err: shutdownErr}:
+			default:
+			}
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+		}
+		if c.client != nil {
+			pipe := c.client.Pipeline()
+			for _, entry := range entries {
+				pipe.Eval(shutdownContext, channelWaitRemoveLua, channelWaitEntryKeys(entry), entry.id, channelWaitNotifications)
+			}
+			_, _ = pipe.Exec(shutdownContext)
+		}
+	}
+	localChannelWait.mu.Lock()
+	localEntries := append([]*channelWaitEntry(nil), localChannelWait.entries...)
+	localChannelWait.entries = nil
+	localChannelWait.mu.Unlock()
+	releaseEntries(localChannelWait, localEntries)
+	localChannelWait.notify()
+	// The Redis wait coordinator is keyed by client pointer. Detached test
+	// coordinators that registered through the global path are swept too.
+	coordinators := []*channelWaitCoordinator{}
+	detachedChannelWaitCoordinators.Lock()
+	for c := range detachedChannelWaitCoordinators.coordinator {
+		coordinators = append(coordinators, c)
+	}
+	detachedChannelWaitCoordinators.coordinator = nil
+	detachedChannelWaitCoordinators.Unlock()
+	redisChannelWait.Lock()
+	if redisChannelWait.coordinator != nil {
+		coordinators = append(coordinators, redisChannelWait.coordinator)
+	}
+	redisChannelWait.Unlock()
+	for _, c := range coordinators {
+		c.mu.Lock()
+		entries := append([]*channelWaitEntry(nil), c.entries...)
+		c.entries = nil
+		c.mu.Unlock()
+		releaseEntries(c, entries)
+		c.notify()
+	}
+}
+
+func currentChannelWaitCoordinatorLocked() *channelWaitCoordinator {
+	return redisChannelWait.coordinator
+}
+
+func channelWaitEntryKeys(entry *channelWaitEntry) []string {
+	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
+	for _, candidate := range entry.candidates {
+		keys = append(keys, candidate.queueKey())
+	}
+	return keys
 }
 
 func (c *channelWaitCoordinator) dispatchLocked(now time.Time) []channelWaitDispatchFailure {
@@ -822,16 +992,52 @@ redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
 if ttl <= 0 or redis.call('ZCARD',KEYS[1]) >= tonumber(ARGV[3]) or redis.call('ZCARD',KEYS[2]) >= tonumber(ARGV[4]) then return 0 end
 local seq = tonumber(ARGV[5]) or 0
 if seq<=0 then seq=redis.call('INCR', KEYS[3]) end
-redis.call('ZADD', KEYS[1], now+ttl, ARGV[1])
-redis.call('ZADD', KEYS[2], now+ttl, ARGV[1])
 local function retain(key)
   if redis.call('PTTL',key)<ttl+60000 then redis.call('PEXPIRE',key,ttl+60000) end
 end
+local leaseTTL = ttl
+if ARGV[6] and tonumber(ARGV[6])>0 and tonumber(ARGV[6])<leaseTTL then leaseTTL = tonumber(ARGV[6]) end
+-- The ticket ZSET member expires with the short heartbeat lease, while the
+-- per-channel queue key retains only the FIFO ordering. A gateway that dies
+-- without renewing therefore frees the head within the lease, not the full
+-- wait deadline.
+redis.call('ZADD', KEYS[1], now+leaseTTL, ARGV[1])
+redis.call('ZADD', KEYS[2], now+leaseTTL, ARGV[1])
 for i=4,#KEYS do redis.call('ZADD',KEYS[i],seq,ARGV[1]); retain(KEYS[i]) end
 retain(KEYS[1]); retain(KEYS[2])
 if ARGV[5] then return seq end
 return 1
 `)
+
+// channelWaitRenewLua extends one live ticket's short lease within its
+// remaining deadline. It never revives a removed or already expired ticket.
+const channelWaitRenewLua = `
+local clock = redis.call('TIME')
+local now = clock[1]*1000 + math.floor(clock[2]/1000)
+local expiry = tonumber(redis.call('ZSCORE',KEYS[1],ARGV[1]) or '0')
+if expiry<=now then return 0 end
+local remaining = tonumber(ARGV[2])
+if remaining<=0 then return 0 end
+local lease = tonumber(ARGV[3])
+local extend = lease
+if remaining<lease then extend = remaining end
+local newExpiry = now+extend
+local retain = extend+60000
+if newExpiry>expiry then
+  redis.call('ZADD',KEYS[1],newExpiry,ARGV[1])
+end
+if redis.call('PTTL',KEYS[1])<retain then redis.call('PEXPIRE',KEYS[1],retain) end
+if redis.call('ZSCORE',KEYS[2],ARGV[1]) then
+  if newExpiry>expiry then
+    redis.call('ZADD',KEYS[2],newExpiry,ARGV[1])
+  end
+  if redis.call('PTTL',KEYS[2])<retain then redis.call('PEXPIRE',KEYS[2],retain) end
+end
+for i=3,#KEYS do
+  if redis.call('PTTL',KEYS[i])<retain then redis.call('PEXPIRE',KEYS[i],retain) end
+end
+return 1
+`
 
 const channelWaitRemoveLua = `
 for i=1,#KEYS do redis.call('ZREM',KEYS[i],ARGV[1]) end
