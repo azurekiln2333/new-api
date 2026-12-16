@@ -117,8 +117,7 @@ function policyConfigResponse(
       ),
       upstream_error_custom_rules: customRules,
       relay_api_enabled: externalApiSettings.RelayApiEnabled === 'true',
-      relay_api_disabled_message:
-        externalApiSettings.RelayApiDisabledMessage,
+      relay_api_disabled_message: externalApiSettings.RelayApiDisabledMessage,
     },
   }
 }
@@ -798,9 +797,7 @@ describe('request policy settings', () => {
     expect(screen.getByText('External API is open')).toBeVisible()
 
     await userEvent.click(toggle)
-    expect(
-      await screen.findByText('Turn off the external API?')
-    ).toBeVisible()
+    expect(await screen.findByText('Turn off the external API?')).toBeVisible()
     expect(api.patch).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -808,7 +805,9 @@ describe('request policy settings', () => {
     expect(api.patch).not.toHaveBeenCalled()
 
     await userEvent.click(toggle)
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn off' }))
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Turn off' })
+    )
     await waitFor(() =>
       expect(api.patch).toHaveBeenCalledExactlyOnceWith(
         '/api/option/request_policy',
@@ -816,9 +815,7 @@ describe('request policy settings', () => {
         { headers: { 'Accept-Language': 'en' } }
       )
     )
-    expect(
-      await screen.findByText('External API is turned off')
-    ).toBeVisible()
+    expect(await screen.findByText('External API is turned off')).toBeVisible()
 
     await userEvent.click(toggle)
     await waitFor(() =>

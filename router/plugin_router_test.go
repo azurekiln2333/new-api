@@ -895,7 +895,7 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 		group jsplugin.RouteGroup,
 	) []gin.HandlerFunc {
 		production := productionPluginRouteHandlers(generation, group)
-		return []gin.HandlerFunc{
+		handlers := []gin.HandlerFunc{
 			production[0],
 			func(c *gin.Context) {
 				common.SetContextKey(c, constant.ContextKeyUserId, 91)
@@ -903,12 +903,8 @@ func TestProductionPluginNativeQueryTraversesInnerRouter(t *testing.T) {
 				common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
 				c.Next()
 			},
-			production[3],
-			production[4],
-			production[5],
-			production[6],
-			production[7],
 		}
+		return append(handlers, production[4:]...)
 	}
 	outer, registry := newPluginRouterTest(t, []*jsplugin.LoadedPlugin{kling}, authenticatedProductionHandlers)
 	outer.NoRoute((&pluginRouteDispatcher{registry: registry}).dispatch)
@@ -947,7 +943,7 @@ func TestNativeRouteCredentialFormsAuthenticateThroughTokenAuth(t *testing.T) {
 	}
 	handlers := func(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
 		production := productionPluginRouteHandlers(generation, group)
-		return []gin.HandlerFunc{production[0], production[1], production[2], func(c *gin.Context) {
+		return []gin.HandlerFunc{production[0], production[1], production[2], production[3], func(c *gin.Context) {
 			c.String(http.StatusOK, "user %d %s", c.GetInt("id"), c.Request.RequestURI)
 		}}
 	}

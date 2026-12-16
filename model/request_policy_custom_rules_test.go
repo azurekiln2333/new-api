@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +77,12 @@ func TestRequestPolicyUpstreamErrorCustomRules(t *testing.T) {
 		{"bad match_type rejected", `[{"id":"x","name":"X","match_type":"glob","match_pattern":"p","response_message":"m"}]`, false},
 		{"bad regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(","response_message":"m"}]`, false},
 		{"backreference regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(a)\\1","response_message":"m"}]`, false},
+		{"nested quantifier regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(a+)+","response_message":"m"}]`, false},
+		{"non-capturing nested quantifier regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(?:a+)+","response_message":"m"}]`, false},
+		{"flag-scoped nested quantifier regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(?i:a+)+","response_message":"m"}]`, false},
+		{"doubly nested quantifier regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"((a+))+","response_message":"m"}]`, false},
+		{"nested brace quantifier regex rejected", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(a{1,3}){1,3}","response_message":"m"}]`, false},
+		{"case-insensitive and lazy regex accepted", `[{"id":"x","name":"X","match_type":"regex","match_pattern":"(?i)reached.*?\\d+\\s+turns","response_message":"m"}]`, true},
 		{"bad response status rejected", `[{"id":"x","name":"X","match_pattern":"p","response_message":"m","response_status":200}]`, false},
 		{"bad response status text rejected", `[{"id":"x","name":"X","match_pattern":"p","response_message":"m","response_status":700}]`, false},
 		{"bad status code list rejected", `[{"id":"x","name":"X","match_pattern":"p","response_message":"m","match_status_codes":"abc"}]`, false},
@@ -126,4 +133,43 @@ func TestRequestPolicyRelaySwitchIsNotAPolicyKey(t *testing.T) {
 	assert.False(t, IsRequestPolicyOption(RelayApiEnabledOption))
 	assert.False(t, IsRequestPolicyOption(RelayApiDisabledMessageOption))
 	assert.True(t, IsRequestPolicyOption(UpstreamErrorCustomRulesOption))
+}
+
+func TestRefreshRequestPolicySnapshotPreservesRelayApiSwitch(t *testing.T) {
+	prevSnapshot := CurrentRequestPolicy()
+	t.Cleanup(func() { ReplaceRequestPolicySnapshot(prevSnapshot) })
+
+	common.OptionMapRWMutex.Lock()
+	wasNil := common.OptionMap == nil
+	if wasNil {
+		common.OptionMap = make(map[string]string)
+	}
+	prevEnabled, hadEnabled := common.OptionMap[RelayApiEnabledOption]
+	prevMessage, hadMessage := common.OptionMap[RelayApiDisabledMessageOption]
+	common.OptionMap[RelayApiEnabledOption] = "false"
+	common.OptionMap[RelayApiDisabledMessageOption] = "  Scheduled maintenance  "
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if wasNil {
+			common.OptionMap = nil
+		} else {
+			if hadEnabled {
+				common.OptionMap[RelayApiEnabledOption] = prevEnabled
+			} else {
+				delete(common.OptionMap, RelayApiEnabledOption)
+			}
+			if hadMessage {
+				common.OptionMap[RelayApiDisabledMessageOption] = prevMessage
+			} else {
+				delete(common.OptionMap, RelayApiDisabledMessageOption)
+			}
+		}
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	require.NoError(t, refreshRequestPolicySnapshot())
+	snapshot := CurrentRequestPolicy()
+	assert.False(t, snapshot.RelayApiEnabled)
+	assert.Equal(t, "Scheduled maintenance", snapshot.RelayApiDisabledMessage)
 }

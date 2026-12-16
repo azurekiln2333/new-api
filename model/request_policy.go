@@ -388,6 +388,8 @@ func safeRegexPattern(pattern string) bool {
 	inClass := false
 	groupHasQuantifier := []bool{false}
 	previousQuantified := false
+	previousLazy := false
+	closedGroupHasQuantifier := false
 	for index := 0; index < len(pattern); index++ {
 		character := pattern[index]
 		if character == '\\' {
@@ -396,6 +398,8 @@ func safeRegexPattern(pattern string) bool {
 			}
 			index++
 			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = false
 			continue
 		}
 		if inClass {
@@ -408,32 +412,66 @@ func safeRegexPattern(pattern string) bool {
 		case '[':
 			inClass = true
 			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = false
 		case '(':
 			groupHasQuantifier = append(groupHasQuantifier, false)
 			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = false
+			if index+1 < len(pattern) && pattern[index+1] == '?' {
+				index++
+				for index+1 < len(pattern) {
+					next := pattern[index+1]
+					if next == ':' || next == '>' {
+						index++
+						break
+					}
+					if next == ')' {
+						break
+					}
+					index++
+				}
+			}
 		case ')':
+			nested := false
 			if len(groupHasQuantifier) > 1 {
-				nested := groupHasQuantifier[len(groupHasQuantifier)-1]
+				nested = groupHasQuantifier[len(groupHasQuantifier)-1]
 				groupHasQuantifier = groupHasQuantifier[:len(groupHasQuantifier)-1]
 				if nested {
 					groupHasQuantifier[len(groupHasQuantifier)-1] = true
 				}
 			}
 			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = nested
 		case '*', '+', '?':
-			if previousQuantified || groupHasQuantifier[len(groupHasQuantifier)-1] {
+			if character == '?' && previousQuantified && !previousLazy {
+				previousLazy = true
+				continue
+			}
+			if previousQuantified || closedGroupHasQuantifier {
 				return false
 			}
+			groupHasQuantifier[len(groupHasQuantifier)-1] = true
 			previousQuantified = true
+			previousLazy = false
+			closedGroupHasQuantifier = false
 		case '{':
-			if !validRegexRepeatPattern(pattern, index) || previousQuantified || groupHasQuantifier[len(groupHasQuantifier)-1] {
+			if !validRegexRepeatPattern(pattern, index) || previousQuantified || closedGroupHasQuantifier {
 				return false
 			}
+			if closeOffset := strings.IndexByte(pattern[index:], '}'); closeOffset > 0 {
+				index += closeOffset
+			}
+			groupHasQuantifier[len(groupHasQuantifier)-1] = true
 			previousQuantified = true
-		case '|':
-			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = false
 		default:
 			previousQuantified = false
+			previousLazy = false
+			closedGroupHasQuantifier = false
 		}
 	}
 	return true
@@ -853,7 +891,7 @@ func refreshRequestPolicySnapshot() error {
 	common.OptionMapRWMutex.RLock()
 	options := make(map[string]string)
 	for key, value := range common.OptionMap {
-		if IsRequestPolicyOption(key) {
+		if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 			options[key] = value
 		}
 	}
@@ -882,21 +920,9 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 		}
 		values[UpstreamErrorMessagesOption] = normalized
 	}
-	if value, exists := values[RelayApiDisabledMessageOption]; exists {
-		message, err := parseRelayApiDisabledMessage(value)
-		if err != nil {
-			return err
-		}
-		values[RelayApiDisabledMessageOption] = message
-	}
 	options := maps.Clone(CurrentRequestPolicy().Options)
-	relaySwitch := map[string]string{}
 	for key, value := range values {
-		if IsRelayApiSwitchOption(key) {
-			relaySwitch[key] = value
-			continue
-		}
-		if !IsRequestPolicyOption(key) {
+		if !IsRequestPolicyOption(key) && !IsRelayApiSwitchOption(key) {
 			return fmt.Errorf("not a request policy option: %s", key)
 		}
 		options[key] = value
@@ -905,35 +931,13 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 	if err != nil {
 		return err
 	}
-	if _, exists := values[UpstreamErrorCustomRulesOption]; exists {
-		values[UpstreamErrorCustomRulesOption] = snapshot.Options[UpstreamErrorCustomRulesOption]
-	}
-	var switchSnapshot *RequestPolicySnapshot
-	if len(relaySwitch) > 0 {
-		switchOptions := maps.Clone(snapshot.Options)
-		for key, value := range relaySwitch {
-			if key == RelayApiDisabledMessageOption {
-				value = values[key]
-			}
-			switchOptions[key] = value
-		}
-		switchSnapshot, err = BuildRequestPolicy(switchOptions)
-		if err != nil {
-			return err
-		}
-		for key := range relaySwitch {
-			if key == RelayApiDisabledMessageOption {
-				values[key] = switchSnapshot.Options[key]
-				continue
-			}
-			values[key] = switchSnapshot.Options[key]
+	for _, normalizedKey := range []string{UpstreamErrorCustomRulesOption, RelayApiEnabledOption, RelayApiDisabledMessageOption} {
+		if _, exists := values[normalizedKey]; exists {
+			values[normalizedKey] = snapshot.Options[normalizedKey]
 		}
 	}
-	stored := make(map[string]string, len(values)+len(relaySwitch))
-	maps.Copy(stored, values)
-	maps.Copy(stored, relaySwitch)
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		for key, value := range stored {
+		for key, value := range values {
 			option := Option{Key: key}
 			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
 				return err
@@ -946,9 +950,6 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 	}); err != nil {
 		return err
 	}
-	for key, value := range relaySwitch {
-		values[key] = value
-	}
 	BumpSyncTopic(SyncTopicOptions)
 	for key, value := range values {
 		if err := updateOptionMap(key, value); err != nil {
@@ -956,8 +957,5 @@ func UpdateRequestPolicyOptions(values map[string]string, languages ...string) e
 		}
 	}
 	requestPolicySnapshot.Store(snapshot)
-	if switchSnapshot != nil {
-		requestPolicySnapshot.Store(switchSnapshot)
-	}
 	return nil
 }

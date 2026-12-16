@@ -446,7 +446,7 @@ func UpdateOptionsBatch(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, err, gin.H{"key": option.Key})
 			return
 		}
-		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
+		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) || model.IsRelayApiSwitchOption(option.Key) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This setting must be saved through its dedicated settings API"), gin.H{"key": option.Key})
 			return
 		}
@@ -517,7 +517,7 @@ func UpdateOption(c *gin.Context) {
 		common.ApiSuccess(c, change)
 		return
 	}
-	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key)
+	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key) && !model.IsRelayApiSwitchOption(option.Key)
 	var err error
 	if ordinary {
 		// Single-field saves need the same atomic audit and sync obligations as

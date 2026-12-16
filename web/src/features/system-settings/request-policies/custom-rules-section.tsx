@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+
 import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
@@ -20,12 +21,10 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+
 import { SettingsCard } from '../components/settings-card'
 import { SettingsSection } from '../components/settings-section'
-import {
-  getPolicyConfig,
-  type UpstreamErrorCustomRule,
-} from './api'
+import { getPolicyConfig, type UpstreamErrorCustomRule } from './api'
 import { useSavePolicy } from './use-save-policy'
 
 const EMPTY_RULE: UpstreamErrorCustomRule = {
@@ -132,9 +131,7 @@ export function CustomRulesSection() {
   }
 
   const toggleRule = (index: number, enabled: boolean) => {
-    persist(
-      rules.map((rule, i) => (i === index ? { ...rule, enabled } : rule))
-    )
+    persist(rules.map((rule, i) => (i === index ? { ...rule, enabled } : rule)))
   }
 
   const fillPreset = () => {
@@ -168,70 +165,73 @@ export function CustomRulesSection() {
             </div>
           )}
           {rules.length === 0 ? (
-          <p className='text-muted-foreground text-sm'>
-            {t('No custom rules yet.')}
-          </p>
-        ) : (
-          <ul className='space-y-3'>
-            {rules.map((rule, index) => (
-              <li
-                key={`${rule.id}-${index}`}
-                className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-3'
-              >
-                <div className='min-w-0 space-y-1'>
-                  <div className='flex items-center gap-2'>
-                    <span className='font-medium'>{rule.name || rule.id}</span>
-                    <Badge variant={rule.enabled ? 'default' : 'secondary'}>
-                      {rule.enabled ? t('Enabled') : t('Disabled')}
-                    </Badge>
-                    <Badge variant='outline'>
-                      {rule.match_type === 'regex'
-                        ? t('Regular expression')
-                        : t('Contains')}
-                    </Badge>
+            <p className='text-muted-foreground text-sm'>
+              {t('No custom rules yet.')}
+            </p>
+          ) : (
+            <ul className='space-y-3'>
+              {rules.map((rule, index) => (
+                <li
+                  key={
+                    rule.id ||
+                    `${rule.match_type}-${rule.match_pattern}-${rule.response_code}`
+                  }
+                  className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-3'
+                >
+                  <div className='min-w-0 space-y-1'>
+                    <div className='flex items-center gap-2'>
+                      <span className='font-medium'>
+                        {rule.name || rule.id}
+                      </span>
+                      <Badge variant={rule.enabled ? 'default' : 'secondary'}>
+                        {rule.enabled ? t('Enabled') : t('Disabled')}
+                      </Badge>
+                      <Badge variant='outline'>
+                        {rule.match_type === 'regex'
+                          ? t('Regular expression')
+                          : t('Contains')}
+                      </Badge>
+                    </div>
+                    <p className='text-muted-foreground truncate text-xs'>
+                      {rule.match_status_codes
+                        ? `${rule.match_status_codes} · `
+                        : ''}
+                      {rule.match_pattern} → {rule.response_status}{' '}
+                      {rule.response_code}
+                    </p>
                   </div>
-                  <p className='text-muted-foreground truncate text-xs'>
-                    {rule.match_status_codes
-                      ? `${rule.match_status_codes} · `
-                      : ''}
-                    {rule.match_pattern} → {rule.response_status}{' '}
-                    {rule.response_code}
-                  </p>
-                </div>
-                <div className='flex items-center gap-2'>
-                  <Switch
-                    checked={rule.enabled}
-                    disabled={!canEdit || saving}
-                    aria-label={
-                      rule.enabled
-                        ? t('Disable rule')
-                        : t('Enable rule')
-                    }
-                    onCheckedChange={(checked) => toggleRule(index, checked)}
-                  />
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    disabled={!canEdit || saving}
-                    onClick={() => openEdit(index)}
-                  >
-                    {t('Edit')}
-                  </Button>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='destructive'
-                    disabled={!canEdit || saving}
-                    onClick={() => removeRule(index)}
-                  >
-                    {t('Delete')}
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+                  <div className='flex items-center gap-2'>
+                    <Switch
+                      checked={rule.enabled}
+                      disabled={!canEdit || saving}
+                      aria-label={
+                        rule.enabled ? t('Disable rule') : t('Enable rule')
+                      }
+                      onCheckedChange={(checked) => toggleRule(index, checked)}
+                    />
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      disabled={!canEdit || saving}
+                      onClick={() => openEdit(index)}
+                    >
+                      {t('Edit')}
+                    </Button>
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='destructive'
+                      disabled={!canEdit || saving}
+                      onClick={() => removeRule(index)}
+                    >
+                      {t('Delete')}
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </SettingsCard>
       <Dialog
@@ -282,9 +282,7 @@ export function CustomRulesSection() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value='contains'>{t('Contains')}</SelectItem>
-                <SelectItem value='regex'>
-                  {t('Regular expression')}
-                </SelectItem>
+                <SelectItem value='regex'>{t('Regular expression')}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
