@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -69,6 +70,53 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 	}).Create(instance).Error
 }
 
+// Heartbeat failure causes. Each wraps the authorization sentinel so callers
+// keep errors.Is(err, ErrUserSessionInactive/Invalid) while an operator log can
+// name the branch without printing driver text or stored values.
+var (
+	errHeartbeatInputInvalid  = fmt.Errorf("%w: heartbeat input invalid", ErrUserSessionInvalid)
+	errHeartbeatInfoEncode    = fmt.Errorf("%w: heartbeat info cannot be encoded", ErrUserSessionInvalid)
+	errHeartbeatNodeNameEmpty = errors.New("system instance node name is empty")
+	errHeartbeatKeyRetired    = fmt.Errorf("%w: signing key retired", ErrUserSessionInactive)
+	errHeartbeatInstanceNewer = fmt.Errorf("%w: another instance with a newer start time owns this node", ErrUserSessionInactive)
+	errHeartbeatLeaseConflict = fmt.Errorf("%w: read lease owned by another node or key", ErrUserSessionInactive)
+)
+
+// CreateHeartbeatNodeNameError wraps the node-name lookup failure with the
+// heartbeat cause so the reporter log can name it without printing driver text
+// or falling back to database_error. Callers keep the original error chain.
+func CreateHeartbeatNodeNameError(err error) error {
+	return fmt.Errorf("%w: %w", errHeartbeatNodeNameEmpty, err)
+}
+
+// HeartbeatFailureCause maps a heartbeat error to a short, safe category for
+// server logs. It never returns driver text: a failed insert can embed the
+// statement and its bound values.
+func HeartbeatFailureCause(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errHeartbeatInputInvalid):
+		return "invalid_input"
+	case errors.Is(err, errHeartbeatInfoEncode):
+		return "info_encode_failed"
+	case errors.Is(err, errHeartbeatNodeNameEmpty):
+		return "node_name_missing"
+	case errors.Is(err, errHeartbeatKeyRetired), errors.Is(err, errSessionSigningKeyRetired):
+		return "key_retired"
+	case errors.Is(err, errHeartbeatInstanceNewer):
+		return "newer_instance"
+	case errors.Is(err, errHeartbeatLeaseConflict):
+		return "lease_conflict"
+	case errors.Is(err, ErrUserSessionInactive):
+		return "inactive"
+	case errors.Is(err, ErrUserSessionInvalid):
+		return "invalid"
+	default:
+		return "database_error"
+	}
+}
+
 // ReportSystemInstanceHeartbeat is the authentication-authority heartbeat.
 // Unlike the general status upsert, its freshness is assigned by database time
 // and committed with the current node/key identity under the signing-key head.
@@ -76,12 +124,12 @@ func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) e
 	nodeName = strings.TrimSpace(nodeName)
 	if DB == nil || nodeName == "" || startedAt <= 0 {
 		InvalidateUserSessionSigningKeyLease()
-		return ErrUserSessionInvalid
+		return errHeartbeatInputInvalid
 	}
 	infoText, err := marshalSystemInstanceInfo(info)
 	if err != nil {
 		InvalidateUserSessionSigningKeyLease()
-		return err
+		return fmt.Errorf("%w: %w", errHeartbeatInfoEncode, err)
 	}
 	fingerprint := UserSessionSigningKeyFingerprint()
 	store := DB
@@ -106,7 +154,7 @@ func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) e
 			return err
 		}
 		if root.RetiredAt != 0 || root.RetiredReason != "" {
-			return ErrUserSessionInactive
+			return errHeartbeatKeyRetired
 		}
 		var prior SystemInstance
 		err = tx.Where("node_name = ?", nodeName).Take(&prior).Error
@@ -114,7 +162,7 @@ func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) e
 			return err
 		}
 		if err == nil && prior.StartedAt > startedAt {
-			return ErrUserSessionInactive
+			return errHeartbeatInstanceNewer
 		}
 		instance := &SystemInstance{
 			NodeName: nodeName, Info: infoText, StartedAt: startedAt,
@@ -141,7 +189,7 @@ func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) e
 		if leaseRow.RetiredAt != 0 || leaseRow.RetiredReason != "" ||
 			leaseRow.LeaseFingerprint != "" && leaseRow.LeaseFingerprint != fingerprint ||
 			leaseRow.LeaseNodeName != "" && leaseRow.LeaseNodeName != nodeName {
-			return ErrUserSessionInactive
+			return errHeartbeatLeaseConflict
 		}
 		return tx.Model(leaseRow).Updates(map[string]any{
 			"lease_fingerprint": fingerprint,

@@ -1,9 +1,11 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // newSecurityAuditDatabase creates an isolated database for one dialect. MySQL
@@ -663,3 +666,59 @@ func TestSecurityAuditSummaryAndChainState(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityAuditOverviewBucketsMatchTheRetainedWindow(t *testing.T) {
+	securityAuditFixture(t, "sqlite")
+	now := common.GetTimestamp()
+	// One row per predicate so an off-by-one in the merged aggregate shows up.
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-old-login-ok", CreatedAt: now - 3*86400, Category: AuditCategoryLogin, Action: "user.login", Ip: "192.0.2.10", Success: true})
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-old-login-fail", CreatedAt: now - 2*86400, Category: AuditCategoryLogin, Action: "user.login", Ip: "192.0.2.10", Success: false})
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-recent-login-ok", CreatedAt: now - 60, Category: AuditCategoryLogin, Action: "user.login", Ip: "192.0.2.11", Success: true})
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-recent-login-fail", CreatedAt: now - 30, Category: AuditCategoryLogin, Action: "user.login", Ip: "192.0.2.11", Success: false})
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-security-fail", CreatedAt: now - 120, Category: AuditCategorySecurity, Action: "user.password_change", Ip: "192.0.2.12", Success: false})
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-operation", CreatedAt: now - 10, Category: AuditCategoryOperation, Action: "channel.update", Ip: "192.0.2.12", Success: true})
+
+	overview, err := GetSecurityAuditOverviewFor(context.Background(), common.RoleRootUser, now, "7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 6, overview.Total)
+	assert.Equal(t, SecurityAuditOutcomeCounts{Total: 4, Success: 2, Failure: 2}, overview.Last24h)
+	assert.EqualValues(t, 2, overview.FailedLogins, "only login-category failures count as failed logins")
+	assert.EqualValues(t, 3, overview.HighRisk, "login and security failures together")
+	assert.Equal(t, now-3*86400, overview.Coverage.CoverageStartedAt)
+	assert.Equal(t, []SecurityAuditCategoryCount{
+		{Category: AuditCategoryLogin, Count: 4, SuccessCount: 2, FailureCount: 2},
+		{Category: AuditCategorySecurity, Count: 1, SuccessCount: 0, FailureCount: 1},
+		{Category: AuditCategoryOperation, Count: 1, SuccessCount: 1, FailureCount: 0},
+	}, overview.Categories)
+	require.Len(t, overview.TopIPs, 3)
+	for _, entry := range overview.TopIPs {
+		assert.Equal(t, entry.Count-entry.FailureCount, entry.SuccessCount, "top IP totals keep success and failure summing to the count")
+	}
+	assert.Equal(t, SecurityAuditIPCount{IP: "192.0.2.11", Count: 2, SuccessCount: 1, FailureCount: 1}, overview.TopIPs[0])
+	assert.Equal(t, SecurityAuditIPCount{IP: "192.0.2.10", Count: 2, SuccessCount: 1, FailureCount: 1}, overview.TopIPs[1])
+	assert.Equal(t, SecurityAuditIPCount{IP: "192.0.2.12", Count: 2, SuccessCount: 1, FailureCount: 1}, overview.TopIPs[2])
+}
+
+func TestSecurityAuditSummaryScansTheAuditTableOnce(t *testing.T) {
+	securityAuditFixture(t, "sqlite")
+	appendSecurityAuditRow(t, AuditLog{EventId: "evt-recent", CreatedAt: common.GetTimestamp() - 60, Category: AuditCategoryOperation, Action: "channel.update", Success: true})
+
+	var logged bytes.Buffer
+	previous := LOG_DB
+	LOG_DB = previous.Session(&gorm.Session{Logger: logger.New(log.New(&logged, "", 0), logger.Config{LogLevel: logger.Info})})
+	t.Cleanup(func() { LOG_DB = previous })
+
+	summary, err := GetSecurityAuditSummary(context.Background(), common.RoleRootUser)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Total)
+	assert.EqualValues(t, 1, summary.Last24h)
+	assert.Equal(t, 1, strings.Count(logged.String(), "FROM `audit_logs` WHERE event_id <> ?"),
+		"summary reads the business audit rows in one scan, not one COUNT per window")
+	assert.NotContains(t, logged.String(), "SELECT count(*)", "the merged summary uses a single aggregate row")
+
+	logged.Reset()
+	_, err = GetSecurityAuditOverviewFor(context.Background(), common.RoleRootUser, common.GetTimestamp(), "7d")
+	require.NoError(t, err)
+	assert.LessOrEqual(t, strings.Count(logged.String(), "FROM `audit_logs` WHERE event_id <> ?"), 4,
+		"overview runs aggregate, top IP, recent high risk and chain state, not one COUNT per bucket")
+	assert.NotContains(t, logged.String(), "SELECT count(*)")
