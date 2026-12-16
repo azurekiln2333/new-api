@@ -62,11 +62,13 @@ mutex. One admin save or one dead pod froze admission cluster-wide.
   boot's entries expire on their own.
 - `model.EnsureChannelCapacityParticipant(ctx, channelID, bootID, database)`
   is lock-free (`clause.OnConflict{DoNothing: true}` insert) and is visibility
-  metadata only: it never gates, blocks or rejects admission. Registration is
-  tracked per `channelID`; the first request for each cold channel synchronously
-  waits for its INSERT to return after the process mutex is released (the caller
-  ignores the error, and the connection-pool wait is bounded by the independent
-  admission timeout, default 3000 ms). First access to two channels performs two
+  metadata only: admission ignores the registration result (its error never
+  rejects admission), but the first request per channel per boot waits for the
+  insert to return. Registration is tracked per `channelID` per boot; the first
+  request for each cold channel synchronously waits for its INSERT to return
+  after the process mutex is released, bounded by the independent admission
+  timeout (default 3000 ms), and with no database connection available the
+  wait is for the connection pool. First access to two channels performs two
   inserts; do not describe this as once per boot with no waiting.
 - `UpdateChannelCapacityParticipant` / `RetireChannelCapacityParticipantTx`
   remain only as explicit administrative/fixture tooling; they are never on
