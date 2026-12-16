@@ -6,8 +6,9 @@ import { loginAsRoot } from './helpers/auth'
 // Browsers send the applied audit outcome filter to the real administrator log
 // endpoint, keep the user scope it is combined with, never send it to the
 // statistics endpoint, and clear it on reset.
+// The caller has already authenticated as root; signing in again would
+// redirect away from /sign-in before the form can be filled.
 async function createFilterFixtureChannel(page: Parameters<typeof loginAsRoot>[0], name: string) {
-  await loginAsRoot(page)
   const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
     method: 'POST',
     data: {
@@ -44,7 +45,7 @@ test('common log audit outcome filter is sent with the page scope and cleared on
     await page.goto(`/usage-logs/common?${query}`)
     await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
 
-    const filter = page.getByRole('combobox', { name: 'Security audit outcome' })
+    const filter = page.getByRole('combobox', { name: 'Security audit outcome', exact: true })
     await expect(filter).toBeVisible()
     await filter.click()
     await page.getByRole('option', { name: 'AI review: violation', exact: true }).click()
@@ -76,7 +77,6 @@ test('common log audit outcome filter is sent with the page scope and cleared on
     expect(new URL(page.url()).searchParams.get('page')).toBe('1')
     await expect(filter).toContainText('Security audit outcome')
   } finally {
-    await loginAsRoot(page)
     await apiRequest(page, `/api/channel/${channel}`, { method: 'DELETE' })
   }
 })
