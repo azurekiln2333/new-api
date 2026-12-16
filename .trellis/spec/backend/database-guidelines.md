@@ -739,8 +739,43 @@ cleared column within the established locked publication transaction.
 
 ---
 
+## Hot-path locks and PostgreSQL lock guards (PR #176)
+
+See [p0-incident-guardrails.md](./p0-incident-guardrails.md). Rules from the
+2026-12-16 P0 outage:
+
+- **No `SELECT ... FOR UPDATE` on shared configuration rows in request hot
+  paths.** Request admission, wait grants, capacity release and option reads
+  MUST NOT take `lockForUpdate` (or a write transaction) on `channels`,
+  `options`, `users` or similar shared rows. Row locks belong only in
+  administrative/configuration mutation transactions outside the per-request
+  path.
+- **No TTL-less SQL liveness or drain barriers.** Do not decide runtime
+  liveness or admission from a durable SQL row keyed by `boot_id` (for example
+  a participant `active` flag or `pending_fingerprint`). Multi-node runtime
+  concurrency authority is the Redis TTL ZSET whose entries expire on their
+  own; SQL `boot_id` rows are visibility metadata only
+  (`EnsureChannelCapacityParticipant`, an `ON CONFLICT DO NOTHING` insert that
+  never reads or locks the channel row).
+- **No periodic full-table pollers** to advance policy, drain or lock state.
+- **Keep the PostgreSQL default lock guards** appended by
+  `withPostgresLockTimeouts` in `model/main.go`:
+  `defaultPostgresLockTimeout = "10000"` (`lock_timeout=10000`) and
+  `defaultPostgresIdleInTransactionTimeout = "60000"`
+  (`idle_in_transaction_session_timeout=60000`). They apply to every primary
+  and log PostgreSQL DSN that does not set its own values (explicit operator
+  values are preserved). Do not remove or shorten them; a node that dies
+  mid-transaction must not hold a row lock for hours.
+
+Regression tests: `model/migration_dialector_test.go`
+`TestPostgresDSNLockTimeoutDefaults`, and `service/channel_capacity_test.go`
+`TestChannelCapacityAdmissionIgnoresChannelRowLock`.
+
+---
+
 ## Common Mistakes
 
 <!-- Database-related mistakes your team has made -->
 
-(To be filled by the team)
+- Wrapping per-request channel admission in a `lockForUpdate` transaction or a
+  SQL `boot_id` drain check (the 2026-12-16 P0 outage; PR #176).
