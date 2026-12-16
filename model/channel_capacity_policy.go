@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // A participant is one process boot's active epoch on a channel. It is durable:
@@ -72,6 +73,18 @@ func markChannelCapacityPolicyPendingTx(tx *gorm.DB, channel *Channel) error {
 	}
 	desired := channelCapacityFingerprint(channel)
 	return tx.Model(&ChannelCapacityPolicy{}).Where("channel_id = ? AND fingerprint <> ?", channel.Id, desired).Update("pending_fingerprint", desired).Error
+}
+
+// EnsureChannelCapacityParticipant records this boot's participant row without
+// reading or locking the channel row and without touching policy state. The
+// row is visibility metadata only: registration must never gate admission or
+// wait on a channel row lock held by another transaction.
+func EnsureChannelCapacityParticipant(ctx context.Context, channelID int, bootID string, database *gorm.DB) error {
+	if database == nil {
+		database = DB
+	}
+	participant := ChannelCapacityParticipant{ChannelID: channelID, BootID: bootID, Active: true}
+	return database.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&participant).Error
 }
 
 // UpdateChannelCapacityParticipant serializes new local active epochs with

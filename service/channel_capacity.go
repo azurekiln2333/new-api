@@ -746,11 +746,7 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	var counted int
 	var err error
 	if lease.poolPolicy != nil {
-		initialize := 0
-		if lease.initializePoolCoordinator {
-			initialize = 1
-		}
-		counted, err = channelPoolTelemetryScript.Run(commandCtx, common.RDB, []string{key, channelCapacityControlKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds(), lease.poolGeneration, channelPoolPolicies.bootID, initialize).Int()
+		counted, err = channelPoolTelemetryScript.Run(commandCtx, common.RDB, []string{key, channelCapacityControlKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds(), channelPoolPolicies.bootID).Int()
 	} else {
 		counted, err = channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	}
@@ -948,7 +944,7 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 	defer cancel()
 	if l.poolPolicy != nil {
 		started := time.Now()
-		counted, err := channelPoolTelemetryScript.Run(ctx, l.client, []string{l.key, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.poolGeneration, channelPoolPolicies.bootID, 0).Int()
+		counted, err := channelPoolTelemetryScript.Run(ctx, l.client, []string{l.key, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), channelPoolPolicies.bootID).Int()
 		if err == nil && counted == -1 {
 			l.cancel(channelCapacityError(types.ErrorCodeChannelCapacityUnavailable))
 			return false
@@ -1135,7 +1131,7 @@ func (l *ChannelCapacityLease) renew() bool {
 	var renewed int
 	var err error
 	if l.pool != nil {
-		renewed, err = channelPoolRenewScript.Run(ctx, l.client, []string{l.key, l.poolKey, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.poolGeneration, channelPoolPolicies.bootID).Int()
+		renewed, err = channelPoolRenewScript.Run(ctx, l.client, []string{l.key, l.poolKey, channelCapacityControlKey(l.channelID)}, l.owner, channelCapacityLeaseTTL.Milliseconds(), channelPoolPolicies.bootID).Int()
 	} else {
 		renewed, err = channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds(), l.attributedOwner).Int()
 	}
