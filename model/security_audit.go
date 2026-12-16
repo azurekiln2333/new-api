@@ -1137,18 +1137,14 @@ func GetSecurityAuditSummary(ctx context.Context, viewerRole int) (SecurityAudit
 	if LOG_DB == nil {
 		return summary, errors.New("log database unavailable")
 	}
-	// Both counts read the same authorized scan, so one aggregate row carries
-	// them instead of scanning the audit table twice.
-	var counts struct {
-		Total   int64
-		Last24h int64
-	}
 	if err := securityAuditApplyViewer(SecurityAuditExcludeInternal(LOG_DB.WithContext(ctx).Model(&AuditLog{})), NewSecurityAuditViewerRole(viewerRole)).
-		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS last24h", common.GetTimestamp()-86400).
-		Scan(&counts).Error; err != nil {
+		Count(&summary.Total).Error; err != nil {
 		return summary, err
 	}
-	summary.Total, summary.Last24h = counts.Total, counts.Last24h
+	if err := securityAuditApplyViewer(SecurityAuditExcludeInternal(LOG_DB.WithContext(ctx).Model(&AuditLog{})), NewSecurityAuditViewerRole(viewerRole)).
+		Where("created_at >= ?", common.GetTimestamp()-86400).Count(&summary.Last24h).Error; err != nil {
+		return summary, err
+	}
 	summary.Chain = GetSecurityAuditChainState(ctx)
 	return summary, nil
 }
