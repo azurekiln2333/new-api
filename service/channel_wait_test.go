@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -543,4 +544,130 @@ func TestChannelWaitRedis(t *testing.T) {
 	apiErr = c2.register(channelWaitTestEntry(id, candidate), 2, 1)
 	require.NotNil(t, apiErr)
 	assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, apiErr.GetErrorCode())
+}
+
+func TestChannelWaitRedisShortLeaseExpiresDeadHeadAndRenewsLiveWaiter(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+
+	oldRedis, oldClient, oldLeaseTTL := common.RedisEnabled, common.RDB, channelWaitTicketLeaseTTL
+	common.RedisEnabled, common.RDB = true, client
+	channelWaitTicketLeaseTTL = 2 * time.Second
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB, channelWaitTicketLeaseTTL = oldRedis, oldClient, oldLeaseTTL
+	})
+
+	id := 72601
+	candidate := ChannelWaitCandidate{ChannelID: id, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	ctx := context.Background()
+
+	// Dead gateway registers a ticket with a 5-minute deadline; Redis must cap
+	// its member score at the short heartbeat lease (2s), not 5 minutes.
+	deadCoord := newChannelWaitCoordinator(client)
+	deadCoord.running = true
+	deadEntry := channelWaitTestEntry(11, candidate)
+	require.Nil(t, deadCoord.register(deadEntry, 10, 10))
+	t.Cleanup(func() { deadCoord.remove(deadEntry) })
+
+	deadScore, err := client.ZScore(ctx, channelWaitGlobalKey, deadEntry.id).Result()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, deadScore, float64(now.Add(channelWaitTicketLeaseTTL+time.Second).UnixMilli()),
+		"initial Redis ticket expiry must be bounded by the short heartbeat lease, not the full 5m deadline")
+
+	// A healthy peer queues behind the dead head alongside a second entry whose
+	// deadline is near expiry. Renewing must extend the healthy peer without
+	// shrinking its lease to the near-expiry entry's remaining window.
+	liveCoord := newChannelWaitCoordinator(client)
+	liveCoord.running = true
+	liveEntry := channelWaitTestEntry(12, candidate)
+	nearExpiry := channelWaitTestEntry(13, ChannelWaitCandidate{ChannelID: id + 1, Settings: candidate.Settings})
+	nearExpiry.deadline = time.Now().Add(150 * time.Millisecond)
+	require.Nil(t, liveCoord.register(liveEntry, 10, 10))
+	require.Nil(t, liveCoord.register(nearExpiry, 10, 10))
+	t.Cleanup(func() { liveCoord.remove(liveEntry); liveCoord.remove(nearExpiry) })
+
+	// Advance 1s and renew ONLY liveCoord (simulating deadCoord crashed/SIGKILLed).
+	server.SetTime(now.Add(time.Second))
+	liveCoord.renewTickets()
+
+	liveScore, err := client.ZScore(ctx, channelWaitGlobalKey, liveEntry.id).Result()
+	require.NoError(t, err)
+	assert.Greater(t, liveScore, deadScore, "live waiter lease must be renewed past the dead head's expiry")
+	assert.GreaterOrEqual(t, liveScore, float64(now.Add(2500*time.Millisecond).UnixMilli()),
+		"a near-expiry sibling must not shrink another live waiter's renewed lease")
+
+	// Advance past deadEntry's 2s short lease (while still well inside 5m):
+	// deadEntry expires automatically and liveEntry immediately takes the slot.
+	server.SetTime(now.Add(2500 * time.Millisecond))
+	dispatchChannelWaitTest(liveCoord)
+	select {
+	case result := <-liveEntry.result:
+		require.Nil(t, result.err)
+		require.NotNil(t, result.grant)
+		result.grant.Lease.Release()
+	case <-time.After(3 * time.Second):
+		t.Fatal("live waiter behind a dead head was not promoted after the short lease expired")
+	}
+
+	// Renewing an already-expired dead ticket must never revive it.
+	deadCoord.renewTickets()
+	stillDeadScore, err := client.ZScore(ctx, channelWaitGlobalKey, deadEntry.id).Result()
+	if err == nil {
+		assert.LessOrEqual(t, stillDeadScore, float64(now.Add(2500*time.Millisecond).UnixMilli()),
+			"expired ticket must never be revived by renewal")
+	}
+}
+
+func TestShutdownChannelWaitersReleasesLocalQueueAndNotifiesWaiters(t *testing.T) {
+	c := setupChannelWaitLocal(t)
+	candidate := ChannelWaitCandidate{ChannelID: 72602, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	active, apiErr := AcquireChannelCapacity(t.Context(), candidate.ChannelID, candidate.Settings)
+	require.Nil(t, apiErr)
+	defer active.Release()
+	entry := channelWaitTestEntry(9, candidate)
+	waitCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entry.ctx = waitCtx
+	entry.cancel = cancel
+	require.Nil(t, c.register(entry, 10, 10))
+	ShutdownChannelWaiters(context.Background())
+	select {
+	case result := <-entry.result:
+		require.Nil(t, result.grant)
+		require.NotNil(t, result.err)
+		assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown did not wake a queued waiter")
+	}
+	assert.Empty(t, c.entries, "shutdown removes every local queued ticket")
+}
+
+func TestShutdownChannelWaitersRemovesRedisTicketsAndUnblocksPeers(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	server.SetTime(time.Now().UTC().Truncate(time.Second))
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+
+	oldRedis, oldClient := common.RedisEnabled, common.RDB
+	common.RedisEnabled, common.RDB = true, client
+	t.Cleanup(func() { common.RedisEnabled, common.RDB = oldRedis, oldClient })
+
+	id := 72603
+	candidate := ChannelWaitCandidate{ChannelID: id, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+	c := newChannelWaitCoordinator(client)
+	c.running = true
+	entry := channelWaitTestEntry(11, candidate)
+	require.Nil(t, c.register(entry, 10, 10))
+
+	ShutdownChannelWaiters(context.Background())
+	ctx := context.Background()
+	assert.Zero(t, client.ZCard(ctx, channelWaitGlobalKey).Val())
+	assert.Zero(t, client.ZCard(ctx, channelWaitUserKey(11)).Val())
+	assert.Zero(t, client.ZCard(ctx, candidate.queueKey()).Val())
+	assert.Empty(t, c.entries)
 }

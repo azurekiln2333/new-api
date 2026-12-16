@@ -1117,6 +1117,26 @@ func TestScheduledPoolBoundsAndRunningKey(t *testing.T) {
 	assert.Empty(t, s.entries)
 }
 
+// An entry created by the direct disabled trigger is seen by the next scan that
+// clears seen flags, so that scan keeps or drops it on its own terms instead of
+// deleting a live idle entry through the seen=false default.
+func TestScheduledDisabledCreatesSeenEntry(t *testing.T) {
+	useNodeSync(t)
+	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) { return {next: 600}; }`)
+	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "own-key", false)
+	s := &pluginScheduler{}
+	now := time.Now()
+	s.disabled(channel, channel.Key, now)
+	s.workers.Wait()
+	require.Len(t, s.entries, 1)
+	key := pluginScheduledKey{channel.Id, 0}
+	assert.True(t, s.entries[key].seen, "a disabled entry must be seen before the next scan clears flags")
+	s.scan([]*model.Channel{channel}, now)
+	require.Len(t, s.entries, 1)
+	s.scan(nil, now)
+	assert.Empty(t, s.entries, "an ineligible channel is dropped by the collector")
+}
+
 func TestScheduledDisableHonorsChannelSwitchAndDoesNotRecurse(t *testing.T) {
 	useNodeSync(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) { return {keyStatus: "auto_disabled", notify: "Check subscription"}; }`)
