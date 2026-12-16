@@ -58,6 +58,7 @@ export interface CommonLogFilters extends CommonFilters {
   requestId?: string
   upstreamRequestId?: string
   match?: LogTextMatchMode
+  auditFilter?: LogAuditFilter
 }
 
 /**
@@ -678,6 +679,29 @@ export interface TaskArtifactsResponse {
 
 export type AdminLogUserScope = 'all' | 'self' | 'others'
 
+/** Administrator security audit outcome filter over recorded request steps. */
+export type LogAuditFilter =
+  | 'word_blocked'
+  | 'word_observed'
+  | 'review_rejected'
+  | 'review_allowed'
+  | 'review_failed'
+
+export const LOG_AUDIT_FILTER_VALUES: readonly LogAuditFilter[] = [
+  'word_blocked',
+  'word_observed',
+  'review_rejected',
+  'review_allowed',
+  'review_failed',
+]
+
+export function isLogAuditFilter(value: unknown): value is LogAuditFilter {
+  return (
+    typeof value === 'string' &&
+    (LOG_AUDIT_FILTER_VALUES as readonly string[]).includes(value)
+  )
+}
+
 export interface GetLogsParams {
   p?: number
   page_size?: number
@@ -693,6 +717,7 @@ export interface GetLogsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  audit_filter?: LogAuditFilter
 }
 
 export interface GetLogsResponse {
@@ -720,6 +745,7 @@ export interface GetLogStatsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  audit_filter?: LogAuditFilter
 }
 
 export interface GetLogStatsResponse {

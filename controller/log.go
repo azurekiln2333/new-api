@@ -85,8 +85,31 @@ func logFilterFromQuery(c *gin.Context, admin bool) (model.LogFilter, error) {
 			}
 		}
 		filter.ScopeUserId = c.GetInt("id")
+		// Security audit outcome filter: administrator log list and export.
+		// It combines with every user_scope (all, self, others); statistics
+		// do not accept it.
+		auditFilter, err := logAuditFilterQuery(c)
+		if err != nil {
+			return model.LogFilter{}, err
+		}
+		filter.AuditFilter = auditFilter
+		filter.AuditVisible = auditFilter != model.LogAuditFilterNone
 	}
 	return filter, nil
+}
+
+// logAuditFilterQuery reads the optional audit_filter query parameter. A
+// repeated parameter or an unknown value is refused instead of picking one.
+func logAuditFilterQuery(c *gin.Context) (model.LogAuditFilter, error) {
+	query := c.Request.URL.Query()
+	values, provided := query["audit_filter"]
+	if !provided || (len(values) == 1 && values[0] == "") {
+		return model.LogAuditFilterNone, nil
+	}
+	if len(values) != 1 || !model.ValidLogAuditFilter(values[0]) || values[0] == "" {
+		return model.LogAuditFilterNone, common.NewMessage("Invalid parameters")
+	}
+	return model.LogAuditFilter(values[0]), nil
 }
 
 // limitLogTimeRange returns the start of a log or dashboard search kept within
@@ -309,6 +332,10 @@ func GetLogsStat(c *gin.Context) {
 	filter, err := logFilterFromQuery(c, true)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	if filter.AuditFilter != model.LogAuditFilterNone {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The audit filter is not available for log statistics"))
 		return
 	}
 	includeRates, err := logRateSeriesRequested(c)

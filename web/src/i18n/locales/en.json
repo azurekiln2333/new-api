@@ -9456,5 +9456,13 @@
     "Response message": "Response message",
     "Response status": "Response status",
     "Upstream status codes": "Upstream status codes"
-  }
+  },
+  "All audit outcomes": "All audit outcomes",
+  "AI review: allowed": "AI review: allowed",
+  "AI review: violation": "AI review: violation",
+  "Prohibited words suspected": "Prohibited words suspected",
+  "Security audit outcome": "Security audit outcome",
+  "AI review failed": "AI review failed",
+  "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter",
+  "Prohibited words blocked": "Prohibited words blocked"
 }

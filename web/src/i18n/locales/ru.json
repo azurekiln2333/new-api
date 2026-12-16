@@ -9456,5 +9456,13 @@
     "Response message": "Текст ответа",
     "Response status": "Статус ответа",
     "Upstream status codes": "Коды статуса источника"
-  }
+  },
+  "All audit outcomes": "Все результаты аудита",
+  "AI review: allowed": "ИИ-проверка: разрешено",
+  "AI review: violation": "ИИ-проверка: нарушение",
+  "Prohibited words suspected": "Подозрение на запрещённые слова",
+  "Security audit outcome": "Результат аудита безопасности",
+  "AI review failed": "ИИ-проверка не удалась",
+  "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита",
+  "Prohibited words blocked": "Запрещённые слова заблокированы"
 }

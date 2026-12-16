@@ -9456,5 +9456,13 @@
     "Response message": "回傳訊息",
     "Response status": "回傳狀態碼",
     "Upstream status codes": "上游狀態碼"
-  }
+  },
+  "All audit outcomes": "全部審計結果",
+  "AI review: allowed": "AI 審核：放行",
+  "AI review: violation": "AI 審核：違規",
+  "Prohibited words suspected": "違禁詞疑似",
+  "Security audit outcome": "安全審計結果",
+  "AI review failed": "AI 審核失敗",
+  "Usage totals cover all requests and ignore the audit filter": "用量總計涵蓋全部請求，不隨審計篩選變化",
+  "Prohibited words blocked": "違禁詞已攔截"
 }

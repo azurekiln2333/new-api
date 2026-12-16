@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,10 +139,10 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-2*24*3600, now+3600)
 
 			listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, query)[0]
-			require.Equal(t, true, listed["success"])
+			require.Equal(t, true, listed["success"], "%v", listed)
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
-			require.Equal(t, true, listed["success"])
+			require.Equal(t, true, listed["success"], "%v", listed)
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
@@ -173,7 +175,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 					// Forged identity parameters must not replace the authenticated id.
 					scopedQuery := query + scopeCase.query + "&user_id=2&scope_user_id=2"
 					listed := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, scopedQuery+"&page_size=1")[0]
-					require.Equal(t, true, listed["success"])
+					require.Equal(t, true, listed["success"], "%v", listed)
 					assert.EqualValues(t, len(scopeCase.ids), listed["data"].(map[string]any)["total"])
 					page := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, scopedQuery)[0]
 					items := page["data"].(map[string]any)["items"].([]any)
@@ -280,6 +282,246 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 	}
 }
 
+// adminAuditStep renders one administrator request-plugin step as the relay
+// stores it under other.admin_info.request_plugins.
+func adminAuditStep(fields map[string]any) string {
+	t := map[string]any{"instance": "inst-1", "name": "Prohibited words", "plugin": "request-filter", "stage": "ingress", "action": "continue"}
+	for k, v := range fields {
+		t[k] = v
+	}
+	encoded, err := common.Marshal(t)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
+
+func auditStepList(steps ...string) string {
+	return `{"admin_info":{"request_plugins":[` + strings.Join(steps, ",") + `]}}`
+}
+
+// TestAuditFilterPagesAndExportBeyondOneScanRowVerifies that a filtered list,
+// its total and its export read one ordered result row by row: more than one
+// scan buffer of matching rows (plus a later non-matching row whose SQL
+// precheck passes) yields unique ids, the exact total and the same exported
+// set, both cut to the requested page.
+func TestAuditFilterPagesAndExportBeyondOneScanRow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	for _, tc := range []struct {
+		kind, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			db, _ := newAuditTestDatabase(t, tc.kind, dsn)
+			useLogExportDatabases(t, db, db, tc.typ, tc.typ)
+			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Channel{}))
+
+			// Two scan buffers worth of matching rows, newest first, then two
+			// rows that pass the SQL precheck but not the outcome: another
+			// plugin's rejection and a rewrite without a hit.
+			const matching = 2*200 + 1
+			now := time.Now().Unix()
+			rows := make([]model.Log, 0, matching+2)
+			for i := range matching {
+				rows = append(rows, model.Log{UserId: 1, Username: "u", CreatedAt: now - int64(i+1), Type: model.LogTypeConsume, ModelName: "m", RequestId: fmt.Sprintf("bulk-%03d", matching-i), Other: auditStepList(adminAuditStep(map[string]any{"action": "reject", "hit_action": "reject", "rule": "keywords"}))})
+			}
+			rows = append(rows,
+				model.Log{UserId: 1, Username: "u", CreatedAt: now - int64(matching+3), Type: model.LogTypeConsume, ModelName: "m", RequestId: "tail-other-plugin", Other: auditStepList(`{"instance":"i2","plugin":"content-moderation","stage":"ingress","action":"reject","judgment":"confirmed"}`)},
+				model.Log{UserId: 1, Username: "u", CreatedAt: now - int64(matching+4), Type: model.LogTypeConsume, ModelName: "m", RequestId: "tail-rewrite", Other: auditStepList(adminAuditStep(map[string]any{"action": "continue", "effects": 1}))},
+			)
+			require.NoError(t, db.CreateInBatches(&rows, 100).Error)
+
+			want := make([]string, 0, matching)
+			for id := matching; id >= 1; id-- {
+				want = append(want, fmt.Sprintf("bulk-%03d", id))
+			}
+
+			listed := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, "audit_filter=word_blocked&p=1&page_size=50")[0]
+			require.Equal(t, true, listed["success"], "%v", listed)
+			data := listed["data"].(map[string]any)
+			assert.EqualValues(t, matching, data["total"], "rows that fail the outcome are not counted")
+			items := data["items"].([]any)
+			require.Len(t, items, 50)
+			page := make([]string, 0, len(items))
+			for _, item := range items {
+				page = append(page, item.(map[string]any)["request_id"].(string))
+			}
+			assert.Equal(t, want[:50], page, "the first page is the newest 50 matches")
+
+			exported := callLogHandler(t, ExportAllLogs, 1, common.RoleAdminUser, "audit_filter=word_blocked")
+			require.Equal(t, true, exported[len(exported)-1]["success"])
+			exportedIds := exportedRequestIds(exported)
+			require.Len(t, exportedIds, matching, "every matching id is exported once")
+			assert.Equal(t, want, toStrings(exportedIds), "every matching id is exported once, newest first")
+			exportedSet := make(map[string]struct{}, len(exportedIds))
+			for _, id := range exportedIds {
+				exportedSet[id.(string)] = struct{}{}
+			}
+			assert.Len(t, exportedSet, matching, "no duplicate exported id")
+		})
+	}
+}
+
+func TestAuditFilterSelectsRecordedOutcomes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	for _, tc := range []struct {
+		kind, env string
+		typ       common.DatabaseType
+	}{
+		{"sqlite", "", common.DatabaseTypeSQLite},
+		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
+		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dsn := os.Getenv(tc.env)
+			if tc.env != "" && dsn == "" {
+				t.Skip(tc.env + " is not configured")
+			}
+			db, _ := newAuditTestDatabase(t, tc.kind, dsn)
+			useLogExportDatabases(t, db, db, tc.typ, tc.typ)
+			require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Channel{}))
+			now := time.Now().Unix()
+
+			// One log per stored audit record shape. Every record is under the
+			// administrator projection only; the public record never carries
+			// review data or matched words.
+			rows := []struct {
+				owner  int
+				id     string
+				other  string
+				users  bool
+				reason string
+			}{
+				{1, "kw-block", auditStepList(adminAuditStep(map[string]any{"action": "reject", "hit_action": "reject", "rule": "keywords"})), false, "keyword block"},
+				{1, "kw-block-plain", auditStepList(adminAuditStep(map[string]any{"action": "reject", "hit_action": "reject"})), false, "keyword block without a findings rule"},
+				{1, "kw-observe-plain", auditStepList(adminAuditStep(map[string]any{"action": "continue", "hit_action": "observe"})), false, "observe hit without findings"},
+				{1, "legacy-action-reject", auditStepList(`{"instance":"i1","plugin":"request-filter","stage":"ingress","action":"reject"}`), false, "oldest request-filter reject, no hit_action or findings"},
+				{1, "legacy-not-json", `not json`, false, "malformed metadata"},
+				{1, "legacy-null-admin", `{"admin_info":null}`, false, "null admin info"},
+				{1, "kw-legacy", auditStepList(adminAuditStep(map[string]any{"action": "reject", "rule": "keywords"})), false, "legacy request-filter reject without hit_action"},
+				{1, "kw-observe", auditStepList(adminAuditStep(map[string]any{"action": "continue", "hit_action": "observe"})), false, "unreviewed keyword hit let through"},
+				{1, "review-pass", auditStepList(adminAuditStep(map[string]any{"hit_action": "observe", "judgment": "review_passed", "released": true, "review": map[string]any{"model": "m", "verdict": "allowed", "category": "none"}})), false, "review allowed"},
+				{1, "review-legacy-pass", auditStepList(adminAuditStep(map[string]any{"hit_action": "observe", "review": map[string]any{"model": "m", "verdict": "allowed"}})), false, "older row without judgment"},
+				{1, "review-violates", auditStepList(adminAuditStep(map[string]any{"action": "reject", "hit_action": "reject", "judgment": "confirmed", "released": false, "review": map[string]any{"model": "m", "verdict": "violates", "category": "abuse"}})), false, "review violates"},
+				{1, "review-fail", auditStepList(adminAuditStep(map[string]any{"action": "continue", "hit_action": "observe", "judgment": "review_failed", "released": true, "review": map[string]any{"model": "m", "failure": "timeout"}})), false, "review failure released"},
+				{1, "review-invalid", auditStepList(adminAuditStep(map[string]any{"action": "continue", "hit_action": "observe", "judgment": "invalid_verdict", "released": true, "review": map[string]any{"model": "m", "failure": "invalid_verdict"}})), false, "invalid verdict"},
+				{1, "redact-only", auditStepList(adminAuditStep(map[string]any{"action": "continue", "effects": 1})), false, "rewrite without a hit"},
+				{1, "other-plugin-reject", auditStepList(`{"instance":"i2","plugin":"content-moderation","stage":"ingress","action":"reject","judgment":"confirmed","review":{"model":"m","verdict":"violates"}}`), false, "another plugin's rejection"},
+				{1, "mixed-plugin-steps", auditStepList(adminAuditStep(map[string]any{"action": "continue", "effects": 1}) + `,{"instance":"i2","plugin":"content-moderation","stage":"ingress","action":"reject","judgment":"confirmed","review":{"model":"m","verdict":"violates"}}`), false, "request-filter step plus another plugin's confirmed rejection"},
+				{1, "review-released-violates", auditStepList(adminAuditStep(map[string]any{"action": "continue", "hit_action": "observe", "judgment": "confirmed", "released": true, "review": map[string]any{"model": "m", "verdict": "violates"}})), false, "confirmed violation released by policy"},
+				{1, "reply-stop", auditStepList(adminAuditStep(map[string]any{"stage": "reply", "action": "stop", "hit_action": "reject"})), false, "reply check stopped the answer"},
+				{1, "legacy-empty", `{}`, false, "historical log without admin info"},
+				{2, "other-user-kw-block", auditStepList(adminAuditStep(map[string]any{"action": "reject", "hit_action": "reject"})), true, "block by another user"},
+			}
+			for i, row := range rows {
+				log := model.Log{UserId: row.owner, Username: "u", CreatedAt: now - int64(100-i), Type: model.LogTypeConsume, ModelName: "m", RequestId: row.id, Other: row.other}
+				require.NoError(t, db.Create(&log).Error)
+			}
+			// Tables are read newest first; compare every expectation in list order
+			// (the reverse of insertion order).
+			reverse := func(ids []string) []string {
+				out := slices.Clone(ids)
+				slices.Reverse(out)
+				return out
+			}
+
+			cases := []struct {
+				filter string
+				ids    []string
+			}{
+				{"word_blocked", []string{"kw-block", "kw-block-plain", "legacy-action-reject", "kw-legacy", "review-violates", "reply-stop", "other-user-kw-block"}},
+				{"word_observed", []string{"kw-observe-plain", "kw-observe", "review-pass", "review-legacy-pass", "review-fail", "review-invalid", "review-released-violates"}},
+				{"review_allowed", []string{"review-pass", "review-legacy-pass"}},
+				{"review_rejected", []string{"review-violates", "review-released-violates"}},
+				{"review_failed", []string{"review-fail", "review-invalid"}},
+			}
+			for _, c := range cases {
+				t.Run(c.filter, func(t *testing.T) {
+					for _, scope := range []struct {
+						scope string
+						ids   []string
+					}{
+						{"all", c.ids},
+						{"self", slices.DeleteFunc(slices.Clone(c.ids), func(id string) bool { return id == "other-user-kw-block" })},
+						{"others", slices.DeleteFunc(slices.Clone(c.ids), func(id string) bool { return id != "other-user-kw-block" })},
+					} {
+						base := fmt.Sprintf("audit_filter=%s&user_scope=%s", c.filter, scope.scope)
+						// Page through the filtered set one row at a time: each page
+						// reports the full filtered total of this scope. Beyond the
+						// last page items is an empty array, not null.
+						paged := make([]string, 0, len(scope.ids))
+						for page := 1; page <= len(scope.ids)+1; page++ {
+							listed := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, fmt.Sprintf("%s&p=%d&page_size=1", base, page))[0]
+							require.Equal(t, true, listed["success"], "%v", listed)
+							data := listed["data"].(map[string]any)
+							assert.EqualValues(t, len(scope.ids), data["total"], "total counts the whole filtered set, not the page")
+							items, ok := data["items"].([]any)
+							require.True(t, ok, "items must be an array on every page")
+							for _, item := range items {
+								paged = append(paged, item.(map[string]any)["request_id"].(string))
+							}
+						}
+						assert.Equal(t, reverse(scope.ids), paged, "scope %s", scope.scope)
+
+						// Exported lines are the log objects and end with the result
+						exported := callLogHandler(t, ExportAllLogs, 1, common.RoleAdminUser, base)
+						require.Equal(t, true, exported[len(exported)-1]["success"])
+						assert.Equal(t, reverse(scope.ids), toStrings(exportedRequestIds(exported)), "export uses the same filter and scope")
+
+						// A common user who supplies the parameter stays on the self
+						// log projection: no administrator record, no filter effect.
+						commonUser := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, "audit_filter="+c.filter)[0]
+						require.Equal(t, true, commonUser["success"])
+						for _, item := range commonUser["data"].(map[string]any)["items"].([]any) {
+							assert.NotContains(t, item.(map[string]any)["other"], "admin_info")
+						}
+					}
+					// The statistics facts do not carry the audit record.
+					stat := callLogHandler(t, GetLogsStat, 1, common.RoleAdminUser, "audit_filter="+c.filter)[0]
+					assert.Equal(t, false, stat["success"])
+					assert.Equal(t, "The audit filter is not available for log statistics", stat["message_key"])
+				})
+			}
+
+			// Existing filters combine with the audit filter.
+			combined := callLogHandler(t, GetAllLogs, 1, common.RoleAdminUser, "audit_filter=word_blocked&user_scope=all&username=u&model_name=m&match_mode=exact&request_id=kw-block&page_size=50")[0]
+			require.Equal(t, true, combined["success"])
+			assert.EqualValues(t, 1, combined["data"].(map[string]any)["total"])
+			assert.Equal(t, []any{"kw-block"}, collectRequestIds(combined["data"].(map[string]any)["items"].([]any)))
+		})
+	}
+}
+
+func toStrings(values []any) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		out = append(out, value.(string))
+	}
+	return out
+}
+
+func collectRequestIds(items []any) []any {
+	ids := make([]any, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.(map[string]any)["request_id"])
+	}
+	return ids
+}
+
 func TestAdminLogScopeRejectsExplicitInvalidValues(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, route := range []struct {
@@ -290,11 +532,17 @@ func TestAdminLogScopeRejectsExplicitInvalidValues(t *testing.T) {
 		{"/api/log/stat", GetLogsStat},
 		{"/api/log/export", ExportAllLogs},
 	} {
-		for _, query := range []string{
+		queries := []string{
 			"user_scope=", "user_scope", "user_scope=invalid", "user_scope=ALL",
 			"user_scope=%20self", "user_scope=all&user_scope=self",
 			"user_scope=%zz", "user_scope=all;ignored=true",
-		} {
+		}
+		if route.path != "/api/log/stat" {
+			queries = append(queries, "audit_filter=invalid", "audit_filter="+url.QueryEscape(" word_blocked"),
+				"audit_filter=word_blocked&audit_filter=review_allowed", "audit_filter=WORD_BLOCKED")
+		}
+		for _, query := range queries {
+			_ = url.QueryEscape
 			t.Run(route.path+"?"+query, func(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				ctx, _ := gin.CreateTestContext(recorder)

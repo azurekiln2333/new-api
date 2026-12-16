@@ -353,16 +353,19 @@ export function CommonLogsStats() {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const searchParams = route.useSearch()
   const { sensitiveVisible, setDetailDialogCount } = useUsageLogsContext()
-  const statsParams = useMemo(
-    () =>
-      buildLogStatsParams({
-        searchParams,
-        columnFilters: [],
-        isAdmin,
-        userScope,
-      }),
-    [searchParams, isAdmin, userScope]
-  )
+  // The usage facts do not carry the request-plugin audit record, so the
+  // statistics endpoints refuse an audit filter. Totals stay unfiltered and
+  // the caller labels them as covering all requests.
+  const statsParams = useMemo(() => {
+    const params = buildLogStatsParams({
+      searchParams,
+      columnFilters: [],
+      isAdmin,
+      userScope,
+    })
+    delete params.audit_filter
+    return params
+  }, [searchParams, isAdmin, userScope])
 
   const {
     data: statsResult,
@@ -406,6 +409,7 @@ export function CommonLogsStats() {
     ].some((value) => value !== 0)
   )
   const hasNoVerifiedUsage = coverage?.complete !== true && !hasObservedUsage
+  const auditFiltered = isAdmin && Boolean(searchParams.auditFilter)
   const historyVisible = historyOpen && !isError && !isLoading
   useEffect(() => {
     if (!historyVisible) return
@@ -462,6 +466,11 @@ export function CommonLogsStats() {
   return (
     <div className='flex min-w-0 flex-col gap-1'>
       <div role='group' aria-label={t('Usage')} className={rowClassName}>
+        {auditFiltered && (
+          <p role='status' className='text-muted-foreground w-full text-xs'>
+            {t('Usage totals cover all requests and ignore the audit filter')}
+          </p>
+        )}
         <StatBadge
           label={t('Usage')}
           value={usageValue}

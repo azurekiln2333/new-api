@@ -55,6 +55,11 @@ const usageLogsSearchSchema = z.object({
   // Text match mode: missing means fuzzy (contains), the historical default
   // behavior of the log search is "exact".
   match: z.enum(['fuzzy', 'exact']).optional().catch(undefined),
+  // Administrator security audit outcome filter; other viewers ignore it.
+  auditFilter: z
+    .enum(['word_blocked', 'word_observed', 'review_rejected', 'review_allowed', 'review_failed'])
+    .optional()
+    .catch(undefined),
   startTime: z.number().optional(),
   endTime: z.number().optional(),
 })

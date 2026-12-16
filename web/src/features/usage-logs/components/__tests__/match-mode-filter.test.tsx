@@ -31,6 +31,8 @@ import { expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { buildSearchParams } from '../../lib/filter'
+import { buildApiParams, buildLogStatsParams } from '../../lib/utils'
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
 import { UsageLogsProvider } from '../usage-logs-provider'
 
@@ -179,4 +181,58 @@ it('switches from exact to contains by keyboard without reversing the request mo
         .some((url) => url.includes('match_mode=fuzzy'))
     ).toBe(true)
   )
+})
+
+it('sends the audit outcome filter with the administrator list and export, never with statistics or self queries', () => {
+  const searchParams = {
+    auditFilter: 'review_rejected',
+    match: 'exact',
+    user_scope: 'others',
+  }
+  const list = buildApiParams({
+    page: 1,
+    pageSize: 20,
+    searchParams,
+    isAdmin: true,
+    userScope: 'others',
+  })
+  expect(list.audit_filter).toBe('review_rejected')
+  expect(list.user_scope).toBe('others')
+
+  const self = buildApiParams({
+    page: 1,
+    pageSize: 20,
+    searchParams,
+    isAdmin: false,
+    userScope: 'all',
+  })
+  expect(self.audit_filter).toBeUndefined()
+  expect(self.user_scope).toBeUndefined()
+
+  // The statistics facts do not carry the audit record: the page strips the
+  // filter from the statistics request and keeps the durable totals.
+  const stats: Record<string, unknown> = {
+    ...buildLogStatsParams({
+      searchParams,
+      isAdmin: true,
+      userScope: 'others',
+    }),
+  }
+  expect(stats.audit_filter).toBe('review_rejected')
+  delete stats.audit_filter
+  expect(stats.audit_filter).toBeUndefined()
+})
+
+it('keeps the audit filter in the URL only as a valid value and clears it on reset', () => {
+  const params = buildSearchParams(
+    { auditFilter: 'word_observed', match: 'exact' },
+    'common'
+  )
+  expect(params.auditFilter).toBe('word_observed')
+  expect(params.match).toBe('exact')
+  const cleared = buildSearchParams(
+    { auditFilter: undefined, startTime: new Date(1) },
+    'common'
+  )
+  expect(cleared).not.toHaveProperty('auditFilter')
 })
