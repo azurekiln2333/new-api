@@ -1,8 +1,8 @@
 # Take over Kiro and Claude Code work
 
-## Rate-limit recovery — user, 2026-12-13
+## Rate-limit recovery — updated 2026-12-16
 
-- When a Pi hits upstream rate limiting/concurrency limits, preserve its retry count. After three failed redispatches, start `/new`, switch that pane to `newapi/deepseek-v4.1-flash`, and continue the same assigned work; restore `newapi/gpt-6.1-sol` with max thinking for new tasks after limits clear. Use PowerShell or `MSYS_NO_PATHCONV=1` for slash commands in Git Bash. Do not leave rate-limited Pi idle. Pane control belongs to the available Herdr coordinator; pR's `HERDR_ENV` is false, so pY coordinates the pane operations and reports actual model/activity.
+- Keep the Pi retry limit at 20. Preserve the worktree and assignment on interruption. On repeated failures, use the recovery procedure in design.md with `newapi/deepseek-v4.1-flash-1214` and `max`. Use PowerShell or `MSYS_NO_PATHCONV=1` for slash commands in Git Bash. Check session activity after dispatch.
 - pT's next three consecutive tasks are frozen in `E:/MyNewProjects/Temp/new-api-reset-20261212/pT-rate-recovery-20261213.md`: complete the existing Gemini adapter and five regressions without overwriting native model/controller bridge files; freeze exact source/test evidence; then complete the approved Antigravity provider contract. pY owns pane recovery/model selection; pJ owns local wrapper scheduling.
 
 ## Unified credential priority — user, 2026-12-13
@@ -739,3 +739,17 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - tab9：p2W R78 凭证管理页 UI；p2X R86 账号池接入转发；p2Y R77+R52 账号用量与日志显示账号；p2Z R79 对齐 sub2api；p20 R84+R89 审查上下文与递归；p31 #102+R85 代理节点。
 - tab10：p32 R91+R92 连接池与 usage_events；p33 R69 预扣款；p34 R80 Key 编辑弹窗；p35 R71 密钥轮换；p36 R67 通用日志处理标签与处理详情；p37 R1–R66 早期需求核查与补齐。
 - 分工调整：#102 从 p29 移给 p31；通用日志的处理标签/关键词/处理详情从 p2 移给 p36，p2 专注拦截表与审计中心拦截日志页。
+
+## 2026-12-16 用户规则更新：Pi 模型
+
+- 所有 workspace 的 Pi 统一使用 `newapi/deepseek-v4.1-flash-1214`，thinking `max`；新会话及 `/new` 恢复会话均使用该模型，禁止自动切回 GPT。
+- Pi 自动重试上限为 20 次。断流、429、连接中断或超过 100 轮时保留任务/worktree，按此模型重开并完整重派。
+- 本次盘点 30 个 workspace 中的 85 个 Pi；将 24 个仍用 GPT 的 pane 切换到 DeepSeek，含工作中的 `wAC:p2B`。修改本机 Pi 默认模型和 max thinking 配置，并同步更新用户级 AGENTS 与 `pi-rules.md`。
+
+## 2026-12-16 协调与验收
+
+- wAC:p38 负责合入和发布，p3B 负责异常结束后的恢复。逐项派单见 notes/dispatch-20261216-p38.md。以工具结果、实际差异、PR 最新提交的 CI 和镜像记录分别核对开工、交付、合并和发布。
+- 核查同域四条 A 记录下固定密钥仍掉线的原因。区分短暂心跳或存储故障与真实撤销。保留 SQL、Redis 和 WireGuard 直连，独立的主节点 HTTPS 地址仅用于回落。每次心跳读取手填公网 IP，独立于 DNS 轮换。
+- 主页保留资源读数，独立控制三个阈值。API 信息固定高度滚动，支持多实例绑定与逐域名复制和跳转。用量概览四卡只保留“全站”。
+- 修复违禁词试运行，保持无模型调用、无费用。套餐改动由管理员显式应用，默认保留已用额度。支持注册邀请码和额度兑换码自定义前缀，明确注册和兑换失败原因。
+- 模型路由支持 Key 优先级和同档随机，保留粘性。基本身份验证仅密码登录默认开启，保留已保存设置。核对 OAuth 设置合并。
