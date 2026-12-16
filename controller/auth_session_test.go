@@ -133,6 +133,22 @@ func TestRefreshAuthSameOriginAcrossFourNodes(t *testing.T) {
 	assert.Empty(t, failed.Header().Values("Set-Cookie"))
 	assert.Equal(t, "AUTH_INTERNAL_ERROR", decodeSecurityEnrollmentResponse(t, failed).Code)
 	require.Equal(t, http.StatusNoContent, access())
+
+	// A missing node lease is not a missing user session. Exercise each path
+	// as the first request so neither can rely on a previously latched failure.
+	for _, node := range []string{"console-c", "console-d"} {
+		common.NodeName = node
+		require.NoError(t, model.DB.Where("lease_node_name = ?", node).Delete(&model.SessionSigningKeyEpoch{}).Error)
+		if node == "console-c" {
+			assert.Equal(t, http.StatusInternalServerError, access())
+		} else {
+			failed = refresh()
+			assert.Equal(t, http.StatusInternalServerError, failed.Code)
+			assert.Empty(t, failed.Header().Values("Set-Cookie"))
+		}
+		require.NoError(t, model.ReportSystemInstanceHeartbeat(node, nil, common.StartTime))
+		require.Equal(t, http.StatusNoContent, access())
+	}
 	require.Equal(t, http.StatusOK, refresh().Code)
 	revoked, err := model.RevokeUserSession(user.Id, sid, "user_logout")
 	require.NoError(t, err)
