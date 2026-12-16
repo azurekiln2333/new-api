@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createSectionRegistry } from '../utils/section-registry'
 import { ChannelHealthSection } from './channel-health-section'
+import { CustomRulesSection } from './custom-rules-section'
 import type { RequestPolicySettings } from './defaults'
+import { ExternalApiSection } from './external-api-section'
 import { RoutingPolicySection } from './routing-section'
 import { UpstreamErrorsSection } from './upstream-errors-section'
 
@@ -32,6 +34,16 @@ const POLICY_SECTIONS = [
     id: 'errors',
     titleKey: 'Upstream error responses',
     build: () => <UpstreamErrorsSection />,
+  },
+  {
+    id: 'external-api',
+    titleKey: 'External API',
+    build: () => <ExternalApiSection />,
+  },
+  {
+    id: 'custom-rules',
+    titleKey: 'Custom error rules',
+    build: () => <CustomRulesSection />,
   },
   {
     id: 'health',

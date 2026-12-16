@@ -500,7 +500,7 @@ func UpdateOption(key string, value string) error {
 		// Preserve the last working domain list when persistence fails.
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
-	if IsRequestPolicyOption(key) {
+	if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
 	if IsPasskeyDomainOption(key) {
@@ -567,12 +567,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 	var policySnapshot *RequestPolicySnapshot
 	for key := range values {
-		if IsRequestPolicyOption(key) {
+		if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 			requestPolicyOptionMutex.Lock()
 			defer requestPolicyOptionMutex.Unlock()
 			options := maps.Clone(CurrentRequestPolicy().Options)
 			for key, value := range values {
-				if IsRequestPolicyOption(key) {
+				if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 					options[key] = value
 				}
 			}
@@ -656,7 +656,7 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 			!(allowAuditRetention && option.Key == operation_setting.AuditRetentionDaysOptionKey) {
 			return &OptionUpdateError{Key: option.Key, Err: err}
 		}
-		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) {
+		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) || IsRelayApiSwitchOption(option.Key) {
 			return &OptionUpdateError{Key: option.Key, Err: common.NewMessage("Invalid parameters")}
 		}
 		if _, duplicate := values[option.Key]; duplicate {

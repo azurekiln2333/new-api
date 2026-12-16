@@ -103,7 +103,7 @@ func PrepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError, requestID
 	if requestID == "" && len(requestIDs) > 0 {
 		requestID = requestIDs[0]
 	}
-	return prepareSafeClientError(apiErr, i18n.StatedLang(c), requestID)
+	return prepareSafeClientError(c, apiErr, i18n.StatedLang(c), requestID)
 }
 
 // AddOutboundUpstreamStatus reports a received upstream HTTP status on a
@@ -248,7 +248,14 @@ type safeUpstreamErrorProjection struct {
 
 func (e *safeUpstreamErrorProjection) Error() string { return e.message }
 
-func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID string) *types.NewAPIError {
+// MatchUpstreamErrorCustomRule matches a projected upstream error against the
+// administrator-defined rules. The returned rule is nil when disabled, when
+// the status or text does not match or when the error was not upstream-shaped.
+func MatchUpstreamErrorCustomRule(status int, code, errorType, message string, channelID int) *model.UpstreamErrorCustomRule {
+	return model.CurrentRequestPolicy().MatchUpstreamErrorCustomRules(status, code, errorType, message, channelID)
+}
+
+func prepareSafeClientError(c *gin.Context, apiErr *types.NewAPIError, language, requestID string) *types.NewAPIError {
 	if apiErr == nil {
 		return nil
 	}
@@ -256,6 +263,7 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 	message := apiErr.Error()
 	upstreamStatus, receivedResponse := apiErr.GetUpstreamStatusCode()
 	var category model.UpstreamErrorCategory
+	var customRule *model.UpstreamErrorCustomRule
 	// Provider envelopes are untrusted even when their code names a local
 	// channel, capacity or transport error. A received response also takes
 	// this path when a gateway transport wrapper carries its actual status;
@@ -275,6 +283,11 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 			if !hasEnvelope {
 				code, errorType, errorMessage = string(apiErr.GetErrorCode()), string(apiErr.GetErrorType()), apiErr.Error()
 			}
+			channelID := 0
+			if c != nil {
+				channelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+			}
+			customRule = MatchUpstreamErrorCustomRule(classificationStatus, code, errorType, errorMessage, channelID)
 			rejection := ClassifyUpstreamError(code, errorType, errorMessage)
 			if classificationStatus == http.StatusPaymentRequired {
 				rejection = UpstreamRejectionQuota
@@ -302,17 +315,28 @@ func prepareSafeClientError(apiErr *types.NewAPIError, language, requestID strin
 				category = model.UpstreamErrorRejected
 			}
 			message = model.CurrentRequestPolicy().UpstreamErrorMessage(category, language)
+			if customRule != nil {
+				message = customRule.ResponseMessage
+			}
 		}
-		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: string(category)}, apiErr.StatusCode)
+		responseStatus := apiErr.StatusCode
+		responseCode := string(category)
+		if customRule != nil {
+			if customRule.ResponseStatus != 0 {
+				responseStatus = customRule.ResponseStatus
+			}
+			responseCode = customRule.ResponseCode
+		}
+		projected = *types.WithOpenAIError(types.OpenAIError{Message: message, Type: "upstream_error", Code: responseCode}, responseStatus)
 		// Only the outbound copy takes the received status. Retry, health and
 		// accounting keep reading the original error, including a mapping.
 		if receivedResponse {
 			projected.UpstreamStatusCode = &upstreamStatus
-			if upstreamStatus >= http.StatusBadRequest {
+			if upstreamStatus >= http.StatusBadRequest && customRule == nil {
 				projected.StatusCode = upstreamStatus
 			}
 		}
-		if types.IsSkipRetryError(apiErr) {
+		if types.IsSkipRetryError(apiErr) || customRule != nil && customRule.SkipRetry {
 			types.ErrOptionWithSkipRetry()(&projected)
 		}
 		if !types.IsRecordErrorLog(apiErr) {

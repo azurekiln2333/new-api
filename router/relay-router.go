@@ -21,7 +21,7 @@ func SetRelayRouter(router *gin.Engine) {
 	// https://platform.openai.com/docs/api-reference/introduction
 	modelsRouter := router.Group("/v1/models")
 	modelsRouter.Use(middleware.RouteTag("relay"))
-	modelsRouter.Use(middleware.TokenAuth())
+	modelsRouter.Use(middleware.RelayApiGate(), middleware.TokenAuth())
 	{
 		modelsRouter.GET("", func(c *gin.Context) {
 			switch {
@@ -46,7 +46,7 @@ func SetRelayRouter(router *gin.Engine) {
 
 	geminiRouter := router.Group("/v1beta/models")
 	geminiRouter.Use(middleware.RouteTag("relay"))
-	geminiRouter.Use(middleware.TokenAuth())
+	geminiRouter.Use(middleware.RelayApiGate(), middleware.TokenAuth())
 	{
 		geminiRouter.GET("", func(c *gin.Context) {
 			controller.ListModels(c, constant.ChannelTypeGemini)
@@ -55,7 +55,7 @@ func SetRelayRouter(router *gin.Engine) {
 
 	geminiCompatibleRouter := router.Group("/v1beta/openai/models")
 	geminiCompatibleRouter.Use(middleware.RouteTag("relay"))
-	geminiCompatibleRouter.Use(middleware.TokenAuth())
+	geminiCompatibleRouter.Use(middleware.RelayApiGate(), middleware.TokenAuth())
 	{
 		geminiCompatibleRouter.GET("", func(c *gin.Context) {
 			controller.ListModels(c, constant.ChannelTypeOpenAI)
@@ -77,7 +77,7 @@ func SetRelayRouter(router *gin.Engine) {
 	// Authenticate before the admission check so an unauthenticated caller can
 	// never make the middleware read a body: the size decision only runs for a
 	// request that has already passed TokenAuth.
-	relayV1Router.Use(middleware.TokenAuth())
+	relayV1Router.Use(middleware.RelayApiGate(), middleware.TokenAuth())
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	{
 		// Responses WebSocket route. Channel selection happens after the first
@@ -216,7 +216,7 @@ func SetRelayRouter(router *gin.Engine) {
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	// Authenticate before the admission check: only an authenticated request is
 	// allowed to make the middleware read a body for the size decision.
-	relayGeminiRouter.Use(middleware.TokenAuth())
+	relayGeminiRouter.Use(middleware.RelayApiGate(), middleware.TokenAuth())
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.ModelRequestRateLimit())
 	relayGeminiRouter.Use(middleware.Distribute())
@@ -232,7 +232,7 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 	// Image retrieval is public and ignores request bodies. Keep memory/disk
 	// protection without reading an anonymous client's attached body.
 	relayMjRouter.GET("/image/:id", middleware.SystemPerformanceCheckNoBody(), relay.RelayMidjourneyImage)
-	relayMjRouter.Use(middleware.TokenAuth(), middleware.SystemPerformanceCheck(), middleware.Distribute())
+	relayMjRouter.Use(middleware.RelayApiGate(), middleware.TokenAuth(), middleware.SystemPerformanceCheck(), middleware.Distribute())
 	{
 		relayMjRouter.POST("/submit/action", controller.RelayMidjourney)
 		relayMjRouter.POST("/submit/shorten", controller.RelayMidjourney)
