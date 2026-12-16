@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 )
@@ -319,7 +320,7 @@ func peekConsoleSubject(c *gin.Context) (role int, ok bool) {
 		return c.GetInt("role"), true
 	}
 	raw, hasAuth := authorizationToken(c.GetHeader("Authorization"))
-	if !hasAuth || strings.HasPrefix(raw, "sk-") {
+	if !hasAuth || strings.HasPrefix(raw, "sk-") || model.DB == nil {
 		return 0, false
 	}
 	user, _, credentialKind, err := classifyDashboardCredential(c)
