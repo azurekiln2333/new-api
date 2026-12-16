@@ -27,7 +27,7 @@ var systemOverload = func() *common.SystemOverload {
 }
 
 // SystemPerformanceCheck leaves short requests and existing streams alone.
-// During recovery new large requests join the same FIFO until it drains.
+// A healthy sample wakes the waiting head and restores direct admission.
 func SystemPerformanceCheck() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		overload := systemOverload()
@@ -35,7 +35,15 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 			abortForOverload(c, overload)
 			return
 		}
-		if overload == nil && !cpuQueue.draining.Load() {
+		if overload == nil {
+			// The FIFO can still be full between CPU recovery and its next poll.
+			if cpuQueue.draining.Load() {
+				cpuQueue.mu.Lock()
+				if cpuQueue.draining.Swap(false) {
+					cpuQueue.notifyHead()
+				}
+				cpuQueue.mu.Unlock()
+			}
 			c.Next()
 			return
 		}
@@ -47,16 +55,12 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 		}
 		c.Set("performance_admission", "giant_request")
 		cfg := common.GetPerformanceMonitorConfig()
-		if overload != nil && !cfg.CPUQueueEnabled {
+		if !cfg.CPUQueueEnabled {
 			abortForOverload(c, overload)
 			return
 		}
 		if err != nil {
 			abortAdmission(c, http.StatusBadRequest, "invalid_request", errors.New("invalid request body"))
-			return
-		}
-		if !cfg.CPUQueueEnabled {
-			c.Next()
 			return
 		}
 		cpuQueue.serve(c, cfg)

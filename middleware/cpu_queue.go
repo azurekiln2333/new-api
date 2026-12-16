@@ -16,10 +16,8 @@ import (
 )
 
 const (
-	// cpuQueueDrainInterval paces admission of queued giant requests once CPU
-	// pressure clears so a backlog does not re-spike local parsing CPU, without
-	// ever holding a slot across upstream LLM I/O.
-	cpuQueueDrainInterval = 200 * time.Millisecond
+	// Estimate backoff from queue depth without throttling healthy requests.
+	cpuQueueRetryEstimatePerRequest = 200 * time.Millisecond
 	// cpuQueueOverloadPollInterval is how often only the queue head rechecks
 	// systemOverload() while CPU is overloaded.
 	cpuQueueOverloadPollInterval = time.Second
@@ -36,14 +34,13 @@ const (
 )
 
 // admissionQueue is a per-process FIFO gate for giant requests under CPU
-// pressure. It paces local admission only and never holds a concurrency slot
+// pressure. It gates local admission only and never holds a concurrency slot
 // across upstream relay execution.
 type admissionQueue struct {
-	mu          sync.Mutex
-	waiting     list.List
-	draining    atomic.Bool
-	nextAdmitAt time.Time
-	lastWait    time.Duration
+	mu       sync.Mutex
+	waiting  list.List
+	draining atomic.Bool
+	lastWait time.Duration
 }
 
 type admissionQueueEntry struct {
@@ -76,11 +73,11 @@ func (wait *AdmissionWait) Cancelled() bool {
 }
 
 // retryAfterSeconds estimates how long a rejected giant request should wait
-// before trying again: the queued backlog at the admission pacing plus a
+// before trying again: a depth-based estimate plus a
 // random jitter spread, clamped to [cpuQueueRetryAfterMinSeconds,
 // cpuQueueRetryAfterMaxSeconds]. depth is read while holding q.mu.
 func retryAfterSeconds(depth int) string {
-	seconds := int((time.Duration(depth) * cpuQueueDrainInterval).Seconds()) + 1
+	seconds := int((time.Duration(depth) * cpuQueueRetryEstimatePerRequest).Seconds()) + 1
 	seconds = max(seconds, cpuQueueRetryAfterMinSeconds)
 	seconds = min(seconds, cpuQueueRetryAfterMaxSeconds)
 	seconds += rand.IntN(cpuQueueRetryAfterJitterSeconds+1) - cpuQueueRetryAfterJitterSeconds/2
@@ -129,7 +126,6 @@ func (q *admissionQueue) notifyHead() {
 		return
 	}
 	q.draining.Store(false)
-	q.nextAdmitAt = time.Time{}
 }
 
 func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConfig) {
@@ -157,7 +153,7 @@ func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConf
 	}
 
 	// Non-head entries sleep until woken as head, cancelled, or past deadline.
-	// Only the head schedules short recheck/pacing ticks.
+	// Only the head schedules CPU rechecks.
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
@@ -195,26 +191,20 @@ func (q *admissionQueue) serve(c *gin.Context, cfg common.PerformanceMonitorConf
 				continue
 			}
 			if overload != nil {
+				q.draining.Store(true)
 				q.mu.Unlock()
 				timer.Reset(min(remaining, cpuQueueOverloadPollInterval))
 				continue
 			}
-			if paceWait := q.nextAdmitAt.Sub(now); paceWait > 0 {
-				q.mu.Unlock()
-				timer.Reset(min(remaining, paceWait))
-				continue
-			}
+			// Each FIFO head rechecks CPU before handing off to its successor.
+			q.draining.Store(false)
 		}
 
 		q.waiting.Remove(entry)
 		q.lastWait = now.Sub(start)
-		admitted := !cancelled && remaining > 0 && overload == nil
 		retryAfter := ""
 		if remaining <= 0 {
 			retryAfter = retryAfterSeconds(q.waiting.Len())
-		}
-		if admitted && q.waiting.Len() > 0 {
-			q.nextAdmitAt = now.Add(cpuQueueDrainInterval)
 		}
 		if head || q.waiting.Len() == 0 {
 			q.notifyHead()
