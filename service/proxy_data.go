@@ -216,6 +216,7 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 			incomingByNameID[item.Name] = row.Id
 			result.ProxyCreated++
 		}
+		updates := make(map[int]model.ProxyInput, len(uniqueIncoming))
 		for _, item := range uniqueIncoming {
 			id := incomingByNameID[item.Name]
 			input := model.ProxyInput{
@@ -233,23 +234,37 @@ func ImportManagedProxyData(ctx context.Context, payload ProxyDataPayload, ident
 					return model.ErrProxyInvalid
 				}
 				input.BackupProxyId = common.GetPointer(backupID)
-				backupGraph[id] = backupID
 			}
-			updated, err := model.UpdateManagedProxyTx(tx, id, input)
-			if err != nil {
-				return err
-			}
-			byID[id] = *updated
+			backupGraph[id] = *input.BackupProxyId
+			updates[id] = input
 		}
-		// A cycle would make the expiry fallback walk forever; reject the whole
-		// file rather than leaving a closed loop in the backup graph.
-		for start := range backupGraph {
+		// Validate the complete proposed graph before updating any existing row,
+		// including removed edges and chains through proxies outside this import.
+		// Apply targets first so per-row validation never sees a temporary cycle
+		// while reversing an edge. Each imported row still needs only one update.
+		validated := make(map[int]bool, len(backupGraph))
+		updateOrder := make([]int, 0, len(updates))
+		for _, start := range slices.Sorted(maps.Keys(backupGraph)) {
 			visited := make(map[int]bool)
-			for id := start; id != 0; id = backupGraph[id] {
+			var chain []int
+			for id := start; id != 0 && !validated[id]; id = backupGraph[id] {
 				if visited[id] {
 					return model.ErrProxyInvalid
 				}
 				visited[id] = true
+				chain = append(chain, id)
+			}
+			for i := len(chain) - 1; i >= 0; i-- {
+				id := chain[i]
+				validated[id] = true
+				if _, incoming := updates[id]; incoming {
+					updateOrder = append(updateOrder, id)
+				}
+			}
+		}
+		for _, id := range updateOrder {
+			if _, err := model.UpdateManagedProxyTx(tx, id, updates[id]); err != nil {
+				return err
 			}
 		}
 		if _, err := model.EnqueueAuditEventTx(tx, audit); err != nil {
