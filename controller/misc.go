@@ -323,6 +323,7 @@ func ResetPassword(c *gin.Context) {
 		return
 	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
+		middleware.MarkLoginAttemptFailed(c)
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
@@ -330,6 +331,7 @@ func ResetPassword(c *gin.Context) {
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
+			middleware.MarkLoginAttemptFailed(c)
 			common.ApiErrorT(c, "Password reset link is invalid or has expired")
 			return
 		}

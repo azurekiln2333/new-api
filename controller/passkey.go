@@ -393,6 +393,7 @@ func PasskeyLoginFinish(c *gin.Context) {
 
 	waUser, credential, err := wa.ValidatePasskeyLogin(handler, *sessionData, parsedCredential)
 	if err != nil {
+		middleware.MarkLoginAttemptFailed(c)
 		writeSecurityOperationError(c, err)
 		return
 	}
