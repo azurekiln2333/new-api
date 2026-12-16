@@ -130,12 +130,22 @@ func newLoginSession(userID int, authVersion int64, loginMethod, ip, userAgent s
 	return session, refreshSecret, nil
 }
 
+func loadLoginSession(sid string) (*model.UserSession, error) {
+	session, err := model.GetUserSessionCached(sid)
+	// A node without signing authority must deny the request. Do not expose
+	// its underlying inactive/not-found error as a browser credential failure.
+	if errors.Is(err, model.ErrUserSessionAuthorityUnavailable) {
+		return nil, model.ErrUserSessionAuthorityUnavailable
+	}
+	if errors.Is(err, model.ErrUserSessionInactive) {
+		return nil, ErrLoginSessionRevoked
+	}
+	return session, err
+}
+
 func ValidateLoginSession(identity AuthIdentity) (*model.UserSession, *model.UserBase, error) {
-	session, err := model.GetUserSessionCached(identity.SessionID)
+	session, err := loadLoginSession(identity.SessionID)
 	if err != nil {
-		if errors.Is(err, model.ErrUserSessionInactive) {
-			return nil, nil, ErrLoginSessionRevoked
-		}
 		return nil, nil, err
 	}
 	now := time.Now().Unix()
@@ -242,11 +252,8 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 	if expectedSID = strings.TrimSpace(expectedSID); expectedSID != "" && expectedSID != sid {
 		return nil, nil, ErrLoginSessionMismatch
 	}
-	session, err := model.GetUserSessionCached(sid)
+	session, err := loadLoginSession(sid)
 	if err != nil {
-		if errors.Is(err, model.ErrUserSessionInactive) {
-			return nil, nil, ErrLoginSessionRevoked
-		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrRefreshTokenInvalid
 		}
