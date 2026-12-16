@@ -217,6 +217,9 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 
 var panelRateLimitTestIPs atomic.Uint32
 
+// newPanelRateLimitTestEngine registers the real API router with the given GA
+// ceiling. A high ceiling leaves the per-scope buckets in charge of the
+// assertions; the shared-ceiling test asks for a low one explicitly.
 func newPanelRateLimitTestEngine(t *testing.T, redisEnabled bool, globalLimit int) *gin.Engine {
 	t.Helper()
 	previousRedis, previousRDB := common.RedisEnabled, common.RDB
@@ -264,10 +267,14 @@ func TestPanelCriticalRateLimitLoginAliasesShareAllowance(t *testing.T) {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			engine := newPanelRateLimitTestEngine(t, redisEnabled, 100)
 			ip := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
-			// Invalid credentials reach the actual controller without database
-			// access, but still spend the anonymous login allowance.
-			first := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`)
-			require.Equal(t, http.StatusOK, first.Code)
+			// A rejected credential spends the shared login allowance. A bad
+			// password-reset token is the one credential failure that needs no
+			// database fixture: the code lookup fails before any query.
+			badReset := fmt.Sprintf(`{"email":"panel-login-%d@example.com","token":"wrong-reset-code"}`, panelRateLimitTestIPs.Add(1))
+			first := panelRateLimitRequest(engine, http.MethodPost, "/api/user/reset", ip, badReset)
+			require.Equal(t, http.StatusOK, first.Code, "the rejected credential reaches the handler")
+			assert.Contains(t, first.Body.String(), "invalid or has expired")
+			// Every login alternative for the same IP shares the exhausted bucket.
 			for _, route := range []struct{ method, path string }{
 				{http.MethodPost, "/api/user/login"},
 				{http.MethodPost, "/api/user/login/2fa"},
@@ -294,8 +301,13 @@ func TestPanelCriticalRateLimitLoginAliasesShareAllowance(t *testing.T) {
 				assert.Equal(t, "71", response.Header().Get("Retry-After"))
 				assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, response.Body.String())
 			}
+			// Request validation and successful login flows never spend the bucket.
 			otherIP := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
-			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/2fa", otherIP, `{}`).Code)
+			for attempt := range 5 {
+				response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/2fa", otherIP, `{}`)
+				assert.Equal(t, http.StatusOK, response.Code, "invalid parameters %d is not a rejected credential", attempt+1)
+				assert.Contains(t, response.Body.String(), "Invalid parameters")
+			}
 		})
 	}
 }
@@ -312,9 +324,6 @@ func TestPanelCriticalRateLimitRegistrationAndSessionsAreIndependent(t *testing.
 				// Truncated JSON demonstrates the invitation registration route
 				// without creating a user, consuming an invitation or querying DB.
 				{http.MethodPost, "/api/user/register", `{"invitation_code":"private-invitation"`, http.StatusOK},
-				{http.MethodPost, "/api/user/auth/refresh", `{}`, http.StatusUnauthorized},
-				{http.MethodPost, "/api/user/auth/logout", `{}`, http.StatusOK},
-				{http.MethodPost, "/api/user/login/verify", `{}`, http.StatusOK},
 			} {
 				first := panelRateLimitRequest(engine, route.method, route.path, ip, route.body)
 				assert.Equal(t, route.status, first.Code, route.path+" must not use another business scope's count")
@@ -323,11 +332,27 @@ func TestPanelCriticalRateLimitRegistrationAndSessionsAreIndependent(t *testing.
 				assert.Equal(t, "71", second.Header().Get("Retry-After"))
 				assert.NotContains(t, second.Body.String(), "private-invitation")
 			}
+			// Session maintenance is never IP-limited, even when the cookie is
+			// missing or stale: an open tab refreshes on a timer, and the
+			// session check itself rejects invalid cookies.
+			for attempt := range 30 {
+				assert.Equal(t, http.StatusUnauthorized, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/refresh", ip, `{}`).Code, "refresh %d", attempt+1)
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", ip, `{}`).Code, "logout %d", attempt+1)
+			}
+			// Request-validation failures are not rejected credentials either.
+			for attempt := range 5 {
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/verify", ip, `{}`).Code, "invalid login verification %d", attempt+1)
+			}
 			// This public panel-critical read has no database/auth fixture. Its
-			// business switch may yield 200 or 403, but never another scope's429.
+			// business switch may yield 200 or 403, but never another scope's 429.
 			first := panelRateLimitRequest(engine, http.MethodGet, "/api/ratio_config", ip, "")
 			assert.Contains(t, []int{http.StatusOK, http.StatusForbidden}, first.Code)
 			assert.Equal(t, http.StatusTooManyRequests, panelRateLimitRequest(engine, http.MethodGet, "/api/ratio_config", ip, "").Code)
+			// Successful session maintenance is never throttled.
+			otherIP := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
+			for attempt := range 30 {
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", otherIP, `{}`).Code, "successful logout %d", attempt+1)
+			}
 		})
 	}
 }
@@ -337,10 +362,13 @@ func TestPanelCriticalRateLimitScopesStillShareGlobalAPICeiling(t *testing.T) {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			engine := newPanelRateLimitTestEngine(t, redisEnabled, 3)
 			ip := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
+			// Registration, a failed refresh and a request-validation answer
+			// each spend one anonymous GA request. Every other scope, session
+			// maintenance included, shares that same ceiling.
 			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/register", ip, `{}`).Code)
 			assert.Equal(t, http.StatusUnauthorized, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/refresh", ip, `{}`).Code)
-			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`).Code)
-			response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", ip, `{}`)
+			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/verify", ip, `{}`).Code)
+			response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`)
 			assert.Equal(t, http.StatusTooManyRequests, response.Code)
 			assert.Equal(t, "73", response.Header().Get("Retry-After"), "the outer GA cap is not bypassed by changing business scopes")
 		})
@@ -722,27 +750,17 @@ func TestAccountOAuthPollingDoesNotSpendWriteCriticalLimits(t *testing.T) {
 			}
 
 			// A malformed callback is rejected by OAuth flow validation after the real
-			// handler is reached. It still spends the second write allowance.
+			// handler is reached. The signed-in root console stays exempt from the
+			// critical and global API buckets (R95).
 			complete := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/complete", ip, token,
 				"{\"flow_id\":\""+startResponse.Data.FlowID+"\",\"code\":\"synthetic-code\",\"state\":\"wrong-state\"}")
 			require.Equal(t, http.StatusBadRequest, complete.Code, complete.Body.String())
 			assert.Contains(t, complete.Body.String(), "ACCOUNT_OAUTH_INVALID")
-
-			ipLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", ip, token,
-				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
-			require.Equal(t, http.StatusTooManyRequests, ipLimited.Code, ipLimited.Body.String())
-			assert.Equal(t, "71", ipLimited.Header().Get("Retry-After"))
-
-			userLimitedIP := fmt.Sprintf("198.19.2.%d", panelRateLimitTestIPs.Add(1))
-			userLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", userLimitedIP, token,
-				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
-			require.Equal(t, http.StatusTooManyRequests, userLimited.Code, userLimited.Body.String())
-			assert.Equal(t, "71", userLimited.Header().Get("Retry-After"))
 		})
 	}
 }
 
-func TestAccountOAuthPollingRetainsGlobalAPICeiling(t *testing.T) {
+func TestRootConsoleIgnoresGlobalAPICeiling(t *testing.T) {
 	for _, redisEnabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			t.Setenv("SESSION_SECRET", "oauth-global-rate-limit-session-secret")
@@ -761,14 +779,13 @@ func TestAccountOAuthPollingRetainsGlobalAPICeiling(t *testing.T) {
 			require.NoError(t, common.Unmarshal(start.Body.Bytes(), &startResponse))
 			require.NotEmpty(t, startResponse.Data.FlowID)
 
-			poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
-				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
-			require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
-
-			globalLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
-				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
-			require.Equal(t, http.StatusTooManyRequests, globalLimited.Code, globalLimited.Body.String())
-			assert.Equal(t, "73", globalLimited.Header().Get("Retry-After"))
+			// The global API ceiling is far below this request count; the
+			// signed-in root console stays unaffected (R95).
+			for range 10 {
+				poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
+					"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
+				require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
+			}
 		})
 	}
 }
