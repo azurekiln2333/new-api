@@ -50,6 +50,7 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
+  | 'proxy.manage'
   | 'audit.clear'
   | 'audit.export'
   | 'audit.retention'
@@ -124,6 +125,7 @@ export type VerificationOperation =
         | { user_id: number; binding_type: string }
         | { user_id: number; provider_id: number }
     }
+  | { scope: 'proxy.manage'; context: { action: string; ids: number[] } }
   | {
       scope: 'access_token.generate'
       context: { scopes: string[]; expires_at: number }
@@ -151,6 +153,7 @@ export type VerificationOperation =
         | 'access_token.update'
         | 'access_token.revoke'
         | 'token.key.rotate'
+        | 'proxy.manage'
         | 'audit.clear'
         | 'audit.export'
         | 'audit.retention'
