@@ -640,7 +640,11 @@ func fingerprintWireControls(raw json.RawMessage, allowed ...string) bool {
 }
 
 func GetChannelFingerprint(c *gin.Context) {
-	job, err := fingerprintJobForChannel(c)
+	job, err := fingerprintJobForChannel(c, true)
+	if err != nil && !errors.Is(err, service.ErrFingerprintJobNotFound) {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Database error, please contact the administrator"))
+		return
+	}
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusNotFound, err)
 		return
@@ -649,7 +653,7 @@ func GetChannelFingerprint(c *gin.Context) {
 }
 
 func CancelChannelFingerprint(c *gin.Context) {
-	observed, err := fingerprintJobForChannel(c)
+	observed, err := fingerprintJobForChannel(c, false)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusNotFound, err)
 		return
@@ -686,12 +690,15 @@ func CancelChannelFingerprint(c *gin.Context) {
 
 // A job belongs to the channel in its route for reads and cancellation alike.
 // Check this before cancellation so a mismatched URL cannot mutate another run.
-func fingerprintJobForChannel(c *gin.Context) (*service.FingerprintJob, error) {
+func fingerprintJobForChannel(c *gin.Context, allowSnapshot bool) (*service.FingerprintJob, error) {
 	channelID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || channelID <= 0 {
 		return nil, service.ErrFingerprintJobNotFound
 	}
 	job, err := service.GetChannelFingerprint(c.Param("job_id"))
+	if allowSnapshot && errors.Is(err, service.ErrFingerprintJobNotFound) {
+		return service.GetFingerprintSnapshotJob(c.Request.Context(), channelID, c.Param("job_id"))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -738,6 +745,53 @@ func fingerprintEndpoint(selected *model.Channel, modelName string) (string, err
 	return endpoint, nil
 }
 
+// resolveFingerprintProbeSelection binds one paid attempt to a server-owned
+// allocation when the caller supplied one, and otherwise preserves the console's
+// own key-selection contract. The snapshot path always supplies an allocation, so
+// a scheduled recheck can never be re-routed by the polling cursor; an
+// interactive preview that selected no key (or only a position) keeps its legacy
+// automatic selection.
+func resolveFingerprintProbeSelection(current *model.Channel, modelName string, selection service.FingerprintKeySelection) (int, int64, int64, error) {
+	unavailable := errors.New("the selected key is unavailable for this model")
+	if current == nil {
+		return -1, 0, 0, unavailable
+	}
+	// No allocation identity: automatic selection, or the console's legacy
+	// position-only choice. Both are validated by the test runner itself.
+	if selection.EntryID == 0 && selection.Revision == 0 {
+		keyIndex := -1
+		if selection.HasIndex {
+			if selection.Index < 0 {
+				return -1, 0, 0, unavailable
+			}
+			keyIndex = selection.Index
+		}
+		return keyIndex, 0, 0, nil
+	}
+	if selection.EntryID <= 0 || selection.Revision <= 0 {
+		return -1, 0, 0, unavailable
+	}
+	if !current.ChannelInfo.IsMultiKey {
+		// A single-key channel has no selectable position, so its only credential
+		// is pinned by the allocation identity while the test selector stays off.
+		allocation, ok := current.ChannelAllocationByPosition(0)
+		if !ok || allocation.EntryID != selection.EntryID || allocation.Revision != selection.Revision ||
+			!current.KeyServesModel(0, modelName) {
+			return -1, 0, 0, unavailable
+		}
+		return -1, 0, 0, nil
+	}
+	keyIndex := -1
+	if selection.HasIndex {
+		keyIndex = selection.Index
+	}
+	pinned, err := pinChannelTestKey(current, keyIndex, selection.EntryID, selection.Revision, modelName)
+	if err != nil || pinned == nil {
+		return -1, 0, 0, unavailable
+	}
+	return pinned.index, pinned.entryID, pinned.revision, nil
+}
+
 // runFingerprintProbe sends one challenge through the relay and returns the
 // reply text. Capacity, timeouts, retries and billing are the channel test's.
 func runFingerprintProbe(
@@ -771,12 +825,9 @@ func runFingerprintProbe(
 			return service.FingerprintProbeResult{}, err
 		}
 	}
-	keyIndex := -1
-	if selection.HasIndex {
-		keyIndex = selection.Index
-	}
-	if _, err := pinChannelTestKey(current, keyIndex, selection.EntryID, selection.Revision, modelName); err != nil {
-		return service.FingerprintProbeResult{}, errors.New("the selected key is unavailable for this model")
+	keyIndex, entryID, revision, err := resolveFingerprintProbeSelection(current, modelName, selection)
+	if err != nil {
+		return service.FingerprintProbeResult{}, err
 	}
 	// Conversion and configured policies still run. The final adaptor guard
 	// rejects any body that no longer carries only this exact preview text.
@@ -786,7 +837,7 @@ func runFingerprintProbe(
 	})
 	result := runChannelTest(probeCtx, current, channelTestSpec{
 		userID: testUserID, model: modelName, endpoint: endpointType, keyIndex: keyIndex,
-		keyEntryID: selection.EntryID, keyEntryRevision: selection.Revision,
+		keyEntryID: entryID, keyEntryRevision: revision,
 	})
 	probeResult := service.FingerprintProbeResult{
 		PromptTokens: result.promptTokens,

@@ -57,7 +57,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 				require.NoError(t, connection.Close())
 			})
 			t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
-			tables := []any{&ChannelBudgetReservationItem{}, &ChannelBudgetReservation{}, &ChannelBudgetOperation{}, &ChannelBudgetAccount{}, &ChannelKeyEntry{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Channel{}, &Option{}, &User{}, &Task{}, &Token{}, &Ability{}}
+			tables := []any{&ChannelBudgetReservationItem{}, &ChannelBudgetReservation{}, &ChannelBudgetOperation{}, &ChannelBudgetAccount{}, &ChannelKeyEntry{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &ChannelModelFingerprint{}, &Channel{}, &Option{}, &User{}, &Task{}, &Token{}, &Ability{}}
 			require.NoError(t, db.Migrator().DropTable(tables...))
 			t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
 			var version string
@@ -68,7 +68,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("engine=%s version=%s", dialect, version)
 			// Representative pre-ledger channel data is not imported as used budget.
-			require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}))
+			require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}, &ChannelModelFingerprint{}))
 			channel := Channel{Name: "budget-upgrade", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, Balance: 12.5, UsedQuota: 900}
 			require.NoError(t, db.Create(&channel).Error)
 			for range 2 {
@@ -346,7 +346,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			}
 			assert.Equal(t, 2, rejected, "existing actual usage leaves less than ten; no overshoot")
 			t.Run("task funding and recovery survive channel deletion", func(t *testing.T) {
-				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}))
+				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &ChannelModelFingerprint{}))
 				user := User{Username: "settlement-owner", Quota: 80}
 				require.NoError(t, db.Create(&user).Error)
 				token := Token{UserId: user.Id, Key: "settlement-token", RemainQuota: 30, UsedQuota: 20}

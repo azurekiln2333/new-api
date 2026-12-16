@@ -547,6 +547,32 @@ type ChannelConfigEdit struct {
 	Prepare func(stored *Channel) (AuditEventDraft, error)
 }
 
+// removedChannelModels lists the model names that a catalog write dropped. The
+// comparison is exact and order-independent, so unrelated reordering never
+// invalidates a measurement.
+func removedChannelModels(before, after string) []string {
+	if before == "" {
+		return nil
+	}
+	remaining := make(map[string]struct{})
+	for _, name := range strings.Split(after, ",") {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			remaining[trimmed] = struct{}{}
+		}
+	}
+	removed := []string{}
+	for _, name := range strings.Split(before, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		if _, kept := remaining[trimmed]; !kept {
+			removed = append(removed, trimmed)
+		}
+	}
+	return removed
+}
+
 // UpdateChannelConfigAtomic applies a configuration edit and an optional locked
 // key edit with the ability rows and the audit obligation in one transaction,
 // then publishes the committed routing locally.
@@ -615,6 +641,13 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 				if err := tx.Model(&Channel{}).Where("id = ?", channelID).Update("models", "").Error; err != nil {
 					return err
 				}
+			}
+			// A model removed from the catalog loses its sampled pair in this same
+			// transaction. Without this, removing and re-adding the model would let
+			// an old percentage (or a late running result) become current again.
+			removed := removedChannelModels(baseline.Models, stored.Models)
+			if err := DeleteChannelModelFingerprintModelsTx(tx, channelID, removed); err != nil {
+				return err
 			}
 		} else if len(updates) > 0 {
 			if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {

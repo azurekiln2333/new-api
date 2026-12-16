@@ -70,6 +70,14 @@ func (registry *fingerprintRegistry) get(id string) *FingerprintJob {
 	return registry.jobs[id]
 }
 
+// remove forgets one job whose acceptance failed before any probe was
+// dispatched, so a rejected start leaves no stale handle behind.
+func (registry *fingerprintRegistry) remove(id string) {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	delete(registry.jobs, id)
+}
+
 // expireLocked drops finished runs past their TTL. Only terminal runs expire,
 // so a slow check keeps its handle until it finishes or is cancelled.
 func (registry *fingerprintRegistry) expireLocked() {
@@ -222,9 +230,16 @@ func (job *FingerprintJob) setJobError(message string) {
 	job.Error = message
 }
 
+// fingerprintTerminal is the frozen terminal evidence a snapshot writer reads.
+// It carries only plain values: the job's mutex, cancellation closures, probe
+// functions and detector pointer are never copied out of the run.
+type fingerprintTerminal struct {
+	State    string
+	Analysis *lmfp.Analysis
+}
+
 func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Analysis) {
 	job.mu.Lock()
-	defer job.mu.Unlock()
 	if job.cancelled {
 		state, analysis = "cancelled", nil
 	}
@@ -234,11 +249,42 @@ func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Ana
 	}
 	job.Analysis = analysis
 	job.FinishedAt = time.Now().UnixMilli()
-	// Publish terminal state and retry readiness together. The worker only
-	// releases its captured context after this point, never these new handles.
-	if job.done != nil {
-		close(job.done)
+	// Freeze the projection while this terminal transition owns the job lock;
+	// persistence runs after unlock and never blocks or aliases probes.
+	terminal := job.onTerminal
+	frozen := job.frozenTerminalLocked()
+	done := job.done
+	job.mu.Unlock()
+	if terminal != nil {
+		terminal(frozen)
 	}
+	// The completion signal stays open until the writer returns, so a retry or a
+	// cancel cannot replace the handles of a run whose snapshot write is still in
+	// flight.
+	if done != nil {
+		close(done)
+	}
+}
+
+// frozenTerminalLocked copies the terminal evidence that persistence reads. It
+// runs with job.mu held and clones the ranked candidates, so the writer can
+// keep that value after the lock is released without aliasing live state.
+func (job *FingerprintJob) frozenTerminalLocked() fingerprintTerminal {
+	return fingerprintTerminal{
+		State:    job.State,
+		Analysis: cloneFingerprintAnalysis(job.Analysis),
+	}
+}
+
+// cloneFingerprintAnalysis copies terminal scoring evidence so the async
+// persistence callback never aliases the live job's result slice.
+func cloneFingerprintAnalysis(analysis *lmfp.Analysis) *lmfp.Analysis {
+	if analysis == nil {
+		return nil
+	}
+	cloned := *analysis
+	cloned.Results = append([]lmfp.Candidate(nil), analysis.Results...)
+	return &cloned
 }
 
 // snapshot returns a copy safe to serialize while the run continues.

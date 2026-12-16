@@ -834,6 +834,20 @@ func runChannelTestRequest(c *gin.Context, w *httptest.ResponseRecorder, channel
 			recordChannelTestUsage(c, channel.Id, testUserID, info, priceData, knownUsage, tik)
 		}
 	}()
+	// The safety gate that a schedule admitted under may have closed while this
+	// attempt waited for a capacity slot. Re-check it here, after admission and
+	// immediately before the upstream call, so a queued probe never spends after
+	// the host crossed the fixed threshold. A manual diagnostic has no such gate
+	// and keeps its existing recovery behavior.
+	if gate := service.FingerprintDispatchGate(c.Request.Context()); gate != nil {
+		if gateErr := gate(c.Request.Context()); gateErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    gateErr,
+				newAPIError: types.NewError(gateErr, types.ErrorCodeChannelCapacityUnavailable, types.ErrOptionWithSkipRetry()),
+			}
+		}
+	}
 	usageA, respErr := relay.RunChannelDiagnostic(c, info, adaptor, request)
 	switch usage := usageA.(type) {
 	case *dto.Usage:

@@ -124,6 +124,14 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/:id/fingerprint/:job_id", permission: authz.ChannelOperate, handler: controller.GetChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint/:job_id/cancel", permission: authz.ChannelOperate, handler: controller.CancelChannelFingerprint},
 	{method: http.MethodPost, path: "/:id/fingerprint/:job_id/retry", permission: authz.ChannelOperate, handler: controller.RetryChannelFingerprintProbe},
+	// Persisted per-model snapshots are administrator read data; starting a
+	// recheck spends the operator's upstream quota, so it needs operate rights.
+	{method: http.MethodGet, path: "/:id/fingerprint/snapshots", permission: authz.ChannelRead, handler: controller.GetChannelFingerprintSnapshots},
+	{method: http.MethodPost, path: "/:id/fingerprint/recheck", permission: authz.ChannelOperate, handler: controller.RecheckChannelModelFingerprint},
+	// A mapping correction rewrites channel routing, so it needs channel write
+	// permission and commits its abilities and audit record atomically.
+	{method: http.MethodPost, path: "/:id/fingerprint/mapping/preview", permission: authz.ChannelWrite, handler: controller.PreviewChannelFingerprintMapping},
+	{method: http.MethodPost, path: "/:id/fingerprint/mapping", permission: authz.ChannelWrite, handler: controller.ApplyChannelFingerprintMapping},
 	{method: http.MethodPost, path: "/fetch_models", permission: authz.ChannelSensitiveWrite, handler: controller.FetchModels},
 	{method: http.MethodPost, path: "/:id/codex/refresh", permission: authz.ChannelSensitiveWrite, handler: controller.RefreshCodexChannelCredential},
 	{method: http.MethodPost, path: "/:id/plugin_login", permission: authz.ChannelSensitiveWrite, handler: controller.StartPluginLogin},

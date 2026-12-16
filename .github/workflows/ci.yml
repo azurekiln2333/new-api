@@ -1138,9 +1138,27 @@ jobs:
       - name: Verify channel configuration, discovery and fingerprint on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
-          for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
+          # Engine coverage is declared per leg rather than assumed from the step name:
+          #   ./controller runs once per iteration below with TEST_CHANNEL_SQL_DSN set to
+          #                 "" then MySQL then PostgreSQL; setupChannelCreateTest opens that DSN.
+          #   ./model       runs once per iteration below with TEST_TASK_DB_DIALECT set to
+          #                 sqlite/mysql/postgres; useScheduledChannelDatabase opens a real engine.
+          #   ./service     drives the in-memory job registry with in-process probe stubs and
+          #                 opens no database, so it runs once after the loop.
+          for CHANNEL_TEST_DIALECT in sqlite mysql postgres; do
+            case "$CHANNEL_TEST_DIALECT" in
+              sqlite) CHANNEL_TEST_DSN="" ;;
+              mysql) CHANNEL_TEST_DSN="$TEST_MYSQL_DSN" ;;
+              postgres) CHANNEL_TEST_DSN="$TEST_POSTGRES_DSN" ;;
+            esac
+            echo "fingerprint controller leg: engine=$CHANNEL_TEST_DIALECT (TEST_CHANNEL_SQL_DSN selects the engine)"
+            echo "fingerprint model leg: engine=$CHANNEL_TEST_DIALECT (TEST_TASK_DB_DIALECT=$CHANNEL_TEST_DIALECT)"
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates|TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly|TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestAppendKeyMetadata|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelFingerprintSnapshotsReadAndFreshness|TestChannelFingerprintMappingPreviewApplyCAS|TestChannelFingerprintMappingFollowsRelayBaseNameHops|TestChannelFingerprintMappingRejectsUnconfirmedOverwrite|TestChannelFingerprintMappingRejectsStaleProvenance|TestChannelFingerprintMappingAllowsSelfMapAndRejectsEffectiveKeyCycle|TestChannelFingerprintMappingRejectsSupersededSnapshotRevision|TestChannelFingerprintProbeSelectionModes|TestChannelFingerprintSettingsRoundTrip|TestChannelFingerprintSchedulerGating|TestPublicModelFingerprintsResponseExposesOnlyFiveFields|TestPublicModelFingerprintsRejectsNonConcreteAndForeignGroups)$'
+            TEST_TASK_DB_DIALECT="$CHANNEL_TEST_DIALECT" go test -p 1 -count=1 -v ./model -run '^(TestChannelAllocationByPositionCarriesRevision|TestChannelModelFingerprintRoutedMismatchFollowsDetection|TestChannelModelFingerprintCompletionFencesBaseURL|TestChannelModelFingerprintPrunedWhenModelRemoved|TestChannelModelFingerprintPrunedByTagBulkEdit|TestPublicModelFingerprintsRequireMeasuredAllocationProvenance|TestPublicModelFingerprintsFreshnessGroupAndValueBoundaries|TestPublicModelFingerprintsResolvePrioritiesInOneRead|TestPublicModelFingerprintsUseHighestPriorityTierAndWeight)$'
           done
+          echo "fingerprint service leg: in-memory registry, no database (engine-independent, runs once)"
+          go test -p 1 -count=1 -v ./service -run '^(TestChannelFingerprintRunHonorsCallerCancellation|TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe)$'
 
       - name: Verify health probe opt-out on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}

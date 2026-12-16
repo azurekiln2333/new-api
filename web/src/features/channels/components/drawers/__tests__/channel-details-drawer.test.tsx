@@ -34,6 +34,7 @@ import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { useEffect } from 'react'
 import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -135,17 +136,71 @@ const usageWithModels = detail({
   ],
 })
 
+type ChannelFingerprintSnapshot = {
+  model_name: string
+  effective_upstream_model: string
+  requested_match_percent: number | null
+  top_matched_model: string
+  top_match_percent: number | null
+  is_routed_mismatch: boolean
+  sampled_at: number
+  status: string
+  error_code: string
+  fresh: boolean
+  revision: string
+}
+
+const mismatchedFingerprint: ChannelFingerprintSnapshot = {
+  model_name: 'gpt-4o',
+  effective_upstream_model: 'gpt-4o',
+  requested_match_percent: 61.5,
+  top_matched_model: 'gpt-4.1',
+  top_match_percent: 92,
+  is_routed_mismatch: true,
+  sampled_at: 1_700_000_000,
+  status: 'completed',
+  error_code: '',
+  fresh: true,
+  revision: 'fingerprint-run-7',
+}
+
 function mockDetailApi(
   payload: ChannelUsageDetail,
-  currentChannel: () => Channel = () => channel
+  currentChannel: () => Channel = () => channel,
+  fingerprints: (channelId: number) => ChannelFingerprintSnapshot[] = () => [],
+  fingerprintJobs: (channelId: number) => {
+    id: string
+    state: string
+    model: string
+  } = () => ({
+    id: 'job-7',
+    state: 'completed',
+    model: 'gpt-4o',
+  })
 ) {
   const { coverage, ...data } = payload
   return vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/channel/7') {
+    if (/^\/api\/channel\/\d+$/.test(url)) {
       return { data: { success: true, data: currentChannel() } }
     }
-    if (url === '/api/channel/7/usage') {
+    if (/^\/api\/channel\/\d+\/usage$/.test(url)) {
       return { data: { success: true, data, coverage } }
+    }
+    const snapshotMatch =
+      /^\/api\/channel\/(\d+)\/fingerprint\/snapshots$/.exec(url)
+    if (snapshotMatch) {
+      return {
+        data: {
+          success: true,
+          data: { items: fingerprints(Number(snapshotMatch[1])) },
+        },
+      }
+    }
+    const jobMatch = /^\/api\/channel\/(\d+)\/fingerprint\/([^/]+)$/.exec(url)
+    if (jobMatch) {
+      return {
+        data: { success: true, data: fingerprintJobs(Number(jobMatch[1])) },
+      }
     }
     if (url === '/api/channel/test/7') {
       return { data: { success: true, data: { response_time: 24 } } }
@@ -235,7 +290,7 @@ function renderDrawer(props: DrawerTestProps) {
     routeTree: createRootRoute(),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
-  render(
+  const tree = (next: DrawerTestProps) => (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
         <RouterContextProvider router={router}>
@@ -243,7 +298,7 @@ function renderDrawer(props: DrawerTestProps) {
             <TooltipProvider>
               <ChannelConcurrencyContext.Provider
                 value={
-                  props.concurrency ?? {
+                  next.concurrency ?? {
                     entriesById: {},
                     isPending: false,
                     stale: false,
@@ -252,9 +307,9 @@ function renderDrawer(props: DrawerTestProps) {
                 }
               >
                 <ChannelConfiguredGroupsContext.Provider
-                  value={props.configuredGroups}
+                  value={next.configuredGroups}
                 >
-                  <DrawerHarness {...props} />
+                  <DrawerHarness {...next} />
                 </ChannelConfiguredGroupsContext.Provider>
               </ChannelConcurrencyContext.Provider>
             </TooltipProvider>
@@ -263,6 +318,11 @@ function renderDrawer(props: DrawerTestProps) {
       </QueryClientProvider>
     </I18nextProvider>
   )
+  const result = render(tree(props))
+  return {
+    ...result,
+    rerender: (next: DrawerTestProps) => result.rerender(tree(next)),
+  }
 }
 
 beforeEach(() => {
@@ -837,7 +897,9 @@ describe('ChannelDetailsDrawer', () => {
     expect(
       await screen.findByRole('list', { name: 'Model status' })
     ).toBeVisible()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/channel/7/usage')
+    ).toHaveLength(2)
   })
 
   it('does not request usage while no channel is selected', () => {
@@ -869,7 +931,9 @@ describe('ChannelDetailsDrawer', () => {
     expect(
       await screen.findByRole('list', { name: 'Model status' })
     ).toBeVisible()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/channel/7/usage')
+    ).toHaveLength(2)
   })
 
   it('settles to unavailable instead of waiting forever when no sample arrives', async () => {
@@ -1390,4 +1454,547 @@ it('keeps observations visible when restoration fails', async () => {
     ).toBeEnabled()
   )
   expect(section).toHaveTextContent('gpt-4o')
+})
+
+describe('Channel fingerprint snapshots and mapping correction', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  })
+
+  it('shows measured scores, freshness and a detected routed mismatch', async () => {
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => [mismatchedFingerprint]
+    )
+    renderDrawer({ channel })
+
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    expect(within(row).getByRole('heading', { name: 'gpt-4o' })).toBeVisible()
+    expect(within(row).getByText('61.5%')).toBeVisible()
+    // A detected reference model other than the requested one is stated with its
+    // own score, so the operator sees the spoofing verdict and the number that
+    // supports it in one sentence.
+    expect(within(row).getByText('Detected as gpt-4.1 (92%)')).toBeVisible()
+    // The exact check time lives on the title while the visible text is the
+    // locale-formatted time.
+    const checkedAt = within(row).getByTitle(
+      formatTimestampToDate(1_700_000_000)
+    )
+    expect(checkedAt).toBeVisible()
+    expect(checkedAt.textContent?.trim()).not.toBe('')
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/7/fingerprint/snapshots',
+      expect.any(Object)
+    )
+    expect(
+      within(row).getByRole('button', { name: 'Recheck gpt-4o fingerprint' })
+    ).toBeVisible()
+    expect(
+      within(row).getByRole('button', { name: 'Set mapping' })
+    ).toBeVisible()
+  })
+
+  it('previews the exact mapping and default model removal before applying it', async () => {
+    let snapshots = [mismatchedFingerprint]
+    const correction = {
+      revision: 'mapping-revision-7',
+      model_name: 'gpt-4o',
+      detected_model: 'gpt-4.1',
+      effective_upstream_model: 'gpt-4o',
+      previous_target: null,
+      overwrite_required: false,
+      remove_requested: true,
+      models: ['gpt-4o-mini', 'gpt-4.1'],
+      model_mapping: { 'gpt-4.1': 'gpt-4o' },
+    }
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => snapshots
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+      if (url === '/api/channel/7/fingerprint/mapping/preview') {
+        expect(body).toEqual({ model: 'gpt-4o', remove_requested: true })
+        return { data: { success: true, data: correction } }
+      }
+      if (url === '/api/channel/7/fingerprint/mapping') {
+        snapshots = []
+        return { data: { success: true, data: correction } }
+      }
+      throw new Error(`unexpected POST request: ${url}`)
+    })
+    renderDrawer({ channel })
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    const user = userEvent.setup()
+
+    await user.click(within(row).getByRole('button', { name: 'Set mapping' }))
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/fingerprint/mapping/preview',
+      { model: 'gpt-4o', remove_requested: true },
+      expect.any(Object)
+    )
+    const confirmation = await screen.findByRole('alertdialog', {
+      name: 'Preview model mapping',
+    })
+    expect(confirmation).toHaveTextContent('gpt-4.1')
+    expect(confirmation).toHaveTextContent('gpt-4o')
+    expect(confirmation).toHaveTextContent('gpt-4o-mini')
+    expect(
+      within(confirmation).getByRole('checkbox', {
+        name: 'Remove the requested model from this channel',
+      })
+    ).toBeChecked()
+    expect(
+      post.mock.calls.some(
+        ([url]) => url === '/api/channel/7/fingerprint/mapping'
+      )
+    ).toBe(false)
+
+    await user.click(
+      within(confirmation).getByRole('button', { name: 'Apply mapping' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/7/fingerprint/mapping',
+        {
+          model: 'gpt-4o',
+          revision: 'mapping-revision-7',
+          remove_requested: true,
+          confirm_overwrite: false,
+        },
+        expect.any(Object)
+      )
+    )
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(
+          ([url]) => url === '/api/channel/7/fingerprint/snapshots'
+        )
+      ).toHaveLength(2)
+    )
+    expect(
+      await within(section).findByRole('button', {
+        name: 'Recheck gpt-4.1 fingerprint',
+      })
+    ).toBeVisible()
+    await waitFor(() =>
+      expect(
+        within(section).queryByRole('listitem', { name: 'gpt-4o' })
+      ).not.toBeInTheDocument()
+    )
+  })
+
+  it('requires explicit overwrite confirmation and surfaces a stale preview failure', async () => {
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => [mismatchedFingerprint]
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/channel/7/fingerprint/mapping/preview') {
+        return {
+          data: {
+            success: true,
+            data: {
+              revision: 'mapping-revision-old',
+              model_name: 'gpt-4o',
+              detected_model: 'gpt-4.1',
+              effective_upstream_model: 'gpt-4o',
+              previous_target: 'gpt-4o-mini',
+              overwrite_required: true,
+              remove_requested: true,
+              models: ['gpt-4.1'],
+              model_mapping: { 'gpt-4.1': 'gpt-4o' },
+            },
+          },
+        }
+      }
+      if (url === '/api/channel/7/fingerprint/mapping') {
+        return {
+          data: {
+            success: false,
+            message: 'channel model fingerprint changed; recheck this model',
+          },
+        }
+      }
+      throw new Error(`unexpected POST request: ${url}`)
+    })
+    renderDrawer({ channel })
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const user = userEvent.setup()
+    const mappingRow = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    await user.click(
+      within(mappingRow).getByRole('button', { name: 'Set mapping' })
+    )
+    const confirmation = await screen.findByRole('alertdialog', {
+      name: 'Preview model mapping',
+    })
+    const overwrite = within(confirmation).getByRole('checkbox', {
+      name: 'I understand this replaces the existing mapping',
+    })
+    const apply = within(confirmation).getByRole('button', {
+      name: 'Apply mapping',
+    })
+    expect(confirmation).toHaveTextContent('gpt-4o-mini')
+    expect(apply).toBeDisabled()
+    await user.click(overwrite)
+    expect(apply).toBeEnabled()
+    await user.click(apply)
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/7/fingerprint/mapping',
+        {
+          model: 'gpt-4o',
+          revision: 'mapping-revision-old',
+          remove_requested: true,
+          confirm_overwrite: true,
+        },
+        expect.any(Object)
+      )
+    )
+    expect(
+      await screen.findByText(
+        'channel model fingerprint changed; recheck this model'
+      )
+    ).toBeVisible()
+    // A refused apply is not a reason to re-read the snapshot: the previewed
+    // revision is simply no longer current and the operator must reload it.
+    const snapshotReads = () =>
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/7/fingerprint/snapshots'
+      ).length
+    expect(snapshotReads()).toBe(1)
+  })
+
+  it('keeps fingerprint results visible to readers while hiding privileged recheck and mapping actions', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'channel-reader',
+      role: ROLE.ADMIN,
+      permissions: { admin_permissions: { channel: { read: true } } },
+    })
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => [mismatchedFingerprint]
+    )
+    const post = vi.spyOn(api, 'post')
+    renderDrawer({ channel })
+
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    expect(within(row).getByText('61.5%')).toBeVisible()
+    expect(within(row).queryByRole('button')).not.toBeInTheDocument()
+    expect(post).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledWith(
+      '/api/channel/7/fingerprint/snapshots',
+      expect.any(Object)
+    )
+  })
+
+  it('shows a retryable snapshot error rather than hiding fingerprint status', async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/7/fingerprint/snapshots') {
+        throw new Error('fingerprint snapshots unavailable')
+      }
+      if (url === '/api/channel/7/usage') {
+        const { coverage, ...data } = usageWithModels
+        return { data: { success: true, data, coverage } }
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    renderDrawer({ channel })
+    expect(
+      await screen.findByText('fingerprint snapshots unavailable')
+    ).toBeVisible()
+    expect(
+      screen.getByRole('region', { name: 'Model fingerprints' })
+    ).toBeVisible()
+
+    get.mockImplementation(async (url) => {
+      if (url === '/api/channel/7/fingerprint/snapshots') {
+        return {
+          data: { success: true, data: { items: [mismatchedFingerprint] } },
+        }
+      }
+      if (url === '/api/channel/7/usage') {
+        const { coverage, ...data } = usageWithModels
+        return { data: { success: true, data, coverage } }
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('61.5%')).toBeVisible()
+    expect(
+      get.mock.calls.filter(
+        ([url]) => url === '/api/channel/7/fingerprint/snapshots'
+      )
+    ).toHaveLength(2)
+  })
+
+  it('lists an untested configured model and starts its first paid recheck from the drawer', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { job_id: 'job-7', model_name: 'gpt-4o-mini', status: 'queued' },
+      },
+    })
+    const success = vi.spyOn(toast, 'success')
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => [mismatchedFingerprint]
+    )
+    renderDrawer({ channel })
+
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    // gpt-4o is measured; gpt-4o-mini is configured but has no snapshot yet.
+    const untested = await within(section).findByRole('listitem', {
+      name: 'gpt-4o-mini',
+    })
+    expect(within(untested).getByText('Not tested')).toBeVisible()
+    expect(within(untested).queryByText('0%')).not.toBeInTheDocument()
+    // No mapping correction is offered without a detected model.
+    expect(
+      within(untested).queryByRole('button', { name: 'Set mapping' })
+    ).not.toBeInTheDocument()
+
+    await userEvent.setup().click(
+      within(untested).getByRole('button', {
+        name: 'Recheck gpt-4o-mini fingerprint',
+      })
+    )
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/channel/7/fingerprint/recheck',
+      { model: 'gpt-4o-mini' },
+      expect.any(Object)
+    )
+    await waitFor(() =>
+      expect(success).toHaveBeenCalledWith('Fingerprint recheck started')
+    )
+  })
+
+  it('polls the accepted recheck job by GET and refreshes snapshots only after it settles', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { job_id: 'job-7', model_name: 'gpt-4o', status: 'queued' },
+      },
+    })
+    let jobState = 'running'
+    let snapshotReads = 0
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => {
+        snapshotReads += 1
+        // A job can become terminal just before its snapshot write commits.
+        if (snapshotReads === 2) {
+          return [{ ...mismatchedFingerprint, status: 'running' }]
+        }
+        return [
+          {
+            ...mismatchedFingerprint,
+            requested_match_percent: snapshotReads === 1 ? 61.5 : 82,
+          },
+        ]
+      },
+      () => ({ id: 'job-7', state: jobState, model: 'gpt-4o' })
+    )
+    renderDrawer({ channel })
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    const readsAfterMount = snapshotReads
+
+    await userEvent
+      .setup()
+      .click(
+        within(row).getByRole('button', { name: 'Recheck gpt-4o fingerprint' })
+      )
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/channel/7/fingerprint/recheck',
+      { model: 'gpt-4o' },
+      expect.any(Object)
+    )
+
+    // While the run is in flight the drawer reads the job, never a second paid
+    // recheck, and the snapshot list is re-read at most once by the accepted
+    // mutation itself.
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(
+          ([url]) => url === '/api/channel/7/fingerprint/job-7'
+        ).length
+      ).toBeGreaterThan(0)
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    // The accepted POST is a single write: neither the first poll nor the
+    // settled job may re-read the snapshot list until the run finishes.
+    expect(snapshotReads).toBe(readsAfterMount)
+
+    jobState = 'completed'
+    expect(
+      await within(row).findByText('82%', {}, { timeout: 12_000 })
+    ).toBeVisible()
+    expect(snapshotReads).toBe(readsAfterMount + 2)
+    // Still exactly one paid POST: the terminal job only triggers the read.
+    expect(post).toHaveBeenCalledTimes(1)
+    // The settled job must release the row, otherwise every recheck button on
+    // the channel stays disabled after a single successful run.
+    await waitFor(() =>
+      expect(
+        within(row).getByRole('button', { name: 'Recheck gpt-4o fingerprint' })
+      ).toBeEnabled()
+    )
+    expect(
+      within(section).getByRole('button', {
+        name: 'Recheck gpt-4o fingerprint',
+      })
+    ).toBeEnabled()
+  }, 20_000)
+
+  it('stops polling a recheck job whose read fails and releases the pending row', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { job_id: 'job-7', model_name: 'gpt-4o', status: 'queued' },
+      },
+    })
+    let jobReads = 0
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => [mismatchedFingerprint]
+    )
+    const mockGet = get.getMockImplementation()
+    if (!mockGet) throw new Error('the detail API mock is not installed')
+    get.mockImplementation(async (url) => {
+      if (url === '/api/channel/7/fingerprint/job-7') {
+        jobReads += 1
+        throw new Error('fingerprint job unavailable')
+      }
+      return mockGet(url)
+    })
+    renderDrawer({ channel })
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+
+    await userEvent
+      .setup()
+      .click(
+        within(row).getByRole('button', { name: 'Recheck gpt-4o fingerprint' })
+      )
+    await waitFor(() => expect(jobReads).toBeGreaterThanOrEqual(1))
+    // A failed read is not retried on a timer and never blocks the row forever.
+    await waitFor(
+      () =>
+        expect(
+          within(row).getByRole('button', {
+            name: 'Recheck gpt-4o fingerprint',
+          })
+        ).toBeEnabled(),
+      { timeout: 8_000 }
+    )
+    const readsWhenReleased = jobReads
+    await new Promise((resolve) => setTimeout(resolve, 4_000))
+    expect(jobReads).toBe(readsWhenReleased)
+  }, 20_000)
+
+  it('does not carry a pending recheck job into another channel', async () => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { job_id: 'job-7', model_name: 'gpt-4o', status: 'queued' },
+      },
+    })
+    let activeChannel: Channel = channel
+    const get = mockDetailApi(
+      usageWithModels,
+      () => activeChannel,
+      (channelId) =>
+        channelId === 7
+          ? [mismatchedFingerprint]
+          : [
+              {
+                ...mismatchedFingerprint,
+                model_name: 'gpt-4o-mini',
+                effective_upstream_model: 'gpt-4o-mini',
+                requested_match_percent: 88,
+                top_matched_model: 'gpt-4o-mini',
+                top_match_percent: 88,
+                is_routed_mismatch: false,
+              },
+            ],
+      () => ({ id: 'job-7', state: 'running', model: 'gpt-4o' })
+    )
+    const view = renderDrawer({ channel })
+    const section = await screen.findByRole('region', {
+      name: 'Model fingerprints',
+    })
+    const row = await within(section).findByRole('listitem', {
+      name: 'gpt-4o',
+    })
+    await userEvent.setup().click(
+      within(row).getByRole('button', {
+        name: 'Recheck gpt-4o fingerprint',
+      })
+    )
+    await waitFor(() =>
+      expect(
+        within(section).getByRole('button', {
+          name: 'Recheck gpt-4o fingerprint',
+        })
+      ).toBeDisabled()
+    )
+
+    activeChannel = { ...channel, id: 8, name: 'prod-openai-backup' }
+    view.rerender({ channel: activeChannel })
+
+    // The other channel measures its own model and must not inherit the
+    // in-flight run, so its recheck is available immediately.
+    const otherRow = await screen.findByRole('listitem', {
+      name: 'gpt-4o-mini',
+    })
+    expect(
+      within(otherRow).getByRole('button', {
+        name: 'Recheck gpt-4o-mini fingerprint',
+      })
+    ).toBeEnabled()
+    expect(
+      get.mock.calls.filter(([url]) =>
+        String(url).startsWith('/api/channel/8/fingerprint/job-7')
+      )
+    ).toHaveLength(0)
+  }, 20_000)
 })

@@ -110,7 +110,15 @@ type FingerprintJob struct {
 	replies       []lmfp.Reply
 	probeTimeout  time.Duration
 	retryAccepted map[string]bool
+	onTerminal    func(fingerprintTerminal)
 	detector      *lmfp.Detector
+	// probeAdmission revalidates the fixed safety gate before every paid probe and
+	// again after capacity admission, immediately before the upstream dispatch.
+	probeAdmission func(context.Context) error
+	// snapshotOwned marks a run that persists its own snapshot on terminal. Only
+	// such a run can answer a pair recheck; a console diagnostic has no snapshot
+	// writer and must never be returned as if it owned the pair.
+	snapshotOwned bool
 }
 
 // FingerprintProbeResult is what one probe reports back. Usage is kept even
@@ -150,9 +158,18 @@ type FingerprintRequest struct {
 	Model       string
 	Endpoint    string
 	Count       int
+	JobID       string
 	TokenBudget int
 	// ProbeTimeout bounds a single upstream request.
 	ProbeTimeout time.Duration
+	// HonorCallerCancellation keeps the run bound to the caller's context. A
+	// scheduled pass sets it so losing the task lease cancels upstream work; an
+	// interactive diagnostic keeps the legacy out-of-request lifetime.
+	HonorCallerCancellation bool
+	// DispatchGate revalidates the same fixed gate after capacity admission and
+	// immediately before the upstream dispatch. Only a scheduled run sets it; the
+	// interactive diagnostic keeps its existing manual-recovery contract.
+	DispatchGate func(context.Context) error
 }
 
 type fingerprintRegistry struct {
@@ -185,7 +202,7 @@ func StartChannelFingerprint(
 	if err != nil {
 		return nil, err
 	}
-	return startChannelFingerprintWithChallenges(parent, request, challenges, probe, nil)
+	return startChannelFingerprintWithChallenges(parent, request, challenges, probe, nil, nil)
 }
 
 func startChannelFingerprintWithChallenges(
@@ -193,7 +210,8 @@ func startChannelFingerprintWithChallenges(
 	request FingerprintRequest,
 	challenges []lmfp.Challenge,
 	probe FingerprintProber,
-	onAccepted func(*FingerprintJob),
+	onAccepted func(*FingerprintJob) error,
+	onTerminal func(fingerprintTerminal),
 ) (*FingerprintJob, error) {
 	model := strings.TrimSpace(request.Model)
 	if model == "" {
@@ -257,12 +275,16 @@ func startChannelFingerprintWithChallenges(
 	// The run outlives the HTTP request that started it: WithoutCancel keeps its
 	// values while dropping the handler's cancellation, and the timeout bounds
 	// the whole run even when no relay timeout is configured.
+	runParent := context.WithoutCancel(parent)
+	if request.HonorCallerCancellation {
+		runParent = parent
+	}
 	runCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(parent),
+		runParent,
 		probeTimeout*time.Duration(len(challenges)),
 	)
 	job := &FingerprintJob{
-		ID:             common.GetUUID(),
+		ID:             request.JobID,
 		Revision:       1,
 		ChannelID:      request.ChannelID,
 		ChannelName:    request.ChannelName,
@@ -283,6 +305,8 @@ func startChannelFingerprintWithChallenges(
 		replies:        make([]lmfp.Reply, len(challenges)),
 		probeTimeout:   probeTimeout,
 		detector:       detector,
+		onTerminal:     onTerminal,
+		probeAdmission: request.DispatchGate,
 	}
 	for i, challenge := range challenges {
 		prompt, promptTruncated := boundedProbeText(challenge.Prompt)
@@ -294,17 +318,51 @@ func startChannelFingerprintWithChallenges(
 			PromptTruncated: promptTruncated,
 		}
 	}
+	if job.ID == "" {
+		job.ID = common.GetUUID()
+	}
 	if err := fingerprintJobs.add(job); err != nil {
 		cancel()
 		return nil, err
 	}
-	// Preview acceptance records this exact job ID while its registry lock is
-	// still held and before the worker goroutine can dispatch a paid probe.
+	// Preview acceptance records this exact job ID before the worker goroutine
+	// can dispatch a paid probe. A failed acceptance removes the job again, so a
+	// refused start leaves the previous stored snapshot untouched.
 	if onAccepted != nil {
-		onAccepted(job)
+		if err := onAccepted(job); err != nil {
+			fingerprintJobs.remove(job.ID)
+			cancel()
+			return nil, err
+		}
 	}
 	go runFingerprintJob(runCtx, job, challenges, detector, probe, probeTimeout)
 	return job.snapshot(), nil
+}
+
+// WaitChannelFingerprint blocks until the run reaches its terminal state or ctx
+// is done. It is the only way a caller can bound real in-flight paid probes: a
+// returned job may still be dispatching. A terminal job returns immediately.
+func WaitChannelFingerprint(ctx context.Context, id string) error {
+	job := fingerprintJobs.get(id)
+	if job == nil {
+		return ErrFingerprintJobNotFound
+	}
+	job.mu.Lock()
+	done := job.done
+	finished := job.FinishedAt != 0
+	job.mu.Unlock()
+	if finished || done == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // GetChannelFingerprint returns the current state of one run.
@@ -387,6 +445,16 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 			job.cancelQueuedProbes(i, "Cancelled before dispatch.")
 			return
 		}
+		// The fixed CPU/availability gate is re-checked before every paid probe: a
+		// run that starts below the threshold must not keep spending after the host
+		// crosses it or its sample goes stale.
+		if job.probeAdmission != nil {
+			if err := job.probeAdmission(ctx); err != nil {
+				job.setJobError(err.Error())
+				job.cancelQueuedProbes(i, "Not dispatched: the safety gate closed.")
+				return
+			}
+		}
 		remaining := job.TokenBudget - job.tokensUsed()
 		if remaining < fingerprintProbeInputReserve+fingerprintMinProbeTokens {
 			job.setJobError(fmt.Sprintf(
@@ -400,6 +468,11 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 		// tokens remain an estimate, so this is not an absolute billing cap.
 		maxOutputTokens := uint(min(remaining-fingerprintProbeInputReserve, fingerprintProbeMaxTokens))
 		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		// The gate is carried into the attempt so the relay re-checks it after a
+		// capacity wait, right before the network call.
+		if job.probeAdmission != nil {
+			probeCtx = context.WithValue(probeCtx, fingerprintDispatchGateKey{}, job.probeAdmission)
+		}
 		started := time.Now()
 		effectiveTimeout := probeTimeout
 		if deadline, ok := probeCtx.Deadline(); ok {
@@ -512,4 +585,20 @@ func (job *FingerprintJob) finish(ctx context.Context, replies []lmfp.Reply, det
 		return
 	}
 	job.setTerminal("completed", job.errorText(), analysis)
+}
+
+// fingerprintDispatchGateKey carries the per-probe safety gate into the relay
+// attempt. The controller reads it immediately before the upstream call, after
+// any capacity wait, so a host that crossed the fixed threshold while the probe
+// was queued cannot still spend quota.
+type fingerprintDispatchGateKey struct{}
+
+// FingerprintDispatchGate extracts the gate a fingerprint probe must honor right
+// before dispatch. A nil gate means this attempt has none.
+func FingerprintDispatchGate(ctx context.Context) func(context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	gate, _ := ctx.Value(fingerprintDispatchGateKey{}).(func(context.Context) error)
+	return gate
 }
