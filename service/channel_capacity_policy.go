@@ -134,7 +134,12 @@ func (p *channelPoolPolicy) attachLease(lease *ChannelCapacityLease, release fun
 // the shared channel limit; zero or unset means unlimited. Changes to the
 // configuration take effect for the next request without waiting for any old
 // boot to report drained.
-func (p *channelPoolPolicy) resolveTarget(ctx context.Context, allocation model.ChannelAllocation) (channelPoolTarget, *types.NewAPIError) {
+//
+// When matchEntryOnly is true (used by queued waiters), an existing entry whose
+// credential or revision changed while queued still resolves to the fresh
+// snapshot so the waiter can be granted once capacity frees and the caller can
+// immediately reject the stale credential/revision instead of hanging in queue.
+func (p *channelPoolPolicy) resolveTarget(ctx context.Context, allocation model.ChannelAllocation, matchEntryOnly bool) (channelPoolTarget, *types.NewAPIError) {
 	if err := ctx.Err(); err != nil {
 		return channelPoolTarget{}, channelWaitContextError(ctx)
 	}
@@ -148,7 +153,7 @@ func (p *channelPoolPolicy) resolveTarget(ctx context.Context, allocation model.
 	}
 	position := slices.Index(snapshot.KeyEntryIDs, allocation.EntryID)
 	selected, exists := snapshot.ChannelAllocationByPosition(position)
-	if !exists || selected.EntryID != allocation.EntryID || selected.Revision != allocation.Revision || selected.Key != allocation.Key {
+	if !exists || selected.EntryID != allocation.EntryID || (!matchEntryOnly && (selected.Revision != allocation.Revision || selected.Key != allocation.Key)) {
 		return channelPoolTarget{}, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
 	limit := 0

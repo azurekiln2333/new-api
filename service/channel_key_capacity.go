@@ -152,7 +152,7 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	target, apiErr := policy.resolveTarget(ctx, allocation)
+	target, apiErr := policy.resolveTarget(ctx, allocation, false)
 	if apiErr != nil {
 		releasePolicy()
 		return nil, apiErr
