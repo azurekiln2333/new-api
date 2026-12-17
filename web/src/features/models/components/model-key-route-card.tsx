@@ -49,8 +49,10 @@ import { cn } from '@/lib/utils'
 
 import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 
+import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
+import { ModelConcurrencySummary } from './model-concurrency-summary'
 import { ModelKeyRouteList } from './model-key-route-list'
 import { ModelRoutingPriorityList } from './model-routing-priority-list'
 
@@ -65,6 +67,9 @@ export function ModelKeyRouteCard(props: {
   showDisabledKeys: boolean
   refreshInterval: number
   onPollingChange: (model: string, active: boolean) => void
+  onCapacityVisibility: (model: string, group: string, active: boolean) => void
+  capacityReading?: ModelConcurrencyReading
+  capacityPending: boolean
   /** Opens the channel editor for a Key's channel, when permitted. */
   onOpenChannel?: (channelId: number) => void
 }) {
@@ -116,6 +121,12 @@ export function ModelKeyRouteCard(props: {
     observer.observe(target)
     return () => observer.disconnect()
   }, [])
+  const onCapacityVisibility = props.onCapacityVisibility
+  const capacityVisible = visible && props.available && props.identity.canRead
+  useEffect(() => {
+    onCapacityVisibility(props.model, props.group, capacityVisible)
+    return () => onCapacityVisibility(props.model, props.group, false)
+  }, [props.model, props.group, capacityVisible, onCapacityVisibility])
   const polling =
     expanded && visible && props.available && props.identity.canRead
   const onPollingChange = props.onPollingChange
@@ -239,7 +250,7 @@ export function ModelKeyRouteCard(props: {
         render={<article ref={article} aria-labelledby={headingId} />}
         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
       >
-        <div className='flex min-w-0 items-center'>
+        <div className='flex min-w-0 flex-wrap items-center'>
           <h2 aria-labelledby={headingId} className='min-w-0 flex-1'>
             <CollapsibleTrigger
               render={
@@ -295,6 +306,11 @@ export function ModelKeyRouteCard(props: {
               />
             </CollapsibleTrigger>
           </h2>
+          <ModelConcurrencySummary
+            model={props.model}
+            reading={props.capacityReading}
+            pending={props.capacityPending}
+          />
           {snapshot?.custom && (
             <Button
               type='button'
