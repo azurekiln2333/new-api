@@ -107,6 +107,64 @@ func ScanMessagesReaderAt(r io.ReaderAt, size int64) (Scan, error) {
 	return fallback, nil
 }
 
+var (
+	canonicalMessagePrefix   = []byte(`{"content":`)
+	canonicalRoleSeparator   = []byte(`,"role":`)
+	canonicalMessageSuffix   = []byte(`}`)
+	canonicalJSONStringQuote = []byte{'"'}
+	canonicalLessEscape      = []byte(`\u003c`)
+	canonicalGreaterEscape   = []byte(`\u003e`)
+	canonicalAmpersandEscape = []byte(`\u0026`)
+	canonicalLineSepEscape   = []byte(`\u2028`)
+	canonicalParaSepEscape   = []byte(`\u2029`)
+)
+
+// hashCanonicalJSONString writes the encoding/json-compatible representation
+// of an already validated, unescaped UTF-8 JSON string directly to the digest.
+// Only the five characters encoding/json escapes without an input backslash
+// need replacement; ordinary UTF-8 runs are hashed as borrowed slices. The
+// caller has already established the string contains no backslash, so the
+// quote/control escape cases cannot occur here.
+func hashCanonicalJSONString(dst hash.Hash, value []byte) {
+	_, _ = dst.Write(canonicalJSONStringQuote[:])
+	start := 0
+	for offset := 0; offset < len(value); {
+		var escaped []byte
+		width := 1
+		switch value[offset] {
+		case '<':
+			escaped = canonicalLessEscape
+		case '>':
+			escaped = canonicalGreaterEscape
+		case '&':
+			escaped = canonicalAmpersandEscape
+		case 0xe2:
+			if offset+2 < len(value) && value[offset+1] == 0x80 {
+				switch value[offset+2] {
+				case 0xa8:
+					escaped, width = canonicalLineSepEscape, 3
+				case 0xa9:
+					escaped, width = canonicalParaSepEscape, 3
+				}
+			}
+		}
+		if escaped == nil {
+			offset++
+			continue
+		}
+		if start < offset {
+			_, _ = dst.Write(value[start:offset])
+		}
+		_, _ = dst.Write(escaped)
+		offset += width
+		start = offset
+	}
+	if start < len(value) {
+		_, _ = dst.Write(value[start:])
+	}
+	_, _ = dst.Write(canonicalJSONStringQuote[:])
+}
+
 type scanner struct {
 	reader     *io.SectionReader
 	size       int64
@@ -561,39 +619,42 @@ func (p *scanner) message(depth, index int) (Segment, error) {
 		segment.Role = role.kind
 	}
 	if !p.tooLarge && (kind == '{' || kind == '[') {
-		var value any
 		if role.canonicalObject && role.canonicalFields == 3 {
 			content := p.canonical[role.contentSpan[0]-segment.Start : role.contentSpan[1]-segment.Start]
 			fullRole := p.canonical[role.roleSpan[0]-segment.Start : role.roleSpan[1]-segment.Start]
-			// The parser already validated these complete string spans. Only
-			// unescaped valid UTF-8 equals its decoded bytes; all other values
-			// keep the standard decoder's exact replacement/map/Number rules.
+			// The parser has already validated and retained both complete string
+			// spans. With no backslashes, valid UTF-8, and exactly role/content
+			// fields, the direct form is byte-for-byte the standard JSON Marshal
+			// form: map keys sort as content then role, and Marshal escapes only
+			// <, >, &, U+2028 and U+2029 in these strings.
 			if bytes.IndexByte(content, '\\') < 0 && bytes.IndexByte(fullRole, '\\') < 0 && utf8.Valid(content) && utf8.Valid(fullRole) {
-				// Content precedes Role just as in std Marshal's sorted map.
-				// Both strings are owned and full length, not role metadata.
-				value = &struct {
-					Content string `json:"content"`
-					Role    string `json:"role"`
-				}{Content: string(content), Role: string(fullRole)}
+				p.digest.Reset()
+				_, _ = p.digest.Write(canonicalMessagePrefix)
+				hashCanonicalJSONString(p.digest, content)
+				_, _ = p.digest.Write(canonicalRoleSeparator)
+				hashCanonicalJSONString(p.digest, fullRole)
+				_, _ = p.digest.Write(canonicalMessageSuffix)
+				p.digest.Sum(segment.CanonSHA256[:0])
+				segment.Canonical = true
+				return segment, nil
 			}
 		}
-		if value == nil {
-			// Reuse the decoder's bounded input buffer within this scan. Each
-			// parser-proven object/array span is exactly one JSON value: no suffix
-			// can be buffered across the reader reset. Do not Decode again to test
-			// EOF, because that would leave the decoder with a sticky EOF error.
-			p.canonicalReader.Reset(p.canonical)
-			if p.canonicalDecoder == nil {
-				p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
-				p.canonicalDecoder.UseNumber()
-			}
-			if err := p.canonicalDecoder.Decode(&value); err != nil {
-				return Segment{}, err
-			}
-			var suffix [1]byte
-			if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
-				return Segment{}, errors.New("canonical message contains trailing bytes")
-			}
+		var value any
+		// Reuse the decoder's bounded input buffer within this scan. Each
+		// parser-proven object/array span is exactly one JSON value: no suffix
+		// can be buffered across the reader reset. Do not Decode again to test
+		// EOF, because that would leave the decoder with a sticky EOF error.
+		p.canonicalReader.Reset(p.canonical)
+		if p.canonicalDecoder == nil {
+			p.canonicalDecoder = json.NewDecoder(&p.canonicalReader)
+			p.canonicalDecoder.UseNumber()
+		}
+		if err := p.canonicalDecoder.Decode(&value); err != nil {
+			return Segment{}, err
+		}
+		var suffix [1]byte
+		if n, err := p.canonicalDecoder.Buffered().Read(suffix[:]); n != 0 || err != io.EOF || p.canonicalReader.Len() != 0 {
+			return Segment{}, errors.New("canonical message contains trailing bytes")
 		}
 		// Keep the existing codec and Number lexemes. Only the decoder's input
 		// allocation is reused, never decoded values or canonical hashes.
