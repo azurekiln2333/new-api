@@ -167,7 +167,7 @@ test('ops monitor dashboard, rules and bounded system log ring', async ({ page }
   await page.goto('/ops-monitor')
   await expect(page.getByRole('heading', { name: 'Ops monitoring' })).toBeVisible()
   await expect(page.getByText('Composite gateway health')).toBeVisible()
-  await expect(page.getByText('p95', { exact: false })).toBeVisible()
+  await expect(page.getByText('P95', { exact: true })).toBeVisible()
 
   await page.getByRole('tab', { name: 'Alert rules' }).click()
   await expect(page.getByText('Error rate').first()).toBeVisible()

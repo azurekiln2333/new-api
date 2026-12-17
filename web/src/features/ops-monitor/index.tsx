@@ -498,7 +498,7 @@ function StatCard(props: {
 
 function LatencyTable(props: {
   latency: OpsLatencyDistribution
-  locale: string
+  locale: string | undefined
 }) {
   const { t } = useTranslation()
   const rows = [
@@ -522,7 +522,7 @@ function LatencyTable(props: {
   )
 }
 
-function ErrorBreakdown(props: { data: OpsDashboardData; locale: string }) {
+function ErrorBreakdown(props: { data: OpsDashboardData; locale: string | undefined }) {
   const { t } = useTranslation()
   if (!props.data.errors || props.data.errors.length === 0) {
     return (
@@ -554,7 +554,7 @@ function ErrorBreakdown(props: { data: OpsDashboardData; locale: string }) {
   )
 }
 
-function ChannelHealthTable(props: { data: OpsDashboardData; locale: string }) {
+function ChannelHealthTable(props: { data: OpsDashboardData; locale: string | undefined }) {
   const { t } = useTranslation()
   if (!props.data.channels || props.data.channels.length === 0) {
     return (
