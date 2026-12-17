@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend quality and database/security review guidance."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Review schema and transaction compatibility across supported relational databases."}
+{"file": ".trellis/spec/backend/secure-verification.md", "reason": "Review root-only authorization, no-store, audit and secret handling."}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "Review audit/log redaction and CPA metadata identity."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Review API/data contracts and source-specific identity projection."}

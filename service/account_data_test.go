@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -785,6 +787,363 @@ func TestAccountUsageFetchAndStoredFailures(t *testing.T) {
 				assert.Equal(t, 77.5, *snapshot.SevenDay.Utilization)
 			}
 		})
+	}
+}
+
+func TestAccountUsageTransientFailuresRetainLastGoodQuotaAndSummarizeBodies(t *testing.T) {
+	accountStoreFixture(t)
+	for _, test := range []struct {
+		name, platform               string
+		status                       int
+		body, wantClass, wantMessage string
+	}{
+		{"Claude 429 envelope", "anthropic", http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"retry later secret=synthetic-provider-secret"}}`, "rate_limit", "Account usage is rate limited"},
+		{"Claude 503 envelope", "anthropic", http.StatusServiceUnavailable, `{"type":"error","error":{"type":"api_error","message":"` + strings.Repeat("upstream private detail ", 20) + `"}}`, "upstream", "Upstream usage service is temporarily unavailable"},
+		{"Codex timeout", "openai", 0, "timeout", "timeout", "Account usage request timed out"},
+		{"Codex network", "openai", 0, "network", "network", "Failed to fetch account usage"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("transient usage"), Platform: common.GetPointer(test.platform), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-usage-access"`), "chatgpt_account_id": common.RawMessage(`"synthetic-account-id"`)},
+			})
+			require.NoError(t, err)
+			prior := AccountUsageSnapshot{FetchedAt: 1234}
+			if test.platform == "anthropic" {
+				prior.FiveHour = &AccountUsageWindow{Utilization: common.GetPointer(12.5), ResetsAt: "2030-01-02T03:04:05Z"}
+				prior.SevenDay = &AccountUsageWindow{Utilization: common.GetPointer(44.0)}
+				prior.SevenDayOpus = &AccountUsageWindow{Utilization: common.GetPointer(76.0)}
+				prior.QuotaBuckets = []AccountQuotaSnapshotBucket{{ID: "credits", Kind: "credits", Label: "Credits", Unit: "credits", State: "known", Remaining: common.GetPointer(17.0)}}
+			} else {
+				prior.RateLimit = &AccountCodexRateLimit{PrimaryWindow: &AccountCodexWindow{UsedPercent: common.GetPointer(8.0), LimitWindowSeconds: 18000, ResetAt: 1900000000}}
+				prior.QuotaBuckets = []AccountQuotaSnapshotBucket{{ID: "core", Kind: "core_hours", Label: "Core hours", Unit: "core_hours", State: "partial", Remaining: common.GetPointer(3.0)}}
+			}
+			encodedPrior, err := common.Marshal(&prior)
+			require.NoError(t, err)
+			require.NoError(t, model.DB.Model(&model.Account{}).Where("id = ?", account.Id).Updates(map[string]any{"usage_snapshot": string(encodedPrior), "usage_fetched_at": prior.FetchedAt}).Error)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.status == 0 {
+					if test.body == "timeout" {
+						http.Error(w, "not reached", http.StatusInternalServerError)
+						return
+					}
+					if test.body == "network" {
+						return
+					}
+					http.Error(w, "not reached", http.StatusBadGateway)
+					return
+				}
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			t.Cleanup(upstream.Close)
+			fetcher := AccountUsageFetcher{Client: upstream.Client(), ClaudeBaseURL: upstream.URL, CodexBaseURL: upstream.URL}
+			if test.body == "timeout" {
+				fetcher.Client = &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+					<-request.Context().Done()
+					return nil, request.Context().Err()
+				})}
+			}
+			snapshot, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, test.wantClass, snapshot.ErrorClass)
+			assert.Equal(t, test.wantMessage, snapshot.Message)
+			assert.EqualValues(t, prior.FetchedAt, snapshot.FetchedAt, "last successful sample time is not overwritten by refresh failure")
+			assert.NotContains(t, snapshot.Message, "synthetic-provider-secret")
+			assert.NotContains(t, snapshot.Message, `{"type":"error"`)
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			var persisted AccountUsageSnapshot
+			require.NoError(t, common.UnmarshalJsonStr(stored.UsageSnapshot, &persisted))
+			assert.Equal(t, snapshot, &persisted)
+			if test.platform == "anthropic" {
+				assert.Equal(t, 12.5, *persisted.FiveHour.Utilization)
+				assert.Equal(t, 44.0, *persisted.SevenDay.Utilization)
+				assert.Equal(t, 76.0, *persisted.SevenDayOpus.Utilization)
+			} else {
+				assert.Equal(t, 8.0, *persisted.RateLimit.PrimaryWindow.UsedPercent)
+			}
+			view, err := AccountManagementView(stored)
+			require.NoError(t, err)
+			require.NotNil(t, view.UsageSnapshot)
+			assert.Equal(t, test.wantClass, view.UsageSnapshot.ErrorClass)
+			assert.Equal(t, test.wantMessage, view.UsageSnapshot.Message)
+			if test.platform == "anthropic" {
+				assert.Equal(t, 12.5, *view.UsageSnapshot.FiveHour.Utilization, "the usage cell keeps rendering the last successful window")
+			}
+		})
+	}
+}
+
+func TestAccountUsageErrorBodiesAreNeverRenderedVerbatim(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"private rate limit text"}}`, "Account usage is rate limited"},
+		{http.StatusBadGateway, `{"type":"error","error":{"type":"api_error","message":"private server detail"}}`, "Upstream usage service is temporarily unavailable"},
+		{http.StatusBadRequest, `{"type":"error","error":{"type":"invalid_request_error","message":"private schema detail"}}`, "Upstream usage request failed (HTTP 400)"},
+	} {
+		message := accountUsageErrorSummary(test.status, []byte(test.body))
+		assert.Equal(t, test.want, message)
+		assert.NotContains(t, message, test.body)
+	}
+}
+
+func TestAccountUsageTransientRefreshRetainsLastSuccessfulSnapshot(t *testing.T) {
+	accountStoreFixture(t)
+	for _, scenario := range []struct {
+		name, platform, successBody string
+		status                      int
+		errorBody                   string
+		transportError              error
+		wantClass, wantMessage      string
+	}{
+		{
+			name: "rate limited Claude", platform: "anthropic", status: http.StatusTooManyRequests,
+			successBody: `{"five_hour":{"utilization":12.5,"resets_at":"2030-01-02T03:04:05Z"},"seven_day":{"utilization":42},"seven_day_opus":{"utilization":33},"quota_buckets":[{"id":"credits","kind":"credits","label":"Credits","unit":"credits","state":"known","remaining":7}]}`,
+			errorBody:   `{"type":"error","error":{"type":"rate_limit_error","message":"secret provider detail synthetic-private-upstream"}}`,
+			wantClass:   "rate_limit", wantMessage: "Account usage is rate limited",
+		},
+		{
+			name: "server error Codex", platform: "openai", status: http.StatusServiceUnavailable,
+			successBody: `{"rate_limit":{"primary_window":{"used_percent":8,"limit_window_seconds":18000,"reset_at":1900000000},"secondary_window":{"used_percent":31,"limit_window_seconds":604800,"reset_at":1900000001}},"quota_buckets":[{"id":"cores","kind":"core_hours","label":"Core hours","unit":"core_hours","state":"partial","remaining":3}]}`,
+			errorBody:   `{"type":"error","error":{"type":"api_error","message":"` + strings.Repeat("private upstream detail ", 30) + `"}}`,
+			wantClass:   "upstream", wantMessage: "Upstream usage service is temporarily unavailable",
+		},
+		{
+			name: "timeout", platform: "anthropic", wantClass: "timeout", wantMessage: "Account usage request timed out",
+			successBody: `{"five_hour":{"utilization":19},"seven_day":{"utilization":39}}`, transportError: context.DeadlineExceeded,
+		},
+		{
+			name: "network failure", platform: "openai", wantClass: "network", wantMessage: "Failed to fetch account usage",
+			successBody: `{"rate_limit":{"primary_window":{"used_percent":9,"limit_window_seconds":18000}}}`, transportError: errors.New("synthetic transport private detail"),
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("transient usage"), Platform: common.GetPointer(scenario.platform), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{
+					"access_token":       common.RawMessage(`"synthetic-usage-access"`),
+					"chatgpt_account_id": common.RawMessage(`"synthetic-account-id"`),
+				},
+			})
+			require.NoError(t, err)
+			calls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, scenario.successBody)
+					return
+				}
+				w.WriteHeader(scenario.status)
+				_, _ = io.WriteString(w, scenario.errorBody)
+			}))
+			t.Cleanup(upstream.Close)
+			fetcher := AccountUsageFetcher{Client: upstream.Client(), ClaudeBaseURL: upstream.URL, CodexBaseURL: upstream.URL}
+			if scenario.transportError != nil {
+				fetcher.Client = &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						return &http.Response{
+							StatusCode: http.StatusOK, Header: make(http.Header),
+							Body: io.NopCloser(strings.NewReader(scenario.successBody)), Request: request,
+						}, nil
+					}
+					return nil, scenario.transportError
+				})}
+			}
+
+			first, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			require.Empty(t, first.ErrorClass)
+			require.True(t, accountUsageSnapshotHasData(first))
+			priorSnapshotBytes, err := common.Marshal(first)
+			require.NoError(t, err)
+			priorSnapshot := string(priorSnapshotBytes)
+			priorFetchedAt := first.FetchedAt
+
+			refreshed, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, scenario.wantClass, refreshed.ErrorClass)
+			assert.Equal(t, scenario.wantMessage, refreshed.Message)
+			assert.Equal(t, priorFetchedAt, refreshed.FetchedAt, "transient refresh keeps the last successful sample time")
+			assert.True(t, accountUsageSnapshotHasData(refreshed))
+			assert.NotContains(t, refreshed.Message, "synthetic-private-upstream")
+			assert.NotContains(t, refreshed.Message, "synthetic transport private detail")
+			assert.NotContains(t, refreshed.Message, `{"type":"error"`)
+			assert.LessOrEqual(t, len(refreshed.Message), 160)
+
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, priorFetchedAt, stored.UsageFetchedAt, "persistent successful-data timestamp must remain intact")
+			var persisted AccountUsageSnapshot
+			require.NoError(t, common.UnmarshalJsonStr(stored.UsageSnapshot, &persisted))
+			assert.Equal(t, scenario.wantClass, persisted.ErrorClass)
+			assert.Equal(t, priorFetchedAt, persisted.FetchedAt)
+			assert.True(t, accountUsageSnapshotHasData(&persisted))
+			for _, raw := range []string{priorSnapshot, stored.UsageSnapshot} {
+				if scenario.platform == "anthropic" {
+					assert.Contains(t, raw, `"five_hour"`)
+					assert.Contains(t, raw, `"seven_day"`)
+				} else {
+					assert.Contains(t, raw, `"rate_limit"`)
+				}
+			}
+
+			view, err := AccountManagementView(stored)
+			require.NoError(t, err)
+			require.NotNil(t, view.UsageSnapshot)
+			assert.Equal(t, scenario.wantClass, view.UsageSnapshot.ErrorClass)
+			assert.Equal(t, scenario.wantMessage, view.UsageSnapshot.Message)
+			assert.True(t, accountUsageSnapshotHasData(view.UsageSnapshot), "account usage UI projection keeps the last-good quota visible")
+		})
+	}
+}
+
+func TestAccountUsageErrorBodiesAreSummarized(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"rate-limit envelope", http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"private provider error"}}`, "Account usage is rate limited"},
+		{"server-error envelope", http.StatusBadGateway, `{"type":"error","error":{"type":"api_error","message":"private provider error"}}`, "Upstream usage service is temporarily unavailable"},
+		{"unknown error envelope", http.StatusBadRequest, `{"type":"error","error":{"type":"invalid_request_error","message":"private provider error"}}`, "Upstream usage request failed (HTTP 400)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			message := accountUsageErrorSummary(test.status, []byte(test.body))
+			assert.Equal(t, test.want, message)
+			assert.NotContains(t, message, test.body)
+			assert.NotContains(t, message, "private provider error")
+		})
+	}
+}
+
+func TestAccountUsageTransientRefreshRetainsLastGoodSnapshotAndSafeErrors(t *testing.T) {
+	accountStoreFixture(t)
+	for _, tc := range []struct {
+		name, platform, successBody string
+		status                      int
+		errorBody                   string
+		transportErr                error
+		wantClass, wantMessage      string
+	}{
+		{
+			name: "Claude 429", platform: "anthropic", status: http.StatusTooManyRequests,
+			successBody: `{"five_hour":{"utilization":12.5,"resets_at":"2030-01-02T03:04:05Z"},"seven_day":{"utilization":42},"seven_day_opus":{"utilization":33},"quota_buckets":[{"id":"credits","kind":"credits","label":"Credits","unit":"credits","state":"known","remaining":17}]}`,
+			errorBody:   `{"type":"error","error":{"type":"rate_limit_error","message":"secret synthetic-private-upstream detail"}}`,
+			wantClass:   "rate_limit", wantMessage: "Account usage is rate limited",
+		},
+		{
+			name: "Codex 5xx", platform: "openai", status: http.StatusServiceUnavailable,
+			successBody: `{"rate_limit":{"primary_window":{"used_percent":8,"limit_window_seconds":18000,"reset_at":1900000000},"secondary_window":{"used_percent":31,"limit_window_seconds":604800,"reset_at":1900000001}},"quota_buckets":[{"id":"core","kind":"core_hours","label":"Core hours","unit":"core_hours","state":"partial","remaining":3}]}`,
+			errorBody:   `{"type":"error","error":{"type":"api_error","message":"` + strings.Repeat("private provider detail ", 25) + `"}}`,
+			wantClass:   "upstream", wantMessage: "Upstream usage service is temporarily unavailable",
+		},
+		{
+			name: "timeout", platform: "anthropic",
+			successBody:  `{"five_hour":{"utilization":19},"seven_day":{"utilization":39}}`,
+			transportErr: context.DeadlineExceeded, wantClass: "timeout", wantMessage: "Account usage request timed out",
+		},
+		{
+			name: "network", platform: "openai",
+			successBody:  `{"rate_limit":{"primary_window":{"used_percent":9,"limit_window_seconds":18000}}}`,
+			transportErr: errors.New("synthetic private transport detail"), wantClass: "network", wantMessage: "Failed to fetch account usage",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer("usage recovery"), Platform: common.GetPointer(tc.platform), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{
+					"access_token":       common.RawMessage(`"synthetic-usage-recovery-token"`),
+					"chatgpt_account_id": common.RawMessage(`"synthetic-usage-recovery-account"`),
+				},
+			})
+			require.NoError(t, err)
+			calls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == 1 {
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, tc.successBody)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.errorBody)
+			}))
+			t.Cleanup(upstream.Close)
+			fetcher := AccountUsageFetcher{Client: upstream.Client(), ClaudeBaseURL: upstream.URL, CodexBaseURL: upstream.URL}
+			if tc.transportErr != nil {
+				calls = 0
+				fetcher.Client = &http.Client{Transport: firstByteTestTransport(func(request *http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						return &http.Response{
+							StatusCode: http.StatusOK, Header: make(http.Header),
+							Body: io.NopCloser(strings.NewReader(tc.successBody)), Request: request,
+						}, nil
+					}
+					return nil, tc.transportErr
+				})}
+			}
+
+			first, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			require.Empty(t, first.ErrorClass)
+			require.True(t, accountUsageSnapshotHasData(first))
+			firstEncoded, err := common.Marshal(first)
+			require.NoError(t, err)
+			firstFetchedAt := first.FetchedAt
+
+			refreshed, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantClass, refreshed.ErrorClass)
+			assert.Equal(t, tc.wantMessage, refreshed.Message)
+			assert.Equal(t, firstFetchedAt, refreshed.FetchedAt, "failed refresh retains the last successful timestamp")
+			assert.True(t, accountUsageSnapshotHasData(refreshed))
+			assert.NotContains(t, refreshed.Message, "synthetic-private-upstream")
+			assert.NotContains(t, refreshed.Message, "synthetic private transport detail")
+			assert.NotContains(t, refreshed.Message, `{"type":"error"`)
+			assert.LessOrEqual(t, len(refreshed.Message), 160)
+
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, firstFetchedAt, stored.UsageFetchedAt)
+			var persisted AccountUsageSnapshot
+			require.NoError(t, common.UnmarshalJsonStr(stored.UsageSnapshot, &persisted))
+			assert.Equal(t, tc.wantClass, persisted.ErrorClass)
+			assert.Equal(t, firstFetchedAt, persisted.FetchedAt)
+			assert.True(t, accountUsageSnapshotHasData(&persisted))
+			assert.NotEqual(t, string(firstEncoded), stored.UsageSnapshot, "the transient error is recorded alongside prior quota")
+
+			view, err := AccountManagementView(stored)
+			require.NoError(t, err)
+			require.NotNil(t, view.UsageSnapshot)
+			assert.Equal(t, tc.wantClass, view.UsageSnapshot.ErrorClass)
+			assert.Equal(t, tc.wantMessage, view.UsageSnapshot.Message)
+			assert.True(t, accountUsageSnapshotHasData(view.UsageSnapshot), "the table view keeps last-good windows while displaying the refresh error")
+		})
+	}
+}
+
+func TestAccountUsageErrorBodyProjectionIsBoundedAndSafe(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusTooManyRequests, `{"type":"error","error":{"type":"rate_limit_error","message":"private provider detail"}}`, "Account usage is rate limited"},
+		{http.StatusServiceUnavailable, `{"type":"error","error":{"type":"api_error","message":"private provider detail"}}`, "Upstream usage service is temporarily unavailable"},
+		{http.StatusBadRequest, `{"type":"error","error":{"type":"invalid_request_error","message":"private schema detail"}}`, "Upstream usage request failed (HTTP 400)"},
+	} {
+		message := accountUsageErrorSummary(tc.status, []byte(tc.body))
+		assert.Equal(t, tc.want, message)
+		assert.NotContains(t, message, tc.body)
+		assert.NotContains(t, message, "private provider detail")
 	}
 }
 

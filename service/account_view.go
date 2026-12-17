@@ -13,6 +13,7 @@ import (
 
 type AccountView struct {
 	model.Account
+	Tags              []string                     `json:"tags"`
 	CredentialsMasked map[string]string            `json:"credentials_masked"`
 	Extra             map[string]common.RawMessage `json:"extra"`
 	ExtraJSON         string                       `json:"extra_json"`
@@ -27,7 +28,11 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := &AccountView{Account: *account, CredentialsMasked: map[string]string{}, Extra: map[string]common.RawMessage{}, ProxyPending: accountHasPendingProxy(account)}
+	tags, err := model.AccountMetadataTags(account.Tags)
+	if err != nil {
+		return nil, err
+	}
+	view := &AccountView{Account: *account, Tags: tags, CredentialsMasked: map[string]string{}, Extra: map[string]common.RawMessage{}, ProxyPending: accountHasPendingProxy(account)}
 	secrets := make([]string, 0, len(credentials))
 	for _, value := range credentials {
 		secrets = append(secrets, accountCredentialStrings(value)...)
@@ -41,6 +46,10 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	})
 	for key := range credentials {
 		view.CredentialsMasked[redactAccountText(key, secrets)] = "set"
+	}
+	view.GroupName = redactAccountText(view.GroupName, secrets)
+	for index := range view.Tags {
+		view.Tags[index] = redactAccountText(view.Tags[index], secrets)
 	}
 	if common.UnmarshalJsonStr(account.Extra, &view.Extra) != nil {
 		return nil, common.ErrSecretBoxInvalid
@@ -57,6 +66,12 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 	if account.UsageSnapshot != "" {
 		body := []byte(account.UsageSnapshot)
 		fetchedAt := max(int64(0), account.UsageFetchedAt)
+		var storedStatus struct {
+			ErrorClass string `json:"error_class"`
+		}
+		if len(body) <= 1<<20 {
+			_ = common.Unmarshal(body, &storedStatus)
+		}
 		var snapshot *AccountUsageSnapshot
 		if account.Platform == "anthropic" {
 			snapshot, _ = ParseClaudeAccountUsage(body, fetchedAt)
@@ -66,14 +81,8 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 		if snapshot == nil {
 			// Old caches and other writers are not trusted presentation sources.
 			// Retain only a known class; never reflect their message or timestamp.
-			var failure struct {
-				ErrorClass string `json:"error_class"`
-			}
-			if len(body) <= 1<<20 {
-				_ = common.Unmarshal(body, &failure)
-			}
-			snapshot = &AccountUsageSnapshot{ErrorClass: failure.ErrorClass, FetchedAt: fetchedAt}
-			switch failure.ErrorClass {
+			snapshot = &AccountUsageSnapshot{ErrorClass: storedStatus.ErrorClass, FetchedAt: fetchedAt}
+			switch storedStatus.ErrorClass {
 			case "auth":
 				snapshot.Message = "Access token expired"
 			case "proxy":
@@ -88,6 +97,14 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 				snapshot.Message = "Plan usage is not supported for this account"
 			default:
 				snapshot.ErrorClass, snapshot.Message = "response", ErrAccountUsageResponse.Error()
+			}
+		} else {
+			// A transient refresh overlays error status on persisted good quota.
+			// Keep the progress bars and present only a fixed safe diagnostic.
+			switch storedStatus.ErrorClass {
+			case "rate_limit", "timeout", "network", "upstream", "auth", "proxy", "unsupported":
+				snapshot.ErrorClass = storedStatus.ErrorClass
+				snapshot.Message = accountUsageSafeMessage(storedStatus.ErrorClass)
 			}
 		}
 		clear(body)

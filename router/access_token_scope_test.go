@@ -878,6 +878,22 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "accounts-route-root")
 	require.NoError(t, err)
 	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead})
+	metadataRoutes := []struct{ method, path string }{
+		{http.MethodGet, "/api/account/credentials"},
+		{http.MethodGet, "/api/account/groups"},
+		{http.MethodPatch, "/api/account/credentials/metadata"},
+	}
+	registered := make(map[string]bool)
+	for _, route := range fixture.engine.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, route := range metadataRoutes {
+		key := route.method + " " + route.path
+		rule, declared := middleware.AccessTokenRouteRule(key)
+		require.True(t, declared, "%s must explicitly reject personal and legacy access tokens", key)
+		assert.Equal(t, "session", rule.Kind(), key)
+		assert.True(t, registered[key], "%s must be registered on the real router", key)
+	}
 	routes := []gin.RouteInfo{}
 	for _, route := range fixture.engine.Routes() {
 		if strings.HasPrefix(route.Path, "/api/account/") {
@@ -915,9 +931,27 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
 	assert.Contains(t, allowed.Body.String(), account.Name)
 	assert.Contains(t, allowed.Header().Get("Cache-Control"), "no-store")
-	stored, err := model.GetAccount(t.Context(), account.Id)
+	for _, route := range metadataRoutes {
+		body := ""
+		switch route.method {
+		case http.MethodPatch:
+			encoded, err := common.Marshal(map[string]any{
+				"items": []model.AccountMetadataIdentity{{Kind: "local", AccountID: account.Id}}, "pinned": true,
+			})
+			require.NoError(t, err)
+			body = string(encoded)
+		}
+		response := fixture.request(route.method, route.path, bundle.AccessToken, body)
+		require.Equal(t, http.StatusOK, response.Code, route.method+" "+route.path+": "+response.Body.String())
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	}
+	storedMetadata, err := model.GetAccount(t.Context(), account.Id)
 	require.NoError(t, err)
-	assert.Equal(t, *account, *stored, "negative routes cannot update, clear, delete or refresh the stored credential")
+	assert.True(t, storedMetadata.Pinned)
+	assert.Equal(t, account.Credentials, storedMetadata.Credentials, "metadata-only writes must retain encrypted credentials")
+	assert.Equal(t, account.Priority, storedMetadata.Priority, "metadata-only writes must not edit scheduler priority")
+	assert.Equal(t, account.Status, storedMetadata.Status)
+	assert.Equal(t, account.Name, storedMetadata.Name)
 	require.NoError(t, fixture.database.Model(root).Update("role", common.RoleAdminUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(root.Id))
 	denied := fixture.request(http.MethodGet, "/api/account/", bundle.AccessToken, "")

@@ -39,7 +39,7 @@ func accountError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrAccountConflict):
 		status, message = http.StatusConflict, model.ErrAccountConflict.Error()
-	case errors.Is(err, gorm.ErrRecordNotFound):
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, model.ErrAccountMetadataNotFound):
 		status, message = http.StatusNotFound, "Account was not found"
 	case errors.Is(err, model.ErrAccountInvalid), errors.Is(err, service.ErrAccountDataInvalid):
 		status, message = http.StatusBadRequest, "Invalid account data"

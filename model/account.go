@@ -40,6 +40,10 @@ type Account struct {
 	Credentials             string         `gorm:"type:text" json:"-"`
 	Extra                   string         `gorm:"type:text" json:"-"`
 	ImportData              string         `gorm:"type:text" json:"-"`
+	Pinned                  bool           `gorm:"index" json:"pinned"`
+	Hidden                  bool           `gorm:"index" json:"hidden"`
+	GroupName               string         `gorm:"type:varchar(100);index" json:"group_name"`
+	Tags                    string         `gorm:"column:tags;type:text" json:"-"`
 	ProxyId                 *int           `gorm:"index" json:"proxy_id"`
 	Concurrency             int            `json:"concurrency"`
 	Priority                int            `gorm:"index;index:idx_account_platform_priority,priority:2;index:idx_account_priority_status,priority:1" json:"priority"`
@@ -550,9 +554,21 @@ func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
 	if len(ids) == 0 || len(ids) > 1000 {
 		return 0, ErrAccountInvalid
 	}
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	var count int64
 	err := DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		if tx.Model(&Account{}).Where("id IN ?", ids).Updates(map[string]any{"credentials": "", "import_data": "", "extra": "{}", "usage_snapshot": ""}).Error != nil {
+		if tx.Dialector.Name() == "sqlite" && tx.Model(&Account{}).Where("id IN ?", ids).
+			UpdateColumn("updated_time", gorm.Expr("updated_time")).Error != nil {
+			return ErrAccountStorage
+		}
+		var locked []Account
+		if err := lockForUpdate(tx).Select("id").Where("id IN ?", ids).Order("id").Find(&locked).Error; err != nil {
+			return ErrAccountStorage
+		}
+		if len(locked) != 0 && tx.Model(&Account{}).Where("id IN ?", ids).
+			Updates(map[string]any{"credentials": "", "import_data": "", "extra": "{}", "usage_snapshot": ""}).Error != nil {
 			return ErrAccountStorage
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Account{})
