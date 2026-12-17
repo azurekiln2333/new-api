@@ -2,21 +2,51 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/alicebob/miniredis/v2"
+	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+type channelWaitMoveFaultHook struct {
+	before atomic.Bool
+}
+
+func (h *channelWaitMoveFaultHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (*channelWaitMoveFaultHook) AfterProcess(_ context.Context, _ redis.Cmder) error { return nil }
+
+func (h *channelWaitMoveFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	if h.before.CompareAndSwap(true, false) {
+		return ctx, errors.New("injected queue move pipeline failure")
+	}
+	return ctx, nil
+}
+
+func (*channelWaitMoveFaultHook) AfterProcessPipeline(context.Context, []redis.Cmder) error {
+	return nil
+}
 
 func setupChannelWaitLocal(t *testing.T) *channelWaitCoordinator {
 	t.Helper()
@@ -546,6 +576,92 @@ func TestChannelWaitRedis(t *testing.T) {
 	assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, apiErr.GetErrorCode())
 }
 
+func TestChannelWaitPoolMoveRetainsAndRetriesQueueMembership(t *testing.T) {
+	for _, mode := range []string{"command-failure", "lost-reply-before-commit", "lost-reply-after-commit"} {
+		t.Run(mode, func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+			t.Cleanup(func() { _ = client.Close() })
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Second)
+			server.SetTime(now)
+
+			const userID = 77101
+			const ticketID = "queued-ticket-move"
+			const oldQueue = "new-api:channel-wait:pool:77101:41"
+			allocation := model.ChannelAllocation{EntryID: 42, MaxConcurrentRequests: common.GetPointer(1)}
+			candidate := ChannelWaitCandidate{Allocation: allocation}
+			newQueue := candidate.queueKey()
+			entry := &channelWaitEntry{
+				id: ticketID, userID: userID, ctx: context.Background(), leaseCtx: context.Background(),
+				deadline: now.Add(time.Minute), sequence: 7, candidates: []ChannelWaitCandidate{candidate},
+				result: make(chan channelWaitResult, 1), candidateOffset: 0,
+				candidateQueues: []string{oldQueue}, redisQueues: []string{oldQueue},
+			}
+			globalExpiry := float64(now.Add(channelWaitTicketLeaseTTL).UnixMilli())
+			for key, score := range map[string]float64{
+				channelWaitGlobalKey:       globalExpiry,
+				channelWaitUserKey(userID): globalExpiry,
+				oldQueue:                   7,
+			} {
+				require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: score, Member: ticketID}).Err())
+			}
+
+			coordinator := newChannelWaitCoordinator(client)
+			coordinator.entries = []*channelWaitEntry{entry}
+			fault := &channelWaitMoveFaultHook{}
+			client.AddHook(fault)
+			pipe := client.Pipeline()
+			attempt := coordinator.prepareRedisPoolWait(entry, pipe, context.Background())
+			require.NotNil(t, attempt)
+			require.NotNil(t, attempt.move)
+			switch mode {
+			case "command-failure":
+				fault.before.Store(true)
+				_, err := pipe.Exec(ctx)
+				require.Error(t, err)
+			case "lost-reply-before-commit":
+				attempt.move.SetErr(errors.New("queue move reply lost before commit"))
+			case "lost-reply-after-commit":
+				_, err := pipe.Exec(ctx)
+				require.NoError(t, err)
+				attempt.move.SetErr(errors.New("queue move reply lost after commit"))
+			}
+			grant, apiErr := coordinator.finishRedisPoolWait(entry, attempt)
+			assert.Nil(t, grant)
+			assert.Nil(t, apiErr, "failed or ambiguous move remains queued for retry")
+			assert.ElementsMatch(t, []string{oldQueue, newQueue}, entry.redisQueues, "do not forget either possible Redis membership")
+			assert.Contains(t, channelWaitEntryKeys(entry), oldQueue, "renewal and cancellation retain the old key")
+			assert.Contains(t, channelWaitEntryKeys(entry), newQueue, "renewal and cancellation cover the new key")
+
+			server.SetTime(now.Add(time.Second))
+			coordinator.renewTickets()
+			ticketScore, err := client.ZScore(ctx, channelWaitGlobalKey, ticketID).Result()
+			require.NoError(t, err, "a still-live ticket renews while migration is pending")
+			assert.Greater(t, ticketScore, globalExpiry)
+
+			pipe = client.Pipeline()
+			retry := coordinator.prepareRedisPoolWait(entry, pipe, context.Background())
+			require.NotNil(t, retry)
+			require.NotNil(t, retry.move)
+			_, err = pipe.Exec(ctx)
+			require.NoError(t, err)
+			grant, apiErr = coordinator.finishRedisPoolWait(entry, retry)
+			assert.Nil(t, grant)
+			assert.Nil(t, apiErr)
+			assert.Equal(t, []string{newQueue}, entry.redisQueues, "confirmed retry publishes the desired queue set")
+			_, err = client.ZScore(ctx, oldQueue, ticketID).Result()
+			assert.ErrorIs(t, err, redis.Nil, "confirmed migration removes the old candidate record")
+			_, err = client.ZScore(ctx, newQueue, ticketID).Result()
+			require.NoError(t, err, "confirmed migration creates the new candidate record")
+
+			require.NoError(t, channelWaitRemoveScript.Run(ctx, client, channelWaitEntryKeys(entry), ticketID, channelWaitNotifications).Err())
+			_, err = client.ZScore(ctx, newQueue, ticketID).Result()
+			assert.ErrorIs(t, err, redis.Nil, "terminal cleanup removes the acknowledged new membership")
+		})
+	}
+}
+
 func TestChannelWaitRedisShortLeaseExpiresDeadHeadAndRenewsLiveWaiter(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	server := miniredis.RunT(t)
@@ -670,4 +786,527 @@ func TestShutdownChannelWaitersRemovesRedisTicketsAndUnblocksPeers(t *testing.T)
 	assert.Zero(t, client.ZCard(ctx, channelWaitUserKey(11)).Val())
 	assert.Zero(t, client.ZCard(ctx, candidate.queueKey()).Val())
 	assert.Empty(t, c.entries)
+}
+
+// channelPoolGrantFaultHook injects the two failures this test set covers: a
+// pool admission acknowledgement lost after the script committed, and a
+// transient cleanup failure while Redis is reachable.
+type channelPoolGrantFaultHook struct {
+	lostReply   atomic.Bool
+	failCleanup atomic.Bool
+	failBefore  atomic.Bool
+}
+
+func (h *channelPoolGrantFaultHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+// AfterProcess sees single-command cleanup traffic (eval/evalsha/del/zrem)
+// while the lost admission reply is injected on the admission pipeline only.
+func (h *channelPoolGrantFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
+	if h.failCleanup.Load() {
+		switch cmd.Name() {
+		case "eval", "evalsha", "del", "zrem":
+			return errors.New("injected transient cleanup failure")
+		}
+	}
+	return nil
+}
+
+func (h *channelPoolGrantFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	if h.failBefore.CompareAndSwap(true, false) {
+		return ctx, errors.New("injected pre-commit pool admission failure")
+	}
+	return ctx, nil
+}
+
+func (h *channelPoolGrantFaultHook) AfterProcessPipeline(_ context.Context, cmds []redis.Cmder) error {
+	if !h.lostReply.CompareAndSwap(true, false) {
+		return nil
+	}
+	for _, cmd := range cmds {
+		if cmd.Name() != "eval" && cmd.Name() != "evalsha" {
+			continue
+		}
+		for _, arg := range cmd.Args() {
+			if script, ok := arg.(string); ok && strings.Contains(script, "KEYS[3],'owner','index','probe'") {
+				cmd.SetErr(errors.New("injected lost pool admission reply"))
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func channelPoolWaitFixture(t *testing.T) (*redis.Client, int, model.Channel) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+
+	database, err := gorm.Open(sqlite.Open(t.TempDir()+"/pool-grant.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	connection, err := database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+
+	oldDB, oldType := model.DB, common.MainDatabaseType()
+	oldRedis, oldClient := common.RedisEnabled, common.RDB
+	model.DB = database
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.RedisEnabled, common.RDB = true, client
+	t.Cleanup(func() {
+		model.DB = oldDB
+		common.SetMainDatabaseType(oldType)
+		common.RedisEnabled, common.RDB = oldRedis, oldClient
+		channelPoolPolicies.Lock()
+		for id, policy := range channelPoolPolicies.entries {
+			if policy.database == database {
+				delete(channelPoolPolicies.entries, id)
+			}
+		}
+		channelPoolPolicies.Unlock()
+	})
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.Ability{}, &model.Option{}))
+	const channelID = 78001
+	channel := model.Channel{Id: channelID, Key: "shared\nindependent", Models: "m", Group: "default", Status: common.ChannelStatusEnabled, ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+	channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)})
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() {
+		for _, row := range []any{&model.ChannelCapacityParticipant{}, &model.ChannelCapacityPolicy{}, &model.ChannelKeyEntry{}, &model.Ability{}} {
+			require.NoError(t, database.Where("channel_id = ?", channel.Id).Delete(row).Error)
+		}
+		require.NoError(t, database.Delete(&model.Channel{}, channel.Id).Error)
+	})
+	require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[1]).Update("max_concurrent_requests", 2).Error)
+	require.NoError(t, database.First(&channel, channel.Id).Error)
+	return client, channelID, channel
+}
+
+// TestChannelWaitPoolGrantLostReplyRetriesExactCleanup proves an ambiguous pool
+// admission keeps the exact identities it wrote (shared pool 0 included), a
+// transient cleanup failure is retried, and healthy holders in the same pool
+// are untouched.
+func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
+	client, channelID, channel := channelPoolWaitFixture(t)
+	ctx := t.Context()
+
+	shared, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok, "entry 42 inherits the shared channel pool")
+	require.Nil(t, shared.MaxConcurrentRequests)
+	independent, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok, "entry 43 has its own pool")
+	require.NotNil(t, independent.MaxConcurrentRequests)
+
+	totalKey := channelCapacityKey(channelID)
+	sharedPoolKey := channelCapacityPoolKey(channelID, 0)
+	independentPoolKey := channelCapacityPoolKey(channelID, 43)
+
+	coordinators := make([]*channelWaitCoordinator, 0, 2)
+	t.Cleanup(func() {
+		for _, coordinator := range coordinators {
+			coordinator.cleanupMu.Lock()
+			coordinator.pendingDispatchCleanup = nil
+			coordinator.cleanupMu.Unlock()
+		}
+		_ = client.Del(context.Background(), totalKey, sharedPoolKey, independentPoolKey).Err()
+	})
+
+	healthyShared := "healthy-shared|42"
+	healthyIndependent := "healthy-independent|43"
+	expiry := float64(time.Now().Add(channelCapacityLeaseTTL).UnixMilli())
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: expiry, Member: healthyShared}).Err())
+	require.NoError(t, client.ZAdd(ctx, sharedPoolKey, &redis.Z{Score: expiry, Member: healthyShared}).Err())
+	require.NoError(t, client.ZAdd(ctx, independentPoolKey, &redis.Z{Score: expiry, Member: healthyIndependent}).Err())
+
+	for _, tc := range []struct {
+		name       string
+		allocation model.ChannelAllocation
+		poolKey    string
+	}{
+		{name: "shared pool entry 42", allocation: shared, poolKey: sharedPoolKey},
+		{name: "independent pool entry 43", allocation: independent, poolKey: independentPoolKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := ChannelWaitCandidate{ChannelID: channelID, Allocation: tc.allocation}
+			require.NoError(t, client.Del(ctx, channelWaitGlobalKey, channelWaitUserKey(42), candidate.queueKey()).Err())
+
+			entry := channelWaitTestEntry(42, candidate)
+			entry.candidateQueues = []string{candidate.queueKey()}
+			entry.redisQueues = []string{candidate.queueKey()}
+
+			coordinator := newChannelWaitCoordinator(client)
+			coordinator.running = true
+			coordinators = append(coordinators, coordinator)
+			coordinator.entries = []*channelWaitEntry{entry}
+
+			require.NoError(t, client.ZAdd(ctx, channelWaitGlobalKey, &redis.Z{Score: expiry, Member: entry.id}).Err())
+			require.NoError(t, client.ZAdd(ctx, channelWaitUserKey(42), &redis.Z{Score: expiry, Member: entry.id}).Err())
+			require.NoError(t, client.ZAdd(ctx, candidate.queueKey(), &redis.Z{Score: 1, Member: entry.id}).Err())
+
+			// Snapshot the untouched healthy holders so the final assertion can
+			// require exact restoration rather than an empty pool. The queue
+			// ticket must also be removed once the bounded cleanup finishes.
+			baseline := func() map[string][]string {
+				snapshot := make(map[string][]string, 4)
+				for _, key := range []string{totalKey, sharedPoolKey, independentPoolKey, candidate.queueKey()} {
+					members, err := client.ZRange(ctx, key, 0, -1).Result()
+					require.NoError(t, err)
+					snapshot[key] = members
+				}
+				return snapshot
+			}
+			before := baseline()
+			before[candidate.queueKey()] = nil
+
+			fault := &channelPoolGrantFaultHook{}
+			fault.lostReply.Store(true)
+			fault.failCleanup.Store(true)
+			client.AddHook(fault)
+			t.Cleanup(func() { fault.failCleanup.Store(false); fault.lostReply.Store(false) })
+
+			coordinator.mu.Lock()
+			diagnostics := coordinator.dispatchLocked(time.Now())
+			coordinator.mu.Unlock()
+			logChannelWaitDispatchFailures(diagnostics)
+
+			select {
+			case result := <-entry.result:
+				assert.Nil(t, result.grant, "a lost reply must not hand out a lease")
+				require.NotNil(t, result.err)
+				assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+			default:
+				t.Fatal("lost pool admission must terminate the waiter immediately")
+			}
+
+			// The first cleanup pass was injected to fail transiently. The
+			// bounded worker retries until the exact original identities are
+			// removed, without replaying admission.
+			fault.failCleanup.Store(false)
+			require.Eventually(t, func() bool {
+				after := baseline()
+				for key, members := range before {
+					if !slices.Equal(members, after[key]) {
+						return false
+					}
+				}
+				return true
+			}, 5*time.Second, 10*time.Millisecond, "bounded cleanup retries the exact original identities")
+		})
+	}
+
+	t.Run("pre-commit failure removes the original waiting ticket", func(t *testing.T) {
+		candidate := ChannelWaitCandidate{ChannelID: channelID, Allocation: shared}
+		entry := channelWaitTestEntry(42, candidate)
+		entry.candidateQueues = []string{candidate.queueKey()}
+		entry.redisQueues = []string{candidate.queueKey()}
+		for _, key := range []string{channelWaitGlobalKey, channelWaitUserKey(42), candidate.queueKey()} {
+			require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: expiry, Member: entry.id}).Err())
+		}
+		coordinator := newChannelWaitCoordinator(client)
+		coordinator.entries = []*channelWaitEntry{entry}
+		coordinators = append(coordinators, coordinator)
+		fault := &channelPoolGrantFaultHook{}
+		fault.failBefore.Store(true)
+		fault.failCleanup.Store(true)
+		client.AddHook(fault)
+		t.Cleanup(func() { fault.failCleanup.Store(false); fault.failBefore.Store(false) })
+
+		coordinator.mu.Lock()
+		diagnostics := coordinator.dispatchLocked(time.Now())
+		coordinator.mu.Unlock()
+		logChannelWaitDispatchFailures(diagnostics)
+
+		select {
+		case result := <-entry.result:
+			assert.Nil(t, result.grant)
+			require.NotNil(t, result.err)
+			assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+		default:
+			t.Fatal("pre-commit pool admission failure must terminate the waiter immediately")
+		}
+
+		// The admission never committed, so the original ticket is still at the
+		// head of the pool queue. The bounded cleanup retries its removal.
+		fault.failCleanup.Store(false)
+		require.Eventually(t, func() bool {
+			return client.ZCard(ctx, candidate.queueKey()).Val() == 0 &&
+				client.ZCard(ctx, channelWaitGlobalKey).Val() == 0 &&
+				client.ZCard(ctx, channelWaitUserKey(42)).Val() == 0
+		}, 5*time.Second, 10*time.Millisecond, "bounded cleanup retries the original waiting ticket")
+	})
+}
+
+// TestChannelWaitDispatchCleanupQueuesPastWorkerLimit proves a ninth cleanup
+// request is retained in coordinator state when all bounded worker slots are
+// busy, and is started as soon as a slot frees.
+func TestChannelWaitDispatchCleanupQueuesPastWorkerLimit(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := t.Context()
+
+	coordinator := newChannelWaitCoordinator(client)
+	release := make(chan struct{})
+	var blockers sync.WaitGroup
+	blockers.Add(channelWaitDispatchCleanupWorkers)
+	for range channelWaitDispatchCleanupWorkers {
+		coordinator.cleanupWorkers.Add(1)
+		go func() {
+			blockers.Done()
+			<-release
+			coordinator.cleanupWorkers.Add(-1)
+			coordinator.drainPendingDispatchCleanup()
+		}()
+	}
+	blockers.Wait()
+
+	const owner = "overflow-owner"
+	receiptKey := channelWaitGrantKey(owner)
+	require.NoError(t, client.HSet(ctx, receiptKey, "owner", owner, "index", 1, "probe", 0).Err())
+	queued := channelWaitDispatchFailure{
+		cleanup:  &poolWaitOwnerCleanup{owner: owner, receiptKeys: []string{receiptKey}},
+		deadline: time.Now().Add(channelCapacityLeaseTTL),
+	}
+	assert.True(t, coordinator.scheduleDispatchCleanup(queued), "a saturated pool queues the request instead of dropping it")
+	coordinator.cleanupMu.Lock()
+	assert.Len(t, coordinator.pendingDispatchCleanup, 1, "the ninth cleanup is retained in coordinator state")
+	coordinator.cleanupMu.Unlock()
+
+	close(release)
+	require.Eventually(t, func() bool {
+		return client.Exists(ctx, receiptKey).Val() == 0
+	}, 3*time.Second, 10*time.Millisecond, "queued cleanup runs as soon as a worker slot frees")
+}
+
+// TestChannelWaitCleanupQueueKeepsLiveDeadlines proves a saturated cleanup
+// queue prunes only entries whose deadline has already passed, never a
+// still-valid request that entered without an explicit deadline.
+func TestChannelWaitCleanupQueueKeepsLiveDeadlines(t *testing.T) {
+	coordinator := newChannelWaitCoordinator(&redis.Client{})
+	expired := channelWaitDispatchFailure{
+		cleanup:  &poolWaitOwnerCleanup{owner: "expired-owner"},
+		deadline: time.Now().Add(-time.Second),
+	}
+	live := channelWaitDispatchFailure{
+		cleanup: &poolWaitOwnerCleanup{owner: "live-owner"},
+	}
+	coordinator.cleanupMu.Lock()
+	coordinator.pendingDispatchCleanup = make([]channelWaitDispatchFailure, channelWaitDispatchCleanupQueueLimit)
+	for i := range coordinator.pendingDispatchCleanup {
+		coordinator.pendingDispatchCleanup[i] = expired
+	}
+	coordinator.cleanupMu.Unlock()
+	coordinator.retainDispatchCleanup(live)
+	coordinator.cleanupMu.Lock()
+	defer coordinator.cleanupMu.Unlock()
+	require.Len(t, coordinator.pendingDispatchCleanup, 1, "expired entries are pruned and the live request is kept")
+	assert.False(t, coordinator.pendingDispatchCleanup[0].deadline.IsZero(), "enqueue pins a real deadline for a live request")
+	assert.Equal(t, "live-owner", coordinator.pendingDispatchCleanup[0].cleanup.owner)
+}
+
+// TestChannelWaitPoolMoveConfirmedRedispatchesHead proves a confirmed queue
+// migration grants the newly eligible head in the same dispatchLocked cycle
+// instead of waiting for the 1s recovery tick.
+func TestChannelWaitPoolMoveConfirmedRedispatchesHead(t *testing.T) {
+	client, channelID, channel := channelPoolWaitFixture(t)
+	ctx := t.Context()
+	candidateAllocation, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok, "entry 43 has its own pool")
+	require.NotNil(t, candidateAllocation.MaxConcurrentRequests)
+
+	candidate := ChannelWaitCandidate{ChannelID: channelID, Allocation: candidateAllocation}
+	oldQueue := channelCapacityPoolKey(channelID, 0)
+	newQueue := candidate.queueKey()
+	require.NotEqual(t, oldQueue, newQueue)
+
+	expiry := time.Now().Add(channelWaitTicketLeaseTTL)
+	entry := channelWaitTestEntry(43, candidate)
+	entry.candidateQueues = []string{oldQueue}
+	entry.redisQueues = []string{oldQueue}
+	for _, key := range []string{channelWaitGlobalKey, channelWaitUserKey(43)} {
+		require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(expiry.UnixMilli()), Member: entry.id}).Err())
+	}
+	require.NoError(t, client.ZAdd(ctx, oldQueue, &redis.Z{Score: 1, Member: entry.id}).Err())
+
+	coordinator := newChannelWaitCoordinator(client)
+	coordinator.entries = []*channelWaitEntry{entry}
+	t.Cleanup(func() {
+		_ = client.Del(context.Background(), channelWaitGlobalKey, channelWaitUserKey(43), oldQueue, newQueue).Err()
+	})
+
+	coordinator.mu.Lock()
+	diagnostics := coordinator.dispatchLocked(time.Now())
+	coordinator.mu.Unlock()
+	logChannelWaitDispatchFailures(diagnostics)
+
+	select {
+	case result := <-entry.result:
+		require.Nil(t, result.err)
+		require.NotNil(t, result.grant, "the confirmed move re-dispatched the head in the same cycle")
+		result.grant.Lease.Release()
+	default:
+		t.Fatal("confirmed queue move did not re-dispatch the head within the same cycle")
+	}
+}
+
+// channelOrdinaryGrantFaultHook injects a lost admission reply (after commit)
+// followed by a failed cleanup pipeline, for the ordinary channel queue.
+type channelOrdinaryGrantFaultHook struct {
+	lostReply    atomic.Bool
+	failCleanup  atomic.Bool
+	failPipeline atomic.Bool
+}
+
+func (h *channelOrdinaryGrantFaultHook) BeforeProcess(ctx context.Context, _ redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (h *channelOrdinaryGrantFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
+	if h.failCleanup.Load() {
+		switch cmd.Name() {
+		case "eval", "evalsha", "del", "zrem":
+			return errors.New("injected transient ordinary cleanup failure")
+		}
+	}
+	return nil
+}
+
+func (h *channelOrdinaryGrantFaultHook) BeforeProcessPipeline(ctx context.Context, _ []redis.Cmder) (context.Context, error) {
+	return ctx, nil
+}
+
+func (h *channelOrdinaryGrantFaultHook) AfterProcessPipeline(_ context.Context, cmds []redis.Cmder) error {
+	if h.lostReply.CompareAndSwap(true, false) {
+		for _, cmd := range cmds {
+			if cmd.Name() != "eval" && cmd.Name() != "evalsha" {
+				continue
+			}
+			for _, arg := range cmd.Args() {
+				if script, ok := arg.(string); ok && strings.Contains(script, "ARGV[index+4]") {
+					cmd.SetErr(errors.New("injected lost ordinary admission reply"))
+					return nil
+				}
+			}
+		}
+		return nil
+	}
+	if h.failPipeline.Load() {
+		// Only the post-dispatch cleanup pipeline carries DEL/ZREM; the
+		// admission pipeline never does.
+		for _, cmd := range cmds {
+			if cmd.Name() == "del" || cmd.Name() == "zrem" {
+				h.failPipeline.Store(false)
+				return errors.New("injected failed cleanup pipeline")
+			}
+		}
+	}
+	return nil
+}
+
+func TestChannelWaitOrdinaryGrantLostReplyRetriesExactCleanup(t *testing.T) {
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := t.Context()
+
+	const channelID = 78101
+	const userID = 11
+	expiry := time.Now().Add(channelCapacityLeaseTTL).UnixMilli()
+
+	for _, receiptOnly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unconfirmed owner", true: "delivered receipt"}[receiptOnly], func(t *testing.T) {
+			require.NoError(t, client.Del(ctx, channelWaitGlobalKey, channelWaitUserKey(userID), channelWaitQueueKey(channelID), channelWaitBusyKey(channelID), channelCapacityKey(channelID)).Err())
+			candidate := ChannelWaitCandidate{ChannelID: channelID, Settings: dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)}}
+			entry := channelWaitTestEntry(userID, candidate)
+			entry.candidateQueues = []string{channelWaitQueueKey(channelID)}
+			entry.redisQueues = []string{channelWaitQueueKey(channelID)}
+			for _, key := range []string{channelWaitGlobalKey, channelWaitUserKey(userID), channelWaitQueueKey(channelID)} {
+				require.NoError(t, client.ZAdd(ctx, key, &redis.Z{Score: float64(expiry), Member: entry.id}).Err())
+			}
+			coordinator := newChannelWaitCoordinator(client)
+			coordinator.entries = []*channelWaitEntry{entry}
+			fault := &channelOrdinaryGrantFaultHook{}
+			fault.lostReply.Store(!receiptOnly)
+			fault.failCleanup.Store(!receiptOnly)
+			fault.failPipeline.Store(true)
+			client.AddHook(fault)
+			t.Cleanup(func() { fault.failCleanup.Store(false); fault.failPipeline.Store(false); fault.lostReply.Store(false) })
+
+			coordinator.mu.Lock()
+			diagnostics := coordinator.dispatchLocked(time.Now())
+			coordinator.mu.Unlock()
+			logChannelWaitDispatchFailures(diagnostics)
+
+			result := <-entry.result
+			if receiptOnly {
+				require.Nil(t, result.err)
+				require.NotNil(t, result.grant)
+				t.Cleanup(result.grant.Lease.Release)
+			} else {
+				assert.Nil(t, result.grant)
+				require.NotNil(t, result.err)
+				assert.Equal(t, types.ErrorCodeChannelCapacityUnavailable, result.err.GetErrorCode())
+			}
+
+			fault.failCleanup.Store(false)
+			require.Eventually(t, func() bool {
+				owners, err := client.ZRange(ctx, channelCapacityKey(channelID), 0, -1).Result()
+				if err != nil {
+					return false
+				}
+				if receiptOnly {
+					return len(owners) == 1 && owners[0] == result.grant.Lease.owner && client.Exists(ctx, channelWaitGrantKey(result.grant.Lease.owner)).Val() == 0
+				}
+				return len(owners) == 0 && client.ZCard(ctx, channelWaitQueueKey(channelID)).Val() == 0
+			}, 5*time.Second, 10*time.Millisecond, "bounded cleanup retries the exact ordinary identities")
+		})
+	}
+}
+
+// TestChannelWaitPoolWaiterIsolatedFromOrdinaryLocalDispatch proves a pool
+// waiter whose independent Key pool is full is not granted by the channel-wide
+// local scheduler even though the shared channel limit still has room.
+func TestChannelWaitPoolWaiterIsolatedFromOrdinaryLocalDispatch(t *testing.T) {
+	_, channelID, channel := channelPoolWaitFixture(t)
+	common.RedisEnabled, common.RDB = false, nil
+
+	independent, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	require.NotNil(t, independent.MaxConcurrentRequests)
+	require.Equal(t, 2, *independent.MaxConcurrentRequests)
+
+	pool := channelCapacityPool{channelID: channelID, entryID: independent.EntryID}
+	localChannelPools.Lock()
+	localChannelPools.active[pool] = 2
+	localChannelPools.Unlock()
+	t.Cleanup(func() {
+		localChannelPools.Lock()
+		delete(localChannelPools.active, pool)
+		localChannelPools.Unlock()
+	})
+
+	candidate := ChannelWaitCandidate{ChannelID: channelID, Allocation: independent}
+	entry := channelWaitTestEntry(43, candidate)
+	coordinator := newChannelWaitCoordinator(nil)
+	coordinator.entries = []*channelWaitEntry{entry}
+
+	coordinator.mu.Lock()
+	coordinator.dispatchLocked(time.Now())
+	coordinator.mu.Unlock()
+
+	select {
+	case result := <-entry.result:
+		if result.grant != nil {
+			result.grant.Lease.Release()
+		}
+		t.Fatalf("full independent Key pool was bypassed by the ordinary channel scheduler: %+v", result)
+	default:
+	}
+	require.Len(t, coordinator.entries, 1, "the pool waiter stays queued on the pool path")
 }

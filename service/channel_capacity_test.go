@@ -1176,6 +1176,7 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 type capacityRedisFaultHook struct {
 	before                atomic.Bool
 	after                 atomic.Bool
+	beforePoolRelease     atomic.Bool
 	failPipelineOnce      atomic.Bool
 	afterPipelineOnce     atomic.Bool
 	beforeZRem            atomic.Bool
@@ -1190,6 +1191,9 @@ type capacityRedisFaultHook struct {
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
+		return ctx, errors.New("pool release before-write failure")
+	}
 	if cmd.Name() == "zrem" {
 		if h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
@@ -2723,6 +2727,39 @@ func TestChannelCapacityRedisStaleLeaseSelfHeals(t *testing.T) {
 	again, apiErr := AcquireAllocationChannelCapacity(ctx, allocation)
 	require.Nil(t, apiErr, "released slots are immediately reusable")
 	again.Release()
+}
+
+func TestChannelPoolReleaseRetriesAfterRedisFailure(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := t.Context()
+	const channelID = 91002
+	pool := channelCapacityPool{channelID: channelID, entryID: 42}
+	totalKey := channelCapacityKey(channelID)
+	poolKey := channelCapacityPoolKey(channelID, pool.entryID)
+	owner := "node-a-boot-a-owner|42"
+	expiresAt := time.Now().Add(channelCapacityLeaseTTL).UnixMilli()
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(expiresAt), Member: owner}).Err())
+	require.NoError(t, client.ZAdd(ctx, poolKey, &redis.Z{Score: float64(expiresAt), Member: owner}).Err())
+
+	fault := &capacityRedisFaultHook{}
+	require.NoError(t, channelPoolReleaseScript.Load(ctx, client).Err(), "fault injection must exercise the cached EVALSHA release path")
+	fault.beforePoolRelease.Store(true)
+	client.AddHook(fault)
+	lease := newChannelCapacityLease(ctx, channelID)
+	lease.client, lease.key, lease.poolKey, lease.owner, lease.pool = client, totalKey, poolKey, owner, &pool
+	lease.done = make(chan struct{})
+	close(lease.done)
+	lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
+	lease.Release()
+	waitForChannelCapacityReleaseCleanup(t, lease)
+
+	assert.Zero(t, client.ZCard(ctx, totalKey).Val(), "failed pool cleanup retries its exact channel member")
+	assert.Zero(t, client.ZCard(ctx, poolKey).Val(), "failed pool cleanup retries its exact pool member")
+	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, "new-api:channel-wait:pool:91002:42", channelWaitGlobalKey}, 1, "successor|42", channelCapacityLeaseTTL.Milliseconds()).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 1, admitted, "the slot is reusable after the failed release is cleaned")
 }
 
 func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
