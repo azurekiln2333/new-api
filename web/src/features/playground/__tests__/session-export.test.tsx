@@ -386,6 +386,7 @@ test.each([false, true])(
       'alpha',
       'archived',
     ])
+    expect(payload.projects).toEqual([projects[0]])
     expect(payload.sessions[0].messages).toEqual(histories.alpha)
     expect(payload.sessions[1].messages).toEqual(histories.archived)
     expect(payload.sessions[1]).toMatchObject({
@@ -457,6 +458,44 @@ test('export includes unsaved active and inactive messages', async () => {
   expect(payload.sessions[1].messages).toEqual(pendingBeta)
   expect(view.result.current.activeConversationId).toBe('beta')
   expect(view.result.current.messages).toEqual(pendingBeta)
+  view.unmount()
+})
+
+test('export deduplicates requested IDs, ignores missing IDs and preserves each chat snapshot', async () => {
+  const snapshot = {
+    scope: 'playground' as const,
+    exportedAt: '2026-12-12T00:00:00.000Z',
+    model: 'archived-model',
+    parameters: { temperature: 0, seed: null, stream: false },
+    parameterEnabled: { temperature: false },
+  }
+  saveConversationIndex({
+    conversations: conversations.map((item) =>
+      item.id === 'alpha' ? { ...item, configurationSnapshot: snapshot } : item
+    ),
+    projects,
+    activeId: 'beta',
+  })
+  const view = renderHook(() => usePlaygroundState())
+  await waitFor(() => expect(view.result.current.isLoadingMessages).toBe(false))
+  act(() =>
+    view.result.current.exportConversations(['missing', 'alpha', 'alpha'])
+  )
+
+  expect(downloads).toHaveLength(1)
+  const payload = await readSessionExport(downloads[0])
+  expect(payload.projects).toEqual([projects[0]])
+  expect(payload.sessions).toHaveLength(1)
+  expect(payload.sessions[0]).toEqual({
+    ...conversations[0],
+    configurationSnapshot: snapshot,
+    messages: histories.alpha,
+    model: snapshot.model,
+    parameters: snapshot.parameters,
+    parameterEnabled: snapshot.parameterEnabled,
+  })
+  expect(view.result.current.activeConversationId).toBe('beta')
+  expect(view.result.current.config.model).toBe('export-model')
   view.unmount()
 })
 
