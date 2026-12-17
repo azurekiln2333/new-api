@@ -129,11 +129,11 @@ async function openKeyEditor(page: Page, channelName: string, keyId: string) {
   await keyRow
     .getByRole('button', { name: 'Open menu', exact: true })
     .click()
-  await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   return {
     manager,
     editor: page.getByRole('dialog', {
-      name: 'Allowed Models',
+      name: 'Edit Key',
       exact: true,
     }),
   }
@@ -423,7 +423,7 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
       (request) =>
         new URL(request.url()).pathname === '/api/channel/multi_key/manage' &&
         request.method() === 'POST' &&
-        request.postDataJSON().action === 'set_key_models'
+        request.postDataJSON().action === 'set_key_configuration'
     )
     await save.click()
     const allPayload = (await allSave).postDataJSON() as Record<string, unknown>
@@ -443,7 +443,7 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
       (request) =>
         new URL(request.url()).pathname === '/api/channel/multi_key/manage' &&
         request.method() === 'POST' &&
-        request.postDataJSON().action === 'set_key_models'
+        request.postDataJSON().action === 'set_key_configuration'
     )
     await reopened.editor.getByRole('button', { name: 'Save', exact: true }).click()
     const explicitPayload = (await explicitSave).postDataJSON() as Record<string, unknown>
@@ -476,7 +476,7 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
       (request) =>
         new URL(request.url()).pathname === '/api/channel/multi_key/manage' &&
         request.method() === 'POST' &&
-        request.postDataJSON().action === 'set_key_models'
+        request.postDataJSON().action === 'set_key_configuration'
     )
     await candidateEditor.editor.getByRole('button', { name: 'Add all', exact: true }).click()
     await expect(candidateEditor.editor.getByRole('button', { name: 'upstream-only', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -515,7 +515,7 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
     await failedJson.fill(failedDraft)
     const failureRoute = '**/api/channel/multi_key/manage'
     await page.route(failureRoute, async (route) => {
-      if (route.request().method() !== 'POST' || route.request().postDataJSON().action !== 'set_key_models') {
+      if (route.request().method() !== 'POST' || route.request().postDataJSON().action !== 'set_key_configuration') {
         await route.continue()
         return
       }
@@ -529,7 +529,7 @@ test('Key JSON keeps stable identity, distinguishes All from explicit empty, and
       (response) =>
         new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
         response.request().method() === 'POST' &&
-        response.request().postDataJSON().action === 'set_key_models'
+        response.request().postDataJSON().action === 'set_key_configuration'
     )
     await failed.editor.getByRole('button', { name: 'Save', exact: true }).click()
     const rejected = await failedResponse

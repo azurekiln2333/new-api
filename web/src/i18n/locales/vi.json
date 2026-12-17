@@ -2731,6 +2731,7 @@
     "Edit group rate limit": "Chỉnh sửa giới hạn tốc độ nhóm",
     "Edit group settings as JSON. Changes are shared with the visual editor.": "Chỉnh sửa cài đặt nhóm bằng JSON. Thay đổi được đồng bộ với trình chỉnh sửa trực quan.",
     "Edit invitation code": "Sửa mã mời",
+    "Edit Key": "Chỉnh sửa khóa",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Chỉnh sửa đối tượng JSON trực tiếp. Phù hợp cho ghi đè tham số đơn giản.",
     "Edit JSON text directly. Format will be validated on save.": "Chỉnh sửa văn bản JSON trực tiếp. Định dạng sẽ được kiểm tra khi lưu.",
     "Edit mapping": "Chỉnh sửa ánh xạ",

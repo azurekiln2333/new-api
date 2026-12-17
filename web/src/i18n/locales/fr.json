@@ -2731,6 +2731,7 @@
     "Edit group rate limit": "Modifier la limite de taux de groupe",
     "Edit group settings as JSON. Changes are shared with the visual editor.": "Modifiez les groupes en JSON. Les changements sont synchronisés avec l’éditeur visuel.",
     "Edit invitation code": "Modifier le code d’invitation",
+    "Edit Key": "Modifier la clé",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Modifier l'objet JSON directement. Adapté aux substitutions de paramètres simples.",
     "Edit JSON text directly. Format will be validated on save.": "Modifier le texte JSON directement. Le format sera validé à l'enregistrement.",
     "Edit mapping": "Modifier les correspondances",

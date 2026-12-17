@@ -481,6 +481,21 @@ export type MultiKeyConfirmAction = {
   expectedRevision?: number
 }
 
+/** `set_key_configuration`: the new row revision and the allocation-set revision. */
+export interface MultiKeyConfigurationResponse {
+  success: boolean
+  message?: string
+  error_code?: string
+  error_field?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    /** Authoritative channel model catalog after the save. */
+    channel_models?: string[]
+  }
+}
+
 export interface MultiKeyStatusResponse {
   success: boolean
   message?: string
@@ -638,6 +653,7 @@ export type MultiKeyManageAction =
   | 'set_key_remark'
   | 'set_key_protocol'
   | 'set_key_concurrency'
+  | 'set_key_configuration'
   | 'set_key_user'
   | 'set_key_quota'
   | 'reset_key_quota'
@@ -659,8 +675,9 @@ export interface MultiKeyManageParams {
   page?: number
   page_size?: number
   status?: number // 1=enabled, 2=manual_disabled, 3=auto_disabled
-  upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present
-  models?: string[] // set_key_models: empty array clears the restriction
+  upstream_protocol?: ChannelUpstreamProtocol // set_key_protocol: explicitly present; set_key_configuration
+  models?: string[] // set_key_models: empty array clears; set_key_configuration
+  secret?: string // set_key_configuration: empty preserves the saved credential
   model_mapping?: string // Empty replaces with no mapping in replace mode.
   preserve_models?: boolean // Explicit mapping-row ordering leaves model scope untouched.
   mode?: KeyModelMappingMode // Omission retains legacy overlay/clear semantics.

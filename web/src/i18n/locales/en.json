@@ -2731,6 +2731,7 @@
     "Edit group rate limit": "Edit group rate limit",
     "Edit group settings as JSON. Changes are shared with the visual editor.": "Edit group settings as JSON. Changes are shared with the visual editor.",
     "Edit invitation code": "Edit invitation code",
+    "Edit Key": "Edit Key",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Edit JSON object directly. Suitable for simple parameter overrides.",
     "Edit JSON text directly. Format will be validated on save.": "Edit JSON text directly. Format will be validated on save.",
     "Edit mapping": "Edit mapping",

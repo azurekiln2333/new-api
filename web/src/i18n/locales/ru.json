@@ -2731,6 +2731,7 @@
     "Edit group rate limit": "Редактировать лимит скорости группы",
     "Edit group settings as JSON. Changes are shared with the visual editor.": "Редактируйте настройки групп в JSON. Изменения синхронизируются с визуальным редактором.",
     "Edit invitation code": "Изменить код приглашения",
+    "Edit Key": "Редактировать ключ",
     "Edit JSON object directly. Suitable for simple parameter overrides.": "Редактируйте JSON-объект напрямую. Подходит для простых переопределений параметров.",
     "Edit JSON text directly. Format will be validated on save.": "Редактируйте JSON-текст напрямую. Формат будет проверен при сохранении.",
     "Edit mapping": "Изменить сопоставление",

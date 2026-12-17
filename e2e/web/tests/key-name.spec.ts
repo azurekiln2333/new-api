@@ -452,15 +452,15 @@ test('Key names save, cancel and clear independently from remarks and sibling Ke
     has: page.getByRole('cell', { name: selected.id, exact: true }),
   })
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Name', exact: true }).click()
-  const editor = page.getByRole('dialog', { name: 'Name', exact: true })
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
   const input = editor.getByRole('textbox', { name: 'Name', exact: true })
   await expect(input).toHaveValue('')
   await input.fill('Discarded name')
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor).toHaveCount(0)
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Name', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   await expect(input).toHaveValue('')
   await input.fill('Primary account')
   const saveResponse = page.waitForResponse((response) => {
@@ -470,14 +470,14 @@ test('Key names save, cancel and clear independently from remarks and sibling Ke
     ) {
       return false
     }
-    return response.request().postDataJSON().action === 'set_key_name'
+    return response.request().postDataJSON().action === 'set_key_configuration'
   })
   await editor.getByRole('button', { name: 'Save', exact: true }).click()
   const saved = await saveResponse
   expect(saved.ok()).toBe(true)
-  expect(saved.request().postDataJSON()).toEqual({
+  expect(saved.request().postDataJSON()).toMatchObject({
     channel_id: channelId,
-    action: 'set_key_name',
+    action: 'set_key_configuration',
     key_entry_id: selected.id,
     expected_rev: selected.rev + 1,
     name: 'Primary account',
@@ -493,9 +493,9 @@ test('Key names save, cancel and clear independently from remarks and sibling Ke
   await expect(keyRow.getByRole('cell', { name: 'Primary account', exact: true })).toBeVisible()
   await expect(manager.getByRole('cell', { name: 'Sibling account', exact: true })).toBeVisible()
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Name', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   await expect(input).toHaveValue('Primary account')
-  await editor.getByRole('button', { name: 'Clear', exact: true }).click()
+  await input.fill('')
   await expect(input).toHaveValue('')
   await editor.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(editor).toHaveCount(0)
@@ -503,7 +503,7 @@ test('Key names save, cancel and clear independently from remarks and sibling Ke
   await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Name', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
   await expect(input).toHaveValue('')
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor).toHaveCount(0)
@@ -593,7 +593,7 @@ for (const provider of [
       await expect(manager.getByRole('combobox')).toHaveCount(0)
     }
     await manager.getByRole('button', { name: 'Edit', exact: true }).click()
-    const editor = page.getByRole('dialog', { name: 'Name', exact: true })
+    const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
     const input = editor.getByRole('textbox', { name: 'Name', exact: true })
     await input.fill('Discarded single name')
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -617,15 +617,15 @@ for (const provider of [
       return (
         new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
         response.request().method() === 'POST' &&
-        response.request().postDataJSON().action === 'set_key_name'
+        response.request().postDataJSON().action === 'set_key_configuration'
       )
     })
     await editor.getByRole('button', { name: 'Save', exact: true }).click()
     const saved = await saveResponse
     expect(saved.ok()).toBe(true)
-    expect(saved.request().postDataJSON()).toEqual({
+    expect(saved.request().postDataJSON()).toMatchObject({
       channel_id: channelId,
-      action: 'set_key_name',
+      action: 'set_key_configuration',
       key_entry_id: selected.id,
       expected_rev: selected.rev,
       name: 'Single upstream account',
@@ -640,21 +640,21 @@ for (const provider of [
     await expect(manager.getByText('Single upstream account', { exact: true })).toBeVisible()
     await manager.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(input).toHaveValue('Single upstream account')
-    await editor.getByRole('button', { name: 'Clear', exact: true }).click()
+    await input.fill('')
     await expect(input).toHaveValue('')
     const clearResponse = page.waitForResponse((response) => {
       return (
         new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
         response.request().method() === 'POST' &&
-        response.request().postDataJSON().action === 'set_key_name'
+        response.request().postDataJSON().action === 'set_key_configuration'
       )
     })
     await editor.getByRole('button', { name: 'Save', exact: true }).click()
     const cleared = await clearResponse
     expect(cleared.ok()).toBe(true)
-    expect(cleared.request().postDataJSON()).toEqual({
+    expect(cleared.request().postDataJSON()).toMatchObject({
       channel_id: channelId,
-      action: 'set_key_name',
+      action: 'set_key_configuration',
       key_entry_id: selected.id,
       expected_rev: selected.rev + 1,
       name: '',
