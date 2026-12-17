@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -505,11 +506,28 @@ func TestOpsParentContextExpiryDoesNotConsumeAttempts(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer listener.Close()
+	// onAccept, when set, runs synchronously inside the accept loop the
+	// moment a connection arrives, so the test can cancel its parent context
+	// exactly while the SMTP exchange is stuck, instead of racing a 400ms
+	// wall clock.
+	var acceptMu sync.Mutex
+	var onAccept func()
 	go func() {
 		for {
 			conn, acceptErr := listener.Accept()
 			if acceptErr != nil {
 				return
+			}
+			acceptMu.Lock()
+			cb := onAccept
+			acceptMu.Unlock()
+			if cb != nil {
+				cb()
+				// Once the parent context is cancelled the client's socket
+				// read is not interrupted by the context alone, so close the
+				// connection to unblock it at once.
+				_ = conn.Close()
+				continue
 			}
 			go func() {
 				defer conn.Close()
@@ -517,6 +535,11 @@ func TestOpsParentContextExpiryDoesNotConsumeAttempts(t *testing.T) {
 			}()
 		}
 	}()
+	setOnAccept := func(fn func()) {
+		acceptMu.Lock()
+		defer acceptMu.Unlock()
+		onAccept = fn
+	}
 	host, portText, splitErr := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, splitErr)
 	port, convErr := strconv.Atoi(portText)
@@ -527,9 +550,12 @@ func TestOpsParentContextExpiryDoesNotConsumeAttempts(t *testing.T) {
 	opsNotificationDeliveryTimeout = 20 * time.Second
 	t.Cleanup(func() { opsNotificationDeliveryTimeout = previousTimeout })
 
-	parent, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	setOnAccept(cancel)
 	delivered, failed, err := DispatchDueOpsAlertNotifications(parent, "runner-ctx", f.now)
+	setOnAccept(nil)
+	cancel()
 	require.NoError(t, err)
 	assert.Zero(t, delivered)
 	assert.Zero(t, failed, "a delivery cut short by the parent context is not an attempted failure")
@@ -549,9 +575,12 @@ func TestOpsParentContextExpiryDoesNotConsumeAttempts(t *testing.T) {
 	wasCreated, err := model.CreateOpsDigestIfAbsent(ctx, &digest)
 	require.NoError(t, err)
 	require.True(t, wasCreated)
-	parentDigest, cancelDigest := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	parentDigest, cancelDigest := context.WithCancel(context.Background())
 	defer cancelDigest()
+	setOnAccept(cancelDigest)
 	deliveredDigest, err := DispatchDueOpsDigests(parentDigest, f.now)
+	setOnAccept(nil)
+	cancelDigest()
 	require.NoError(t, err)
 	assert.False(t, deliveredDigest)
 	rows, err := model.ListOpsDigests(ctx, 10)
@@ -647,6 +676,17 @@ type opsTestSMTPState struct {
 	reject   map[string]bool
 	hang     map[string]bool
 	received []string
+	// onStall, when set, runs synchronously inside the server goroutine the
+	// moment a hanging recipient's RCPT TO arrives. Tests use it to react
+	// (for example cancel a parent context) without racing the client's
+	// per-recipient deadline, even on a loaded host.
+	onStall func(addr string)
+}
+
+func (s *opsTestSMTPState) setOnStall(fn func(addr string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onStall = fn
 }
 
 func (s *opsTestSMTPState) setHang(address string, hang bool) {
@@ -711,8 +751,12 @@ func (s *opsTestSMTPState) serve(conn net.Conn) {
 			if !rejected && !hanging {
 				s.received = append(s.received, addr)
 			}
+			onStall := s.onStall
 			s.mu.Unlock()
 			if hanging {
+				if onStall != nil {
+					onStall(addr)
+				}
 				// A stalled server: never answer, so the client's delivery
 				// deadline is the only way out.
 				time.Sleep(2 * time.Second)
@@ -829,10 +873,18 @@ func TestOpsDigestAbortKeepsAttemptedFailureAndFailsOver(t *testing.T) {
 	state.setHang("a@example.com", true)
 	state.setHang("b@example.com", true)
 	// Round 1: A times out (its own 200ms deadline), then B is cut short by
-	// the parent context expiring; C has not been tried yet.
-	parent, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	// the parent context; C has not been tried yet. The server cancels the
+	// parent synchronously the moment B's RCPT TO stalls, so B's cancel always
+	// lands before its own per-recipient deadline, even on a loaded host.
+	parent, cancel := context.WithCancel(ctx)
 	defer cancel()
+	state.setOnStall(func(addr string) {
+		if addr == "b@example.com" {
+			cancel()
+		}
+	})
 	delivered1, err := DispatchDueOpsDigests(parent, f.now)
+	state.setOnStall(nil)
 	require.NoError(t, err)
 	assert.False(t, delivered1)
 	rows, err := model.ListOpsDigests(ctx, 10)
@@ -931,11 +983,27 @@ func TestOpsDigestPerRecipientBudgetReachesHealthyRecipient(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 
+	// Rounds advance by the row's own backoff: next_retry_at is computed from
+	// the dispatch time plus the attempts backoff, so each round advances the
+	// clock to the row's next_retry_at (plus one second).
+	nextRound := f.now
 	var row model.OpsDigest
 	gDelivered := false
 	for round := 0; round < 80; round++ {
-		parent, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
-		delivered, err := DispatchDueOpsDigests(parent, common.GetTimestamp()+7200)
+		// Each round lets one hung recipient hit its own per-recipient
+		// deadline (so its failure counts), then cancels the parent context
+		// synchronously when the next recipient stalls on RCPT TO. The cancel
+		// is driven by the server, never raced against the per-recipient
+		// timeout of the hung addresses.
+		parent, cancel := context.WithCancel(ctx)
+		var stalls atomic.Int32
+		state.setOnStall(func(addr string) {
+			if stalls.Add(1) == 2 {
+				cancel()
+			}
+		})
+		delivered, err := DispatchDueOpsDigests(parent, nextRound)
+		state.setOnStall(nil)
 		cancel()
 		require.NoError(t, err)
 		require.NoError(t, model.DB.WithContext(ctx).Where("id = ?", digest.ID).Take(&row).Error)
@@ -951,6 +1019,7 @@ func TestOpsDigestPerRecipientBudgetReachesHealthyRecipient(t *testing.T) {
 		if delivered {
 			break
 		}
+		nextRound = max(nextRound+1, row.NextRetryAt)
 	}
 	assert.True(t, gDelivered, "the healthy G must be delivered despite six permanently hanging addresses A-F")
 	assert.Equal(t, 1, countRecipient(state.snapshotReceived(), "g@example.com"))
@@ -961,8 +1030,16 @@ func TestOpsDigestPerRecipientBudgetReachesHealthyRecipient(t *testing.T) {
 		if row.Status == model.OpsAlertNotificationDead {
 			break
 		}
-		parent, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
-		_, err := DispatchDueOpsDigests(parent, common.GetTimestamp()+7200)
+		nextRound = max(nextRound+1, row.NextRetryAt)
+		parent, cancel := context.WithCancel(ctx)
+		var stalls atomic.Int32
+		state.setOnStall(func(addr string) {
+			if stalls.Add(1) == 2 {
+				cancel()
+			}
+		})
+		_, err := DispatchDueOpsDigests(parent, nextRound)
+		state.setOnStall(nil)
 		cancel()
 		require.NoError(t, err)
 		require.NoError(t, model.DB.WithContext(ctx).Where("id = ?", digest.ID).Take(&row).Error)
@@ -1028,8 +1105,17 @@ func TestOpsDigestExhaustedPlusNoErrorRoundTerminates(t *testing.T) {
 	previousTimeout := opsNotificationDeliveryTimeout
 	opsNotificationDeliveryTimeout = 80 * time.Millisecond
 	t.Cleanup(func() { opsNotificationDeliveryTimeout = previousTimeout })
-	parent5, cancel5 := context.WithTimeout(ctx, 120*time.Millisecond)
+	// The parent context is cancelled synchronously the moment B stalls on
+	// RCPT TO, so B's own 80ms deadline can never fire before the cancel,
+	// even on a slow CI host.
+	parent5, cancel5 := context.WithCancel(ctx)
+	state.setOnStall(func(addr string) {
+		if addr == "b@example.com" {
+			cancel5()
+		}
+	})
 	delivered5, err := DispatchDueOpsDigests(parent5, common.GetTimestamp()+7200)
+	state.setOnStall(nil)
 	cancel5()
 	require.NoError(t, err)
 	assert.False(t, delivered5)

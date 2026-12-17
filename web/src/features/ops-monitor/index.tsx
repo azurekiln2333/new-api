@@ -522,7 +522,10 @@ function LatencyTable(props: {
   )
 }
 
-function ErrorBreakdown(props: { data: OpsDashboardData; locale: string | undefined }) {
+function ErrorBreakdown(props: {
+  data: OpsDashboardData
+  locale: string | undefined
+}) {
   const { t } = useTranslation()
   if (!props.data.errors || props.data.errors.length === 0) {
     return (
@@ -554,7 +557,10 @@ function ErrorBreakdown(props: { data: OpsDashboardData; locale: string | undefi
   )
 }
 
-function ChannelHealthTable(props: { data: OpsDashboardData; locale: string | undefined }) {
+function ChannelHealthTable(props: {
+  data: OpsDashboardData
+  locale: string | undefined
+}) {
   const { t } = useTranslation()
   if (!props.data.channels || props.data.channels.length === 0) {
     return (
