@@ -29,22 +29,22 @@
 | AC2.1 | 通过 | 下拉使用现有分组；消失分组仍显示与可删除，前端测试通过。 |
 | AC2.2 | 通过 | 服务端用户覆盖优先，同组其他用户不变；管理 API/中间件/抽屉测试通过。 |
 | AC2.3 | 通过 | 只清目标分组；INT 补页面先保存后清除、保存失败不清除。 |
-| AC2.4 | 未验证 | 内存和 miniredis 两分支测试通过；真实 Redis / 多节点限流未验证。 |
+| AC2.4 | 有测试与 CI 门，结果未验证 | 原报告的内存/miniredis 通过不能代替真实 Redis。Team 8 增加 `TestModelRateLimitRealRedisProcessesShareBuckets`，以独立子进程共享 Redis 验证用户覆盖成功数桶、分组成功数桶的跨进程共享和隔离，并在 CI 增加必须配置 `TEST_REDIS_ADDR` 的 DB4 步骤；本工作树没有该步骤的 hosted run 结果，故 AC2.4 仍未验收。 |
 | AC3.1 | 通过 | 密码与 OAuth 默认/个人关闭时跳过二次验证的服务端回归通过。 |
 | AC3.2 | 通过 | 个人启用/全站强制及 Passkey 第一因子既有流程测试通过。 |
 | AC3.3 | 通过 | controller/service 高危操作、注册因子、proof 绑定及认证版本回归通过；不表示全面 ASVS 合规。 |
 | AC3.4 | 通过 | 缺失/错 scope/过期/跨会话/重放拒绝，成功后认证轮转，PAT 被拒绝。 |
-| AC4.1 | 未验证 | userinfo→存储→登录/self DTO→用户菜单/资料页链路及受控边界测试通过；未连接真实网关登录。 |
+| AC4.1 | 未验证 | userinfo→存储→登录/self DTO→用户菜单/资料页链路及受控边界测试通过；未连接真实网关登录。只读核对 AzureKiln OAuth `server.js`：userinfo 返回 `picture`，OIDC 流程也读取 ID Token `picture`；new-api 的 OAuth provider 目前以 userinfo 实现本需求，ID-token-only 来源仍未做真实网关联调。 |
 | AC4.2 | 通过 | 空/非法 URL、加载失败回退、https/长度限制、no-referrer 测试；非法 provider 更新保留旧合法头像。 |
 | AC4.3 | 通过 | 自定义 OAuth 与 OIDC 的 picture 提取测试通过；ID Token-only picture 未支持。 |
-| R5 | 通过 | 三处共用同一格式；读写成对、全零隐藏、窄屏换行契约测试；未做真实浏览器像素验收。 |
-| R6 | 未验证 | 四卡与无数据显示通过，SQLite 输入语义含缓存读写汇总通过；MySQL/PG/CH 聚合及大表代价未实测。 |
-| R7 | 未验证 | 模糊默认/URL恢复/列表统计共用/字面通配转义 SQLite 回归通过；MySQL/PG/CH 未验证。exact 保留历史 model/username 的 % 通配语义。 |
+| R5 | 组件与单测通过；视觉验收未完成 | 三处共用同一格式；读写成对、全零隐藏、标签数值不可拆行的契约测试通过（PI-1 报告）；未提供真实浏览器截图/像素验收，不能写成完整视觉接受。 |
+| R6 | 四库语义已由 hosted CI 证明；大表代价未验证 | #118 final-head Actions run `49115081156` 的 DB3 job `151084152641` 对 `TestSumUsedQuotaCountsCacheTokensByUsageSemantics/{sqlite,mysql,postgres,clickhouse}` 有实际 pass leaves；模型未知语义不会伪造部分缓存率。原先扫描 `other` 的跨库聚合风险已由 `model/log.go:943` 耐久数值统计路径替代；大表/整请求延迟仍无测量。 |
+| R7 | 有四库回归与 CI 门，结果未验证 | 原 SQLite 回归已有；Team 8 增加上游 request ID 的 fuzzy 覆盖，并扩展用户范围的 fuzzy 列表、统计、流式一致性与 ClickHouse 清理。CI 加入 MySQL/PostgreSQL/ClickHouse 必须命中的测试分支；没有本工作树对应 hosted run 证据，三库与 ClickHouse 仍未验收。exact 保留历史 model/username 的 `%` 通配语义。 |
 | AC8.1 | 通过 | 五级可见范围、手工授权并集、等级预览与前端保存测试通过；显式授予高组需先撤销才满足严格阶梯。 |
 | AC8.2 | 通过 | 未设等级继续现有手工规则；signed int32 校验、非法值不覆盖旧配置。 |
 | AC8.3 | 通过 | 唯一 resolver 供令牌/TokenAuth/分发/定价/Auto 共用；伪造或过期 Auto 分组过滤回归通过。 |
 | AC9.1 | 通过 | 四组合密码/OAuth/微信服务端约束与注册页测试；已有账号免邀请码。 |
-| AC9.2 | 未验证 | SQLite 并发单次核销与建号失败回滚通过；MySQL/PG 真实并发事务未验证。 |
+| AC9.2 | SQLite/MySQL/PostgreSQL hosted 分支已通过 | #118 final-head Actions run `49115081156` 的 DB4 job `151084152767` 对 SQLite/MySQL/PostgreSQL 的 `TestInvitation` / redemption selectors 与独立邀请竞态步骤有实际 pass leaves；测试 fixture 使用 `setupSecurityEnrollmentTest` 并遵从选择的 dialect。 |
 | AC9.3 | 通过 | 邀请独开时密码注册服务端拒绝，不依赖前端隐藏。 |
 | AC9.4 | 通过 | 批量、搜索、状态、启停/删除/清理、有效期、使用者、复制/导出及权限审计回归通过。 |
 ## 原样保留的 [假设]
@@ -57,4 +57,12 @@
 - 已核对 OWASP ASVS 5.0.0（稳定标签 v5.0.0_release；latest 是 Bleeding Edge，未当稳定版）V6 6.3.3/6.3.7/6.4.1/6.5.1–6.5.3、V7，以及 Authentication/Session Management/MFA/OAuth2 Cheat Sheets；补齐通知，proof 过期/单用/绑定、会话轮转、随机邀请码均有回归。更正 PI-3 的章节表述：ASVS 5.0 的认证/会话为 V6/V7。
 - 认证安全验收仍未闭合：默认 MFA 可选按 R3 要求保留（高危操作继续验证、现有限流与会话失效作补偿），不宣称满足 6.3.3 的全面 MFA；既有 TOTP 同窗口防重放与账户枚举响应未全面改造；无邮箱账户无邮件送达渠道，投递失败仅告警与审计。
 - 上线前仍需真实 MySQL/PG/CH、Redis 多节点、网关/WS 联调及浏览器验收，并处理全仓 lint / Windows 日志夹具基线；用户可据上述假设选择调整产品口径。本轮无需等待决定，交付以本报告标记的实际通过/未验证范围为准。
+
+## Team 8 source reconciliation — 2026-12-17
+
+- Baseline: preserved worktree HEAD `8c72298c483f2b5d379a11023d5363f5a250f11f`; historical source commit `b23bc566b1caa09863b328de6b1420bfcd565b00` is an ancestor. Therefore R1–R9 implementation files exist in the requested baseline; this ancestry is not fresh validation or deployment evidence.
+- R2 AC2.4 remains open until the newly added real-Redis child-process gate has a passing hosted run. The authored test is in `middleware/model_rate_limit_test.go`; CI invokes it in DB4 with the integration Redis service.
+- R7 remains open until hosted branch assertions pass for SQLite, MySQL, PostgreSQL and ClickHouse. Test changes are in `model/log_filter_test.go`; CI requires the log-filter branches and ClickHouse DSN.
+- R4 external gateway sign-in and R5 real browser visual acceptance remain open. The supplied OAuth gateway source was read-only; no external login or screenshot was run.
+- Raw-capacity and CPU acceptance matrices are recorded in their task PRDs. Their source/database/production evidence is not inferred from this feature baseline.
 - 安全参考：[ASVS 5.0.0](https://github.com/OWASP/ASVS/releases/tag/v5.0.0_release)、[Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[MFA](https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html)、[OAuth2](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html)。
