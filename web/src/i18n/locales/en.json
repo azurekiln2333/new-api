@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "Enable public key usage lookup",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.",
     "No recent usage details": "No recent usage details",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage."
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.",
+    "Concurrency readings are unavailable": "Concurrency readings are unavailable",
+    "Concurrency refreshed": "Concurrency refreshed",
+    "Failed to refresh concurrency": "Failed to refresh concurrency",
+    "Refresh concurrency": "Refresh concurrency",
+    "Refreshing concurrency...": "Refreshing concurrency..."
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

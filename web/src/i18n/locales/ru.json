@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "Включить публичный просмотр использования ключей",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "Позволяет любому посетителю без входа смотреть квоту, срок действия и недавнее использование одного API-ключа на /key-usage.",
     "No recent usage details": "Нет доступных подробностей недавнего использования",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Журналы использования за последние 7 дней недоступны для отображения. Итоги выше по-прежнему учитывают зафиксированное использование."
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Журналы использования за последние 7 дней недоступны для отображения. Итоги выше по-прежнему учитывают зафиксированное использование.",
+    "Concurrency readings are unavailable": "Данные о параллельности недоступны",
+    "Concurrency refreshed": "Данные о параллельности обновлены",
+    "Failed to refresh concurrency": "Не удалось обновить данные о параллельности",
+    "Refresh concurrency": "Обновить данные о параллельности",
+    "Refreshing concurrency...": "Обновление данных о параллельности..."
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

@@ -84,6 +84,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/ops", permission: authz.ChannelRead, handler: controller.GetChannelOps},
 	{method: http.MethodGet, path: "/usage", permission: authz.ChannelRead, handler: controller.GetChannelUsages},
 	{method: http.MethodGet, path: "/concurrency", permission: authz.ChannelRead, handler: controller.GetChannelConcurrency},
+	{method: http.MethodPost, path: "/concurrency/refresh", permission: authz.ChannelOperate, handler: controller.RefreshChannelConcurrency},
 	{method: http.MethodGet, path: "/quota", permission: authz.ChannelRead, handler: controller.GetChannelQuotas},
 	{method: http.MethodGet, path: "/:id/quota", permission: authz.ChannelRead, handler: controller.GetChannelQuota},
 	{method: http.MethodPut, path: "/:id/quota", permission: authz.ChannelOperate, handler: controller.SetChannelQuota},

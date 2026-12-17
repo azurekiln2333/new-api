@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "公開キー使用量照会を有効にする",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "/key-usage で、ログインせずに単一の API キーの残高、有効期限、最近の使用量を誰でも確認できるようにします。",
     "No recent usage details": "表示できる最近の使用量の内訳はありません",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "直近7日間の使用ログは表示できません。上記の集計には記録済みの使用量が引き続き含まれています。"
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "直近7日間の使用ログは表示できません。上記の集計には記録済みの使用量が引き続き含まれています。",
+    "Concurrency readings are unavailable": "同時実行数を取得できません",
+    "Concurrency refreshed": "同時実行数を更新しました",
+    "Failed to refresh concurrency": "同時実行数の更新に失敗しました",
+    "Refresh concurrency": "同時実行数を更新",
+    "Refreshing concurrency...": "同時実行数を更新中..."
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",

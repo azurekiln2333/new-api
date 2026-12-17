@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "啟用公開 Key 用量查詢",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "允許任何人無需登入在 /key-usage 查看單一 API Key 的額度、有效期與近期用量。",
     "No recent usage details": "暫無可顯示的近期用量明細",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "近 7 天的用量日誌目前沒有可顯示的記錄；上方彙總仍統計了已記錄的用量。"
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "近 7 天的用量日誌目前沒有可顯示的記錄；上方彙總仍統計了已記錄的用量。",
+    "Concurrency readings are unavailable": "並行讀數暫不可用",
+    "Concurrency refreshed": "並行數已重新整理",
+    "Failed to refresh concurrency": "並行數重新整理失敗",
+    "Refresh concurrency": "重新整理並行數",
+    "Refreshing concurrency...": "正在重新整理並行數..."
   },
   "All audit outcomes": "全部審計結果",
   "AI review: allowed": "AI 審核：放行",

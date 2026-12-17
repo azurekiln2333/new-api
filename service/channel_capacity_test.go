@@ -2830,3 +2830,74 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimReplay, "unlimited grant receipt replay must confirm live totalKey member")
 }
+
+// TestChannelCapacityRedisLeaseRenewsAcrossOldTTL proves that a healthy peer
+// lease keeps its exact score while renewing across the original 30s TTL, so
+// the manual refresh never mistakes a live gateway for a dead one.
+func TestChannelCapacityRedisLeaseRenewsAcrossOldTTL(t *testing.T) {
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), DB: 14, MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	previousRedis, previousClient, previousNodeName := common.RedisEnabled, common.RDB, common.NodeName
+	common.RedisEnabled, common.RDB = true, client
+	common.NodeName = fmt.Sprintf("refresh-renewal-%d", now.UnixNano())
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB, common.NodeName = previousRedis, previousClient, previousNodeName
+	})
+	require.NoError(t, i18n.Init())
+	channelID := int(now.UnixNano()%1_000_000) + 770_000
+	require.NoError(t, InitChannelCapacityNode(t.Context()))
+	node := channelCapacityNodeHex()
+	boot := channelPoolPolicies.bootID
+	current, boots, seen, owners := channelCapacityNodeKeys(node, boot)
+	capacityKey := channelCapacityKey(channelID)
+	nodeSet := channelCapacityNodePrefix + node + ":set:" + capacityKey + ":owners"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		require.NoError(t, client.Del(ctx, current, boots, seen, owners, channelCapacityNodeSetsKey(node), nodeSet).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacityNodesKey, node).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacitySetsKey, capacityKey).Err())
+	})
+	key := channelCapacityKey(channelID)
+	settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)}
+	lease, apiErr := AcquireChannelCapacity(t.Context(), channelID, settings)
+	require.Nil(t, apiErr)
+	owner := lease.owner
+	require.NotEmpty(t, owner)
+	t.Cleanup(func() {
+		require.NoError(t, client.Del(context.Background(), key, channelCapacityMarkerKey(channelID)).Err())
+	})
+	t.Cleanup(func() {
+		lease.Release()
+		require.NoError(t, ShutdownChannelCapacityNode(context.Background()))
+	})
+	initial, err := client.ZScore(t.Context(), key, owner).Result()
+	require.NoError(t, err)
+	assert.Greater(t, initial, float64(now.UnixMilli()), "the fresh owner must expire after the simulated clock")
+	for step := range 3 {
+		elapsed := time.Duration(step+1) * channelCapacityLeaseTTL / 2
+		server.FastForward(channelCapacityLeaseTTL / 2)
+		server.SetTime(now.Add(elapsed))
+		before, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err, "step %d: the healthy owner must still exist before renewal", step)
+		require.True(t, lease.renew(), "step %d: a healthy peer renews through the old TTL boundary", step)
+		renewed, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err)
+		assert.Greater(t, renewed, before, "step %d: renewal extends the same owner score", step)
+		result, err := ReconcileChannelCapacity(t.Context())
+		require.NoError(t, err, "shared reconciliation must preserve the healthy renewed lease at step %d", step)
+		assert.Zero(t, result.ExpiredOwners)
+		assert.Zero(t, result.RetiredBootOwners)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), key, owner).Val(), "manual reconciliation does not rewrite a healthy owner score")
+		indexTuple, err := common.Marshal([]string{key, owner})
+		require.NoError(t, err)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), owners, string(indexTuple)).Val(), "the owner index renews with the live lease")
+		assert.Equal(t, renewed, client.ZScore(t.Context(), nodeSet, owner).Val(), "the node-set index renews with the live lease")
+		assert.Equal(t, boot, client.Get(t.Context(), current).Val(), "refresh keeps the current healthy boot fence")
+	}
+	limit := int64(channelCapacityLeaseTTL / time.Millisecond)
+	assert.Greater(t, client.ZScore(t.Context(), key, owner).Val(), initial+float64(limit), "the renewed score passed the original TTL")
+	assert.Equal(t, []string{owner}, client.ZRange(t.Context(), key, 0, -1).Val(), "healthy owner records stay exact")
+}

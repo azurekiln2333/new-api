@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "Bật tra cứu công khai mức sử dụng khóa",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "Cho phép bất kỳ ai xem hạn mức, thời hạn và mức sử dụng gần đây của một khóa API tại /key-usage mà không cần đăng nhập.",
     "No recent usage details": "Chưa có chi tiết mức sử dụng gần đây để hiển thị",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Nhật ký sử dụng 7 ngày qua hiện không có để hiển thị. Các tổng hợp phía trên vẫn tính mức sử dụng đã ghi nhận."
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Nhật ký sử dụng 7 ngày qua hiện không có để hiển thị. Các tổng hợp phía trên vẫn tính mức sử dụng đã ghi nhận.",
+    "Concurrency readings are unavailable": "Không có số liệu về mức đồng thời",
+    "Concurrency refreshed": "Đã làm mới số liệu đồng thời",
+    "Failed to refresh concurrency": "Không thể làm mới số liệu đồng thời",
+    "Refresh concurrency": "Làm mới số liệu đồng thời",
+    "Refreshing concurrency...": "Đang làm mới số liệu đồng thời..."
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",

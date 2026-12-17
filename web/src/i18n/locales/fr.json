@@ -9567,7 +9567,12 @@
     "Enable public key usage lookup": "Activer la consultation publique de l’utilisation des clés",
     "Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.": "Permet à toute personne de consulter le quota, l’expiration et l’utilisation récente d’une seule clé API sur /key-usage sans se connecter.",
     "No recent usage details": "Aucun détail d’utilisation récente",
-    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Les journaux d’utilisation des 7 derniers jours ne sont pas disponibles à l’affichage. Les totaux ci-dessus comptent toujours l’utilisation enregistrée."
+    "Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.": "Les journaux d’utilisation des 7 derniers jours ne sont pas disponibles à l’affichage. Les totaux ci-dessus comptent toujours l’utilisation enregistrée.",
+    "Concurrency readings are unavailable": "Lectures de concurrence indisponibles",
+    "Concurrency refreshed": "Concurrence actualisée",
+    "Failed to refresh concurrency": "Échec de l’actualisation de la concurrence",
+    "Refresh concurrency": "Actualiser la concurrence",
+    "Refreshing concurrency...": "Actualisation de la concurrence..."
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",
