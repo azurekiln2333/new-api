@@ -296,6 +296,12 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 // cannot serve the request only public keys are eligible. userId <= 0 is an
 // administrative caller (channel test), where every key stays eligible.
 func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, excludedEntryIDs ...int64) (string, int, *types.NewAPIError) {
+	return channel.GetRoutedKeyFor(modelName, userId, 0, nil, excludedEntryIDs...)
+}
+
+// GetRoutedKeyFor rechecks an exact allocation or applies the saved order
+// within a constrained channel. Neither path advances the polling cursor.
+func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID int64, order []KeyRouteRef, excludedEntryIDs ...int64) (string, int, *types.NewAPIError) {
 	var budgetAllowed map[int64]bool
 	if ChannelBudgetsEnabled() && userId > 0 {
 		var err error
@@ -306,7 +312,7 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	}
 	entryEligible := func(index int) bool {
 		id := channel.ChannelKeyEntryID(index)
-		if slices.Contains(excludedEntryIDs, id) {
+		if entryID > 0 && id != entryID || slices.Contains(excludedEntryIDs, id) {
 			return false
 		}
 		return budgetAllowed == nil || id > 0 && budgetAllowed[id]
@@ -399,6 +405,21 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 		candidates = boundIdx
 	}
 
+	if entryID > 0 {
+		idx := candidates[0]
+		return keys[idx], idx, nil
+	}
+	if len(order) > 0 {
+		eligible := make(map[int64]int, len(candidates))
+		for _, idx := range candidates {
+			eligible[channel.ChannelKeyEntryID(idx)] = idx
+		}
+		for _, ref := range order {
+			if idx, ok := eligible[ref.EntryID]; ok && ref.ChannelID == channel.Id {
+				return keys[idx], idx, nil
+			}
+		}
+	}
 	switch channel.ChannelInfo.MultiKeyMode {
 	case constant.MultiKeyModeRandom:
 		// Randomly pick one eligible key

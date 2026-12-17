@@ -465,7 +465,12 @@ func WithChannelCapacityCancellation(ctx context.Context) (context.Context, cont
 	return bound, func() { stop(); cancel(context.Canceled) }
 }
 
-func (l *ChannelCapacityLease) Context() context.Context { return l.ctx }
+func (l *ChannelCapacityLease) Context() context.Context {
+	if l == nil {
+		return context.Background()
+	}
+	return l.ctx
+}
 
 // trackKey keeps only the stable allocation identity, never the credential or
 // Gin context. Redis leases also retain a local identity so a failed shared
@@ -587,6 +592,9 @@ func (l *ChannelCapacityLease) releaseLocalKeyLocked() {
 // Err reports coordination loss separately from client cancellation and from
 // the transport error resulting from canceling an admitted attempt.
 func (l *ChannelCapacityLease) Err() *types.NewAPIError {
+	if l == nil {
+		return nil
+	}
 	var apiErr *types.NewAPIError
 	if l.control != nil && errors.As(context.Cause(l.control), &apiErr) && IsChannelCapacityError(apiErr) {
 		return apiErr

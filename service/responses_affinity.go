@@ -189,6 +189,7 @@ func RefreshResponsesEncryptedInput(c *gin.Context, modelName, group string) boo
 	policy := RequestPolicy(c)
 	policy.EncryptedContextChannelIDs = nil
 	policy.KeyRouteEntryID = 0
+	policy.RoutedGroup = ""
 	c.Set("channel_capacity_fixed_key", false)
 	prepareResponsesAffinity(c, modelName, group)
 	return true

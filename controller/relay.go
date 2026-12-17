@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -277,6 +278,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// Retry-After belongs to this attempt, never a previous channel.
 			helper.ClearUpstreamRetryAfter(c)
 			originalRequest := c.Request
+			// The transport request carries the client's context. A budget
+			// replacement is admitted on it, never on the lease-bound request
+			// derived from it: releasing the old lease cancels that derived
+			// context. The request passed to the handler still carries the
+			// attempt lease so cancellation remains tied to the slot.
+			transportRequest := c.Request
+			if transportRequest != nil {
+				if base, ok := transportRequest.Context().Value(channelCapacityBaseRequestKey{}).(*http.Request); ok {
+					transportRequest = base
+				}
+			}
 			attemptCtx := lease.Context()
 			// The deferred log snapshots Gin values after the original request is restored.
 			common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, nil)
@@ -286,18 +298,31 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 					common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
 				})
 			}
-			c.Request = originalRequest.WithContext(attemptCtx)
+			c.Request = originalRequest.WithContext(context.WithValue(attemptCtx, channelCapacityBaseRequestKey{}, transportRequest))
+			// A budget replacement can hand back a new lease or no lease at
+			// all. This closure owns whichever lease the attempt ends with;
+			// the outer defer only covers panics before the attempt scope.
 			defer func() {
 				completed := attemptErr == nil && (relayInfo.StreamStatus == nil || relayInfo.StreamStatus.IsNormalEnd() && !relayInfo.StreamStatus.HasErrors())
 				// A nil handler error may carry settled partial usage. A lease
 				// failure must not turn that result into a refundable retry.
-				if coordinationErr := lease.Err(); coordinationErr != nil && !completed && attemptErr != nil {
+				var coordinationErr *types.NewAPIError
+				if lease != nil {
+					coordinationErr = lease.Err()
+				}
+				if coordinationErr != nil && !completed && attemptErr != nil {
 					attemptErr = coordinationErr
 				}
 				// Report the upstream state before releasing the slot: a release
 				// wakes the next queued probe, so a late backoff would let that
 				// probe race ahead of the recorded busy state.
 				service.RecordChannel429Avoid(c, channel.Id, attemptErr, relayInfo)
+				if lease == nil {
+					if originalRequest != nil {
+						c.Request = originalRequest
+					}
+					return
+				}
 				if attemptErr != nil && service.ClassifyUpstreamRejection(attemptErr) == service.UpstreamRejectionConcurrency {
 					retryAfter := service.ParseChannelRetryAfter(helper.UpstreamRetryAfter(c), time.Now())
 					if coordinationErr := service.ReportChannelUpstreamBusy(lease.Context(), channel.Id, retryAfter); coordinationErr != nil {
@@ -336,8 +361,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			// Hold this attempt's channel/allocation budget after the validated
 			// estimate exists and before anything is forwarded. A rejection is a
-			// candidate rejection: routing tries another eligible channel.
-			if budgetErr := reserveSelectedChannelBudget(c, relayInfo); budgetErr != nil {
+			// candidate rejection: routing tries another eligible channel. A
+			// replacement admission hands back the lease the attempt ended with.
+			if budgetErr := reserveSelectedChannelBudget(c, relayInfo, &lease, transportRequest); budgetErr != nil {
+				if lease == nil {
+					// The replacement released its lease and ended without another
+					// one. Restore the original request before touching the error.
+					c.Request = originalRequest
+				}
 				return budgetErr
 			}
 			service.AppendUsedChannel(c, channel.Id)
