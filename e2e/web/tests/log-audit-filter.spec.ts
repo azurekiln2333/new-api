@@ -70,7 +70,7 @@ test('common log audit outcome filter is sent with the page scope and cleared on
     for (const url of stats) {
       expect(url.searchParams.get('audit_filter')).toBeNull()
     }
-    const listed = await apiRequest<{ items: unknown[]; total: number }>(page, '/api/log', {
+    const listed = await apiRequest<{ items: unknown[]; total: number }>(page, '/api/log/', {
       params: { audit_filter: 'review_rejected', user_scope: 'others', channel },
     })
     expect(Array.isArray(listed.data?.items)).toBe(true)
