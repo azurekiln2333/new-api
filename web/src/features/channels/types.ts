@@ -109,6 +109,7 @@ export const channelSchema = z.object({
   test_model: z.string().nullish(),
   status: z.number(), // 1: enabled, 0: manual disabled, 2: auto disabled
   hidden: z.boolean().optional(),
+  site_type: z.enum(['none', 'sub2api', 'newapi', '']).nullish(),
   name: z.string(),
   weight: z.number().nullish(),
   created_time: z.number(),
@@ -286,6 +287,26 @@ export interface ChannelOpsResponse {
       source: string
     }
   }
+}
+
+export const channelCheckinSummarySchema = z.object({
+  channel_id: z.number().int().positive(),
+  pending_action: z.string(),
+  request_id: z.string(),
+  result: z.string(),
+  last_checked_at: z.number().int().nonnegative(),
+  last_confirmed_at: z.number().int().nonnegative(),
+  next_run_at: z.number().int().nonnegative(),
+  balance: z.number().finite().nullish(),
+  balance_unit: z.string().optional(),
+})
+
+export type ChannelCheckinSummary = z.infer<typeof channelCheckinSummarySchema>
+
+export interface ChannelCheckinRequestResponse {
+  request_id: string
+  pending: boolean
+  summary: ChannelCheckinSummary
 }
 
 /**
@@ -711,6 +732,7 @@ export interface TagOperationParams {
 
 export interface ChannelFormData {
   name: string
+  site_type?: 'none' | 'sub2api' | 'newapi'
   type: number
   base_url: string
   key: string
