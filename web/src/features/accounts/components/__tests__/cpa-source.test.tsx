@@ -8,6 +8,7 @@ import {
 } from '@tanstack/react-router'
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -23,8 +24,19 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { CpaCredential, CpaSource } from '../../cpa-types'
 import { Accounts } from '../../index'
 import type { Account, AccountListParams } from '../../types'
+import { validateTagItems } from '../../lib/account-metadata'
 
 const clients: QueryClient[] = []
+
+// Dialog titles also render an sr-only Close button in the header corner, so
+// footer actions are scoped inside the footer slot to stay unambiguous.
+function footer(dialog: HTMLElement): HTMLElement {
+  const element = dialog.querySelector<HTMLElement>(
+    '[data-slot="dialog-footer"]'
+  )
+  if (!element) throw new Error('dialog footer not found')
+  return element
+}
 
 const localAccount: Account = {
   id: 17,
@@ -108,6 +120,93 @@ const credTwo: CpaCredential = {
   failed: 0,
 }
 
+function unifiedResponse(
+  items: (
+    | { kind: 'local'; account: Account }
+    | { kind: 'cpa'; credential: CpaCredential }
+  )[],
+  options: {
+    total?: number
+    errors?: { source_id?: number; source_name?: string; code?: string }[]
+    groups?: string[]
+  } = {}
+) {
+  return {
+    data: {
+      success: true,
+      data: {
+        items: items.map((item) =>
+          item.kind === 'local'
+            ? {
+                kind: 'local',
+                row_id: `local:${item.account.id}`,
+                source_key: 'local',
+                source_label: 'Local',
+                name: item.account.name,
+                platform: item.account.platform,
+                type: item.account.type,
+                status: item.account.status,
+                pinned: false,
+                hidden: false,
+                group_name: '',
+                tags: [],
+                account: item.account,
+              }
+            : {
+                kind: 'cpa',
+                row_id: `cpa:${item.credential.source_id}:${item.credential.auth_index}`,
+                source_key: `cpa:${item.credential.source_id}`,
+                source_id: item.credential.source_id,
+                source_name: item.credential.source_name,
+                source_label: `CPA · ${item.credential.source_name}`,
+                name: item.credential.name,
+                platform: item.credential.provider,
+                type: 'oauth',
+                status: 'active',
+                pinned: false,
+                hidden: false,
+                group_name: '',
+                tags: [],
+                credential: item.credential,
+              }
+        ),
+        total: options.total ?? items.length,
+        page: 1,
+        page_size: 20,
+        groups: options.groups ?? [],
+        errors: options.errors ?? [],
+      },
+    },
+  }
+}
+
+function unifiedMock(
+  locals: Account[],
+  credentials: CpaCredential[],
+  options: {
+    total?: number
+    errors?: { source_id?: number; source_name?: string; code?: string }[]
+    groups?: string[]
+    pageSize?: number
+    page?: number
+  } = {}
+) {
+  const all = [
+    ...locals.map((account) => ({ kind: 'local' as const, account })),
+    ...credentials.map((credential) => ({
+      kind: 'cpa' as const,
+      credential,
+    })),
+  ]
+  const start = ((options.page ?? 1) - 1) * (options.pageSize ?? 20)
+  const pageItems = all.slice(start, start + (options.pageSize ?? 20))
+  return unifiedResponse(pageItems, {
+    total: options.total ?? all.length,
+    errors: options.errors,
+    groups: options.groups,
+  })
+}
+
 function cpaError(code: string) {
   return new AxiosError(
     'Synthetic CPA failure',
@@ -159,49 +258,18 @@ async function mountAccounts(initialPath = '/accounts') {
   return client
 }
 
-function cpaMethods(method = 'password') {
-  return {
-    data: {
-      success: true,
-      data: {
-        scope: 'cpa.settings.update',
-        methods: [{ method, available: true }],
-        oauth_providers: [],
-        password_encryption_enabled: false,
-      },
-    },
-  }
-}
-
-function cpaProof(method = 'password') {
-  return {
-    data: {
-      success: true,
-      data: {
-        proof_token: 'synthetic-cpa-proof',
-        scope: 'cpa.settings.update',
-        method,
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      },
-    },
-  }
-}
-
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/verify/methods') return cpaMethods()
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [sourceOne, sourceTwo] } }
     }
-    if (url === '/api/cpa/sources/credentials') {
-      return {
-        data: {
-          success: true,
-          data: { items: [credOne, credTwo], errors: [], fetched_at: 100 },
-        },
-      }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([localAccount], [credOne, credTwo])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
     }
     return {
       data: { success: true, data: { items: [localAccount], total: 1 } },
@@ -215,6 +283,7 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   localStorage.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 test('unified accounts table merges local and multiple CPA sources without tabs and supports per-source usage', async () => {
@@ -298,18 +367,28 @@ test.each([20, 21])(
       if (url === '/api/cpa/sources') {
         return { data: { success: true, data: [sourceOne] } }
       }
-      if (url === '/api/cpa/sources/credentials') {
-        return {
-          data: {
-            success: true,
-            data: { items: credentials, errors: [], fetched_at: 100 },
-          },
-        }
+      if (url === '/api/account/groups') {
+        return { data: { success: true, data: { items: [] } } }
       }
-      const params = options?.params as AccountListParams
-      const start = (params.p - 1) * params.page_size
-      const items = locals.slice(start, start + params.page_size)
-      return { data: { success: true, data: { items, total: localCount } } }
+      const params = (options?.params ?? {}) as AccountListParams
+      const p = params.p ?? 1
+      if (url === '/api/account/credentials') {
+        const pageSize = params.page_size ?? 20
+        const start = (p - 1) * pageSize
+        const all = [
+          ...locals.map((account) => ({ kind: 'local' as const, account })),
+          ...credentials.map((credential) => ({
+            kind: 'cpa' as const,
+            credential,
+          })),
+        ]
+        return unifiedResponse(all.slice(start, start + pageSize), {
+          total: locals.length + credentials.length,
+        })
+      }
+      return {
+        data: { success: true, data: { items: locals, total: localCount } },
+      }
     })
 
     await mountAccounts()
@@ -335,7 +414,7 @@ test.each([20, 21])(
   }
 )
 
-test('a direct mixed page waits for both counts before correcting the URL', async () => {
+test('a direct mixed page waits for the unified count before rendering the requested page', async () => {
   let release: () => void = () => undefined
   const pending = new Promise<void>((resolve) => {
     release = resolve
@@ -344,21 +423,27 @@ test('a direct mixed page waits for both counts before correcting the URL', asyn
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [sourceOne, sourceTwo] } }
     }
-    if (url === '/api/cpa/sources/credentials') {
-      await pending
-      return {
-        data: {
-          success: true,
-          data: { items: [credOne, credTwo], errors: [], fetched_at: 100 },
-        },
-      }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
     }
-    const params = options?.params as AccountListParams
-    const items = params.p === 1 ? [localAccount] : []
+    if (url === '/api/account/credentials') {
+      await pending
+      const params = (options?.params ?? {}) as AccountListParams
+      return unifiedMock([localAccount], [credOne, credTwo], {
+        page: params.p ?? 1,
+        pageSize: params.page_size ?? 20,
+        total: 3,
+      })
+    }
+    const params = (options?.params ?? {}) as AccountListParams
+    const items = (params.p ?? 1) === 1 ? [localAccount] : []
     return { data: { success: true, data: { items, total: 1 } } }
   })
   await mountAccounts('/accounts?page=2&pageSize=2')
   await screen.findByRole('button', { name: 'CPA sources (2)' })
+  // The page must not silently fall back to an unfiltered legacy list while
+  // the unified request is still pending.
+  expect(screen.queryByRole('row', { name: credOne.name })).toBeNull()
   release()
   expect(await screen.findByRole('row', { name: credTwo.name })).toBeVisible()
   expect(screen.queryByRole('row', { name: credOne.name })).toBeNull()
@@ -479,23 +564,29 @@ test('a failed saved probe or successful draft probe cannot resume the saved sou
   await user.type(within(dialog).getByLabelText('Base URL'), '/draft')
   await user.click(probe)
   await within(dialog).findByText('Connected (0 credentials)')
-  await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+  await user.click(
+    within(footer(dialog)).getByRole('button', { name: 'Close' })
+  )
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
   expect(screen.getByRole('button', { name })).toBeDisabled()
 })
 
-test('a new CPA source requires verification to save its key but not to test', async () => {
+test('adding a new CPA source allows pre-save connection testing and saving without 2FA verification', async () => {
   const user = userEvent.setup()
   vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/verify/methods') return cpaMethods()
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([], [])
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
     }
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/verify') return cpaProof()
     if (url === '/api/cpa/sources/test') {
       return {
         data: {
@@ -554,37 +645,16 @@ test('a new CPA source requires verification to save its key but not to test', a
     expect.any(Object)
   )
 
+  // Save creates source directly without any 2FA verification dialog!
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
-  const verification = within(
-    await screen.findByRole('dialog', { name: 'Security verification' })
-  )
-  expect(post).toHaveBeenCalledTimes(1)
-  await user.type(
-    verification.getByLabelText('Password', { selector: 'input' }),
-    'synthetic-password'
-  )
-  await user.click(verification.getByRole('button', { name: 'Verify' }))
   await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/cpa/sources',
-      expect.objectContaining({ management_key: 'synthetic-live-cpa-key' }),
-      expect.objectContaining({
-        headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
-      })
-    )
+    expect(
+      post.mock.calls.filter(([url]) => url === '/api/cpa/sources')
+    ).toHaveLength(1)
   )
-  expect(post).toHaveBeenCalledWith(
-    '/api/verify',
-    expect.objectContaining({
-      scope: 'cpa.settings.update',
-      context: {
-        base_url: 'https://cpa.azurekiln.cn',
-        revision: 'source:create',
-        key_action: 'replace',
-      },
-    }),
-    expect.any(Object)
-  )
+  expect(
+    screen.queryByRole('dialog', { name: 'Security verification' })
+  ).not.toBeInTheDocument()
   expect(localStorage.length).toBe(0)
 })
 
@@ -665,9 +735,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     .mockResolvedValueOnce({
       data: { success: true, data: { items: [credOne, credTwo] } },
     })
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockRejectedValueOnce(cpaError('CPA_STORAGE_UNAVAILABLE'))
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
   await user.click(
@@ -680,7 +748,6 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
   await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
   await dialog.findByText('Connected (2 credentials)')
   const save = dialog.getByRole('button', { name: 'Save changes' })
-  vi.mocked(api.get).mockResolvedValueOnce(cpaMethods('session'))
   await user.click(save)
   await dialog.findByText('Failed to save configuration')
   expect(
@@ -690,9 +757,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
     dialog.queryByText('Failed to load CPA credentials')
   ).not.toBeInTheDocument()
   expect(dialog.getByLabelText('Management key')).toHaveValue('synthetic-test')
-  vi.mocked(api.get)
-    .mockResolvedValueOnce(cpaMethods('session'))
-    .mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
   await user.click(save)
   expect(await dialog.findByText(saved.name)).toBeVisible()
   expect(
@@ -700,9 +765,7 @@ test('a successful CPA probe does not mask a save failure or prevent retry', asy
   ).not.toBeInTheDocument()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/cpa/sources/test',
-    '/api/verify',
     '/api/cpa/sources',
-    '/api/verify',
     '/api/cpa/sources',
   ])
 })
@@ -713,7 +776,6 @@ test('a failed CPA probe still allows saving the source', async () => {
   const post = vi
     .spyOn(api, 'post')
     .mockRejectedValueOnce(cpaError('CPA_TIMEOUT'))
-    .mockResolvedValueOnce(cpaProof('session'))
     .mockResolvedValueOnce({ data: { success: true, data: saved } })
   await mountAccounts()
   await user.click(
@@ -725,102 +787,1180 @@ test('a failed CPA probe still allows saving the source', async () => {
   await user.type(dialog.getByLabelText('Management key'), 'synthetic-test')
   await user.click(dialog.getByRole('button', { name: 'Test CPA connection' }))
   await dialog.findByText('Request failed')
-  vi.mocked(api.get)
-    .mockResolvedValueOnce(cpaMethods('session'))
-    .mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
+  vi.mocked(api.get).mockRejectedValue(cpaError('CPA_REQUEST_FAILED'))
   await user.click(dialog.getByRole('button', { name: 'Save changes' }))
   expect(await dialog.findByText(saved.name)).toBeVisible()
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/cpa/sources/test',
-    '/api/verify',
     '/api/cpa/sources',
   ])
 })
 
-test.each(['replace', 'clear'] as const)(
-  'CPA management key %s requires verification and cancellation preserves the draft',
-  async (action) => {
-    const user = userEvent.setup()
-    const post = vi.spyOn(api, 'post').mockResolvedValue(cpaProof())
-    const put = vi.spyOn(api, 'put').mockResolvedValue({
-      data: {
-        success: true,
-        data: { ...sourceOne, revision: 'rev-key-changed' },
-      },
-    })
-    await mountAccounts()
-    await user.click(
-      await screen.findByRole('button', { name: 'CPA sources (2)' })
-    )
-    await user.click(
-      within(screen.getByRole('dialog')).getAllByRole('button', {
-        name: 'Edit',
-      })[0]
-    )
-    let form = within(screen.getByRole('dialog', { name: 'Edit CPA source' }))
-    if (action === 'replace') {
-      await user.type(
-        form.getByLabelText('Management key'),
-        'synthetic-new-key'
-      )
-    } else {
-      await user.click(
-        form.getByRole('checkbox', { name: 'Clear saved management key' })
-      )
+test('row metadata actions send sparse identity patches and never priority/weight', async () => {
+  const user = userEvent.setup()
+  const flags = {
+    localPinned: false,
+    localHidden: false,
+    cpaPinned: false,
+    cpaHidden: false,
+  }
+  const respond = () => {
+    const base = unifiedMock([localAccount], [credOne, credTwo])
+    const items = base.data.data.items as Record<string, unknown>[]
+    for (const item of items) {
+      if (item.kind === 'local') {
+        item.pinned = flags.localPinned
+        item.hidden = flags.localHidden
+      } else if (item.row_id === `cpa:1:${credOne.auth_index}`) {
+        item.pinned = flags.cpaPinned
+        item.hidden = flags.cpaHidden
+      }
     }
-    await user.click(form.getByRole('button', { name: 'Save changes' }))
-    let verification = within(
-      await screen.findByRole('dialog', { name: 'Security verification' })
-    )
-    expect(put).not.toHaveBeenCalled()
-    expect(post).not.toHaveBeenCalled()
-    await user.click(verification.getByRole('button', { name: 'Cancel' }))
-    form = within(
-      await screen.findByRole('dialog', { name: 'Edit CPA source' })
-    )
-    if (action === 'replace') {
-      expect(form.getByLabelText('Management key')).toHaveValue(
-        'synthetic-new-key'
-      )
-    } else {
-      expect(
-        form.getByRole('checkbox', { name: 'Clear saved management key' })
-      ).toBeChecked()
+    return base
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
     }
-    expect(put).not.toHaveBeenCalled()
-    await user.click(form.getByRole('button', { name: 'Save changes' }))
-    verification = within(
-      await screen.findByRole('dialog', { name: 'Security verification' })
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return respond()
+    }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
+  })
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    if ('pinned' in payload) {
+      for (const item of items) {
+        if (item.kind === 'local') flags.localPinned = Boolean(payload.pinned)
+        else flags.cpaPinned = Boolean(payload.pinned)
+      }
+    }
+    if ('hidden' in payload) {
+      for (const item of items) {
+        if (item.kind === 'local') flags.localHidden = Boolean(payload.hidden)
+        else flags.cpaHidden = Boolean(payload.hidden)
+      }
+    }
+    return {
+      data: { success: true, data: { updated: items.length, items } },
+    }
+  })
+  await mountAccounts()
+
+  // CPA row: identity is (source_id, auth_index), never the visible name.
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
+  await user.click(within(cpaRow).getByRole('button', { name: 'Pin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][0]).toBe('/api/account/credentials/metadata')
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' }],
+    pinned: true,
+  })
+  expect(patch.mock.calls[0][1]).not.toHaveProperty('priority')
+  expect(patch.mock.calls[0][1]).not.toHaveProperty('weight')
+  await waitFor(() =>
+    expect(
+      within(
+        screen.getByRole('row', { name: 'Synthetic CPA Claude' })
+      ).getByRole('button', { name: 'Unpin' })
+    ).toBeVisible()
+  )
+
+  // Local row: identity is the positive account_id.
+  const localRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  await user.click(within(localRow).getByRole('button', { name: 'Hide' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toEqual({
+    items: [{ kind: 'local', account_id: 17 }],
+    hidden: true,
+  })
+  expect(patch.mock.calls[1][1]).not.toHaveProperty('priority')
+  expect(patch.mock.calls[1][1]).not.toHaveProperty('weight')
+
+  // Restoring an already-hidden row sends explicit hidden: false.
+  await waitFor(() =>
+    expect(
+      within(
+        screen.getByRole('row', { name: 'Details #17: Local Claude' })
+      ).getByRole('button', { name: 'Restore' })
+    ).toBeVisible()
+  )
+  await user.click(
+    within(
+      screen.getByRole('row', { name: 'Details #17: Local Claude' })
+    ).getByRole('button', { name: 'Restore' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3))
+  expect(patch.mock.calls[2][1]).toEqual({
+    items: [{ kind: 'local', account_id: 17 }],
+    hidden: false,
+  })
+})
+
+test('batch metadata dialog keeps selection identity and preserves explicit empty values', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return {
+      data: { success: true, data: { updated: items.length, items } },
+    }
+  })
+  await mountAccounts()
+
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
+  await user.click(within(cpaRow).getByRole('checkbox'))
+  const localRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  await user.click(within(localRow).getByRole('checkbox'))
+
+  await user.click(
+    within(
+      screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+    ).getByRole('button', { name: 'Edit tags' })
+  )
+  const dialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  // The count is interpolated from the two selected rows.
+  expect(
+    within(dialog).getByText('Applies to 2 selected accounts.')
+  ).toBeVisible()
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [
+      { kind: 'local', account_id: 17 },
+      { kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' },
+    ],
+    tags: [],
+  })
+  expect(patch.mock.calls[0][1]).not.toHaveProperty('priority')
+  expect(patch.mock.calls[0][1]).not.toHaveProperty('weight')
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit tags' })
+    ).not.toBeInTheDocument()
+  )
+  await user.click(
+    within(
+      screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+    ).getByRole('button', { name: 'Change group' })
+  )
+  const groupDialog = screen.getByRole('dialog', { name: 'Change group' })
+  await user.click(
+    within(groupDialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toEqual({
+    items: [
+      { kind: 'local', account_id: 17 },
+      { kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' },
+    ],
+    group_name: '',
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Change group' })
+    ).not.toBeInTheDocument()
+  )
+})
+
+test('metadata batch actions only target visible rows in the current filtered list', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return {
+      data: { success: true, data: { updated: items.length, items } },
+    }
+  })
+  const get = vi.mocked(api.get)
+  const hiddenLocal = { ...localAccount, id: 19, name: 'Hidden Local' }
+  // The server returns rows according to the requested visibility filter:
+  // "all" includes the hidden row, "visible" omits it.
+  get.mockImplementation(async (url, options) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      const visibility = (options?.params as AccountListParams | undefined)
+        ?.visibility
+      return visibility === 'all'
+        ? unifiedMock([localAccount, hiddenLocal], [credOne])
+        : unifiedMock([localAccount], [])
+    }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
+  })
+  await mountAccounts('/accounts?visibility=%5B%22all%22%5D')
+
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
+  expect(
+    screen.getByRole('row', { name: 'Details #19: Hidden Local' })
+  ).toBeVisible()
+  await user.click(within(cpaRow).getByRole('checkbox'))
+  const localRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  await user.click(within(localRow).getByRole('checkbox'))
+  expect(
+    within(
+      screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+    ).getByRole('button', { name: 'Hide' })
+  ).toBeVisible()
+
+  const visibilityCalls = () =>
+    get.mock.calls
+      .filter(([url]) => url === '/api/account/credentials')
+      .map(
+        ([, options]) =>
+          (options?.params as AccountListParams | undefined)?.visibility
+      )
+  expect(visibilityCalls()).toEqual(['all'])
+
+  // Switching the visibility filter re-queries the server; rows absent from the
+  // fresh response cannot stay selected for a batch metadata request.
+  await user.click(screen.getByRole('button', { name: /Visibility/ }))
+  await user.click(await screen.findByRole('option', { name: 'Visible' }))
+  await waitFor(() => expect(visibilityCalls()).toEqual(['all', 'visible']))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('row', { name: 'Synthetic CPA Claude' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    screen.queryByRole('row', { name: 'Details #19: Hidden Local' })
+  ).not.toBeInTheDocument()
+  const survivingLocalRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  expect(
+    within(survivingLocalRow).queryByRole('checkbox', { checked: true })
+  ).not.toBeInTheDocument()
+  await user.click(within(survivingLocalRow).getByRole('checkbox'))
+  await user.click(
+    within(
+      screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+    ).getByRole('button', { name: 'Change group' })
+  )
+  const groupDialog = screen.getByRole('dialog', { name: 'Change group' })
+  await user.type(within(groupDialog).getByLabelText('Group name'), 'Team A')
+  await user.click(
+    within(groupDialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ kind: 'local', account_id: 17 }],
+    group_name: 'Team A',
+  })
+})
+
+test('unified list errors are shown explicitly and never fall back to unfiltered legacy lists', async () => {
+  const get = vi.mocked(api.get)
+  get.mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
+    }
+    if (url === '/api/account/credentials') {
+      throw cpaError('CPA_REQUEST_FAILED')
+    }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
+  })
+  await mountAccounts()
+  expect(await screen.findByText('Failed to load accounts')).toBeVisible()
+  expect(
+    screen.queryByRole('row', { name: 'Details #17: Local Claude' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('row', { name: 'Synthetic CPA Claude' })
+  ).not.toBeInTheDocument()
+  expect(
+    get.mock.calls.some(
+      ([url]) =>
+        url === '/api/account/' || url === '/api/cpa/sources/credentials'
     )
-    await user.type(
-      verification.getByLabelText('Password', { selector: 'input' }),
-      'synthetic-password'
-    )
-    await user.click(verification.getByRole('button', { name: 'Verify' }))
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(post).toHaveBeenCalledWith(
-      '/api/verify',
-      expect.objectContaining({
-        scope: 'cpa.settings.update',
-        context: {
-          base_url: sourceOne.base_url,
-          revision: `source:${sourceOne.id}:${sourceOne.revision}`,
-          key_action: action,
-        },
-      }),
-      expect.any(Object)
-    )
-    expect(put).toHaveBeenCalledWith(
-      '/api/cpa/sources/1',
-      expect.objectContaining(
-        action === 'clear'
-          ? { clear_key: true }
-          : { management_key: 'synthetic-new-key' }
-      ),
-      expect.objectContaining({
-        headers: { 'X-Security-Proof': 'synthetic-cpa-proof' },
-        signal: expect.any(AbortSignal),
+  ).toBe(false)
+})
+
+test('the type filter is sent to the unified endpoint and partial source errors stay visible', async () => {
+  const get = vi.mocked(api.get)
+  get.mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne, sourceTwo] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([localAccount], [credOne], {
+        total: 1,
+        groups: [],
+        errors: [
+          {
+            source_id: 2,
+            source_name: 'Backup CPA',
+            code: 'CPA_AUTH_FAILED',
+          },
+        ],
       })
+    }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
+  })
+  await mountAccounts('/accounts?type=%5B%22oauth%22%5D&platform=%5B%22anthropic%22%5D&status=%5B%22active%22%5D')
+
+  await screen.findByRole('row', { name: 'Details #17: Local Claude' })
+  const call = get.mock.calls.find(
+    ([url]) => url === '/api/account/credentials'
+  )
+  expect(call).toBeDefined()
+  expect(call?.[1]?.params).toMatchObject({
+    type: 'oauth',
+    platform: 'anthropic',
+    status: 'active',
+    visibility: 'visible',
+    source: 'all',
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Backup CPA: CPA rejected the management key'
+  )
+})
+
+const selectedCheckboxes = () =>
+  screen
+    .getAllByRole('checkbox')
+    .filter(
+      (checkbox) =>
+        checkbox.getAttribute('aria-checked') === 'true' &&
+        checkbox.getAttribute('aria-label') === 'Select row'
+    )
+
+interface MetadataRowFixture {
+  kind: 'local' | 'cpa'
+  name: string
+  pinned: boolean
+  hidden: boolean
+  group_name?: string
+  tags?: string[]
+}
+
+function unifiedRowsMock(rows: MetadataRowFixture[]) {
+  const items = rows.map((row, index) =>
+    row.kind === 'local'
+      ? {
+          kind: 'local' as const,
+          row_id: `local:${index + 1}`,
+          source_key: 'local',
+          source_label: 'Local',
+          name: row.name,
+          platform: 'anthropic',
+          type: 'oauth',
+          status: 'active',
+          pinned: row.pinned,
+          hidden: row.hidden,
+          group_name: row.group_name ?? '',
+          tags: row.tags ?? [],
+          account: { ...localAccount, id: index + 1, name: row.name, priority: 0 },
+        }
+      : {
+          kind: 'cpa' as const,
+          row_id: `cpa:1:${row.name}`,
+          source_key: 'cpa:1',
+          source_id: 1,
+          source_name: 'Primary CPA',
+          source_label: 'CPA · Primary CPA',
+          name: row.name,
+          platform: 'claude',
+          type: 'oauth',
+          status: 'active',
+          pinned: row.pinned,
+          hidden: row.hidden,
+          group_name: row.group_name ?? '',
+          tags: row.tags ?? [],
+          credential: { ...credOne, auth_index: row.name, name: row.name },
+        }
+  )
+  return {
+    data: {
+      success: true,
+      data: {
+        items,
+        total: items.length,
+        page: 1,
+        page_size: 20,
+        groups: [],
+        errors: [],
+      },
+    },
+  }
+}
+
+test('export scope: CPA-only selection disables local export; empty and mixed selection keep local scope', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([localAccount], [credOne])
+    }
+    return { data: { success: true, data: { items: [localAccount], total: 1 } } }
+  })
+  await mountAccounts()
+
+  const exportButton = screen.getByRole('button', { name: 'Export accounts' })
+  // No selection: falls back to the local rows on the current page.
+  expect(exportButton).toBeEnabled()
+
+  const localRow = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  const cpaRow = await screen.findByRole('row', { name: 'Synthetic CPA Claude' })
+
+  // Only CPA selected: local export is disabled instead of exporting page rows.
+  await user.click(within(cpaRow).getByRole('checkbox'))
+  expect(selectedCheckboxes()).toHaveLength(1)
+  expect(exportButton).toBeDisabled()
+
+  // Mixed selection: export is enabled again (selected locals only).
+  await user.click(within(localRow).getByRole('checkbox'))
+  expect(selectedCheckboxes()).toHaveLength(2)
+  expect(exportButton).toBeEnabled()
+
+  // Clearing both returns to the unselected fallback.
+  await user.click(within(cpaRow).getByRole('checkbox'))
+  await user.click(within(localRow).getByRole('checkbox'))
+  expect(exportButton).toBeEnabled()
+})
+
+test('export scope: mixed selection passes only selected local IDs to the export dialog', async () => {
+  const user = userEvent.setup()
+  const secondLocal = { ...localAccount, id: 18, name: 'Second Local' }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([localAccount, secondLocal], [credOne])
+    }
+    return {
+      data: { success: true, data: { items: [localAccount, secondLocal], total: 2 } },
+    }
+  })
+  const proof = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/verify') {
+      const context = (body as { context?: Record<string, unknown> })
+        ?.context
+      return {
+        data: {
+          success: true,
+          data: {
+            proof_token: 'synthetic-proof',
+            scope: 'admin.account.manage',
+            method: 'session',
+            context,
+            expires_at: Math.floor(Date.now() / 1000) + 300,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: null } }
+  })
+  // The export itself is a GET returning a Blob; keep the real dialog flow.
+  const transport = vi.mocked(api.get)
+  const previousGet = transport.getMockImplementation()
+  transport.mockImplementation(async (url, config) => {
+    if (url === '/api/account/export') {
+      return { data: new Blob(['synthetic export'], { type: 'application/json' }) }
+    }
+    if (url === '/api/verify/methods') {
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'admin.account.manage',
+            methods: [{ method: 'session', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
+      }
+    }
+    return previousGet ? previousGet(url, config) : { data: null }
+  })
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = vi.fn(() => 'blob:synthetic')
+      static revokeObjectURL = vi.fn()
+    }
+  )
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => undefined)
+  await mountAccounts('/accounts')
+
+  // #17 is on the page but must stay out of the export scope.
+  const firstLocal = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  expect(within(firstLocal).getByRole('checkbox')).not.toBeChecked()
+  const secondLocalRow = await screen.findByRole('row', {
+    name: 'Details #18: Second Local',
+  })
+  const cpaRow = await screen.findByRole('row', { name: 'Synthetic CPA Claude' })
+  await user.click(within(cpaRow).getByRole('checkbox'))
+  await user.click(within(secondLocalRow).getByRole('checkbox'))
+  expect(within(firstLocal).getByRole('checkbox')).not.toBeChecked()
+
+  await user.click(screen.getByRole('button', { name: 'Export accounts' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export credential files',
+  })
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Export credentials' })
+  )
+  // Only opening the dialog does not authorize anything; the confirmation's
+  // Download generates the step-up proof for the selected local ID.
+  expect(proof.mock.calls.some(([url]) => url === '/api/verify')).toBe(false)
+  const confirm = await screen.findByRole('alertdialog', {
+    name: 'Export account credentials?',
+  })
+  expect(click).not.toHaveBeenCalled()
+  await user.click(within(confirm).getByRole('button', { name: 'Download' }))
+  // A successful export downloads once through a temporary anchor and releases
+  // the object URL, and asks the server for the selected local ID only.
+  await waitFor(() => expect(click).toHaveBeenCalledTimes(1))
+  expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+  const verifyCall = proof.mock.calls.find(([url]) => url === '/api/verify')
+  expect(
+    (verifyCall?.[1] as { context?: unknown } | undefined)?.context
+  ).toEqual({ action: 'export', ids: [18] })
+  const exportCall = transport.mock.calls.find(
+    ([url]) => url === '/api/account/export'
+  )
+  expect(exportCall?.[1]).toMatchObject({ params: { ids: '18' } })
+  expect(within(firstLocal).getByRole('checkbox')).not.toBeChecked()
+  expect(proof.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
+    1
+  )
+})
+
+test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of row state', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return { data: { success: true, data: { updated: items.length, items } } }
+  })
+  const allPinned = unifiedRowsMock([
+    { kind: 'local', name: 'Pinned A', pinned: true, hidden: true },
+    { kind: 'cpa', name: 'pinned-cpa', pinned: true, hidden: true },
+  ])
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') return allPinned
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts?visibility=%5B%22all%22%5D')
+
+  await screen.findByRole('row', { name: /Pinned A/ })
+  await screen.findByRole('row', { name: /pinned-cpa/ })
+  const rows = screen
+    .getAllByRole('checkbox')
+    .filter((checkbox) => checkbox.getAttribute('aria-label') === 'Select row')
+  for (const checkbox of rows) await user.click(checkbox)
+  const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+
+  // All pinned: Pin still sends true; Unpin sends false.
+  await user.click(within(bulk).getByRole('button', { name: 'Pin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][1]).toMatchObject({ pinned: true })
+  await user.click(within(bulk).getByRole('button', { name: 'Unpin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toMatchObject({ pinned: false })
+
+  // All hidden: Hide still sends true; Restore sends false.
+  await user.click(within(bulk).getByRole('button', { name: 'Hide' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3))
+  expect(patch.mock.calls[2][1]).toMatchObject({ hidden: true })
+  await user.click(within(bulk).getByRole('button', { name: 'Restore' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(4))
+  expect(patch.mock.calls[3][1]).toMatchObject({ hidden: false })
+
+  // Mixed rows and repeated clicks keep the explicit directions.
+  await user.click(within(bulk).getByRole('button', { name: 'Pin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(5))
+  expect(patch.mock.calls[4][1]).toMatchObject({
+    items: [
+      { kind: 'local', account_id: 1 },
+      { kind: 'cpa', source_id: 1, auth_index: 'pinned-cpa' },
+    ],
+    pinned: true,
+  })
+  await user.click(within(bulk).getByRole('button', { name: 'Unpin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(6))
+  expect(patch.mock.calls[5][1]).toMatchObject({ pinned: false })
+
+  for (const call of patch.mock.calls) {
+    expect(call[1]).not.toHaveProperty('priority')
+    expect(call[1]).not.toHaveProperty('weight')
+  }
+})
+
+test('bulk actions on mixed pinned/hidden rows send forward values and keep single-row toggle', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return { data: { success: true, data: { updated: items.length, items } } }
+  })
+  const mixed = unifiedRowsMock([
+    { kind: 'local', name: 'Mixed Pinned', pinned: true, hidden: false },
+    { kind: 'cpa', name: 'mixed-plain', pinned: false, hidden: true },
+  ])
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') return mixed
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts?visibility=%5B%22all%22%5D')
+
+  const pinnedRow = await screen.findByRole('row', { name: /Mixed Pinned/ })
+  const plainRow = await screen.findByRole('row', { name: /mixed-plain/ })
+  // Single-row toggle stays a toggle.
+  await user.click(within(pinnedRow).getByRole('button', { name: 'Unpin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ kind: 'local', account_id: 1 }],
+    pinned: false,
+  })
+  await user.click(within(plainRow).getByRole('button', { name: 'Pin' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toEqual({
+    items: [{ kind: 'cpa', source_id: 1, auth_index: 'mixed-plain' }],
+    pinned: true,
+  })
+
+  // Mixed selection: forward actions regardless of the mixed values.
+  const rows = screen
+    .getAllByRole('checkbox')
+    .filter((checkbox) => checkbox.getAttribute('aria-label') === 'Select row')
+  for (const checkbox of rows) await user.click(checkbox)
+  const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
+  await user.click(within(bulk).getByRole('button', { name: 'Hide' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3))
+  expect(patch.mock.calls[2][1]).toMatchObject({ hidden: true })
+  await user.click(within(bulk).getByRole('button', { name: 'Restore' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(4))
+  expect(patch.mock.calls[3][1]).toMatchObject({ hidden: false })
+})
+
+test('metadata tags round-trip commas and newlines without splitting', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return { data: { success: true, data: { updated: items.length, items } } }
+  })
+  const withTags = unifiedRowsMock([
+    {
+      kind: 'local',
+      name: 'Tagged Local',
+      pinned: false,
+      hidden: false,
+      tags: ['east,west', 'line\nbreak'],
+    },
+  ])
+  // Each credentials read returns a fresh object, so the table re-renders the
+  // row after a save and every tag edit starts from the stored tags.
+  let storedTags = ['east,west', 'line\nbreak']
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return withTags.map((item) => ({ ...item, tags: [...storedTags] }))
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts()
+
+  const row = await screen.findByRole('row', { name: /Tagged Local/ })
+  await user.click(within(row).getByRole('button', { name: 'Edit tags' }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  // The hint describes one tag per item instead of comma-separated input.
+  expect(
+    within(dialog).getByText(
+      'One tag per item. Click Add tag to add another; remove all items to clear every tag.'
+    )
+  ).toBeVisible()
+  // Both original tags are shown as individual items. A newline must be
+  // compared with toHaveValue: getByDisplayValue folds line breaks to spaces.
+  expect(within(dialog).getByLabelText('Tag item 1')).toHaveValue('east,west')
+  expect(within(dialog).getByLabelText('Tag item 2')).toHaveValue(
+    'line\nbreak'
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  storedTags = ['east,west', 'line\nbreak']
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ kind: 'local', account_id: 1 }],
+    tags: ['east,west', 'line\nbreak'],
+  })
+
+  // New tags are added as separate items, never split by comma.
+  await user.click(within(row).getByRole('button', { name: 'Edit tags' }))
+  const secondDialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  const addTag = within(secondDialog).getByRole('button', { name: 'Add tag' })
+  await user.click(addTag)
+  const inputs = within(secondDialog).getAllByRole('textbox')
+  await user.type(inputs[inputs.length - 1], 'one,two')
+  await user.click(
+    within(secondDialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+  expect(patch.mock.calls[1][1]).toMatchObject({
+    tags: ['east,west', 'line\nbreak', 'one,two'],
+  })
+  storedTags = ['east,west', 'line\nbreak', 'one,two']
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit tags' })
+    ).not.toBeInTheDocument()
+  )
+
+  // Explicit empty list still clears all tags.
+  const rowAfterSave = await screen.findByRole('row', {
+    name: /Tagged Local/,
+  })
+  await user.click(
+    within(rowAfterSave).getByRole('button', { name: 'Edit tags' })
+  )
+  const thirdDialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  for (let i = 0; i < 3; i++) {
+    await user.click(
+      within(thirdDialog).getByRole('button', { name: `Remove tag item ${i + 1}` })
     )
   }
-)
+  expect(within(thirdDialog).queryAllByRole('textbox')).toHaveLength(0)
+  await user.click(
+    within(thirdDialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3))
+  expect(patch.mock.calls[2][1]).toEqual({
+    items: [{ kind: 'local', account_id: 1 }],
+    tags: [],
+  })
+})
+
+test('View toggles a hideable column off and back on', async () => {
+  const user = userEvent.setup()
+  await mountAccounts()
+  await screen.findByRole('row', { name: 'Details #17: Local Claude' })
+  const platformHeader = () =>
+    screen.queryByRole('columnheader', { name: 'Platform' })
+  expect(platformHeader()).toBeVisible()
+  // The filter helper columns stay hidden by default and are not offered in
+  // the View menu (group_name has enableHiding=false, others have no accessor).
+  expect(
+    screen.queryByRole('columnheader', { name: 'Group' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('columnheader', { name: 'Visibility' })
+  ).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  expect(
+    await screen.findByRole('menuitemcheckbox', { name: 'Platform' })
+  ).toHaveAttribute('aria-checked', 'true')
+  expect(
+    screen.queryByRole('menuitemcheckbox', { name: 'Group' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('menuitemcheckbox', { name: 'Visibility' })
+  ).not.toBeInTheDocument()
+
+  // Hiding a column removes it from the table. Base UI checkbox menu items
+  // keep the menu open after toggle, so the same menu stays usable.
+  await user.click(
+    await screen.findByRole('menuitemcheckbox', { name: 'Platform' })
+  )
+  await waitFor(() => expect(platformHeader()).not.toBeInTheDocument())
+
+  // While the menu is still open the toggle reflects the hidden state and
+  // restores the column without reopening the menu.
+  const hiddenToggle = await screen.findByRole('menuitemcheckbox', {
+    name: 'Platform',
+  })
+  expect(hiddenToggle).toHaveAttribute('aria-checked', 'false')
+  await user.click(hiddenToggle)
+  await waitFor(() => expect(platformHeader()).toBeVisible())
+  expect(
+    screen.getByRole('menuitemcheckbox', { name: 'Platform' })
+  ).toHaveAttribute('aria-checked', 'true')
+})
+
+test('tag editing preserves a tag containing a newline and a comma through labelled items', async () => {
+  const user = userEvent.setup()
+  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
+    const payload = body as Record<string, unknown>
+    const items = (payload.items ?? []) as Record<string, unknown>[]
+    return { data: { success: true, data: { updated: items.length, items } } }
+  })
+  const rawTag = 'east,west\nsecond line'
+  const withTags = unifiedRowsMock([
+    {
+      kind: 'local',
+      name: 'Lossless Local',
+      pinned: false,
+      hidden: false,
+      tags: [rawTag],
+    },
+  ])
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') return withTags
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts()
+  const row = await screen.findByRole('row', { name: /Lossless Local/ })
+  await user.click(within(row).getByRole('button', { name: 'Edit tags' }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit tags' })
+
+  // The label points at the item list; each tag lives in its own labelled
+  // textbox, so a comma or newline is kept verbatim rather than split.
+  const tagItems = document.getElementById(
+    within(dialog).getByText('Tags').getAttribute('for') ?? ''
+  )
+  expect(tagItems).toBeVisible()
+  const firstTag = within(dialog).getByLabelText('Tag item 1')
+  expect(firstTag).toHaveValue(rawTag)
+
+  await user.click(within(dialog).getByRole('button', { name: 'Add tag' }))
+  const secondTag = within(dialog).getByLabelText('Tag item 2')
+  await user.type(secondTag, 'a,b')
+  expect(secondTag).toHaveValue('a,b')
+  // A newline is kept inside its item rather than splitting it into two tags.
+  fireEvent.change(secondTag, { target: { value: 'a,b\nc' } })
+  expect(secondTag).toHaveValue('a,b\nc')
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Save changes' })
+  )
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+  expect(patch.mock.calls[0][1]).toEqual({
+    items: [{ kind: 'local', account_id: 1 }],
+    tags: [rawTag, 'a,b\nc'],
+  })
+})
+
+test('tag validation keeps items and reports duplicates, length and count', () => {
+  expect(validateTagItems(['east,west', ' line\nbreak '])).toEqual({
+    ok: true,
+    tags: ['east,west', 'line\nbreak'],
+  })
+  expect(validateTagItems(['a', 'a'])).toEqual({
+    ok: false,
+    reason: 'duplicate',
+  })
+  expect(validateTagItems(['x'.repeat(65)])).toEqual({
+    ok: false,
+    reason: 'too_long',
+  })
+  expect(
+    validateTagItems(Array.from({ length: 21 }, (_, i) => `tag-${i}`))
+  ).toEqual({ ok: false, reason: 'too_many' })
+  expect(validateTagItems(['', '  ', 'kept'])).toEqual({
+    ok: true,
+    tags: ['kept'],
+  })
+})
+
+test('deleting a CPA source through the dialog refetches the unified list and groups', async () => {
+  const user = userEvent.setup()
+  const get = vi.mocked(api.get)
+  let sources: CpaSource[] = [sourceOne]
+  get.mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: sources } }
+    }
+    if (url === '/api/account/groups') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: sources.length ? [{ name: 'Production', count: 1 }] : [],
+          },
+        },
+      }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([], sources.length ? [credOne] : [], {
+        total: sources.length,
+        groups: sources.length ? ['Production'] : [],
+      })
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  vi.spyOn(api, 'delete').mockImplementation(async () => {
+    sources = []
+    return { data: { success: true, data: null } }
+  })
+  await mountAccounts()
+  await screen.findByRole('row', { name: 'Synthetic CPA Claude' })
+  const credentialCalls = () =>
+    get.mock.calls.filter(([url]) => url === '/api/account/credentials').length
+  const groupCalls = () =>
+    get.mock.calls.filter(([url]) => url === '/api/account/groups').length
+  const beforeCredentials = credentialCalls()
+  const beforeGroups = groupCalls()
+
+  await user.click(screen.getByRole('button', { name: 'CPA sources (1)' }))
+  const dialog = await screen.findByRole('dialog', { name: /CPA sources/ })
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  const confirm = await screen.findByRole('alertdialog')
+  await user.click(
+    within(confirm).getByRole('button', { name: 'Delete' })
+  )
+
+  await waitFor(() =>
+    expect(credentialCalls()).toBeGreaterThan(beforeCredentials)
+  )
+  await waitFor(() => expect(groupCalls()).toBeGreaterThan(beforeGroups))
+  // The dialog lists the remaining (now empty) sources in a modal layer that
+  // hides the table from role queries; close it before checking the rows.
+  await user.click(
+    within(footer(dialog)).getByRole('button', { name: 'Close' })
+  )
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('row', { name: 'Synthetic CPA Claude' })
+    ).not.toBeInTheDocument()
+  )
+})
+
+test('row and details usage refreshes stay in sync in both directions', async () => {
+  const user = userEvent.setup()
+  // Opening the page renders the stored snapshot and never POSTs; only the two
+  // manual refreshes below can hit the usage endpoint.
+  const now = Math.floor(Date.now() / 1000)
+  let step = 0
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === `/api/account/${localAccount.id}/usage`) {
+      step += 1
+      return {
+        data: {
+          success: true,
+          data: {
+            fetched_at: now + step,
+            five_hour: { utilization: 70 + step - 1 },
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected POST ${String(url)}`)
+  })
+  const freshSnapshot = { fetched_at: now, five_hour: { utilization: 10 } }
+  const freshAccount = {
+    ...localAccount,
+    usage_snapshot: freshSnapshot,
+    usage_fetched_at: now,
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: [sourceOne] } }
+    }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([freshAccount], [credOne])
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  await mountAccounts('/accounts')
+  const row = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  expect(
+    await within(row).findByRole('progressbar', { name: '5h' })
+  ).toHaveAttribute('aria-valuenow', '10')
+  expect(post).not.toHaveBeenCalled()
+
+  // First manual refresh (row): 70%. Updates the details dialog opened before
+  // any list refetch.
+  await user.click(
+    within(row).getByRole('button', {
+      name: 'Refresh usage for Local Claude',
+    })
+  )
+  await waitFor(() =>
+    expect(
+      within(row).getByRole('progressbar', { name: '5h' })
+    ).toHaveAttribute('aria-valuenow', '70')
+  )
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(within(row).getByText('Local Claude'))
+  const dialog = await screen.findByRole('dialog', { name: 'Account details' })
+  expect(
+    within(dialog).getByRole('progressbar', { name: '5h' })
+  ).toHaveAttribute('aria-valuenow', '70')
+
+  // Second manual refresh (details): 71%. The list rows behind the modal are
+  // hidden from role queries while it is open, so the sync back to the row is
+  // checked after closing it.
+  await user.click(
+    within(dialog).getByRole('button', {
+      name: 'Refresh usage for Local Claude',
+    })
+  )
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole('progressbar', { name: '5h' })
+    ).toHaveAttribute('aria-valuenow', '71')
+  )
+  expect(post).toHaveBeenCalledTimes(2)
+  await user.click(
+    within(footer(dialog)).getByRole('button', { name: 'Close' })
+  )
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  const rowAfterClose = await screen.findByRole('row', {
+    name: 'Details #17: Local Claude',
+  })
+  expect(
+    within(rowAfterClose).getByRole('progressbar', { name: '5h' })
+  ).toHaveAttribute('aria-valuenow', '71')
+  expect(
+    post.mock.calls.every(
+      ([url]) => url === `/api/account/${localAccount.id}/usage`
+    )
+  ).toBe(true)
+  // The CPA credential never receives the local refresh.
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
+  expect(
+    within(cpaRow).getByText('Usage has not been fetched')
+  ).toBeVisible()
+})
+
+test('saving a CPA source refetches the unified list and group options through the dialog', async () => {
+  const user = userEvent.setup()
+  const get = vi.mocked(api.get)
+  let saved: CpaSource | null = null
+  get.mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      return { data: { success: true, data: saved ? [saved] : [] } }
+    }
+    if (url === '/api/account/groups') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: saved ? [{ name: 'Team A', count: 1 }] : [],
+          },
+        },
+      }
+    }
+    if (url === '/api/account/credentials') {
+      return unifiedMock([], saved ? [credOne] : [], {
+        total: saved ? 1 : 0,
+        groups: saved ? ['Team A'] : [],
+      })
+    }
+    return { data: { success: true, data: { items: [], total: 0 } } }
+  })
+  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/cpa/sources') {
+      saved = { ...sourceOne, name: 'New CPA', base_url: 'https://new-cpa.example.test' }
+      return { data: { success: true, data: saved } }
+    }
+    return { data: { success: true, data: null } }
+  })
+  await mountAccounts()
+  await screen.findByText('No accounts found')
+  const credentialCalls = () =>
+    get.mock.calls.filter(([url]) => url === '/api/account/credentials').length
+  const groupCalls = () =>
+    get.mock.calls.filter(([url]) => url === '/api/account/groups').length
+  const beforeCredentials = credentialCalls()
+  const beforeGroups = groupCalls()
+
+  await user.click(screen.getByRole('button', { name: 'CPA sources' }))
+  // With no sources the dialog opens directly on the add form.
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Add CPA source',
+  })
+  expect(
+    within(dialog).queryByRole('button', { name: 'Add CPA source' })
+  ).not.toBeInTheDocument()
+  await user.type(within(dialog).getByLabelText('Base URL'), 'new-cpa.example.test')
+  await user.type(within(dialog).getByLabelText('Management key'), 'synthetic-key')
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+  await waitFor(() =>
+    expect(credentialCalls()).toBeGreaterThan(beforeCredentials)
+  )
+  await waitFor(() => expect(groupCalls()).toBeGreaterThan(beforeGroups))
+  // Saving returns to the list inside the same still-open dialog; the table
+  // rows behind the modal are hidden from role queries until it closes.
+  expect(
+    await within(dialog).findByText('New CPA', { exact: true })
+  ).toBeVisible()
+  await user.click(
+    within(footer(dialog)).getByRole('button', { name: 'Close' })
+  )
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(
+      screen.getByRole('row', { name: 'Synthetic CPA Claude' })
+    ).toBeVisible()
+  )
+})

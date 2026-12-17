@@ -1,14 +1,22 @@
 import type { ColumnDef } from '@tanstack/react-table'
+import { EyeOff, Pin, PinOff, Tags } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
+import { ProviderBadge } from '@/components/provider-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
 import type { Account, UnifiedAccountRow } from '../types'
-import { formatPlatformLabel } from './account-platform'
+import { formatPlatformLabel, platformIconKey } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
 import { CpaRowUsageCell } from './cpa-row-usage-cell'
 
@@ -20,6 +28,10 @@ export function useAccountsColumns(props: {
   onTest: (account: Account) => void
   onManageCpaSource: (sourceId: number) => void
   onCpaSourceStop: (sourceId: number, code: string) => void
+  onTogglePin: (row: UnifiedAccountRow) => void
+  onToggleHidden: (row: UnifiedAccountRow) => void
+  onEditGroup: (row: UnifiedAccountRow) => void
+  onEditTags: (row: UnifiedAccountRow) => void
 }): ColumnDef<UnifiedAccountRow>[] {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -31,6 +43,31 @@ export function useAccountsColumns(props: {
   }
 
   return [
+    // Filter-only columns: never rendered (hidden via columnVisibility), they
+    // give the shared toolbar faceted filters a column to bind to.
+    {
+      id: 'group_name',
+      header: t('Group'),
+      enableHiding: false,
+      accessorFn: (row) => row.group_name ?? '',
+    },
+    {
+      id: 'pinned',
+      header: t('Pinned'),
+      enableHiding: false,
+      accessorFn: (row) => (row.pinned ? 'true' : 'false'),
+    },
+    {
+      id: 'visibility',
+      header: t('Visibility'),
+      enableHiding: false,
+      accessorFn: (row) => (row.hidden ? 'hidden' : 'visible'),
+    },
+    {
+      id: 'sort',
+      header: t('Sort'),
+      enableHiding: false,
+    },
     {
       id: 'select',
       size: 40,
@@ -45,16 +82,13 @@ export function useAccountsColumns(props: {
           aria-label={t('Select all')}
         />
       ),
-      cell: ({ row }) =>
-        row.original.kind === 'native' ? (
-          <Checkbox
-            checked={row.getIsSelected()}
-            onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
-            aria-label={t('Select row')}
-          />
-        ) : (
-          <span className='inline-block size-4' aria-hidden='true' />
-        ),
+      cell: ({ row }) => (
+        <Checkbox
+          checked={row.getIsSelected()}
+          onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
+          aria-label={t('Select row')}
+        />
+      ),
     },
     {
       accessorKey: 'name',
@@ -62,29 +96,69 @@ export function useAccountsColumns(props: {
       size: 200,
       meta: { mobileTitle: true },
       cell: ({ row }) => {
-        if (row.original.kind === 'native') {
-          return (
+        const nameBlock =
+          row.original.kind === 'native' ? (
             <span className='block max-w-64 font-medium break-words'>
               {row.original.name}
             </span>
-          )
-        }
-        const credential = row.original.credential
-        const metaText = [
-          credential.email || credential.account,
-          credential.plan_type,
-        ]
-          .filter(Boolean)
-          .join(' · ')
-        return (
-          <div className='max-w-64 space-y-0.5'>
-            <span className='block font-medium break-words'>
-              {row.original.name}
-            </span>
-            {metaText && (
-              <span className='text-muted-foreground block truncate text-xs'>
-                {metaText}
+          ) : (
+            <div className='max-w-64 space-y-0.5'>
+              <span className='block font-medium break-words'>
+                {row.original.name}
               </span>
+              {(() => {
+                const credential = row.original.credential
+                const metaText = [
+                  credential.email || credential.account,
+                  credential.plan_type,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                if (!metaText) return null
+                return (
+                  <span className='text-muted-foreground block truncate text-xs'>
+                    {metaText}
+                  </span>
+                )
+              })()}
+            </div>
+          )
+        const groupName = row.original.group_name?.trim()
+        const tags = row.original.tags ?? []
+        return (
+          <div className='max-w-72 space-y-1'>
+            <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
+              {row.original.pinned && (
+                <Pin
+                  aria-label={t('Pinned')}
+                  className='text-primary size-3.5 shrink-0'
+                />
+              )}
+              {row.original.hidden && (
+                <EyeOff
+                  aria-label={t('Hidden')}
+                  className='text-muted-foreground size-3.5 shrink-0'
+                />
+              )}
+              {nameBlock}
+            </div>
+            {(groupName || tags.length > 0) && (
+              <div className='flex flex-wrap items-center gap-1'>
+                {groupName && (
+                  <Badge variant='secondary' className='max-w-48 truncate'>
+                    {groupName}
+                  </Badge>
+                )}
+                {tags.map((tag) => (
+                  <Badge
+                    key={tag}
+                    variant='outline'
+                    className='max-w-40 truncate'
+                  >
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
             )}
           </div>
         )
@@ -106,8 +180,16 @@ export function useAccountsColumns(props: {
     {
       accessorKey: 'platform',
       header: t('Platform'),
-      size: 110,
-      cell: ({ row }) => formatPlatformLabel(row.original.platform),
+      size: 130,
+      cell: ({ row }) => (
+        <ProviderBadge
+          iconKey={platformIconKey(row.original.platform)}
+          iconSize={16}
+          label={formatPlatformLabel(row.original.platform)}
+          copyable={false}
+          className='min-w-0'
+        />
+      ),
     },
     {
       accessorKey: 'type',
@@ -233,10 +315,110 @@ export function useAccountsColumns(props: {
       size: 225,
       meta: { pinned: 'right' },
       cell: ({ row }) => {
+        const pinned = Boolean(row.original.pinned)
+        const hidden = Boolean(row.original.hidden)
+        const metadataActions = (
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    className='px-1.5'
+                    aria-label={pinned ? t('Unpin') : t('Pin')}
+                    aria-pressed={pinned}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onTogglePin(row.original)
+                    }}
+                  >
+                    {pinned ? (
+                      <PinOff className='size-4' aria-hidden />
+                    ) : (
+                      <Pin className='size-4' aria-hidden />
+                    )}
+                  </Button>
+                }
+              />
+              <TooltipContent>{pinned ? t('Unpin') : t('Pin')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    className='px-1.5'
+                    aria-label={hidden ? t('Restore') : t('Hide')}
+                    aria-pressed={hidden}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onToggleHidden(row.original)
+                    }}
+                  >
+                    {hidden ? (
+                      <EyeOff className='size-4' aria-hidden />
+                    ) : (
+                      <EyeOff className='size-4 opacity-60' aria-hidden />
+                    )}
+                  </Button>
+                }
+              />
+              <TooltipContent>
+                {hidden ? t('Restore') : t('Hide')}
+              </TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    className='px-1.5'
+                    aria-label={t('Change group')}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onEditGroup(row.original)
+                    }}
+                  >
+                    <span
+                      className='text-xs font-semibold'
+                      aria-hidden
+                    >
+                      #
+                    </span>
+                  </Button>
+                }
+              />
+              <TooltipContent>{t('Change group')}</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    className='px-1.5'
+                    aria-label={t('Edit tags')}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      props.onEditTags(row.original)
+                    }}
+                  >
+                    <Tags className='size-4' aria-hidden />
+                  </Button>
+                }
+              />
+              <TooltipContent>{t('Edit tags')}</TooltipContent>
+            </Tooltip>
+          </>
+        )
         if (row.original.kind === 'cpa') {
           const sourceId = row.original.sourceId
           return (
             <div className='flex flex-wrap gap-1'>
+              {metadataActions}
               <Button
                 size='sm'
                 variant='ghost'
@@ -256,24 +438,34 @@ export function useAccountsColumns(props: {
             <Button
               size='sm'
               variant='ghost'
-              onClick={() => props.onEdit(account)}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onEdit(account)
+              }}
             >
               {t('Edit')}
             </Button>
             <Button
               size='sm'
               variant='ghost'
-              onClick={() => props.onTest(account)}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onTest(account)
+              }}
             >
               {t('Test')}
             </Button>
             <Button
               size='sm'
               variant='ghost'
-              onClick={() => props.onDelete(account)}
+              onClick={(event) => {
+                event.stopPropagation()
+                props.onDelete(account)
+              }}
             >
               {t('Delete')}
             </Button>
+            {metadataActions}
           </div>
         )
       },

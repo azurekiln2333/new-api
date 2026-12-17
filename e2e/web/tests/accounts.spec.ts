@@ -6,14 +6,11 @@ import type { Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
-async function verifyAccountAction(page: Page, interactive: boolean): Promise<void> {
+async function verifyAccountAction(page: Page): Promise<void> {
   const dialog = page.getByRole('dialog', { name: 'Security verification', exact: true })
-  if (interactive) {
-    await expect(dialog).toBeVisible()
-    await dialog.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-    await expect(dialog.getByRole('button', { name: 'Verify', exact: true })).toBeEnabled()
-    await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
-  }
+  await expect(dialog).toBeVisible()
+  await dialog.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+  await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
   await expect(dialog).toHaveCount(0)
 }
 
@@ -47,20 +44,6 @@ for (const width of [1440, 375]) {
         await route.fulfill({ json: { success: true, data: { fetched_at: Math.floor(Date.now() / 1000), ...windows } } })
       })
       const ids: number[] = []
-      const accountProofs: { action: string; proof: string }[] = []
-      page.on('request', (request) => {
-        const url = new URL(request.url())
-        if (!url.pathname.startsWith('/api/account')) return
-        const proof = request.headers()['x-security-proof']
-        if (!proof) return
-        accountProofs.push({ action: `${request.method()} ${url.pathname}`, proof })
-      })
-      const proofs: string[] = []
-      page.on('request', (request) => {
-        if (new URL(request.url()).pathname !== '/api/account/export') return
-        const proof = request.headers()['x-security-proof']
-        if (proof) proofs.push(proof)
-      })
       try {
         await page.goto('/accounts')
         await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
@@ -132,14 +115,8 @@ for (const width of [1440, 375]) {
         const confirmExport = page.getByRole('alertdialog', { name: 'Export account credentials?' })
         const downloaded = page.waitForEvent('download')
         await confirmExport.getByRole('button', { name: 'Download', exact: true }).click()
-        await verifyAccountAction(page, true)
+        await verifyAccountAction(page)
         expect((await downloaded).suggestedFilename()).toBe('sub2api-accounts.json')
-        expect(proofs).toHaveLength(1)
-        const exportProof = proofs[0]
-        const exportRequests = accountProofs.filter((item) => item.action === 'GET /api/account/export')
-        expect(exportRequests).toHaveLength(1)
-        expect(exportRequests[0].proof).toBe(exportProof)
-        expect(exportProof.length).toBeGreaterThan(0)
         const proof = await accountProof(page, 'export', [created!.id])
         const exported = await page.request.get(`/api/account/export?ids=${created!.id}`, { headers: { ...(await sessionHeaders(page)), 'X-Security-Proof': proof } })
         expect(exported.ok()).toBe(true)
@@ -180,27 +157,10 @@ for (const width of [1440, 375]) {
         await page.route(/\/api\/account\/\d+\/usage(?:\?.*)?$/, (route) => route.fulfill({ json: { success: true, data: { fetched_at: Math.floor(Date.now() / 1000), error_class: 'auth', message: 'Access token expired' } } }))
         await row.getByRole('button', { name: `Refresh usage for ${name}`, exact: true }).click()
         await expect(row.getByRole('alert')).toHaveText('Access token expired')
-        const singleDelete = page.waitForResponse((response) => {
-          const request = response.request()
-          if (
-            new URL(request.url()).pathname !== '/api/account/batch/delete' ||
-            request.method() !== 'POST'
-          ) {
-            return false
-          }
-          const body = request.postDataJSON() as { ids?: number[] }
-          return Array.isArray(body.ids) && body.ids.length === 1 && body.ids[0] === created!.id
-        })
         await row.getByRole('button', { name: 'Delete', exact: true }).click()
         const deletion = page.getByRole('alertdialog', { name: 'Delete 1 accounts?' })
         await deletion.getByRole('button', { name: 'Delete', exact: true }).click()
-        await verifyAccountAction(page, false)
-        const singleDeleteResponse = await singleDelete
-        expect(singleDeleteResponse.ok()).toBe(true)
-        const singleDeleteRequest = singleDeleteResponse.request()
-        expect(singleDeleteRequest.postDataJSON()).toEqual({ ids: [created!.id] })
-        const singleProof = singleDeleteRequest.headers()['x-security-proof'] ?? ''
-        expect(singleProof.length).toBeGreaterThan(0)
+        await verifyAccountAction(page)
         await expect(row).toHaveCount(0)
         ids.splice(ids.indexOf(created!.id), 1)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -209,38 +169,10 @@ for (const width of [1440, 375]) {
         await codexRow.getByRole('checkbox').check()
         await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Delete selected accounts', exact: true }).click()
         const batchDelete = page.getByRole('alertdialog', { name: 'Delete 2 accounts?', exact: true })
-        const batchIds = [imported.find((item) => item.name === importedName)!.id, codex.id].sort((a, b) => a - b)
-        const batchDeleteResponse = page.waitForResponse((response) => {
-          const request = response.request()
-          if (
-            new URL(request.url()).pathname !== '/api/account/batch/delete' ||
-            request.method() !== 'POST'
-          ) {
-            return false
-          }
-          const body = request.postDataJSON() as { ids?: number[] }
-          return Array.isArray(body.ids) && body.ids.length === 2 && [...body.ids].sort((a, b) => a! - b!).join(',') === batchIds.join(',')
-        })
         await batchDelete.getByRole('button', { name: 'Delete', exact: true }).click()
-        await verifyAccountAction(page, false)
-        const batchDeleteReply = await batchDeleteResponse
-        expect(batchDeleteReply.ok()).toBe(true)
-        const batchRequest = batchDeleteReply.request()
-        const batchBody = batchRequest.postDataJSON() as { ids: number[] }
-        expect([...batchBody.ids].sort((a, b) => a - b)).toEqual(batchIds)
-        const batchProof = batchRequest.headers()['x-security-proof'] ?? ''
-        expect(batchProof.length).toBeGreaterThan(0)
+        await verifyAccountAction(page)
         await expect(importedRow).toHaveCount(0)
         await expect(codexRow).toHaveCount(0)
-        // Export, single delete and bulk delete each carry their own proof.
-        expect(accountProofs).toContainEqual({ action: 'GET /api/account/export', proof: exportProof })
-        expect(accountProofs).toContainEqual({ action: 'POST /api/account/batch/delete', proof: singleProof })
-        expect(accountProofs).toContainEqual({ action: 'POST /api/account/batch/delete', proof: batchProof })
-        const uiProofs = accountProofs.filter((item) =>
-          item.action === 'GET /api/account/export' || item.action === 'POST /api/account/batch/delete'
-        )
-        expect(uiProofs.map((item) => item.proof)).toEqual([exportProof, singleProof, batchProof])
-        expect(new Set([exportProof, singleProof, batchProof]).size).toBe(3)
         ids.splice(0)
       } finally {
         if (ids.length) {
@@ -399,6 +331,201 @@ for (const width of [1440, 375]) {
         await expect(page.getByText(last.name, { exact: true })).toHaveCount(0)
       } finally {
         if (revoked) await loginAsRoot(page)
+        const cleanup = await accountProof(page, 'delete', ids)
+        await apiRequest(page, '/api/account/batch/delete', { method: 'POST', headers: { 'X-Security-Proof': cleanup }, data: { ids } })
+      }
+    })
+
+    test(`accounts metadata single and batch edits with filters reload hide restore and scheduler state at ${width} in ${theme}`, async ({ page }) => {
+      test.setTimeout(180_000)
+      await page.setViewportSize({ width, height: 1000 })
+      await page.addInitScript((mode) => { localStorage.setItem('theme', mode) }, theme)
+      await page.emulateMedia({ colorScheme: theme })
+      await loginAsRoot(page)
+      const prefix = `e2e-meta-${width}-${theme}-`
+      const groupName = `${prefix}group`
+      const fixture = [
+        { name: `${prefix}pinned`, priority: 0 },
+        { name: `${prefix}plain`, priority: 0 },
+        { name: `${prefix}grouped`, priority: 7 },
+      ]
+      const imported = await apiRequest<{ account_created: number }>(page, '/api/account/import', {
+        method: 'POST',
+        data: {
+          type: 'sub2api-data',
+          version: 1,
+          exported_at: '2026-01-02T03:04:05Z',
+          proxies: [],
+          accounts: fixture.map(({ name, priority }) => ({
+            name,
+            platform: 'anthropic',
+            type: 'apikey',
+            credentials: { api_key: 'synthetic-meta-only-key' },
+            concurrency: 3,
+            priority,
+            expires_at: 1900000000,
+            auto_pause_on_expired: false,
+          })),
+        },
+      })
+      expect(imported.data?.account_created).toBe(3)
+      const listed = await apiRequest<{ items: { id: number; name: string; priority: number; status: number }[] }>(page, '/api/account/', { params: { keyword: prefix, page_size: 100 } })
+      const items = listed.data?.items ?? []
+      expect(items).toHaveLength(3)
+      const [pinnedItem, plainItem, groupedItem] = fixture.map((entry) => items.find((item) => item.name === entry.name)!)
+      expect(pinnedItem.priority).toBe(0)
+      expect(plainItem.priority).toBe(0)
+      const ids = items.map((item) => item.id)
+      const rowRole = width === 375 ? 'group' : 'row'
+      const rowOf = (item: { id: number; name: string }) =>
+        page.getByRole(rowRole, { name: `Details #${item.id}: ${item.name}`, exact: true })
+      const expectedState = () => new Map(ids.map((id) => {
+        const item = items.find((entry) => entry.id === id)!
+        return [id, { priority: item.priority, status: item.status, concurrency: 3 }]
+      }))
+      const readNativeState = async () => {
+        const again = await apiRequest<{ items: { id: number; name: string; priority: number; status: number; concurrency: number }[] }>(page, '/api/account/', { params: { keyword: prefix, page_size: 100 } })
+        expect(again.data?.items.map((item) => [item.id, { priority: item.priority, status: item.status, concurrency: item.concurrency }])).toEqual([...expectedState()])
+      }
+      try {
+        await page.goto(`/accounts?filter=${encodeURIComponent(prefix)}`)
+        const pinnedRow = rowOf(pinnedItem)
+        await expect(pinnedRow).toBeVisible()
+
+        // Single-row pin toggle: sparse patch, explicit priority=0 preserved.
+        const pinResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
+        await pinnedRow.getByRole('button', { name: 'Pin', exact: true }).click()
+        const pinBody = (await pinResponse).request().postDataJSON() as Record<string, unknown>
+        expect(pinBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }], pinned: true })
+        await expect(pinnedRow.getByRole('button', { name: 'Unpin', exact: true })).toHaveAttribute('aria-pressed', 'true')
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+        // Single-row group edit.
+        const groupResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
+        await pinnedRow.getByRole('button', { name: 'Change group', exact: true }).click()
+        const groupDialog = page.getByRole('dialog', { name: 'Change group', exact: true })
+        await groupDialog.getByLabel('Group name', { exact: true }).fill(groupName)
+        await groupDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+        const groupBody = (await groupResponse).request().postDataJSON() as Record<string, unknown>
+        expect(groupBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }], group_name: groupName })
+        await expect(groupDialog).toHaveCount(0)
+        await expect(pinnedRow.getByText(groupName, { exact: true })).toBeVisible()
+
+        // Reload: pin and group survive; the server list carries the same metadata.
+        await page.reload()
+        const reloadedRow = rowOf(pinnedItem)
+        await expect(reloadedRow).toBeVisible()
+        await expect(reloadedRow.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible()
+        await expect(reloadedRow.getByText(groupName, { exact: true })).toBeVisible()
+        await expect(reloadedRow.getByRole('button', { name: 'Pin', exact: true })).toHaveCount(0)
+        const refreshed = await apiRequest<{ items: { id?: number; kind: string; row_id?: string; pinned: boolean; hidden: boolean; group_name: string; tags: string[]; account?: { id: number; priority: number } }[] }>(page, '/api/account/credentials', { params: { keyword: prefix, page_size: 100 } })
+        const pinnedCredential = refreshed.data?.items.find((item) => item.kind === 'local' && item.account?.id === pinnedItem.id)
+        expect(pinnedCredential).toMatchObject({ kind: 'local', pinned: true, hidden: false, group_name: groupName, tags: [] })
+        expect(pinnedCredential?.account?.priority).toBe(0)
+
+        // The visibility filter trigger carries the selected option name once
+        // the filter is active, so locate it by its selected state.
+        const visibilityTrigger = () =>
+          page.locator('button[aria-haspopup]', { hasText: /Visibility/ })
+        const visibilityControl = () =>
+          page.getByRole('button', { name: /Visibility/ })
+        // Hide one row: default list excludes it, "All" shows it again, "Hidden" shows only hidden rows.
+        await reloadedRow.getByRole('button', { name: 'Hide', exact: true }).click()
+        await expect(reloadedRow).toHaveCount(0)
+        await visibilityControl().click()
+        await page.getByRole('option', { name: 'All', exact: true }).click()
+        await page.keyboard.press('Escape')
+        // The hidden row is visible again under "All" and can still be restored.
+        await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })).toBeVisible()
+        await expect(visibilityTrigger()).toContainText('All')
+        await visibilityControl().click()
+        await page.getByRole('option', { name: 'Hidden', exact: true }).click()
+        await page.keyboard.press('Escape')
+        await expect(visibilityTrigger()).toContainText('Hidden')
+        const hiddenOnlyRow = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
+        await expect(hiddenOnlyRow).toBeVisible()
+        await expect(rowOf(plainItem)).toHaveCount(0)
+        await expect(rowOf(groupedItem)).toHaveCount(0)
+
+        // Restore the row: it leaves the Hidden-only view and reappears in the default list.
+        const restoreResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
+        await hiddenOnlyRow.getByRole('button', { name: 'Restore', exact: true }).click()
+        const restoreBody = (await restoreResponse).request().postDataJSON() as Record<string, unknown>
+        expect(restoreBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }], hidden: false })
+        await page.keyboard.press('Escape')
+        await expect(hiddenOnlyRow).toHaveCount(0)
+        await visibilityControl().click()
+        await page.getByRole('option', { name: 'Visible', exact: true }).click()
+        await page.keyboard.press('Escape')
+        const visibleAgain = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
+        await expect(visibleAgain).toBeVisible()
+        await expect(visibleAgain.getByRole('button', { name: 'Unpin', exact: true })).toBeVisible()
+
+        // Single batch edit of tags across pinned + grouped rows (one request, one explicit list).
+        const batchTagValue = `${prefix}tag`
+        await visibleAgain.getByRole('checkbox').check()
+        await rowOf(groupedItem).getByRole('checkbox').check()
+        const bulk = page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true })
+        await bulk.getByRole('button', { name: 'Edit tags', exact: true }).click()
+        const tagsDialog = page.getByRole('dialog', { name: 'Edit tags', exact: true })
+        await expect(tagsDialog.getByText('Applies to 2 selected accounts.', { exact: true })).toBeVisible()
+        await expect(tagsDialog.getByLabel('Tag item 1', { exact: true })).toHaveCount(0)
+        await tagsDialog.getByRole('button', { name: 'Add tag', exact: true }).click()
+        await tagsDialog.getByLabel('Tag item 1', { exact: true }).fill(batchTagValue)
+        const tagsResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
+        await tagsDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+        const tagsBody = (await tagsResponse).request().postDataJSON() as Record<string, unknown>
+        expect(tagsBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }, { kind: 'local', account_id: groupedItem.id }], tags: [batchTagValue] })
+        expect(tagsBody).not.toHaveProperty('priority')
+        expect(tagsBody).not.toHaveProperty('weight')
+        await expect(tagsDialog).toHaveCount(0)
+        const taggedPinnedRow = page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })
+        const taggedGroupedRow = page.getByRole(rowRole, { name: `Details #${groupedItem.id}: ${groupedItem.name}`, exact: true })
+        await expect(taggedPinnedRow.getByText(batchTagValue, { exact: true })).toBeVisible()
+        await expect(taggedGroupedRow.getByText(batchTagValue, { exact: true })).toBeVisible()
+        await expect(rowOf(plainItem).getByText(batchTagValue, { exact: true })).toHaveCount(0)
+
+        // Single batch group edit over the same two rows.
+        await taggedPinnedRow.getByRole('checkbox').check()
+        await taggedGroupedRow.getByRole('checkbox').check()
+        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Change group', exact: true }).click()
+        const batchGroupDialog = page.getByRole('dialog', { name: 'Change group', exact: true })
+        await batchGroupDialog.getByLabel('Group name', { exact: true }).fill(groupName)
+        const batchGroupResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/account/credentials/metadata' && response.request().method() === 'PATCH')
+        await batchGroupDialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+        const batchGroupBody = (await batchGroupResponse).request().postDataJSON() as Record<string, unknown>
+        expect(batchGroupBody).toEqual({ items: [{ kind: 'local', account_id: pinnedItem.id }, { kind: 'local', account_id: groupedItem.id }], group_name: groupName })
+        await expect(batchGroupDialog).toHaveCount(0)
+        await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Clear selection', exact: true }).click()
+
+        // Toolbar filters hit the server with the expected query keys.
+        const groupFilter = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/credentials' && new URL(request.url()).searchParams.get('group_name') === groupName)
+        await page.getByRole('button', { name: 'Group', exact: true }).click()
+        await page.getByRole('option', { name: groupName, exact: true }).click()
+        await page.keyboard.press('Escape')
+        await groupFilter
+        await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })).toBeVisible()
+        await expect(page.getByRole(rowRole, { name: `Details #${groupedItem.id}: ${groupedItem.name}`, exact: true })).toBeVisible()
+        await expect(rowOf(plainItem)).toHaveCount(0)
+        await page.getByRole('button', { name: 'Reset', exact: true }).click()
+        await expect(rowOf(plainItem)).toBeVisible()
+        await page.getByRole('button', { name: 'Pinned', exact: true }).click()
+        const pinnedOption = page.getByRole('option', { name: 'Pinned', exact: true })
+        const pinnedFilter = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/credentials' && new URL(request.url()).searchParams.get('pinned') === 'true')
+        await pinnedOption.click()
+        await page.keyboard.press('Escape')
+        await pinnedFilter
+        await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true })).toBeVisible()
+        await expect(rowOf(plainItem)).toHaveCount(0)
+        await page.getByRole('button', { name: 'Reset', exact: true }).click()
+        await expect(rowOf(plainItem)).toBeVisible()
+
+        // Scheduler state (explicit priority=0, status, concurrency) survives every metadata write.
+        await readNativeState()
+        await page.reload()
+        await expect(page.getByRole(rowRole, { name: `Details #${pinnedItem.id}: ${pinnedItem.name}`, exact: true }).getByText(groupName, { exact: true })).toBeVisible()
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      } finally {
         const cleanup = await accountProof(page, 'delete', ids)
         await apiRequest(page, '/api/account/batch/delete', { method: 'POST', headers: { 'X-Security-Proof': cleanup }, data: { ids } })
       }

@@ -11,13 +11,9 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -39,201 +35,17 @@ type AccountCodexRateLimit struct {
 	SecondaryWindow *AccountCodexWindow `json:"secondary_window,omitempty"`
 }
 
-type AccountQuotaSnapshotBucket struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Label       string   `json:"label"`
-	Unit        string   `json:"unit"`
-	State       string   `json:"state"`
-	Total       *float64 `json:"total,omitempty"`
-	Used        *float64 `json:"used,omitempty"`
-	Remaining   *float64 `json:"remaining,omitempty"`
-	Frozen      *float64 `json:"frozen,omitempty"`
-	Utilization *float64 `json:"utilization,omitempty"`
-	ResetAt     *int64   `json:"reset_at,omitempty"`
-	ExpiresAt   *int64   `json:"expires_at,omitempty"`
-}
-
 type AccountUsageSnapshot struct {
-	FiveHour     *AccountUsageWindow          `json:"five_hour,omitempty"`
-	SevenDay     *AccountUsageWindow          `json:"seven_day,omitempty"`
-	SevenDayOpus *AccountUsageWindow          `json:"seven_day_opus,omitempty"`
-	RateLimit    *AccountCodexRateLimit       `json:"rate_limit,omitempty"`
-	QuotaBuckets []AccountQuotaSnapshotBucket `json:"quota_buckets,omitempty"`
-	ErrorClass   string                       `json:"error_class,omitempty"`
-	Message      string                       `json:"message,omitempty"`
-	FetchedAt    int64                        `json:"fetched_at"`
+	FiveHour     *AccountUsageWindow    `json:"five_hour,omitempty"`
+	SevenDay     *AccountUsageWindow    `json:"seven_day,omitempty"`
+	SevenDayOpus *AccountUsageWindow    `json:"seven_day_opus,omitempty"`
+	RateLimit    *AccountCodexRateLimit `json:"rate_limit,omitempty"`
+	ErrorClass   string                 `json:"error_class,omitempty"`
+	Message      string                 `json:"message,omitempty"`
+	FetchedAt    int64                  `json:"fetched_at"`
 }
 
 var ErrAccountUsageResponse = errors.New("Invalid account usage response")
-
-func validAccountQuotaBuckets(input []AccountQuotaSnapshotBucket) []AccountQuotaSnapshotBucket {
-	if len(input) > 128 {
-		input = input[:128]
-	}
-	result := make([]AccountQuotaSnapshotBucket, 0, len(input))
-	seen := make(map[string]struct{}, len(input))
-	for _, bucket := range input {
-		if bucket.ID == "" || bucket.Label == "" || bucket.Unit == "" || len(bucket.ID) > 128 || len(bucket.Label) > 128 || len(bucket.Unit) > 64 ||
-			!utf8.ValidString(bucket.ID) || !utf8.ValidString(bucket.Label) || !utf8.ValidString(bucket.Unit) ||
-			slices.ContainsFunc([]rune(bucket.ID+bucket.Label+bucket.Unit), unicode.IsControl) ||
-			!slices.Contains([]string{"rolling_percent", "credits", "core_hours", "tokens", "tool_usage"}, bucket.Kind) ||
-			!slices.Contains([]string{"known", "unknown", "partial", "unlimited"}, bucket.State) {
-			continue
-		}
-		if _, duplicate := seen[bucket.ID]; duplicate {
-			continue
-		}
-		validNumber := func(value *float64) bool {
-			return value == nil || !math.IsNaN(*value) && !math.IsInf(*value, 0) && *value >= 0
-		}
-		if !validNumber(bucket.Total) || !validNumber(bucket.Used) || !validNumber(bucket.Remaining) ||
-			!validNumber(bucket.Frozen) || !validNumber(bucket.Utilization) || bucket.ResetAt != nil && *bucket.ResetAt < 0 || bucket.ExpiresAt != nil && *bucket.ExpiresAt < 0 {
-			continue
-		}
-		if bucket.Unit == "percent" && bucket.Utilization != nil && *bucket.Utilization > 100 {
-			continue
-		}
-		candidate := append(slices.Clone(result), bucket)
-		encoded, err := common.Marshal(candidate)
-		if err != nil || len(encoded) > 16<<10 {
-			break
-		}
-		result = candidate
-		seen[bucket.ID] = struct{}{}
-	}
-	return result
-}
-
-func hasUsableAccountQuotaBucket(buckets []AccountQuotaSnapshotBucket) bool {
-	return slices.ContainsFunc(buckets, func(bucket AccountQuotaSnapshotBucket) bool {
-		return bucket.State == "known" || bucket.State == "partial" || bucket.State == "unlimited"
-	})
-}
-
-func isTransientAccountUsageError(errorClass string) bool {
-	return slices.Contains([]string{"rate_limit", "timeout", "network", "upstream"}, errorClass)
-}
-
-func accountUsageSafeMessage(errorClass string) string {
-	switch errorClass {
-	case "rate_limit":
-		return "Account usage is rate limited"
-	case "timeout":
-		return "Account usage request timed out"
-	case "network":
-		return "Failed to fetch account usage"
-	case "upstream":
-		return "Upstream usage service is temporarily unavailable"
-	case "auth":
-		return "Access token expired"
-	case "proxy":
-		return "Account proxy is unavailable"
-	case "unsupported":
-		return "Plan usage is not supported for this account"
-	default:
-		return ErrAccountUsageResponse.Error()
-	}
-}
-
-func accountUsageErrorSummary(status int, body []byte) string {
-	var envelope struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Error   struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if len(body) <= 1<<20 {
-		_ = common.Unmarshal(body, &envelope)
-	}
-	structured := envelope.Type != "" || envelope.Code != "" || envelope.Message != "" || envelope.Error.Type != "" || envelope.Error.Code != "" || envelope.Error.Message != ""
-	classification := strings.ToLower(envelope.Type + " " + envelope.Code + " " + envelope.Error.Type + " " + envelope.Error.Code)
-	switch {
-	case status == http.StatusTooManyRequests || strings.Contains(classification, "rate_limit") || strings.Contains(classification, "too_many_requests"):
-		return accountUsageSafeMessage("rate_limit")
-	case status == http.StatusUnauthorized || status == http.StatusForbidden || strings.Contains(classification, "invalid_api_key") || strings.Contains(classification, "authentication_error"):
-		return accountUsageSafeMessage("auth")
-	case status >= http.StatusInternalServerError || strings.Contains(classification, "overloaded") || strings.Contains(classification, "server_error"):
-		return accountUsageSafeMessage("upstream")
-	}
-	if structured {
-		return "Upstream usage request failed (HTTP " + strconv.Itoa(status) + ")"
-	}
-	candidate := envelope.Error.Message
-	if candidate == "" {
-		candidate = envelope.Message
-	}
-	candidate = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, candidate)
-	candidate = strings.Join(strings.Fields(candidate), " ")
-	if candidate == "" {
-		return "Upstream usage request failed (HTTP " + strconv.Itoa(status) + ")"
-	}
-	if len(candidate) > 160 {
-		candidate = candidate[:160]
-		for !utf8.ValidString(candidate) {
-			candidate = candidate[:len(candidate)-1]
-		}
-	}
-	lower := strings.ToLower(candidate)
-	if strings.Contains(lower, "bearer ") || strings.Contains(lower, "token") || strings.Contains(lower, "authorization") ||
-		strings.Contains(lower, "api_key") || strings.Contains(lower, "api key") || strings.Contains(lower, "secret") ||
-		strings.Contains(candidate, "{") || strings.Contains(candidate, "}") {
-		return "Upstream usage request failed (HTTP " + strconv.Itoa(status) + ")"
-	}
-	return candidate
-}
-
-func accountLastSuccessfulUsage(account *model.Account) *AccountUsageSnapshot {
-	if account == nil || account.UsageSnapshot == "" || len(account.UsageSnapshot) > 24<<10 {
-		return nil
-	}
-	var stored AccountUsageSnapshot
-	if common.UnmarshalJsonStr(account.UsageSnapshot, &stored) != nil || stored.ErrorClass != "" && !isTransientAccountUsageError(stored.ErrorClass) {
-		return nil
-	}
-	fetchedAt := account.UsageFetchedAt
-	if fetchedAt <= 0 {
-		fetchedAt = stored.FetchedAt
-	}
-	if fetchedAt <= 0 {
-		return nil
-	}
-	body := []byte(account.UsageSnapshot)
-	defer clear(body)
-	var parsed *AccountUsageSnapshot
-	var err error
-	switch account.Platform {
-	case "anthropic":
-		parsed, err = ParseClaudeAccountUsage(body, fetchedAt)
-	case "openai":
-		parsed, err = ParseCodexAccountUsage(body, fetchedAt)
-	default:
-		return nil
-	}
-	if err != nil || parsed == nil || !accountUsageSnapshotHasData(parsed) {
-		return nil
-	}
-	return parsed
-}
-
-func accountUsageSnapshotHasData(snapshot *AccountUsageSnapshot) bool {
-	if snapshot == nil {
-		return false
-	}
-	if snapshot.FiveHour != nil || snapshot.SevenDay != nil || snapshot.SevenDayOpus != nil || snapshot.RateLimit != nil {
-		return true
-	}
-	return hasUsableAccountQuotaBucket(snapshot.QuotaBuckets)
-}
 
 // ParseClaudeAccountUsage projects untrusted quota JSON without reading the
 // clock, network, configuration or account store. Absent/invalid windows are
@@ -243,10 +55,10 @@ func ParseClaudeAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapsho
 		return nil, ErrAccountUsageResponse
 	}
 	var parsed struct {
-		FiveHour     *AccountUsageWindow          `json:"five_hour"`
-		SevenDay     *AccountUsageWindow          `json:"seven_day"`
-		SevenDayOpus *AccountUsageWindow          `json:"seven_day_opus"`
-		QuotaBuckets []AccountQuotaSnapshotBucket `json:"quota_buckets"`
+		FiveHour     *AccountUsageWindow `json:"five_hour"`
+		SevenDay     *AccountUsageWindow `json:"seven_day"`
+		SevenDayOpus *AccountUsageWindow `json:"seven_day_opus"`
+		ErrorClass   string              `json:"error_class"`
 	}
 	if common.Unmarshal(body, &parsed) != nil {
 		return nil, ErrAccountUsageResponse
@@ -265,11 +77,12 @@ func ParseClaudeAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapsho
 		}
 		valid = true
 	}
-	buckets := validAccountQuotaBuckets(parsed.QuotaBuckets)
-	if !valid && !hasUsableAccountQuotaBucket(buckets) {
+	if !valid {
 		return nil, ErrAccountUsageResponse
 	}
-	return &AccountUsageSnapshot{FiveHour: parsed.FiveHour, SevenDay: parsed.SevenDay, SevenDayOpus: parsed.SevenDayOpus, QuotaBuckets: buckets, FetchedAt: fetchedAt}, nil
+	snapshot := &AccountUsageSnapshot{FiveHour: parsed.FiveHour, SevenDay: parsed.SevenDay, SevenDayOpus: parsed.SevenDayOpus, FetchedAt: fetchedAt}
+	applyAccountUsageWarning(snapshot, parsed.ErrorClass)
+	return snapshot, nil
 }
 
 // ParseCodexAccountUsage shares the same bounded, value-free projection with
@@ -279,28 +92,56 @@ func ParseCodexAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapshot
 		return nil, ErrAccountUsageResponse
 	}
 	var parsed struct {
-		RateLimit    *AccountCodexRateLimit       `json:"rate_limit"`
-		QuotaBuckets []AccountQuotaSnapshotBucket `json:"quota_buckets"`
+		RateLimit  *AccountCodexRateLimit `json:"rate_limit"`
+		ErrorClass string                 `json:"error_class"`
 	}
-	if common.Unmarshal(body, &parsed) != nil {
+	if common.Unmarshal(body, &parsed) != nil || parsed.RateLimit == nil {
 		return nil, ErrAccountUsageResponse
 	}
 	valid := false
-	if parsed.RateLimit != nil {
-		for _, slot := range []**AccountCodexWindow{&parsed.RateLimit.PrimaryWindow, &parsed.RateLimit.SecondaryWindow} {
-			window := *slot
-			if window == nil || window.UsedPercent == nil || math.IsNaN(*window.UsedPercent) || math.IsInf(*window.UsedPercent, 0) || *window.UsedPercent < 0 || window.ResetAt < 0 || window.LimitWindowSeconds < 0 {
-				*slot = nil
-				continue
-			}
-			valid = true
+	for _, slot := range []**AccountCodexWindow{&parsed.RateLimit.PrimaryWindow, &parsed.RateLimit.SecondaryWindow} {
+		window := *slot
+		if window == nil || window.UsedPercent == nil || math.IsNaN(*window.UsedPercent) || math.IsInf(*window.UsedPercent, 0) || *window.UsedPercent < 0 || window.ResetAt < 0 || window.LimitWindowSeconds < 0 {
+			*slot = nil
+			continue
 		}
+		valid = true
 	}
-	buckets := validAccountQuotaBuckets(parsed.QuotaBuckets)
-	if !valid && !hasUsableAccountQuotaBucket(buckets) {
+	if !valid {
 		return nil, ErrAccountUsageResponse
 	}
-	return &AccountUsageSnapshot{RateLimit: parsed.RateLimit, QuotaBuckets: buckets, FetchedAt: fetchedAt}, nil
+	snapshot := &AccountUsageSnapshot{RateLimit: parsed.RateLimit, FetchedAt: fetchedAt}
+	applyAccountUsageWarning(snapshot, parsed.ErrorClass)
+	return snapshot, nil
+}
+
+// applyAccountUsageWarning re-attaches the latest refresh failure to a stored
+// snapshot that kept its last successful windows. Only known classes survive,
+// so a stale cache can never reflect arbitrary upstream text.
+func applyAccountUsageWarning(snapshot *AccountUsageSnapshot, class string) {
+	message := accountUsageErrorMessage(class)
+	if message == "" {
+		return
+	}
+	snapshot.ErrorClass, snapshot.Message = class, message
+}
+
+func accountUsageErrorMessage(class string) string {
+	switch class {
+	case "auth":
+		return "Access token expired"
+	case "proxy":
+		return "Account proxy is unavailable"
+	case "timeout":
+		return "Account usage request timed out"
+	case "network", "upstream":
+		return "Failed to fetch account usage"
+	case "rate_limit":
+		return "Account usage is rate limited"
+	case "unsupported":
+		return "Plan usage is not supported for this account"
+	}
+	return ""
 }
 
 // Endpoints are server-owned constants in production. Tests inject an httptest
@@ -379,10 +220,12 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if isTransientAccountUsageError(snapshot.ErrorClass) {
-		if previous := accountLastSuccessfulUsage(account); previous != nil {
-			previous.ErrorClass = snapshot.ErrorClass
-			previous.Message = snapshot.Message
+	// A transient failure (rate limit, timeout, network, upstream 5xx, bad
+	// body) must not erase the last successful windows: keep them and attach
+	// the short warning so the UI still shows the previous quota alongside it.
+	if keepPreviousUsageWindows(snapshot.ErrorClass) {
+		if previous := previousAccountUsage(account); previous != nil {
+			previous.ErrorClass, previous.Message = snapshot.ErrorClass, snapshot.Message
 			snapshot = previous
 		}
 	}
@@ -394,6 +237,32 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+func keepPreviousUsageWindows(class string) bool {
+	switch class {
+	case "rate_limit", "timeout", "network", "upstream", "response":
+		return true
+	}
+	return false
+}
+
+// previousAccountUsage decodes the stored snapshot only when it still holds at
+// least one valid window; its original fetched_at is preserved.
+func previousAccountUsage(account *model.Account) *AccountUsageSnapshot {
+	if account.UsageSnapshot == "" {
+		return nil
+	}
+	body := []byte(account.UsageSnapshot)
+	defer clear(body)
+	fetchedAt := max(int64(0), account.UsageFetchedAt)
+	var previous *AccountUsageSnapshot
+	if account.Platform == "openai" {
+		previous, _ = ParseCodexAccountUsage(body, fetchedAt)
+	} else {
+		previous, _ = ParseClaudeAccountUsage(body, fetchedAt)
+	}
+	return previous
 }
 
 func (fetcher AccountUsageFetcher) fetch(ctx context.Context, account *model.Account, accessToken, accountID string, snapshot *AccountUsageSnapshot) {
@@ -450,31 +319,19 @@ func (fetcher AccountUsageFetcher) fetch(ctx context.Context, account *model.Acc
 	if err != nil {
 		var timeout net.Error
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
-			snapshot.ErrorClass = "timeout"
+			snapshot.ErrorClass, snapshot.Message = "timeout", "Account usage request timed out"
 		} else {
-			snapshot.ErrorClass = "network"
+			snapshot.ErrorClass, snapshot.Message = "network", "Failed to fetch account usage"
 		}
-		snapshot.Message = accountUsageSafeMessage(snapshot.ErrorClass)
-		return
-	}
-	if status == 0 {
-		// FetchCodexWhamUsage returns status 0 for a transport failure.
-		// Never reinterpret it as an upstream HTTP 5xx response.
-		snapshot.ErrorClass = "network"
-		snapshot.Message = accountUsageSafeMessage("network")
 		return
 	}
 	if status < 200 || status >= 300 {
-		snapshot.ErrorClass = "response"
-		snapshot.Message = accountUsageErrorSummary(status, body)
-		switch {
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			snapshot.ErrorClass, snapshot.Message = "auth", accountUsageSafeMessage("auth")
-		case status == http.StatusTooManyRequests:
-			snapshot.ErrorClass, snapshot.Message = "rate_limit", accountUsageSafeMessage("rate_limit")
-		case status >= http.StatusInternalServerError, status >= http.StatusMultipleChoices && status < http.StatusBadRequest:
-			snapshot.ErrorClass = "upstream"
-			snapshot.Message = accountUsageSafeMessage("upstream")
+		snapshot.ErrorClass, snapshot.Message = "upstream", "Failed to fetch account usage"
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			snapshot.ErrorClass, snapshot.Message = "auth", "Access token expired"
+		}
+		if status == http.StatusTooManyRequests {
+			snapshot.ErrorClass, snapshot.Message = "rate_limit", "Account usage is rate limited"
 		}
 		return
 	}
