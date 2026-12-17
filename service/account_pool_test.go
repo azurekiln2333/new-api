@@ -1756,7 +1756,7 @@ func TestAccountPoolUsageQuotaSampleAdapters(t *testing.T) {
 	assert.Equal(t, model.AccountQuotaNoChange, action, "the reset five-hour bucket cannot erase the still-depleted seven-day bucket")
 	// A known depleted sample in a newly observed window blocks reset recovery.
 	depleted := afterReset
-	depleted.Buckets = []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(100), ResetAt: currentResetAt}}
+	depleted.Buckets = []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &opus, ResetAt: currentResetAt}}
 	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, depleted, afterResetAt)
 	require.NoError(t, err)
 	assert.Equal(t, model.AccountQuotaNoChange, action, "a crossed reset with zero remaining cannot resume")
