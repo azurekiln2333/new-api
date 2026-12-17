@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "Key mismatch ({{count}})",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.",
     "Not reported ({{count}})": "Not reported ({{count}})",
-    "We could not load the secret-box key status.": "We could not load the secret-box key status."
+    "We could not load the secret-box key status.": "We could not load the secret-box key status.",
+    "Edit Key": "Edit Key"
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

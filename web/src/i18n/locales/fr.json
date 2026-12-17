@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "Clés différentes ({{count}})",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Les nœuds chiffrent les identifiants de comptes avec la clé secret-box de ce nœud maître. Redémarrez un nœud incompatible avec la même clé ou enregistrez à nouveau ses identifiants.",
     "Not reported ({{count}})": "Non signalé ({{count}})",
-    "We could not load the secret-box key status.": "Impossible de charger l’état des clés secret-box."
+    "We could not load the secret-box key status.": "Impossible de charger l’état des clés secret-box.",
+    "Edit Key": "Modifier la clé"
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",

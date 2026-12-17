@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "Несовпадение ключей ({{count}})",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Узлы шифруют учётные данные аккаунтов ключом secret-box этого ведущего узла. Перезапустите несовпадающий узел с тем же ключом или сохраните его учётные данные заново.",
     "Not reported ({{count}})": "Нет отчёта ({{count}})",
-    "We could not load the secret-box key status.": "Не удалось загрузить состояние ключей secret-box."
+    "We could not load the secret-box key status.": "Не удалось загрузить состояние ключей secret-box.",
+    "Edit Key": "Редактировать ключ"
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

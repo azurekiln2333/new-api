@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "Khóa không khớp ({{count}})",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Các nút mã hóa thông tin xác thực tài khoản bằng khóa secret-box của nút chính này. Hãy khởi động lại nút không khớp với cùng khóa hoặc lưu lại thông tin xác thực của nút đó.",
     "Not reported ({{count}})": "Chưa báo cáo ({{count}})",
-    "We could not load the secret-box key status.": "Không thể tải trạng thái khóa secret-box."
+    "We could not load the secret-box key status.": "Không thể tải trạng thái khóa secret-box.",
+    "Edit Key": "Chỉnh sửa khóa"
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",

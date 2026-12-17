@@ -2388,7 +2388,8 @@ type MultiKeyManageRequest struct {
 	ModelMappingMode *string            `json:"mode,omitempty"`
 	Name             *string            `json:"name,omitempty"`
 	Remark           *string            `json:"remark,omitempty"`
-	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Secret           *string            `json:"secret,omitempty"` // set_key_configuration: empty preserves the saved credential.
+	// set_key_remark/set_key_configuration: omitted preserves, empty clears; nonempty requires a disabled Key.
 	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
@@ -2635,12 +2636,12 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
-	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
+	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" && request.Action != "set_key_configuration" &&
 		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
-	if request.Action != "get_key_status" {
+	if request.Action != "get_key_status" && request.Action != "set_key_configuration" {
 		if err := model.EnsureChannelKeyEntries(channel); err != nil {
 			channelKeyManageError(c, err)
 			return
@@ -3284,6 +3285,8 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
 	case "append_keys":
+		return true
+	case "set_key_configuration":
 		return true
 	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true

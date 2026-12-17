@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "キー不一致（{{count}}）",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "各ノードはこのマスターノードのシークレットボックスキーでアカウント認証情報を暗号化します。不一致のノードは同じキーで再起動するか、認証情報を保存し直してください。",
     "Not reported ({{count}})": "未報告（{{count}}）",
-    "We could not load the secret-box key status.": "シークレットボックスキーの状態を読み込めませんでした。"
+    "We could not load the secret-box key status.": "シークレットボックスキーの状態を読み込めませんでした。",
+    "Edit Key": "キーを編集"
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",

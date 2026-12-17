@@ -9466,7 +9466,8 @@
     "Key mismatch ({{count}})": "金鑰不一致（{{count}}）",
     "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "各節點使用此主節點的加密金鑰加密帳號憑證。請以相同的金鑰重新啟動不一致的節點，或重新儲存其憑證。",
     "Not reported ({{count}})": "未上報（{{count}}）",
-    "We could not load the secret-box key status.": "無法載入加密金鑰狀態。"
+    "We could not load the secret-box key status.": "無法載入加密金鑰狀態。",
+    "Edit Key": "編輯金鑰"
   },
   "All audit outcomes": "全部審計結果",
   "AI review: allowed": "AI 審核：放行",
