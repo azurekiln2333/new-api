@@ -260,12 +260,18 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodGet, "/waffo-pancake/subscription-product-options", authz.SystemSettingRead, controller.ListWaffoPancakeSubscriptionProductOptions)
 		}
 
+		apiRouter.POST("/account/cnb/register", middleware.DisableCache(), controller.RegisterCNBOrganization)
 		accountRoute := apiRouter.Group("/account", middleware.DisableCache(), middleware.RootAuth())
 		{
 			handlePermissionRoute(accountRoute, http.MethodGet, "/", authz.UpstreamAccountRead, controller.ListAccounts)
+			handlePermissionRoute(accountRoute, http.MethodGet, "/cnb/orgs", authz.UpstreamAccountRead, controller.ListCNBOrganizations)
 			handlePermissionRoute(accountRoute, http.MethodGet, "/export", authz.UpstreamAccountRead, middleware.CriticalRateLimit(), controller.ExportAccounts)
 			handlePermissionRoute(accountRoute, http.MethodGet, "/:id", authz.UpstreamAccountRead, controller.GetAccount)
 			accountWriteRoute := accountRoute.Group("", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("upstream-accounts"))
+			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/cnb/orgs/:id/rotate", authz.UpstreamAccountSensitiveWrite, controller.RotateCNBRegistrationToken)
+			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/cnb/orgs/:id/probe", authz.UpstreamAccountOperate, controller.ProbeCNBOrganization)
+			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/cnb/orgs/:id/quota/refresh", authz.UpstreamAccountOperate, controller.RefreshCNBOrganizationQuota)
+			handlePermissionRoute(accountWriteRoute, http.MethodPatch, "/cnb/orgs/:id/enabled", authz.UpstreamAccountWrite, controller.UpdateCNBOrganization)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/", authz.UpstreamAccountWrite, controller.CreateAccount)
 			handlePermissionRoute(accountWriteRoute, http.MethodPut, "/:id", authz.UpstreamAccountWrite, controller.UpdateAccount)
 			handlePermissionRoute(accountWriteRoute, http.MethodDelete, "/:id", authz.UpstreamAccountDelete, controller.DeleteAccount)

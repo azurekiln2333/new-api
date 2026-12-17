@@ -31,17 +31,23 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	t.Setenv("CRYPTO_SECRET", "synthetic-controller-account-key")
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}))
 	t.Cleanup(func() {
-		assert.NoError(t, model.DB.Migrator().DropTable(&model.Account{}, &model.AccountProxyEscrow{}))
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}))
 	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
 	identity, err = service.ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 	router := gin.New()
+	router.POST("/api/account/cnb/register", middleware.DisableCache(), RegisterCNBOrganization)
 	group := router.Group("/api/account", middleware.DisableCache(), middleware.RootAuth())
 	group.GET("/", ListAccounts)
+	group.GET("/cnb/orgs", ListCNBOrganizations)
+	group.POST("/cnb/orgs/:id/rotate", middleware.CriticalRateLimit(), RotateCNBRegistrationToken)
+	group.POST("/cnb/orgs/:id/probe", middleware.CriticalRateLimit(), ProbeCNBOrganization)
+	group.POST("/cnb/orgs/:id/quota/refresh", middleware.CriticalRateLimit(), RefreshCNBOrganizationQuota)
+	group.PATCH("/cnb/orgs/:id/enabled", middleware.CriticalRateLimit(), UpdateCNBOrganization)
 	group.GET("/:id", GetAccount)
 	group.POST("/", CreateAccount)
 	group.PUT("/:id", UpdateAccount)
@@ -85,6 +91,24 @@ func accountManagementProof(t *testing.T, identity service.AuthIdentity, action 
 	return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}, "password")
 }
 
+func accountCNBRotationProof(t *testing.T, identity service.AuthIdentity, id int, revision string) string {
+	t.Helper()
+	context, err := common.Marshal(service.AccountManageContext{Action: "rotate-registration-token", IDs: []int{id}, ExpectedRevision: revision})
+	require.NoError(t, err)
+	return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}, "password")
+}
+
+func accountCNBCallbackRequest(router *gin.Engine, token, uri, remote string) *httptest.ResponseRecorder {
+	body, _ := common.Marshal(map[string]string{"uri": uri})
+	request := httptest.NewRequest(http.MethodPost, "/api/account/cnb/register", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Reg-Token", token)
+	request.RemoteAddr = remote
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	return response
+}
+
 func TestAccountManagementRootAuthorizationOnEveryEndpoint(t *testing.T) {
 	router, identity, _ := accountManagementFixture(t)
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleAdminUser).Error)
@@ -92,7 +116,7 @@ func TestAccountManagementRootAuthorizationOnEveryEndpoint(t *testing.T) {
 	bundle, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "admin")
 	require.NoError(t, err)
 	for _, route := range router.Routes() {
-		if !strings.HasPrefix(route.Path, "/api/account") {
+		if !strings.HasPrefix(route.Path, "/api/account") || route.Path == "/api/account/cnb/register" {
 			continue
 		}
 		path := strings.ReplaceAll(route.Path, ":id", "1")
@@ -106,7 +130,7 @@ func TestAccountManagementRejectsRootPATAndRevokedBrowser(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	pat, _ := createScopedAccessToken(t, identity.UserID, 0, "option:write", "option:read", "account_security:write")
 	for _, route := range router.Routes() {
-		if !strings.HasPrefix(route.Path, "/api/account") {
+		if !strings.HasPrefix(route.Path, "/api/account") || route.Path == "/api/account/cnb/register" {
 			continue
 		}
 		path := strings.ReplaceAll(route.Path, ":id", "1")

@@ -222,7 +222,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	switch operation.Scope {
 	case VerificationScopeAccountManage:
 		var context AccountManageContext
-		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+		if fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if context.Action == "rotate-registration-token" {
+			if len(fields) != 3 || common.GetJsonType(fields["expected_revision"]) != "string" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		} else if len(fields) != 2 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		if err := context.Normalize(); err != nil {

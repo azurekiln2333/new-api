@@ -77,7 +77,9 @@ export type VerificationOperation =
           | 'export'
           | 'import-credentials'
           | 'export-credentials'
+          | 'rotate-registration-token'
         ids: number[]
+        expected_revision?: string
       }
     }
   | {

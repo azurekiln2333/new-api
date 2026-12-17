@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto'
+
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+
+import { apiRequest } from './helpers/api'
+import { loginAsRoot } from './helpers/auth'
+
+const endpoint = 'https://synthetic-org-9001.cnb.run'
+const password = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
+
+async function securityProof(
+  page: Page,
+  action: string,
+  ids: number[]
+): Promise<string> {
+  const response = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
+    method: 'POST',
+    data: {
+      method: 'password',
+      password,
+      scope: 'admin.account.manage',
+      context: { action, ids },
+    },
+  })
+  if (!response.data?.proof_token) {
+    throw new Error('CNB management verification did not issue a proof')
+  }
+  return response.data.proof_token
+}
+
+for (const width of [1440, 375]) {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`CNB organization registration rotates and invalidates token at ${width}px in ${theme}`, async ({ page }) => {
+      test.setTimeout(180_000)
+      await page.setViewportSize({ width, height: 1000 })
+      await page.addInitScript((mode) => localStorage.setItem('theme', mode), theme)
+      await page.emulateMedia({ colorScheme: theme })
+      await loginAsRoot(page)
+
+      const org = `e2e-cnb-${randomUUID().slice(0, 8)}`
+      const created = await apiRequest<{ id: number }>(page, '/api/account/', {
+        method: 'POST',
+        data: {
+          name: org,
+          platform: 'cnb',
+          type: 'apikey',
+          credentials: { apiKey: 'synthetic-workspace-api-key' },
+          extra_json: JSON.stringify({
+            org,
+            repo: `${org}/repository`,
+            upstreamMode: 'inherit',
+          }),
+        },
+      })
+      const accountId = created.data?.id
+      expect(accountId).toBeGreaterThan(0)
+      let currentToken = ''
+
+      try {
+        await page.goto('/accounts')
+        await page.getByRole('tab', { name: 'CNB Organizations', exact: true }).click()
+        const card = page.getByRole('article', {
+          name: `${org} CNB organization`,
+        })
+        await expect(card).toBeVisible()
+        await expect(card.getByText('••••••••', { exact: true })).toHaveCount(0)
+        await expect(card).not.toContainText('synthetic-workspace-api-key')
+
+        await card.getByRole('button', { name: 'Rotate registration token', exact: true }).click()
+        const confirmation = page.getByRole('alertdialog', {
+          name: 'Rotate registration token',
+          exact: true,
+        })
+        await confirmation.getByRole('button', { name: 'Rotate token', exact: true }).click()
+        const verification = page.getByRole('dialog', {
+          name: 'Security verification',
+          exact: true,
+        })
+        await expect(verification).toBeVisible()
+        await verification.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(password)
+        await verification.getByRole('button', { name: 'Verify', exact: true }).click()
+
+        const acknowledgement = page.getByRole('dialog', {
+          name: 'Registration token rotated',
+          exact: true,
+        })
+        await expect(acknowledgement).toBeVisible()
+        currentToken = (await acknowledgement.locator('code').first().textContent()) ?? ''
+        expect(currentToken.length).toBeGreaterThanOrEqual(32)
+        expect(currentToken).not.toBe('synthetic-workspace-api-key')
+
+        const staleProof = await securityProof(
+          page,
+          'rotate-registration-token',
+          [accountId!]
+        )
+        const rotated = await apiRequest<{ registration_token: string; revision: string }>(
+          page,
+          `/api/account/cnb/orgs/${accountId}/rotate`,
+          {
+            method: 'POST',
+            headers: { 'X-Security-Proof': staleProof },
+            data: { expected_revision: '1' },
+          }
+        )
+        const nextToken = rotated.data?.registration_token ?? ''
+        expect(nextToken).not.toBe('')
+        expect(nextToken).not.toBe(currentToken)
+
+        const staleResponse = await page.request.fetch('/api/account/cnb/register', {
+          method: 'POST',
+          headers: { 'X-Reg-Token': currentToken, Origin: new URL(page.url()).origin },
+          data: { uri: endpoint },
+          maxRedirects: 0,
+          maxRetries: 0,
+        })
+        expect(staleResponse.status()).toBeGreaterThanOrEqual(400)
+        const staleText = await staleResponse.text()
+        expect(staleText).not.toContain(currentToken)
+        await staleResponse.dispose()
+
+        const callback = await page.request.fetch('/api/account/cnb/register', {
+          method: 'POST',
+          headers: { 'X-Reg-Token': nextToken, Origin: new URL(page.url()).origin },
+          data: { uri: endpoint },
+          maxRedirects: 0,
+          maxRetries: 0,
+        })
+        expect(callback.ok()).toBe(true)
+        expect(callback.headers()['cache-control']).toContain('no-store')
+        const receipt = await callback.json() as {
+          ok: boolean
+          account_id: number
+          org: string
+          endpoint: string
+          registered_at: number
+          revision: string
+        }
+        expect(receipt).toMatchObject({
+          ok: true,
+          account_id: accountId,
+          org,
+          endpoint,
+        })
+        expect(receipt.registered_at).toBeGreaterThan(0)
+        expect(receipt.revision).toBe('3')
+        expect(JSON.stringify(receipt)).not.toContain(nextToken)
+        await callback.dispose()
+        await expect(page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).resolves.toBe(true)
+      } finally {
+        const cleanupProof = await securityProof(page, 'delete', [accountId!])
+        await apiRequest(page, '/api/account/batch/delete', {
+          method: 'POST',
+          headers: { 'X-Security-Proof': cleanupProof },
+          data: { ids: [accountId] },
+        })
+      }
+    })
+  }
+}

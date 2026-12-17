@@ -483,6 +483,7 @@ func migrateDB() error {
 		&ProxySubscription{},
 		&ChannelAffinityBinding{},
 		&Account{},
+		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},

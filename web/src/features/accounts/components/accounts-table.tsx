@@ -15,6 +15,12 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -26,6 +32,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   clearAccountErrors,
   deleteAccounts,
+  getAccount,
   getAccounts,
   refreshAccountUsage,
   testAccount,
@@ -35,6 +42,7 @@ import { getAllCpaCredentials, listCpaSources } from '../cpa-api'
 import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
+import type { CNBOrganization } from '../cnb-types'
 import type { Account, AccountUsage, UnifiedAccountRow } from '../types'
 import { canonicalPlatform, formatPlatformLabel } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
@@ -45,6 +53,7 @@ import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
+import { CNBOrganizations } from './cnb-organizations'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyAccounts: Account[] = []
@@ -81,6 +90,7 @@ function AccountsTableContent() {
   const isRoot = scope.queryKey[2] === 100
   const { authorize, verificationActive } = useAccounts()
   const [editor, setEditor] = useState<Account | 'create' | null>(null)
+  const [activeView, setActiveView] = useState<'accounts' | 'cnb'>('accounts')
   const [importOpen, setImportOpen] = useState(false)
   const [cpaDialog, setCpaDialog] = useState<{
     open: boolean
@@ -172,7 +182,7 @@ function AccountsTableContent() {
   const nativeQuery = useQuery({
     queryKey: [...scope.nativeQueryKey, params],
     queryFn: ({ signal }) => getAccounts(params, signal),
-    enabled: isRoot && includeNative,
+    enabled: isRoot && includeNative && activeView === 'accounts',
   })
 
   const cpaCredentialsQuery = useQuery({
@@ -183,7 +193,11 @@ function AccountsTableContent() {
       cpaSourcesRevisionKey,
     ],
     queryFn: ({ signal }) => getAllCpaCredentials(selectedCpaSourceId, signal),
-    enabled: isRoot && includeCpa && enabledCpaSources.length > 0,
+    enabled:
+      isRoot &&
+      activeView === 'accounts' &&
+      includeCpa &&
+      enabledCpaSources.length > 0,
     retry: false,
     staleTime: 60 * 1000,
     refetchOnWindowFocus: false,
@@ -690,7 +704,49 @@ function AccountsTableContent() {
           </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          {includeNative && nativeQuery.isError ? (
+          <Tabs
+            value={activeView}
+            onValueChange={(value) => {
+              if (value === 'accounts' || value === 'cnb') setActiveView(value)
+            }}
+            className='min-h-0 flex-1'
+          >
+            <TabsList
+              aria-label={t('Account management views')}
+              className='max-w-full flex-wrap'
+            >
+              <TabsTrigger value='accounts'>{t('Accounts')}</TabsTrigger>
+              <TabsTrigger value='cnb'>{t('CNB Organizations')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value='cnb' className='min-h-0 flex-1 overflow-auto'>
+              <CNBOrganizations
+                enabled={activeView === 'cnb'}
+                onEdit={(organization: CNBOrganization) => {
+                  const owner = scope.begin()
+                  void getAccount(organization.id, owner.signal)
+                    .then((account) => {
+                      if (owner.isCurrent()) setEditor(account)
+                    })
+                    .catch((error: unknown) => {
+                      if (owner.isCurrent()) handleServerError(error)
+                    })
+                    .finally(() => owner.finish())
+                }}
+                onDelete={(organization: CNBOrganization) => {
+                  const owner = scope.begin()
+                  void getAccount(organization.id, owner.signal)
+                    .then((account) => {
+                      if (owner.isCurrent()) setDeleteTargets([account])
+                    })
+                    .catch((error: unknown) => {
+                      if (owner.isCurrent()) handleServerError(error)
+                    })
+                    .finally(() => owner.finish())
+                }}
+              />
+            </TabsContent>
+            <TabsContent value='accounts' className='min-h-0 flex-1'>
+              {includeNative && nativeQuery.isError ? (
             <ErrorState
               title={t('Failed to load accounts')}
               onRetry={() => {
@@ -873,7 +929,9 @@ function AccountsTableContent() {
                 />
               </div>
             </div>
-          )}
+              )}
+            </TabsContent>
+          </Tabs>
         </SectionPageLayout.Content>
       </SectionPageLayout>
       {cpaDialog.open && (
