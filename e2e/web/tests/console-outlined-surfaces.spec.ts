@@ -280,7 +280,13 @@ for (const width of [1440, 375]) {
           await expectNoShadow(option, 'select option')
         }
         await page.keyboard.press('Escape')
-        await expect.poll(() => page.locator("[data-slot='select-content']").count()).toBe(0)
+        // Base UI keeps a closed popup mounted during its exit lifecycle;
+        // assert that it is no longer open instead of requiring DOM removal.
+        await expect
+          .poll(() =>
+            page.locator("[data-slot='select-content'][data-open]").count()
+          )
+          .toBe(0)
 
         // Real wallet tooltip: the wallet renders a Base UI TooltipTrigger
         // only for a disabled payment-method button whose amount is below
