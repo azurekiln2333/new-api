@@ -9455,7 +9455,10 @@
     "Response code": "Response code",
     "Response message": "Response message",
     "Response status": "Response status",
-    "Upstream status codes": "Upstream status codes"
+    "Upstream status codes": "Upstream status codes",
+    "Key concurrency": "Key concurrency",
+    "Shared pool": "Shared pool",
+    "Shares the channel shared pool": "Shares the channel shared pool"
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

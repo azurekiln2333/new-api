@@ -823,4 +823,23 @@ export interface ChannelConcurrencyEntry {
   scope: ChannelConcurrencyScope
   /** Coordinator/server clock, Unix milliseconds. */
   sample_time: number
+  /** Shared-pool live count (inherited Keys); null when unavailable. */
+  shared?: number | null
+  /** Per-Key live samples when requested; omitted when not sampled. */
+  keys?: ChannelConcurrencyKeyEntry[]
+}
+
+/**
+ * One stable Key allocation's live reading. `current` is null when unavailable,
+ * never zero. `limit` is the cap of the pool that admits the Key: null for an
+ * unlimited pool (an explicit-zero Key, or a channel shared pool with no
+ * positive limit). `pool` is "key" for an independent pool (positive
+ * max_concurrent_requests), "unlimited" for an explicit-zero Key, and "shared"
+ * for an inherited Key that consumes the channel's shared pool.
+ */
+export interface ChannelConcurrencyKeyEntry {
+  id: string
+  current: number | null
+  limit: number | null
+  pool: 'key' | 'shared' | 'unlimited'
 }

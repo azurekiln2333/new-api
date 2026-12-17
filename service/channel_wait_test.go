@@ -37,8 +37,13 @@ func channelWaitTestEntry(userID int, candidates ...ChannelWaitCandidate) *chann
 }
 
 func dispatchChannelWaitTest(c *channelWaitCoordinator) {
+	admitReady := true
+	if c.client == nil {
+		localChannelIdle.Lock()
+		defer localChannelIdle.Unlock()
+	}
 	c.mu.Lock()
-	diagnostics := c.dispatchLocked(time.Now())
+	diagnostics := c.dispatchLocked(time.Now(), admitReady)
 	c.mu.Unlock()
 	logChannelWaitDispatchFailures(diagnostics)
 }
@@ -352,6 +357,7 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 		result <- channelWaitResult{grant: grant, err: apiErr}
 	}()
 	<-c.wake
+	localChannelIdle.Lock()
 	c.mu.Lock()
 	require.Len(t, c.entries, 1)
 	entry := c.entries[0]
@@ -363,6 +369,7 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 	c.entries = nil
 	entry.result <- channelWaitResult{grant: grant}
 	c.mu.Unlock()
+	localChannelIdle.Unlock()
 	got := <-result
 	assert.Nil(t, got.grant)
 	require.NotNil(t, got.err)

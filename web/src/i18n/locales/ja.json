@@ -9455,7 +9455,10 @@
     "Response code": "レスポンスコード",
     "Response message": "レスポンスメッセージ",
     "Response status": "レスポンスステータス",
-    "Upstream status codes": "上流ステータスコード"
+    "Upstream status codes": "上流ステータスコード",
+    "Key concurrency": "キー同時実行数",
+    "Shared pool": "共有プール",
+    "Shares the channel shared pool": "チャネルの共有プールを共有"
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",

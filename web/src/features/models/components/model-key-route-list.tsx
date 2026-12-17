@@ -92,15 +92,18 @@ export function ModelKeyRouteList(props: {
           })
         const current =
           item.concurrency_current === null
-            ? '-'
+            ? t('Unknown')
             : formatNumber(item.concurrency_current, locale)
-        const limit =
-          !item.concurrency_limit || item.concurrency_limit <= 0
+        const limitKnown = item.concurrency_limit_known !== false
+        const limit = !limitKnown
+          ? t('Unknown')
+          : !item.concurrency_limit || item.concurrency_limit <= 0
             ? '∞'
             : formatNumber(item.concurrency_limit, locale)
-        let scope = t('Unavailable')
+        let scope = t('Unknown')
         if (item.concurrency_scope === 'cluster') scope = t('Cluster')
-        else if (item.concurrency_scope === 'instance') scope = t('Instance')
+        else if (item.concurrency_scope === 'instance')
+          scope = t('Instance')
         const targeted = drag.drop?.targetId === item.entry_id
         const opensChannel = Boolean(props.onOpenChannel)
 
@@ -223,6 +226,16 @@ export function ModelKeyRouteList(props: {
               >
                 {current}/{limit}
               </span>
+              {item.concurrency_pool === 'shared' && (
+                <StatusBadge
+                  label={t('Shared pool')}
+                  variant='neutral'
+                  size='sm'
+                  copyable={false}
+                  showDot={false}
+                  title={t('Shares the channel shared pool')}
+                />
+              )}
               <Tooltip>
                 <TooltipTrigger
                   render={

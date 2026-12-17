@@ -9455,7 +9455,10 @@
     "Response code": "Код ответа",
     "Response message": "Текст ответа",
     "Response status": "Статус ответа",
-    "Upstream status codes": "Коды статуса источника"
+    "Upstream status codes": "Коды статуса источника",
+    "Key concurrency": "Параллелизм ключей",
+    "Shared pool": "Общий пул",
+    "Shares the channel shared pool": "Использует общий пул канала"
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

@@ -2562,7 +2562,7 @@ test('read-only cards preserve status and concurrency', async () => {
   expect(within(keys).getByText('Channel disabled')).toBeVisible()
   expect(within(keys).getByText('Key auto-disabled')).toBeVisible()
   expect(screen.getByText('New')).toBeVisible()
-  expect(screen.getByText('-/5')).toBeVisible()
+  expect(screen.getByText('Unknown/5')).toBeVisible()
   expect(screen.getByText('0/∞')).toBeVisible()
   const handle = screen.getByRole('button', { name: 'Reorder Key Key #1' })
   expect(handle).toBeDisabled()
@@ -2571,6 +2571,71 @@ test('read-only cards preserve status and concurrency', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
+test('routing cards mark an inherited Key shared and never show an unknown limit as unlimited', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    order: {
+      ...initialOrder,
+      items: [
+        {
+          ...firstKey,
+          concurrency_current: 2,
+          concurrency_limit: 10,
+          concurrency_limit_known: true,
+          concurrency_pool: 'shared',
+        },
+        {
+          ...secondKey,
+          concurrency_current: null,
+          concurrency_limit: 0,
+          concurrency_limit_known: false,
+          concurrency_pool: 'key',
+        },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const cards = within(keys).getAllByRole('listitem')
+  expect(within(cards[0]).getByText('2/10')).toBeVisible()
+  expect(within(cards[0]).getByText('Shared pool')).toBeVisible()
+  expect(within(cards[1]).getByText('Unknown/Unknown')).toBeVisible()
+  expect(within(cards[1]).queryByText('Shared pool')).toBeNull()
+})
+
+test('an uncapped Key card shows its count against an open cap, and Unknown when no count is available', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    order: {
+      ...initialOrder,
+      items: [
+        {
+          ...firstKey,
+          concurrency_current: 3,
+          concurrency_limit: 0,
+          concurrency_limit_known: true,
+          concurrency_pool: 'unlimited',
+        },
+        {
+          ...secondKey,
+          concurrency_current: null,
+          concurrency_limit: 0,
+          concurrency_limit_known: true,
+          concurrency_pool: 'unlimited',
+        },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const cards = within(keys).getAllByRole('listitem')
+  expect(within(cards[0]).getByText('3/∞')).toBeVisible()
+  expect(within(cards[1]).getByText('Unknown/∞')).toBeVisible()
+})
 test('a channel edit refreshes the expanded routing cards without a reload', async () => {
   const user = userEvent.setup()
   const { get, client } = renderModelsPage()

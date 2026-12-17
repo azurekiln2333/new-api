@@ -21,9 +21,20 @@ type modelKeyRouteRequest struct {
 
 type modelKeyRouteResponseItem struct {
 	model.ModelKeyRouteItem
-	ConcurrencyCurrent *int   `json:"concurrency_current"`
-	ConcurrencyLimit   int    `json:"concurrency_limit"`
-	ConcurrencyScope   string `json:"concurrency_scope"`
+	ConcurrencyCurrent *int `json:"concurrency_current"`
+	// ConcurrencyLimit is the cap of the pool that admits this Key: the Key's
+	// own positive limit, or the shared channel limit for an inherited Key.
+	// It is 0 for an unlimited pool (explicit-zero Key, inherited Key on an
+	// unlimited channel, or unconfigured) and for an unknown sample; check
+	// ConcurrencyLimitKnown to tell the two apart. A previous response shape
+	// kept it as a plain int, so the value stays numeric for old readers.
+	ConcurrencyLimit      int    `json:"concurrency_limit"`
+	ConcurrencyLimitKnown bool   `json:"concurrency_limit_known"`
+	ConcurrencyScope      string `json:"concurrency_scope"`
+	// ConcurrencyPool is "key" for an independent Key pool, "unlimited" for
+	// an explicit-zero Key, and "shared" for an inherited Key that consumes
+	// the channel's shared pool.
+	ConcurrencyPool string `json:"concurrency_pool"`
 }
 
 func GetModelKeyRouteOrder(c *gin.Context) {
@@ -103,27 +114,74 @@ func writeModelKeyRouteOrder(c *gin.Context, order model.ModelKeyRouteOrder) {
 			}
 		}
 	}
-	channelSamples := service.ReadChannelConcurrency(c.Request.Context(), channelIDs)
-	keySamples := service.ReadChannelKeyConcurrency(c.Request.Context(), channelIDs)
+	// One allocation read feeds one observation, so every routing card reads
+	// the same instant's total, pool and Key counts; an unavailable observation
+	// keeps Current nil instead of a fabricated zero.
+	entriesByChannel, err := model.GetChannelKeyAllocationsForConcurrency(channelIDs)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	concurrencyAllocations := make(map[int][]service.ChannelConcurrencyKeyAllocation, len(channelIDs))
+	for _, channelID := range channelIDs {
+		list := make([]service.ChannelConcurrencyKeyAllocation, 0, len(entriesByChannel[channelID]))
+		for _, entry := range entriesByChannel[channelID] {
+			list = append(list, service.ChannelConcurrencyKeyAllocation{EntryID: entry.Id, MaxConcurrentRequests: entry.MaxConcurrentRequests})
+		}
+		concurrencyAllocations[channelID] = list
+	}
+	snapshots := service.ReadChannelConcurrencySnapshot(c.Request.Context(), channelIDs, concurrencyAllocations)
 	items := make([]modelKeyRouteResponseItem, 0, len(order.Items))
 	for _, item := range order.Items {
-		channelSample := channelSamples[item.ChannelID]
+		snapshot := snapshots[item.ChannelID]
+		// Current is known only when this Key's own pool was observed; an
+		// unavailable observation, or a Key outside the observed allocations,
+		// stays nil instead of a fabricated zero.
 		var current *int
-		if channelSample.Current != nil {
-			if sample, exists := keySamples[item.EntryID]; exists {
-				current = sample.Current
-			} else {
-				zero := 0
-				current = &zero
-			}
+		channelLimit, hasChannel := limits[item.ChannelID]
+		if !hasChannel {
+			channelLimit = 0
 		}
-		limit := limits[item.ChannelID]
-		if item.ConcurrencyOverride != nil {
-			limit = max(0, *item.ConcurrencyOverride)
+		pool := "shared"
+		effective := channelLimit
+		// An inherited Key (nil override) consumes the shared channel pool. On
+		// a channel with no positive shared limit (0 or absent) there is no
+		// shared pool to consume, so the Key is unlimited and reports limit 0,
+		// never a limit-0 shared pool. The pool type and its denominator come
+		// from the same allocation batch the observation sampled, matched by
+		// stable EntryID, so an override changed between the route read and
+		// this sample cannot mix two configurations.
+		if channelLimit <= 0 {
+			pool = "unlimited"
+		}
+		for _, allocation := range concurrencyAllocations[item.ChannelID] {
+			if allocation.EntryID != item.EntryID {
+				continue
+			}
+			if allocation.MaxConcurrentRequests != nil {
+				effective = max(0, *allocation.MaxConcurrentRequests)
+				switch {
+				case effective > 0:
+					pool = "key"
+				default:
+					pool = "unlimited"
+				}
+			}
+			break
+		}
+		for _, key := range snapshot.Keys {
+			if key.EntryID == item.EntryID {
+				// An unlimited pool has an open denominator (∞) and still
+				// shows its observed count when one is available; an absent
+				// count stays nil (Unknown), never a fabricated zero.
+				current = key.Current
+				break
+			}
 		}
 		items = append(items, modelKeyRouteResponseItem{
 			ModelKeyRouteItem: item, ConcurrencyCurrent: current,
-			ConcurrencyLimit: limit, ConcurrencyScope: channelSample.Scope,
+			ConcurrencyLimit: effective, ConcurrencyLimitKnown: true,
+			ConcurrencyScope: snapshot.Scope, ConcurrencyPool: pool,
 		})
 	}
 	common.ApiSuccess(c, struct {

@@ -9455,7 +9455,10 @@
     "Response code": "返回错误码",
     "Response message": "返回消息",
     "Response status": "返回状态码",
-    "Upstream status codes": "上游状态码"
+    "Upstream status codes": "上游状态码",
+    "Key concurrency": "Key 并发",
+    "Shared pool": "共享池",
+    "Shares the channel shared pool": "共享渠道共享池"
   },
   "All audit outcomes": "全部审计结果",
   "AI review: allowed": "AI 审核：放行",

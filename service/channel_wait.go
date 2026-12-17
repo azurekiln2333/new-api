@@ -117,6 +117,17 @@ func newChannelWaitCoordinator(client *redis.Client) *channelWaitCoordinator {
 	return &channelWaitCoordinator{client: client, busy: make(map[int]*channelUpstreamGate), poolBusy: make(map[channelCapacityPool]*channelUpstreamGate), wake: make(chan struct{}, 1)}
 }
 
+// Lock order: localChannelIdle -> localChannelCapacity -> localChannelPools,
+// and localChannelIdle -> c.mu for the local coordinator's entries and
+// their mutable candidate lists. Queue registration, cancel/remove,
+// dispatch and local admission (including the same-pool waiter check) all
+// hold localChannelIdle before touching entries or candidates. c.mu remains
+// the inner lock: tryLocal runs under it while dispatch holds
+// localChannelIdle, so it never takes a second lease or localChannelIdle
+// again. A lease release notifies without localChannelIdle; the queue loop
+// re-runs once the lock is free.
+var localChannelIdle sync.Mutex
+
 var localChannelWait = newChannelWaitCoordinator(nil)
 var redisChannelWait = struct {
 	sync.Mutex
@@ -231,7 +242,17 @@ func (w *ChannelWaiter) Wait(ctx context.Context, candidates []ChannelWaitCandid
 	waitCtx, entryCancel = context.WithCancel(waitCtx)
 	defer entryCancel()
 	entry := &channelWaitEntry{id: w.ticketID, sequence: w.sequence, userID: w.userID, ctx: waitCtx, cancel: entryCancel, leaseCtx: ctx, deadline: deadline, candidates: slices.Clone(candidates), result: make(chan channelWaitResult, 1)}
-	if apiErr := w.coordinator.register(entry, w.maxTotal, w.maxUser); apiErr != nil {
+	if w.coordinator.client == nil {
+		// Serializes local registration with cancel/remove, dispatch and
+		// local admission: entries and their candidate lists are only read or
+		// written while localChannelIdle is held. c.mu stays the inner lock.
+		localChannelIdle.Lock()
+		apiErr := w.coordinator.register(entry, w.maxTotal, w.maxUser)
+		localChannelIdle.Unlock()
+		if apiErr != nil {
+			return nil, apiErr
+		}
+	} else if apiErr := w.coordinator.register(entry, w.maxTotal, w.maxUser); apiErr != nil {
 		return nil, apiErr
 	}
 	w.sequence = entry.sequence
@@ -372,6 +393,10 @@ func (c *channelWaitCoordinator) register(entry *channelWaitEntry, maxTotal, max
 }
 
 func (c *channelWaitCoordinator) remove(entry *channelWaitEntry) {
+	if c.client == nil {
+		localChannelIdle.Lock()
+		defer localChannelIdle.Unlock()
+	}
 	c.mu.Lock()
 	index := slices.Index(c.entries, entry)
 	if index == -1 {
@@ -416,7 +441,19 @@ func (c *channelWaitCoordinator) run() {
 		}
 		c.renewTickets()
 		c.mu.Lock()
-		diagnostics := c.dispatchLocked(time.Now())
+		var diagnostics []channelWaitDispatchFailure
+		if c.client == nil {
+			if localChannelIdle.TryLock() {
+				diagnostics = c.dispatchLocked(time.Now(), true)
+				localChannelIdle.Unlock()
+			} else {
+				// A concurrent local admission/registration holds localChannelIdle
+				// briefly; skip this tick without touching entries or candidates.
+				diagnostics = c.dispatchLocked(time.Now(), false)
+			}
+		} else {
+			diagnostics = c.dispatchLocked(time.Now(), true)
+		}
 		empty := len(c.entries) == 0
 		if empty {
 			c.running = false
@@ -514,10 +551,12 @@ func ShutdownChannelWaiters(ctx context.Context) {
 			_, _ = pipe.Exec(shutdownContext)
 		}
 	}
+	localChannelIdle.Lock()
 	localChannelWait.mu.Lock()
 	localEntries := append([]*channelWaitEntry(nil), localChannelWait.entries...)
 	localChannelWait.entries = nil
 	localChannelWait.mu.Unlock()
+	localChannelIdle.Unlock()
 	releaseEntries(localChannelWait, localEntries)
 	localChannelWait.notify()
 	// The Redis wait coordinator is keyed by client pointer. Detached test
@@ -556,11 +595,11 @@ func channelWaitEntryKeys(entry *channelWaitEntry) []string {
 	return keys
 }
 
-func (c *channelWaitCoordinator) dispatchLocked(now time.Time) []channelWaitDispatchFailure {
+func (c *channelWaitCoordinator) dispatchLocked(now time.Time, admitReady bool) []channelWaitDispatchFailure {
 	if slices.ContainsFunc(c.entries, func(entry *channelWaitEntry) bool {
 		return slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 })
 	}) {
-		pending := c.dispatchPoolEntriesLocked(now)
+		pending := c.dispatchPoolEntriesLocked(now, admitReady)
 		defer func() { c.entries = append(c.entries, pending...) }()
 	}
 	if len(c.entries) == 0 {
@@ -580,6 +619,12 @@ func (c *channelWaitCoordinator) dispatchLocked(now time.Time) []channelWaitDisp
 			for _, candidate := range entry.candidates {
 				if blocked[candidate.ChannelID] {
 					continue
+				}
+				if !admitReady {
+					// The dispatch loop could not take localChannelIdle; skip this
+					// tick and retry on the next wake or timer without modifying
+					// candidates.
+					break
 				}
 				grant = c.tryLocal(entry, candidate, now)
 				if grant != nil {
@@ -614,13 +659,24 @@ func (c *channelWaitCoordinator) tryLocal(entry *channelWaitEntry, candidate Cha
 		limit = *candidate.Settings.MaxConcurrentRequests
 	}
 	localChannelCapacity.Lock()
-	if limit > 0 && localChannelCapacity.active[candidate.ChannelID] >= limit {
+	lease := newChannelCapacityLease(entry.leaseCtx, candidate.ChannelID)
+	lease.memoryAdmitted = true
+	localChannelPools.Lock()
+	if limit > 0 && localChannelPools.poolLimitReachedLocked(candidate.ChannelID, lease.pool, limit) {
+		localChannelPools.Unlock()
 		localChannelCapacity.Unlock()
 		return nil
 	}
+	// A legacy queue grant is a channel-path attempt: one channel-path slot
+	// (the shared pool) and one channel total. Its Key attribution, when the
+	// request carries a selected allocation, binds later through
+	// AttributeSelectedKey.
+	localChannelPools.admitLocked(candidate.ChannelID, nil, nil)
+	lease.localDirect = true
 	localChannelCapacity.active[candidate.ChannelID]++
+	lease.localTotal = true
+	localChannelPools.Unlock()
 	localChannelCapacity.Unlock()
-	lease := newChannelCapacityLease(entry.leaseCtx, candidate.ChannelID)
 	lease.waitCoordinator = c
 	if gate != nil {
 		gate.probe = entry.id
@@ -960,7 +1016,7 @@ func (c *channelWaitCoordinator) scheduleDispatchCleanup(failure channelWaitDisp
 	}()
 }
 
-// Called with localChannelWait.mu held, before the ordinary local admission
+// Called with localChannelIdle held, before the ordinary local admission
 // counter lock. A newcomer cannot consume a slot promised to existing waiters.
 func localChannelHasWaiters(channelID int) bool {
 	for _, entry := range localChannelWait.entries {
