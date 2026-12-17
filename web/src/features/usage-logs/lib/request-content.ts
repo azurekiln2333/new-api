@@ -21,7 +21,40 @@ For commercial licensing, please contact support@quantumnous.com
  * the payload the detail endpoint returns. Nothing here stores the prompt in a
  * list record; the text is fetched only while an authorized detail is open.
  */
-import type { RequestContentMetadata, RequestPluginAdminStep } from '../types'
+import type {
+  LogOtherData,
+  RequestContentMetadata,
+  RequestPluginAdminStep,
+} from '../types'
+
+/**
+ * What request processing concluded about a request, as administrators see it:
+ * - `blocked`: a rule or a review policy stopped the request.
+ * - `suspect`: a keyword hit was let through, or the review judged the request
+ *   violating or uncertain and it was let through.
+ * - `review_failed`: the review could not return a usable decision.
+ * - `allowed`: the review returned an allowed verdict.
+ * - `processed`: a request plugin changed or found request content.
+ * Nothing is derived from a regular user's log payload: `hit_action`,
+ * `judgment`, `released` and `review` exist under `admin_info` only.
+ */
+export type LogAuditState =
+  | 'blocked'
+  | 'suspect'
+  | 'review_failed'
+  | 'allowed'
+  | 'reviewed'
+  | 'processed'
+
+export interface LogAuditSummary {
+  state: LogAuditState
+  /** Independent rule evidence (keyword findings) let through. */
+  observedHits: number
+  /** Steps whose review did not return a usable verdict. */
+  reviewFailed: boolean
+  /** Steps whose review flagged the request and were let through. */
+  reviewHits: number
+}
 
 /**
  * Counts the request processing steps whose rule let a matched request
@@ -30,7 +63,252 @@ import type { RequestContentMetadata, RequestPluginAdminStep } from '../types'
  * carries one.
  */
 export function countObservedHits(steps: RequestPluginAdminStep[]): number {
-  return steps.filter((step) => step.hit_action === 'observe').length
+  return steps.filter(isObservedRuleHit).length
+}
+
+export type ReviewVerdictState = 'violates' | 'allowed' | 'suspected' | 'unknown'
+
+/** Normalize display aliases without changing any stored verdict. */
+export function getReviewVerdictState(
+  verdict: string | undefined
+): ReviewVerdictState {
+  const normalized = (verdict ?? '').trim().toLowerCase()
+  if (['violates', 'violation', 'violated'].includes(normalized)) return 'violates'
+  if (['allowed', 'allow', 'pass', 'passed', 'safe'].includes(normalized)) {
+    return 'allowed'
+  }
+  if (['uncertain', 'review', 'suspected'].includes(normalized)) return 'suspected'
+  return 'unknown'
+}
+
+/**
+ * The review judgment of one stored step, judged the way the server's log
+ * audit filter judges it: the stored `judgment` first, then the review record.
+ *
+ * - `rejected`: the review judged the request violating.
+ * - `uncertain`: the review returned an uncertain verdict.
+ * - `unknown`: the review returned an enum this build does not know; the raw
+ *   value is kept for display.
+ * - `allowed`: the review allowed the request.
+ * - `failed`: the review could not return a usable verdict (`review_failed`,
+ *   `invalid_verdict`, a recorded failure, or a review record without a usable
+ *   verdict).
+ */
+export type ReviewVerdict =
+  | 'rejected'
+  | 'uncertain'
+  | 'unknown'
+  | 'allowed'
+  | 'failed'
+
+/**
+ * The review judgment of a step, or null when the step holds no review. Only
+ * the review's own fields are read: what was done with the request is
+ * `getAuditOutcomes`.
+ */
+export function getReviewVerdict(
+  step: Pick<RequestPluginAdminStep, 'judgment' | 'review'>
+): ReviewVerdict | null {
+  switch (step.judgment) {
+    case 'confirmed':
+      return 'rejected'
+    case 'review_passed':
+      return 'allowed'
+    case 'review_failed':
+    case 'invalid_verdict':
+      return 'failed'
+  }
+  if (!step.review) return null
+  if (step.review.failure) return 'failed'
+  switch (getReviewVerdictState(step.review.verdict)) {
+    case 'violates':
+      return 'rejected'
+    case 'allowed':
+      return 'allowed'
+    case 'suspected':
+      return 'uncertain'
+    case 'unknown':
+      return step.review.verdict?.trim() ? 'unknown' : 'failed'
+  }
+}
+
+/** Whether a review verdict is one the review itself flagged as suspect. */
+export function isFlaggedReviewVerdict(verdict: ReviewVerdict | null) {
+  return verdict === 'rejected' || verdict === 'uncertain'
+}
+
+/** Whether a step holds a review record: only those form the audit summary. */
+export function isAuditStep(step: RequestPluginAdminStep): boolean {
+  return step.plugin === 'request-filter' && Boolean(step.review)
+}
+
+function hasHitAction(step: RequestPluginAdminStep) {
+  return step.hit_action === 'reject' || step.hit_action === 'observe'
+}
+
+/** Whether a request-filter step carries a keyword-list finding. */
+export function hasKeywordFinding(step: RequestPluginAdminStep): boolean {
+  if (step.rule === 'keywords' || step.rule_id === 'keywords') return true
+  return (step.findings ?? []).some((finding) => finding.rule === 'keywords')
+}
+
+export interface AuditStepOutcomes {
+  /** A keyword or rule hit stopped the request. */
+  blocked: boolean
+  /** The review's policy stopped the request. */
+  blockedByReview: boolean
+  /** Independent rule evidence (a keyword hit) was let through. */
+  observed: boolean
+  /** The review let the request through after a violating, uncertain or failed verdict. */
+  releasedByReview: boolean
+  /** The review judgment, or null when the step holds no review. */
+  verdict: ReviewVerdict | null
+}
+
+/**
+ * The audit outcomes of one stored step, mirroring the server's log audit
+ * filter: only request-filter steps count, the keyword outcome and the review
+ * verdict are judged independently, and a reply check's stop or a legacy
+ * request-filter reject without `hit_action` (or any request-filter stop
+ * without a hit action) is a keyword block. What was done to the request is
+ * read from the recorded `released` flag first, then from the action. A step
+ * without a review never counts as a review hit: its observe action is a
+ * plain rule hit let through.
+ */
+export function getAuditOutcomes(
+  step: RequestPluginAdminStep
+): AuditStepOutcomes {
+  const verdict = getReviewVerdict(step)
+  let blocked = false
+  let keywordHit = false
+  if (step.plugin === 'request-filter') {
+    if (step.stage === 'reply') {
+      blocked = step.action === 'stop'
+    } else if (step.action !== 'fail') {
+      const hit =
+        !hasHitAction(step) && step.action === 'reject'
+          ? 'reject'
+          : step.hit_action
+      if (hit === 'reject') blocked = true
+      else if (hit === 'observe') keywordHit = step.action !== 'reject'
+      else if (hasKeywordFinding(step)) {
+        if (step.action === 'reject') blocked = true
+        else keywordHit = true
+      }
+    }
+  }
+  // What was done to the request is read from the recorded execution facts:
+  // `released` when the relay wrote it, otherwise the action. A review can
+  // only stop or release its own step; whether it flagged the request is the
+  // verdict, never a block by itself.
+  const released =
+    step.released ?? (step.action !== 'reject' && step.action !== 'stop')
+  const blockedByReview = !blocked && !released && verdict !== null
+  // A review released the request after it flagged it or could not decide; a
+  // passed review is `allowed`, and an unknown verdict is shown as recorded.
+  const releasedByReview =
+    verdict !== null && released && verdict !== 'allowed'
+  // Observed counts independent rule evidence let through; a review's own
+  // release is `releasedByReview`, not a rule hit. A keyword hit stopped by
+  // the review's own reject action is not a keyword block either.
+  const observed =
+    keywordHit && !blocked && !(verdict !== null && !released)
+  return {
+    blocked,
+    blockedByReview,
+    observed,
+    releasedByReview,
+    verdict,
+  }
+}
+
+/** Whether a step stopped the request: a keyword block or a stopped review. */
+export function isAuditBlocked(step: RequestPluginAdminStep): boolean {
+  const { blocked, blockedByReview } = getAuditOutcomes(step)
+  return blocked || blockedByReview
+}
+
+/** Whether a step is a keyword hit that was let through without a review. */
+export function isObservedRuleHit(step: RequestPluginAdminStep): boolean {
+  return getAuditOutcomes(step).observed
+}
+
+/**
+ * The review step an administrator reads first: a blocked one, otherwise a
+ * violating verdict, uncertain, failed, unknown, allowed, then any review.
+ * Only request-filter steps with a review record are considered.
+ */
+export function findAuditReviewStep(
+  steps: RequestPluginAdminStep[]
+): RequestPluginAdminStep | undefined {
+  const reviews = steps.filter(isAuditStep)
+  const withVerdict = (test: (verdict: ReviewVerdict | null) => boolean) =>
+    reviews.find((step) => test(getReviewVerdict(step)))
+  return (
+    reviews.find(isAuditBlocked) ??
+    withVerdict((verdict) => verdict === 'rejected') ??
+    withVerdict((verdict) => verdict === 'uncertain') ??
+    withVerdict((verdict) => verdict === 'failed') ??
+    withVerdict((verdict) => verdict === 'unknown') ??
+    withVerdict((verdict) => verdict === 'allowed') ??
+    reviews.at(-1)
+  )
+}
+
+/**
+ * The single status an administrator's log list and details state for a
+ * request:
+ *
+ * - `blocked`: a rule or a review policy stopped the request.
+ * - `suspect`: a keyword hit was let through, or the review judged it
+ *   violating or uncertain and it was let through.
+ * - `review_failed`: the review could not return a usable verdict and the
+ *   request went through.
+ * - `allowed`: the review returned an allowed verdict.
+ * - `processed`: a request plugin changed the request or found content.
+ *
+ * A keyword hit let through keeps `suspect` beside an allowed or failed
+ * review; the review verdict is shown separately. The audit summary covers
+ * request-filter steps with a review record; the raw steps of every plugin
+ * stay listed in the details. Nothing is derived from a regular user's log
+ * payload: `hit_action`, `judgment`, `released` and `review` exist under
+ * `admin_info` only.
+ */
+export function summarizeLogAudit(
+  adminInfo: LogOtherData['admin_info'] | undefined
+): LogAuditSummary | null {
+  const steps = adminInfo?.request_plugins ?? []
+  if (steps.length === 0) return null
+  const auditSteps = steps.filter(isAuditStep)
+  if (auditSteps.length === 0) return null
+  const outcomes = auditSteps.map(getAuditOutcomes)
+  const observedHits = outcomes.filter((item) => item.observed).length
+  const reviewHits = outcomes.filter(
+    (item) =>
+      item.releasedByReview &&
+      (isFlaggedReviewVerdict(item.verdict) || item.verdict === 'unknown')
+  ).length
+  const reviewFailed = outcomes.some(
+    (item) =>
+      item.verdict === 'failed' &&
+      (item.releasedByReview || item.blockedByReview)
+  )
+  const counts = { observedHits, reviewHits, reviewFailed }
+  if (outcomes.some((item) => item.blocked || item.blockedByReview)) {
+    return { ...counts, state: 'blocked' }
+  }
+  if (observedHits > 0 || reviewHits > 0) return { ...counts, state: 'suspect' }
+  if (reviewFailed) return { ...counts, state: 'review_failed' }
+  if (auditSteps.some((step) => getReviewVerdict(step) === 'allowed')) {
+    return { ...counts, state: 'allowed' }
+  }
+  const processed = steps.some(
+    (step) =>
+      (step.effects ?? 0) > 0 ||
+      (step.plugin !== 'request-filter' && Boolean(step.findings?.length))
+  )
+  if (processed) return { ...counts, state: 'processed' }
+  return null
 }
 
 /**

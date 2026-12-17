@@ -100,6 +100,7 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
+import { summarizeLogAudit } from '../../lib/request-content'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
 import {
   getLogTypeConfig,
@@ -116,6 +117,7 @@ import {
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import {
+  LogAuditDetails,
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
@@ -1243,6 +1245,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         ) : null}
 
+        {props.isAdmin && summarizeLogAudit(adminInfo) ? (
+          <DetailSection label={t('Security review and prohibited words')}>
+            <LogAuditDetails adminInfo={adminInfo} />
+          </DetailSection>
+        ) : null}
+
         {props.isAdmin && adminInfo?.request_plugins?.length ? (
           <DetailSection label={t('Request processing steps')}>
             <RequestPluginAdminSteps steps={adminInfo.request_plugins} />
@@ -1646,6 +1654,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <RequestPluginRecord
               items={other.request_plugins}
               loadIcons={props.isRoot}
+              isAdmin={props.isAdmin}
             />
           </DetailSection>
         ) : null}

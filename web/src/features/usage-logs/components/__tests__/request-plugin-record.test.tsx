@@ -37,6 +37,7 @@ import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
 
 import type { UsageLog } from '../../data/schema'
+import { useAuthStore } from '@/stores/auth-store'
 import type {
   LogOtherData,
   RequestPluginAdminStep,
@@ -215,6 +216,13 @@ test.each([true, false])(
             instance: 'rp_review',
             plugin: 'request-filter',
             stage: 'ingress',
+            action: 'continue',
+            hit_action: 'observe',
+            judgment: 'review_failed',
+            released: true,
+            findings: [
+              { rule: 'keywords', category: 'malware', count: 1 },
+            ],
             review: {
               model: 'deepseek-v4.1-flash',
               verdict: 'violates',
@@ -236,20 +244,35 @@ test.each([true, false])(
         />
       )
     )
-    expect(screen.getByText('Matched').parentElement).toHaveTextContent(
-      'malware'
-    )
     if (isAdmin) {
-      expect(screen.getByText('Review model').parentElement).toHaveTextContent(
-        'deepseek-v4.1-flash'
+      // The matched keyword is shown as recorded, never as a counting word.
+      const matched = screen.getAllByText('Matched')[0].parentElement
+      expect(matched).toHaveTextContent('Matchedmalware')
+      expect(matched).not.toHaveTextContent('Malware × 1')
+      expect(screen.queryByText('Malware × 1')).toBeNull()
+      // The summary names the failure recorded by the step; the step keeps
+      // the stored verdict, the category and the failure reason.
+      const verdictRows = screen.getAllByText('Review verdict')
+      expect(verdictRows[0].parentElement).toHaveTextContent(
+        'Review verdictReview failed'
+      )
+      expect(verdictRows[1].parentElement).toHaveTextContent(
+        'Review verdictAI: Violates'
       )
       expect(
-        screen.getByText('Review verdict').parentElement
-      ).toHaveTextContent('violates')
+        screen.getAllByText('Review model')[0].parentElement
+      ).toHaveTextContent('deepseek-v4.1-flash')
       expect(
-        screen.getByText('Review failure').parentElement
+        screen.getAllByText('Review failure')[0].parentElement
       ).toHaveTextContent('rate_limited')
+      expect(
+        screen.getAllByText('Review category')[0].parentElement
+      ).toHaveTextContent('Malware')
     } else {
+      expect(screen.queryByText('Matched')).toBeNull()
+      expect(screen.queryByText('Matched words')).toBeNull()
+      expect(screen.queryByText('malware')).toBeNull()
+      expect(screen.queryByText('Malware × 1')).toBeNull()
       expect(screen.queryByText('Review model')).toBeNull()
       expect(screen.queryByText('deepseek-v4.1-flash')).toBeNull()
       expect(screen.queryByText('rate_limited')).toBeNull()
@@ -424,7 +447,7 @@ test.each([
   { words: 'internal use only, Project Falcon', count: 2 },
   { words: 'keywords', count: 1 },
 ])(
-  'a keyword match shows its rule and matched words: $words',
+  'a regular user does not see request-filter matched words or rules: $words',
   ({ words, count }) => {
     render(
       withClient(
@@ -448,13 +471,9 @@ test.each([
       )
     )
 
-    expect(screen.getByText('Matched').parentElement).toHaveTextContent(
-      `Matched${words}`
-    )
-    expect(screen.getByText('Rules').parentElement).toHaveTextContent(
-      'Ruleskeywords'
-    )
-    // The words are not counted again as a finding category.
+    expect(screen.queryByText('Matched')).toBeNull()
+    expect(screen.queryByText('Rules')).toBeNull()
+    expect(screen.queryByText(words)).toBeNull()
     expect(screen.queryByText('Findings')).toBeNull()
   }
 )
@@ -910,14 +929,33 @@ describe('D9 detail boundary and overflow', () => {
         plugin: 'request-filter',
         stage: 'ingress',
         hit_action: 'observe',
+        judgment: 'review_passed',
+        released: true,
+        review: { model: 'gpt-judge', verdict: 'allowed' },
+        findings: [{ rule: 'keywords', category: words, count: 1 }],
+      },
+      {
+        instance: 'rp_words_too',
+        plugin: 'request-filter',
+        stage: 'ingress',
+        hit_action: 'observe',
         findings: [{ rule: 'keywords', category: words, count: 1 }],
       },
     ])
 
-    const value = screen.getByText(words, { exact: true })
-    expect(value).toBeVisible()
-    expect(value.textContent).toBe(words)
-    expect(value).toHaveClass('min-w-0', 'break-all')
+    // The summary row above the steps repeats the word as a Badge; the step
+    // rows list it in a Matched row, and each must wrap it without truncation.
+    const badges = screen.getAllByText(words, { exact: true })
+    expect(badges.length).toBeGreaterThan(1)
+    const matchedRows = screen
+      .getAllByText('Matched')
+      .map((label) => label.nextElementSibling)
+      .filter((row): row is HTMLElement => row != null)
+    expect(matchedRows).toHaveLength(2)
+    for (const row of matchedRows) {
+      expect(row).toHaveTextContent(words)
+      expect(row).toHaveClass('min-w-0', 'break-all')
+    }
     expect(screen.queryByText('Findings')).toBeNull()
   })
 
@@ -1042,5 +1080,1170 @@ describe('D9 detail locale regression', () => {
     expect(screen.getByText('Findings').parentElement).toHaveTextContent(
       'FindingsEmail address × 1,500'
     )
+  })
+})
+
+describe('log audit status and AI review display', () => {
+  function AdminModelCell(props: {
+    other?: LogOtherData
+    admin?: boolean
+  }) {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: props.admin === false ? 'user' : 'root',
+      role: props.admin === false ? 1 : 100,
+    })
+    const table = useReactTable({
+      data: [makeLog(props.other)],
+      columns: useCommonLogsColumns(props.admin !== false, false),
+      getCoreRowModel: getCoreRowModel(),
+    })
+    const cell = table
+      .getRowModel()
+      .rows[0].getAllCells()
+      .find((item) => item.column.id === 'model_name')
+    if (!cell) throw new Error('The log list must have a model column')
+    return <>{flexRender(cell.column.columnDef.cell, cell.getContext())}</>
+  }
+
+  afterEach(() => {
+    useAuthStore.getState().auth.reset()
+  })
+
+  const reviewStep = (
+    review: NonNullable<RequestPluginAdminStep['review']>,
+    extra: Partial<RequestPluginAdminStep> = {}
+  ): RequestPluginAdminStep => ({
+    instance: 'rp_review',
+    plugin: 'request-filter',
+    stage: 'ingress',
+    // A review step in the stored format carries its instance, plugin and
+    // stage: the audit helper only judges request-filter steps.
+    ...extra,
+    review,
+  })
+
+  test('a blocked request shows one danger badge in the administrator list', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_reject',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  hit_action: 'reject',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Blocked')).toBeVisible()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    // The blocked badge is not a processed badge: nothing rewrote the request.
+    expect(screen.queryByText('Processed')).toBeNull()
+    expect(screen.queryByText('forbidden-term')).toBeNull()
+  })
+
+  test('a keyword hit the rule let through shows a suspect hit and no processed mark', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            request_plugins: [
+              {
+                plugin: 'request-filter',
+                name: 'Request filter',
+                stage: 'ingress',
+                findings: [{ rule: 'keywords', category: 'forbidden-term', count: 1 }],
+              },
+            ],
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_observe',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  hit_action: 'observe',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    // A keyword hit that was let through did not rewrite the request.
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('an allowed review the relay released shows AI Allowed and no suspect hit', async () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', verdict: 'allowed', policy: 'allow' },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'review_passed',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    const badge = screen.getByText('AI: Allowed')
+    expect(badge).toBeVisible()
+    // A passed review is no suspect hit; the request was let through safely.
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    // Allowed is a review outcome: it is not "Processed" besides.
+    expect(screen.queryByText('Processed')).toBeNull()
+    await userEvent.hover(badge)
+    expect(
+      await screen.findByText(
+        'Request review: request-filter · gpt-judge · Allowed'
+      )
+    ).toBeInTheDocument()
+  })
+
+  test('an allowed review beside a real rule hit keeps the real suspect hit', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', verdict: 'allowed', policy: 'allow' },
+                  {
+                    hit_action: 'observe',
+                    judgment: 'review_passed',
+                    released: true,
+                  }
+                ),
+                {
+                  instance: 'rp_release',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  hit_action: 'observe',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Allowed')).toBeVisible()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+  })
+
+  test('a violating review shows a danger AI badge and a suspect hit when let through', async () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    verdict: 'violates',
+                    category: 'malware',
+                    policy: 'allow',
+                  },
+                  {
+                    hit_action: 'observe',
+                    judgment: 'confirmed',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Violates')).toBeVisible()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a released failed review shows AI Review failed and no suspect hit', async () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    failure: 'rate_limited',
+                    policy: 'allow',
+                  },
+                  {
+                    hit_action: 'observe',
+                    judgment: 'review_failed',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    const badge = screen.getByText('AI: Review failed')
+    expect(badge).toBeVisible()
+    expect(screen.queryByText('AI: Allowed')).toBeNull()
+    expect(screen.queryByText('AI: Violates')).toBeNull()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+    await userEvent.hover(badge)
+    expect(
+      await screen.findByText(
+        'Request review: request-filter · gpt-judge · Review failed'
+      )
+    ).toBeInTheDocument()
+  })
+
+  test('a failed review beside a real rule hit keeps the real suspect hit', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    failure: 'rate_limited',
+                    policy: 'allow',
+                  },
+                  {
+                    hit_action: 'observe',
+                    judgment: 'review_failed',
+                    released: true,
+                  }
+                ),
+                {
+                  instance: 'rp_release',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  hit_action: 'observe',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Review failed')).toBeVisible()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+  })
+
+  test('a failed review that blocked the request shows Blocked and no suspect hit', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    failure: 'timeout',
+                    policy: 'reject',
+                  },
+                  {
+                    hit_action: 'reject',
+                    judgment: 'review_failed',
+                    released: false,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Blocked')).toBeVisible()
+    expect(screen.getByText('AI: Review failed')).toBeVisible()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a keyword hit let through with a review pass is a suspect hit beside AI Allowed', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', verdict: 'allowed', policy: 'allow' },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'review_passed',
+                    released: true,
+                    findings: [
+                      { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                    ],
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    // The keyword hit was reviewed and passed, but a keyword hit is still a
+    // suspect hit on its own.
+    expect(screen.getByText('AI: Allowed')).toBeVisible()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a keyword hit let through with a review failure is a suspect hit beside AI Review failed', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', failure: 'timeout', policy: 'allow' },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'review_failed',
+                    released: true,
+                    findings: [
+                      { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                    ],
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Review failed')).toBeVisible()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a confirmed violating review that was rejected shows the block and the verdict', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    verdict: 'violates',
+                    category: 'malware',
+                    policy: 'reject',
+                  },
+                  {
+                    action: 'reject',
+                    hit_action: 'reject',
+                    judgment: 'confirmed',
+                    released: false,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Blocked')).toBeVisible()
+    expect(screen.getByText('AI: Violates')).toBeVisible()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a regular user never sees the audit badges or the AI review verdict', () => {
+    // A regular user's payload has no admin_info (the server strips it). Even
+    // if a row rendered one, the list marker must not expose the verdict.
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    verdict: 'violates',
+                    category: 'malware',
+                    policy: 'reject',
+                  },
+                  { hit_action: 'reject', judgment: 'confirmed' }
+                ),
+              ],
+            },
+          }}
+          admin={false}
+        />
+      )
+    )
+
+    for (const privateText of [
+      'Blocked',
+      'Suspect hit',
+      'Processed',
+      'AI: Violates',
+      'AI: Allowed',
+      'AI: Review failed',
+      'gpt-judge',
+    ]) {
+      expect(screen.queryByText(privateText)).toBeNull()
+    }
+    // The list never shows the matched word, whatever the row renders.
+    expect(document.body.textContent).not.toMatch(
+      /forbidden-term|malware|gpt-judge|AI:/
+    )
+  })
+
+  test.each([
+    { verdict: 'violates', label: 'Violates' },
+    { verdict: 'allowed', label: 'Allowed' },
+  ])('the detail summary words the $verdict verdict as $label', ({ verdict, label }) => {
+    const reviewing = reviewStep(
+      {
+        model: 'gpt-judge',
+        verdict,
+        category: verdict === 'violates' ? 'malware' : 'none',
+        policy: verdict === 'violates' ? 'reject' : 'allow',
+      },
+      verdict === 'violates'
+        ? { hit_action: 'reject', judgment: 'confirmed' }
+        : { hit_action: 'observe', judgment: 'review_passed', released: true }
+    )
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [reviewing],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(screen.getByText('Security review and prohibited words')).toBeVisible()
+    expect(
+      screen.getAllByText('Review verdict')[0].parentElement
+    ).toHaveTextContent(label)
+    // The summary row is the first Review verdict row (the step rows follow).
+    expect(screen.getAllByText(label)[0]).toBeVisible()
+    expect(screen.getAllByText('Review model')[0].parentElement).toHaveTextContent(
+      'gpt-judge'
+    )
+    if (verdict === 'violates') {
+      expect(
+        screen.getAllByText('Review category')[0].parentElement
+      ).toHaveTextContent('Malware')
+    } else {
+      // `none` is not a meaningful category for an allowed verdict.
+      expect(screen.queryByText('Review category')).toBeNull()
+    }
+  })
+
+  test('a detail summary never shows an unknown verdict as a blank line', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep({ model: 'gpt-judge', verdict: 'custom-verdict' }),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(
+      screen.getAllByText('Review verdict')[0].parentElement
+    ).toHaveTextContent('custom-verdict')
+  })
+
+  test('the detail summary shows the review policy, truncated input and reused result', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    verdict: 'violates',
+                    category: 'malware',
+                    policy: 'allow',
+                    truncated: true,
+                    reused: true,
+                  },
+                  { judgment: 'confirmed', released: true, hit_action: 'observe' }
+                ),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(screen.getByText('Audit verdict').parentElement).toHaveTextContent(
+      'Audit verdictSuspect hit'
+    )
+    expect(screen.getByText('Handling').parentElement).toHaveTextContent(
+      'Released'
+    )
+    expect(
+      screen.getAllByText('Review policy')[0].parentElement
+    ).toHaveTextContent('Review policyAllow')
+    expect(
+      screen.getAllByText('Truncated review input').length
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Reused review result').length
+    ).toBeGreaterThan(0)
+  })
+
+  test('a keyword hit lists the matched words and rule in the detail summary', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_kw',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  rule: 'no-secrets',
+                  hit_action: 'reject',
+                  findings: [
+                    {
+                      rule: 'keywords',
+                      category: 'forbidden-term, second-term',
+                      count: 2,
+                    },
+                  ],
+                },
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(screen.getByText('Matched words').parentElement).toHaveTextContent(
+      'forbidden-term, second-term'
+    )
+    expect(screen.getByText('Matched rule').parentElement).toHaveTextContent(
+      'Matched ruleno-secrets'
+    )
+    expect(screen.getByText('Audit verdict').parentElement).toHaveTextContent(
+      'Audit verdictBlocked'
+    )
+  })
+
+  test('a detail summary is never rendered for a regular user', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    verdict: 'violates',
+                    category: 'malware',
+                    policy: 'reject',
+                  },
+                  { hit_action: 'reject', judgment: 'confirmed' }
+                ),
+              ],
+            },
+          })}
+          isAdmin={false}
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(
+      screen.queryByText('Security review and prohibited words')
+    ).toBeNull()
+    expect(screen.queryByText('Audit verdict')).toBeNull()
+    expect(screen.queryByText('gpt-judge')).toBeNull()
+    expect(screen.queryByText('violates')).toBeNull()
+    expect(screen.queryByText('Malware')).toBeNull()
+  })
+
+  test('a released review failure is a review outcome, never not recorded and never blocked', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', failure: 'timeout', policy: 'allow' },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'review_failed',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    // The summary and the stored step both state the failure.
+    const verdictRows = screen.getAllByText('Review verdict')
+    expect(verdictRows.length).toBe(2)
+    for (const row of verdictRows) {
+      expect(row.parentElement).toHaveTextContent('Review failed')
+    }
+    const auditVerdict = screen.getByText('Audit verdict').parentElement
+    expect(auditVerdict).toHaveTextContent('Audit verdictReview failed')
+    expect(auditVerdict).not.toHaveTextContent('Blocked')
+    expect(screen.getByText('Handling').parentElement).toHaveTextContent(
+      'Released'
+    )
+  })
+
+  test('a legacy released review failure without released is not reported as blocked', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', failure: 'timeout', policy: 'allow' },
+                  { action: 'continue', hit_action: 'observe' }
+                ),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    const auditVerdict = screen.getByText('Audit verdict').parentElement
+    expect(auditVerdict).toHaveTextContent('Audit verdictReview failed')
+    expect(auditVerdict).not.toHaveTextContent('Blocked')
+    expect(
+      screen.getAllByText('Review verdict')[0].parentElement
+    ).toHaveTextContent('Review failed')
+    expect(screen.getByText('Handling').parentElement).toHaveTextContent(
+      'Released'
+    )
+  })
+
+  test('an invalid verdict is a review failure in the detail summary too', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  {
+                    model: 'gpt-judge',
+                    failure: 'invalid_verdict',
+                    policy: 'allow',
+                  },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'invalid_verdict',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    const auditVerdict = screen.getByText('Audit verdict').parentElement
+    expect(auditVerdict).toHaveTextContent('Audit verdictReview failed')
+    expect(auditVerdict).not.toHaveTextContent('Blocked')
+    expect(
+      screen.getAllByText('Review verdict')[0].parentElement
+    ).toHaveTextContent('Review failed')
+    expect(screen.getByText('Handling').parentElement).toHaveTextContent(
+      'Released'
+    )
+  })
+
+  test('a released failed review lists the failure in the administrator list instead of Blocked', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', failure: 'timeout', policy: 'allow' },
+                  {
+                    action: 'continue',
+                    hit_action: 'observe',
+                    judgment: 'review_failed',
+                    released: true,
+                  }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Review failed')).toBeVisible()
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a legacy keyword hit let through without hit_action stays a suspect hit, not blocked', () => {
+    const legacy = {
+      instance: 'rp_legacy',
+      plugin: 'request-filter',
+      stage: 'ingress',
+      action: 'continue',
+      findings: [{ rule: 'keywords', category: 'forbidden-term', count: 1 }],
+    }
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            request_plugins: [
+              {
+                plugin: 'request-filter',
+                name: 'Request filter',
+                stage: 'ingress',
+                findings: [
+                  { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                ],
+              },
+            ],
+            admin_info: { request_plugins: [legacy] },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a reply check stopped without hit_action reads as blocked', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_reply',
+                  plugin: 'request-filter',
+                  stage: 'reply',
+                  action: 'stop',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Blocked')).toBeVisible()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a legacy request-filter reject without hit_action reads as blocked, not suspect', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_old_reject',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  action: 'reject',
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Blocked')).toBeVisible()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('a reply check stopped without a review is never reported as suspect', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_reply',
+                  plugin: 'request-filter',
+                  stage: 'reply',
+                  action: 'stop',
+                },
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(screen.getByText('Audit verdict').parentElement).toHaveTextContent(
+      'Audit verdictBlocked'
+    )
+  })
+
+  test('another plugin rejection stays in the raw steps and out of the audit summary', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_filter',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  action: 'continue',
+                  effects: 1,
+                },
+                {
+                  instance: 'rp_other',
+                  plugin: 'content-moderation',
+                  stage: 'ingress',
+                  action: 'reject',
+                  judgment: 'confirmed',
+                  review: { model: 'm', verdict: 'violates' },
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    // Another plugin's rejection is never a request-filter audit hit.
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByText('AI: Violates')).toBeNull()
+    expect(screen.getByText('Processed')).toBeVisible()
+  })
+
+  test('another plugin rejection is listed raw in the details without an audit summary', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_other',
+                  plugin: 'content-moderation',
+                  stage: 'ingress',
+                  action: 'reject',
+                  judgment: 'confirmed',
+                  review: { model: 'm', verdict: 'violates' },
+                },
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(
+      screen.queryByText('Security review and prohibited words')
+    ).toBeNull()
+    expect(screen.queryByText('Audit verdict')).toBeNull()
+    // The raw step is still listed for administrators.
+    expect(screen.getAllByText('content-moderation').length).toBeGreaterThan(0)
+    expect(screen.getByText('Review verdict').parentElement).toHaveTextContent(
+      'violates'
+    )
+  })
+
+  test('a reply check stopped without hit_action is listed with its matched words', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_reply',
+                  plugin: 'request-filter',
+                  stage: 'reply',
+                  action: 'stop',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    expect(screen.getByText('Audit verdict').parentElement).toHaveTextContent(
+      'Audit verdictBlocked'
+    )
+    expect(screen.getByText('Matched words').parentElement).toHaveTextContent(
+      'forbidden-term'
+    )
+  })
+
+  test('an unreviewed observe hit still reads as a suspect hit', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                {
+                  instance: 'rp_observe',
+                  plugin: 'request-filter',
+                  stage: 'ingress',
+                  action: 'continue',
+                  hit_action: 'observe',
+                  findings: [
+                    { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('an unknown verdict is shown in the list with the localized verdict', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep({ model: 'gpt-judge', verdict: 'custom-verdict' }),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: custom-verdict')).toBeVisible()
+    expect(screen.queryByText('AI: {{verdict}}')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
+  })
+
+  test('an unknown verdict without a failure keeps its raw value in the list and details', () => {
+    render(
+      withClient(
+        <DetailsDialog
+          log={makeLog({
+            admin_info: {
+              request_plugins: [
+                reviewStep({
+                  model: 'gpt-judge',
+                  verdict: 'custom-verdict',
+                  policy: 'allow',
+                }),
+              ],
+            },
+          })}
+          isAdmin
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      )
+    )
+
+    // An enum this build does not know is shown raw, never as a failure.
+    expect(
+      screen.getAllByText('Review verdict')[0].parentElement
+    ).toHaveTextContent('custom-verdict')
+    expect(screen.queryByText('Review failed')).toBeNull()
+    expect(screen.getByText('Audit verdict').parentElement).toHaveTextContent(
+      'Audit verdictSuspect hit'
+    )
+    expect(screen.getByText('Handling').parentElement).toHaveTextContent(
+      'Released'
+    )
+  })
+
+  test('a custom verdict without a failure keeps its raw value in the list', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep({
+                  model: 'gpt-judge',
+                  verdict: 'custom-verdict',
+                  policy: 'allow',
+                }),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: custom-verdict')).toBeVisible()
+    expect(screen.queryByText('AI: Review failed')).toBeNull()
+    expect(screen.queryByText('AI: {{verdict}}')).toBeNull()
+    expect(screen.getByText('Suspect hit')).toBeVisible()
+  })
+
+  test('a legacy released failed review without released or judgment reads as released failure', () => {
+    render(
+      withClient(
+        <AdminModelCell
+          other={{
+            admin_info: {
+              request_plugins: [
+                reviewStep(
+                  { model: 'gpt-judge', failure: 'timeout' },
+                  { action: 'continue' }
+                ),
+              ],
+            },
+          }}
+        />
+      )
+    )
+
+    expect(screen.getByText('AI: Review failed')).toBeVisible()
+    expect(screen.getByText('Review failed')).toBeVisible()
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByText('Suspect hit')).toBeNull()
+    expect(screen.queryByText('Processed')).toBeNull()
   })
 })

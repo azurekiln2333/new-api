@@ -510,6 +510,39 @@ it('shows the processing node in compact and expanded cards without showing the 
   expect(screen.queryByText(/processor-us/)).not.toBeInTheDocument()
 })
 
+it.each(['compact', 'card'] as const)(
+  'shows an administrator a review with an unknown verdict in the %s view',
+  (view) => {
+    // Both mobile views read the authenticated role: sign in as an
+    // administrator so the marker is rendered instead of the guest branch.
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'root',
+      role: 100,
+    })
+    const other = JSON.stringify({
+      admin_info: {
+        request_plugins: [
+          {
+            instance: 'rp_unknown',
+            plugin: 'request-filter',
+            stage: 'ingress',
+            review: { model: 'gpt-judge', verdict: 'custom-verdict' },
+          },
+        ],
+      },
+    })
+    const records = [{ ...log, other }]
+    if (view === 'card') renderLogs({ admin: true, logs: records })
+    else renderCompactLogs({ admin: true, logs: records })
+    // The unknown verdict is the only step outcome; the marker must not vanish.
+    expect(
+      screen.getByText('AI: custom-verdict', { exact: true })
+    ).toBeVisible()
+    expect(screen.queryByText('Processed')).not.toBeInTheDocument()
+  }
+)
+
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
   renderLogs({

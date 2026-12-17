@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
+import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import {
   Tooltip,
   TooltipContent,
@@ -36,7 +37,15 @@ import { formatBytes, formatNumber } from '@/lib/format'
 import { resolveLocalizedText } from '@/lib/localized-text'
 import { cn } from '@/lib/utils'
 
+import {
+  findAuditReviewStep,
+  getAuditOutcomes,
+  getReviewVerdictState,
+  summarizeLogAudit,
+  type LogAuditSummary,
+} from '../lib/request-content'
 import type {
+  LogOtherData,
   RequestPluginAdminStep,
   RequestPluginRecordAttachment,
   RequestPluginRecordChange,
@@ -116,10 +125,11 @@ function imageFormatName(mime: string) {
 type RecordedFinding = { rule?: string; category?: string; count: number }
 
 /**
- * Splits recorded findings into the words a request-filter keyword rule
- * matched and every other finding. Only that rule stores matched words in
- * category; any other rule may carry a category name that differs from its
- * ID, so those stay findings.
+ * Splits recorded findings into matched request-filter keyword summaries
+ * and every other finding. The relay stores multiple matched words in one
+ * category string, so preserve that exact evidence instead of parsing commas
+ * that may be part of a configured word. Any other rule may carry a category
+ * name that differs from its ID, so those stay findings.
  */
 function splitFindings(plugin: string, findings: RecordedFinding[]) {
   const namesMatchedWords = (finding: RecordedFinding) =>
@@ -128,14 +138,12 @@ function splitFindings(plugin: string, findings: RecordedFinding[]) {
       finding.rule === 'keywords' &&
       finding.category
     )
+  const matchedWords = findings
+    .filter(namesMatchedWords)
+    .map((finding) => (finding.category as string).trim())
+    .filter(Boolean)
   return {
-    matchedWords: [
-      ...new Set(
-        findings
-          .filter(namesMatchedWords)
-          .map((finding) => finding.category as string)
-      ),
-    ],
+    matchedWords: [...new Set(matchedWords)],
     findings: findings.filter(
       (finding) => finding.category && !namesMatchedWords(finding)
     ),
@@ -164,6 +172,8 @@ type RequestPluginRecordProps = {
   items: RequestPluginRecordItem[]
   /** Plugin icons are served to super admins only; others see the name avatar. */
   loadIcons?: boolean
+  /** Private request-filter findings are rendered only for administrators. */
+  isAdmin?: boolean
 }
 
 /**
@@ -183,7 +193,12 @@ export function RequestPluginRecord(props: RequestPluginRecordProps) {
     <div className='space-y-2'>
       {items.map(({ item, id }) =>
         'plugin' in item ? (
-          <RecordEntry key={id} entry={item} loadIcons={props.loadIcons} />
+          <RecordEntry
+            key={id}
+            entry={item}
+            loadIcons={props.loadIcons}
+            isAdmin={props.isAdmin}
+          />
         ) : (
           <p key={id} className='text-muted-foreground text-xs'>
             {t('{{value}} more steps are not shown', {
@@ -199,6 +214,7 @@ export function RequestPluginRecord(props: RequestPluginRecordProps) {
 function RecordEntry(props: {
   entry: RequestPluginRecordEntry
   loadIcons?: boolean
+  isAdmin?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -218,7 +234,12 @@ function RecordEntry(props: {
   const headersOverridden = new Set(
     (entry.headers?.overridden ?? []).map((name) => name.toLowerCase())
   )
-  const recordedFindings = entry.findings ?? []
+  const recordedFindings =
+    !props.isAdmin && entry.plugin === 'request-filter'
+      ? (entry.findings ?? []).filter((finding) =>
+          Boolean(entry.rejected && finding.category)
+        )
+      : (entry.findings ?? [])
   const { matchedWords, findings: recordedCounts } = splitFindings(
     entry.plugin,
     recordedFindings
@@ -226,6 +247,11 @@ function RecordEntry(props: {
   const matchedRules = [
     ...new Set(
       recordedFindings
+        .filter(
+          (finding) =>
+            props.isAdmin ||
+            (entry.plugin === 'request-filter' && entry.rejected)
+        )
         .map((finding) => finding.rule)
         .filter((rule): rule is string => Boolean(rule))
     ),
@@ -492,7 +518,116 @@ function ChangeLine(props: {
   )
 }
 
-/** Every request processing run, with what administrators need to trace it. */
+/**
+ * One label per known review verdict, and the raw value as the fallback so an
+ * enum this build does not know is still shown instead of a blank line.
+ */
+function reviewVerdictLabel(
+  verdict: string | undefined,
+  t: (key: string) => string
+) {
+  switch (getReviewVerdictState(verdict)) {
+    case 'violates':
+      return t('Violates')
+    case 'allowed':
+      return t('Allowed')
+    case 'suspected':
+      return t('Suspected')
+    default:
+      return verdict?.trim() ?? ''
+  }
+}
+
+function reviewCategoryLabel(category: string, t: (key: string) => string) {
+  const labels: Record<string, string> = {
+    malware: 'Malware',
+    exploitation: 'Exploitation',
+    intrusion: 'Intrusion',
+    credential_theft: 'Credential theft',
+    ddos: 'Denial of service',
+    jailbreak: 'Jailbreak',
+    other_cyber_abuse: 'Other cyber abuse',
+  }
+  return labels[category] ? t(labels[category]) : category
+}
+
+/** What a review's policy does with a verdict: stop or let through. */
+function reviewPolicyLabel(
+  policy: string | undefined,
+  t: (key: string) => string
+) {
+  switch (policy) {
+    case 'reject':
+      return t('Reject')
+    case 'allow':
+      return t('Allow')
+    default:
+      return policy ?? ''
+  }
+}
+
+/** Whether a stored step was let through: the recorded release, else the action. */
+function isReleasedStep(step: RequestPluginAdminStep) {
+  return step.released ?? (step.action !== 'reject' && step.action !== 'stop')
+}
+
+/**
+ * What was done with a step, in the words the log owner reads: the recorded
+ * execution first, never the verdict. `Blocked` is a stopped request,
+ * `Released` a review that ran and let the request through, `Let through` a
+ * rule hit that was observed without a review.
+ */
+function handlingLabel(
+  step: RequestPluginAdminStep,
+  t: (key: string) => string
+): string {
+  const { blocked, blockedByReview, releasedByReview, verdict } =
+    getAuditOutcomes(step)
+  if (blocked || blockedByReview) return t('Blocked')
+  if (releasedByReview) return t('Released')
+  if (verdict === 'allowed') return t('Allowed')
+  const released = isReleasedStep(step)
+  if (verdict === null) {
+    return released ? t('Let through') : t('Blocked')
+  }
+  return released ? t('Released') : t('Blocked')
+}
+
+/**
+ * The review model's verdict for one stored step, as administrators read it
+ * in the log list: a violation is danger, an allowed verdict success, a
+ * failure or an uncertain verdict warning, and an enum this build does not
+ * know keeps its raw value. A failed review is `AI: Review failed`; what was
+ * done with the request is a separate badge.
+ */
+function reviewOutcome(
+  review: NonNullable<RequestPluginAdminStep['review']>,
+  judgment?: string
+): {
+  label: string
+  variant: StatusBadgeProps['variant']
+  rawVerdict?: string
+} | null {
+  const verdict = getReviewVerdict({ review, judgment })
+  if (verdict === 'failed') {
+    return { label: 'AI: Review failed', variant: 'warning' }
+  }
+  if (verdict === 'rejected') return { label: 'AI: Violates', variant: 'danger' }
+  if (verdict === 'allowed') return { label: 'AI: Allowed', variant: 'success' }
+  if (verdict === 'uncertain') {
+    return { label: 'AI: Suspected', variant: 'warning' }
+  }
+  if (!review.verdict?.trim()) return null
+  return {
+    label: 'AI: {{verdict}}',
+    variant: 'neutral',
+    rawVerdict: review.verdict,
+  }
+}
+
+/**
+ * Every request processing run, with what administrators need to trace it.
+ */
 export function RequestPluginAdminSteps(props: {
   steps: RequestPluginAdminStep[]
 }) {
@@ -502,6 +637,8 @@ export function RequestPluginAdminSteps(props: {
     step,
     id: String(position),
   }))
+  const showsHandling = (step: RequestPluginAdminStep) =>
+    step.plugin === 'request-filter' && Boolean(step.review || step.judgment)
   return (
     <div className='space-y-2'>
       {steps.map(({ step, id }) => {
@@ -519,6 +656,45 @@ export function RequestPluginAdminSteps(props: {
         ]
         const findings = formatFindings(recordedCounts, locale, t)
         const error = step.error_class || step.error
+        const rawVerdict = step.review?.verdict
+        const policy = reviewPolicyLabel(step.review?.policy, t)
+        // The audit words belong to request-filter steps; another plugin's
+        // review record is listed raw.
+        const audit =
+          step.plugin === 'request-filter' ? getAuditOutcomes(step) : null
+        const handled =
+          audit && showsHandling(step) ? handlingLabel(step, t) : null
+        const verdictBadge = step.review
+          ? reviewOutcome(step.review, step.judgment)
+          : null
+        let verdict = ''
+        if (!audit && reviewVerdict !== null) {
+          verdict = rawVerdict?.trim() || t('No verdict')
+        } else if (audit) {
+          switch (audit.verdict) {
+            case 'rejected':
+              verdict = verdictBadge ? t(verdictBadge.label) : t('Violates')
+              break
+            case 'allowed':
+              verdict = verdictBadge ? t(verdictBadge.label) : t('Allowed')
+              break
+            case 'uncertain':
+              verdict = t('Suspected')
+              break
+            case 'unknown':
+              verdict = verdictBadge?.rawVerdict
+                ? t('AI: {{verdict}}', {
+                    verdict: reviewVerdictLabel(verdictBadge.rawVerdict, t),
+                  })
+                : rawVerdict?.trim() || t('No verdict')
+              break
+            case 'failed':
+              verdict = verdictBadge ? t(verdictBadge.label) : t('Review failed')
+              break
+            default:
+              verdict = t('No verdict')
+          }
+        }
         return (
           <div
             key={id}
@@ -549,6 +725,16 @@ export function RequestPluginAdminSteps(props: {
               />
             )}
             {error && <DetailRow label={t('Error')} value={error} mono />}
+            {step.judgment && (
+              <DetailRow
+                label={t('Review judgment')}
+                value={step.judgment}
+                mono
+              />
+            )}
+            {handled && (
+              <DetailRow label={t('Handling')} value={handled} />
+            )}
             {step.review && (
               <>
                 <DetailRow
@@ -556,25 +742,34 @@ export function RequestPluginAdminSteps(props: {
                   value={step.review.model}
                   mono
                 />
-                {step.review.verdict && (
+                <DetailRow label={t('Review verdict')} value={verdict} mono />
+                {step.review.category && step.review.category !== 'none' && (
                   <DetailRow
-                    label={t('Review verdict')}
-                    value={step.review.verdict}
+                    label={t('Review category')}
+                    value={reviewCategoryLabel(step.review.category, t)}
                     mono
                   />
                 )}
-                {step.review.category && (
-                  <DetailRow
-                    label={t('Review category')}
-                    value={step.review.category}
-                    mono
-                  />
+                {policy && (
+                  <DetailRow label={t('Review policy')} value={policy} />
                 )}
                 {step.review.failure && (
                   <DetailRow
                     label={t('Review failure')}
                     value={step.review.failure}
                     mono
+                  />
+                )}
+                {step.review.truncated && (
+                  <DetailRow
+                    label={t('Review note')}
+                    value={t('Truncated review input')}
+                  />
+                )}
+                {step.review.reused && (
+                  <DetailRow
+                    label={t('Review note')}
+                    value={t('Reused review result')}
                   />
                 )}
               </>
@@ -593,15 +788,29 @@ export function RequestPluginAdminSteps(props: {
   )
 }
 
-/** The log list mark of a request that request processing touched. */
+/**
+ * The status an administrator's log list and details state for a request:
+ * `Blocked` when a rule or a review policy stopped it, `Review failed` when
+ * the review could not decide and the request went through, `Suspect hit`
+ * when a rule or the review model flagged it and it was let through,
+ * `Processed` when request processing ran without a review. The review
+ * verdict is a separate badge beside the status. Nothing is shown for a
+ * regular user.
+ */
 export function RequestPluginLogMarker(props: {
-  items: RequestPluginRecordItem[]
+  items?: RequestPluginRecordItem[]
+  adminInfo?: LogOtherData['admin_info']
 }) {
   const { t, i18n } = useTranslation()
+  const adminInfo = props.adminInfo
+  const isAdmin = adminInfo !== undefined
+  const items = adminInfo ? (props.items ?? []) : []
+  const summary: LogAuditSummary | null = summarizeLogAudit(adminInfo)
   // Reading or checking alone did nothing to the request, and neither did a
-  // plugin that could not read it.
+  // plugin that could not read it. A request-filter finding is private rule
+  // evidence: it is counted only in the administrator projection.
   const names = new Set(
-    props.items
+    items
       .filter(
         (item): item is RequestPluginRecordEntry =>
           'plugin' in item &&
@@ -611,7 +820,8 @@ export function RequestPluginLogMarker(props: {
             item.reasoning_effort ||
             item.media?.length ||
             item.masked ||
-            item.findings?.length ||
+            (item.findings?.length &&
+              (item.plugin !== 'request-filter' || adminInfo !== undefined)) ||
             item.notice ||
             item.rejected ||
             item.attachments?.some((attachment) => attachment.rewritten)
@@ -622,24 +832,331 @@ export function RequestPluginLogMarker(props: {
           resolveLocalizedText(entry.name, i18n.language) || entry.plugin
       )
   )
-  if (names.size === 0) return null
+  const adminSteps = adminInfo?.request_plugins ?? []
+  const adminReviewStep = findAuditReviewStep(adminSteps)
+  const adminReview = adminReviewStep?.review
+  const reviewOutcomeBadge = adminReview
+    ? reviewOutcome(adminReview, adminReviewStep?.judgment)
+    : null
+  let aiBadgeLabel = ''
+  if (reviewOutcomeBadge) {
+    aiBadgeLabel = reviewOutcomeBadge.rawVerdict
+      ? t('AI: {{verdict}}', {
+          verdict:
+            reviewVerdictLabel(reviewOutcomeBadge.rawVerdict, t) ||
+            reviewOutcomeBadge.rawVerdict,
+        })
+      : t(reviewOutcomeBadge.label)
+  }
+  const reviewVerdict = adminReviewStep
+    ? (getAuditOutcomes(adminReviewStep).verdict ?? undefined)
+    : undefined
+  const reviewContext = adminReview
+    ? t('Request review: {{plugin}} · {{model}} · {{verdict}}', {
+        plugin: adminReviewStep?.name || adminReviewStep?.plugin || '',
+        model: adminReview.model,
+        verdict:
+          reviewVerdict === 'failed'
+            ? t('Review failed')
+            : reviewVerdictLabel(adminReview.verdict, t) ||
+              adminReview.verdict ||
+              t('No verdict'),
+      })
+    : ''
+  const nameOutcomeTooltip = `${t('Review failed')} · ${
+    summary?.state === 'blocked' ? t('Blocked') : t('Released')
+  }`
+  const reviewHitTooltip =
+    (summary?.reviewHits ?? 0) > 0
+      ? t(
+          'The site model review flagged this request and was configured to let it through.'
+        )
+      : t('Review failed')
+  const suspiciousTooltip =
+    (summary?.observedHits ?? 0) > 0
+      ? t(
+          'A request processing rule matched this request and was configured to let it through.'
+        )
+      : reviewHitTooltip
+  const suspicious = summary?.state === 'suspect'
+  const processed =
+    names.size > 0 &&
+    !suspicious &&
+    summary?.state !== 'blocked' &&
+    summary?.state !== 'review_failed' &&
+    !reviewOutcomeBadge ? (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Processed')}
+              variant='info'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {t('Request processing: {{names}}', {
+              names:
+                [...names].join(', ') ||
+                [
+                  ...new Set(
+                    adminSteps.map((step) => step.name || step.plugin)
+                  ),
+                ].join(', '),
+            })}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : null
+  const hitBadge =
+    !summary ? null : summary.state === 'blocked' ? (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Blocked')}
+              variant='danger'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {t('A request processing rule blocked this request.')}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : summary.state === 'review_failed' ? (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Review failed')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {nameOutcomeTooltip}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : suspicious ? (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Suspect hit')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {suspiciousTooltip}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : null
+  const aiBadge = reviewOutcomeBadge ? (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={aiBadgeLabel}
+              variant={reviewOutcomeBadge.variant}
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {reviewContext || t('In-site AI model review')}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    ) : null
+  if (!hitBadge && !aiBadge && !processed) return null
   return (
-    <TooltipProvider delay={300}>
-      <Tooltip>
-        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+    <span className='flex w-fit max-w-full min-w-0 flex-wrap items-center gap-1'>
+      {hitBadge}
+      {aiBadge}
+      {processed}
+    </span>
+  )
+}
+
+/**
+ * What the log states about a request, in the words administrators read:
+ * `Blocked` when a rule or a review policy stopped it, `Suspect hit` when a
+ * keyword hit or the review model flagged it and it was let through,
+ * `Review failed` when the review could not decide and the request went
+ * through, `Allowed` for a passed review, `Processed` when request processing
+ * ran without a review.
+ */
+function auditOutcome(
+  summary: LogAuditSummary,
+  t: (key: string) => string
+): { label: string; variant: StatusBadgeProps['variant'] } {
+  switch (summary.state) {
+    case 'blocked':
+      return { label: t('Blocked'), variant: 'danger' }
+    case 'review_failed':
+      return { label: t('Review failed'), variant: 'warning' }
+    case 'allowed':
+      return { label: t('Allowed'), variant: 'success' }
+    case 'processed':
+      return { label: t('Processed'), variant: 'info' }
+    default:
+      return { label: t('Suspect hit'), variant: 'warning' }
+  }
+}
+
+/**
+ * What request processing concluded about a request, who judged it and what
+ * was done with it. Administrators only: the words, the model, the verdict
+ * and the handling stay out of a regular user's view.
+ */
+export function LogAuditDetails(props: {
+  adminInfo: LogOtherData['admin_info']
+}) {
+  const { t } = useTranslation()
+  const adminInfo = props.adminInfo
+  const summary = summarizeLogAudit(adminInfo)
+  const steps = adminInfo?.request_plugins ?? []
+  if (!summary || !adminInfo) return null
+  const auditSteps = steps.filter((step) => step.plugin === 'request-filter')
+  const reviewStep = findAuditReviewStep(steps)
+  const matchedWords = [
+    ...new Set(
+      auditSteps.flatMap(
+        (step) => splitFindings(step.plugin, step.findings ?? []).matchedWords
+      )
+    ),
+  ]
+  const hitRules = [
+    ...new Set(
+      auditSteps
+        .flatMap((step) => [
+          step.rule,
+          step.rule_id,
+          ...(step.findings ?? []).map((finding) => finding.rule),
+        ])
+        .filter((rule): rule is string => Boolean(rule))
+    ),
+  ]
+  const review = reviewStep?.review
+  const reviewVerdict = reviewStep ? getAuditOutcomes(reviewStep).verdict : null
+  const verdict = reviewVerdictLabel(review?.verdict, t)
+  const policy = reviewPolicyLabel(review?.policy, t)
+  const outcome = auditOutcome(summary, t)
+  const verdictBadge = review
+    ? reviewOutcome(review, reviewStep?.judgment)
+    : null
+  let verdictValue: string | null = null
+  let verdictVariant: StatusBadgeProps['variant'] = 'neutral'
+  if (reviewVerdict === 'failed') {
+    verdictValue = t('Review failed')
+    verdictVariant = 'warning'
+  } else if (verdict) {
+    verdictValue = verdict
+    verdictVariant = verdictBadge?.variant ?? 'neutral'
+  }
+  return (
+    <div className='space-y-1'>
+      <DetailRow
+        label={t('Audit verdict')}
+        value={
           <StatusBadge
-            label={t('Processed')}
-            variant='info'
+            label={outcome.label}
+            variant={outcome.variant}
             size='sm'
             copyable={false}
           />
-        </TooltipTrigger>
-        <TooltipContent side='top' className='max-w-xs break-words'>
-          {t('Request processing: {{names}}', {
-            names: [...names].join(', '),
-          })}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+        }
+      />
+      {matchedWords.length > 0 && (
+        <DetailRow
+          label={t('Matched words')}
+          value={
+            <span className='flex min-w-0 flex-wrap gap-1'>
+              {matchedWords.map((word) => (
+                <Badge
+                  key={word}
+                  variant='warning'
+                  className='h-auto max-w-full overflow-visible whitespace-normal break-all text-left'
+                >
+                  {word}
+                </Badge>
+              ))}
+            </span>
+          }
+        />
+      )}
+      {hitRules.length > 0 && (
+        <DetailRow label={t('Matched rule')} value={hitRules.join(', ')} mono />
+      )}
+      {review && reviewStep && (
+        <>
+          <DetailRow label={t('Review model')} value={review.model} mono />
+          {verdictValue && (
+            <DetailRow
+              label={t('Review verdict')}
+              value={
+                <StatusBadge
+                  label={verdictValue}
+                  variant={verdictVariant}
+                  size='sm'
+                  copyable={false}
+                />
+              }
+            />
+          )}
+          <DetailRow
+            label={t('Handling')}
+            value={
+              <StatusBadge
+                label={handlingLabel(reviewStep, t)}
+                variant={
+                  getAuditOutcomes(reviewStep).blocked ||
+                  getAuditOutcomes(reviewStep).blockedByReview
+                    ? 'danger'
+                    : 'warning'
+                }
+                size='sm'
+                copyable={false}
+              />
+            }
+          />
+          {review.category && review.category !== 'none' && (
+            <DetailRow
+              label={t('Review category')}
+              value={reviewCategoryLabel(review.category, t)}
+              mono
+            />
+          )}
+          {review.failure && (
+            <DetailRow
+              label={t('Review failure')}
+              value={review.failure}
+              mono
+            />
+          )}
+          {review.truncated && (
+            <DetailRow
+              label={t('Review note')}
+              value={t('Truncated review input')}
+            />
+          )}
+          {review.reused && (
+            <DetailRow
+              label={t('Review note')}
+              value={t('Reused review result')}
+            />
+          )}
+          {policy && <DetailRow label={t('Review policy')} value={policy} />}
+        </>
+      )}
+    </div>
   )
 }
