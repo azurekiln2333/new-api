@@ -68,8 +68,21 @@ func UpdateCPASettings(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
+	verificationMethod := "session"
+	if keyAction != "keep" {
+		operation, err := service.CPASettingsOperation(input)
+		if err != nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+		authorization := middleware.RequireSecurityProof(c, operation)
+		if authorization == nil {
+			return
+		}
+		verificationMethod = authorization.Method
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
-		"key": "cpa", "key_action": keyAction, "verification_method": "session",
+		"key": "cpa", "key_action": keyAction, "verification_method": verificationMethod,
 	})
 	settings, err := model.UpdateCPASettings(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
@@ -153,17 +166,8 @@ func ImportCPACredentials(c *gin.Context) {
 		writeCPAError(c, model.ErrCPASettingsInvalid)
 		return
 	}
-	operation, err := service.CPAImportOperation(input)
-	if err != nil {
-		writeCPAError(c, model.ErrCPASettingsInvalid)
-		return
-	}
-	authorization := middleware.RequireSecurityProof(c, operation)
-	if authorization == nil {
-		return
-	}
 	ctx := c.Request.Context()
-	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+	if ctx.Err() != nil {
 		writeCPAError(c, model.ErrUserSessionInactive)
 		return
 	}
@@ -180,13 +184,13 @@ func ImportCPACredentials(c *gin.Context) {
 	// Durable authorization precedes remote secret disclosure as well as local
 	// writes. It records counts/method only, not filenames or credential IDs.
 	draft := buildAuditDraft(actor, "cpa.credentials.import.authorization", map[string]any{
-		"count": len(input.AuthIndexes), "verification_method": authorization.Method,
+		"count": len(input.AuthIndexes), "verification_method": "session",
 	})
-	if err := model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(*gorm.DB) error { return nil }); err != nil {
+	if err := model.WithCPAImportAuthorization(ctx, input.Revision, identity, draft, func(*gorm.DB) error { return nil }); err != nil {
 		writeCPAError(c, err)
 		return
 	}
-	files, err := service.DefaultCPAClient.DownloadCredentialFiles(ctx, input, authorization)
+	files, err := service.DefaultCPAClient.DownloadCredentialFiles(ctx, input, identity)
 	defer func() {
 		for _, file := range files {
 			clear(file.Data)
@@ -196,15 +200,15 @@ func ImportCPACredentials(c *gin.Context) {
 		writeCPAError(c, err)
 		return
 	}
-	if ctx.Err() != nil || service.ValidateFlowAuthorization(identity, operation, authorization) != nil {
+	if ctx.Err() != nil {
 		writeCPAError(c, model.ErrUserSessionInactive)
 		return
 	}
 	draft = buildAuditDraft(actor, "cpa.credentials.import", map[string]any{
-		"count": len(files), "verification_method": authorization.Method,
+		"count": len(files), "verification_method": "session",
 	})
 	var result service.AccountCredentialImportResult
-	err = model.WithCPAImportAuthorization(ctx, input.Revision, authorization, draft, func(tx *gorm.DB) error {
+	err = model.WithCPAImportAuthorization(ctx, input.Revision, identity, draft, func(tx *gorm.DB) error {
 		var importErr error
 		result, importErr = service.ImportAccountCredentialFiles(ctx, "cliproxy-auth-files", files, tx)
 		return importErr
@@ -239,8 +243,24 @@ func CreateCPASource(c *gin.Context) {
 		writeCPAError(c, model.ErrCPASettingsInvalid)
 		return
 	}
+	_, baseURL, err := model.ValidateCPASourceInput(input, true)
+	if err != nil {
+		writeCPAError(c, err)
+		return
+	}
+	operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
+		BaseURL: baseURL, Revision: "source:create", ManagementKey: input.ManagementKey,
+	})
+	if err != nil {
+		writeCPAError(c, model.ErrCPASettingsInvalid)
+		return
+	}
+	authorization := middleware.RequireSecurityProof(c, operation)
+	if authorization == nil {
+		return
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.create", map[string]any{
-		"key_action": "replace", "verification_method": "session",
+		"key_action": "replace", "verification_method": authorization.Method,
 	})
 	created, err := model.CreateCPASource(c.Request.Context(), input, identity, draft)
 	input.ManagementKey = ""
@@ -273,8 +293,38 @@ func UpdateCPASource(c *gin.Context) {
 	if input.ClearKey {
 		keyAction = "clear"
 	}
+	verificationMethod := "session"
+	if keyAction != "keep" {
+		if _, _, err := model.ValidateCPASourceInput(input, false); err != nil {
+			writeCPAError(c, err)
+			return
+		}
+		source, err := model.GetCPASource(c.Request.Context(), id)
+		if err != nil {
+			writeCPAError(c, err)
+			return
+		}
+		// Bind the existing settings proof to both the source and its current
+		// revision, keeping legacy settings and other sources distinct.
+		if input.Revision == "" || input.Revision != source.Revision {
+			writeCPAError(c, model.ErrCPASettingsChanged)
+			return
+		}
+		operation, err := service.CPASettingsOperation(model.CPASettingsUpdate{
+			BaseURL: input.BaseURL, Revision: "source:" + strconv.Itoa(id) + ":" + input.Revision, ManagementKey: input.ManagementKey, ClearKey: input.ClearKey,
+		})
+		if err != nil {
+			writeCPAError(c, model.ErrCPASettingsInvalid)
+			return
+		}
+		authorization := middleware.RequireSecurityProof(c, operation)
+		if authorization == nil {
+			return
+		}
+		verificationMethod = authorization.Method
+	}
 	draft := buildAuditDraft(snapshotAuditActor(c), "cpa_source.update", map[string]any{
-		"source_id": id, "key_action": keyAction, "verification_method": "session",
+		"source_id": id, "key_action": keyAction, "verification_method": verificationMethod,
 	})
 	saved, err := model.UpdateCPASource(c.Request.Context(), id, input, identity, draft)
 	input.ManagementKey = ""

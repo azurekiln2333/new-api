@@ -148,14 +148,11 @@ export async function deleteUser(
   return res.data
 }
 
-/**
- * Manage user (promote, demote, enable, disable, delete); requires an
- * `admin.user.manage` proof (`admin.user.delete` for deletion)
- */
+/** Role changes, deletion and restoration require a proof; status changes do not. */
 export async function manageUser(
   id: number,
   action: ManageUserAction,
-  proofToken: string
+  proofToken?: string
 ): Promise<ApiResponse<Partial<User>>> {
   const res = await api.post(
     '/api/user/manage',

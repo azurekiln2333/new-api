@@ -27,7 +27,6 @@ export type VerificationMethod =
 export type SecurityProofScope =
   | 'auth.login_verification.disable'
   | 'channel.key.read'
-  | 'request_plugin.review.update'
   | 'passkey.register'
   | 'passkey.delete'
   | '2fa.setup'
@@ -65,10 +64,6 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
-  | {
-      scope: 'request_plugin.review.update'
-      context: { instance_ids: string[] }
-    }
   | {
       scope: 'admin.account.manage'
       context: {
@@ -146,7 +141,6 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
-        | 'request_plugin.review.update'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'

@@ -2074,13 +2074,8 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 			other := &model.Token{UserId: operator.Id, Key: "SyntheticReplacementMatrixCredential1234567890", Name: "Replacement", UnlimitedQuota: true}
 			require.NoError(t, other.Insert())
 			selection := fmt.Sprintf(`"reviewTokenId":%d`, token.Id)
-			operation := service.VerificationOperation{Scope: "request_plugin.review.update", Context: []byte(`{"instance_ids":["rp_review_matrix"]}`)}
-			save := func(payload string, authorized bool) *httptest.ResponseRecorder {
-				proof := ""
-				if authorized {
-					proof = issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
-				}
-				return adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+			save := func(payload string) *httptest.ResponseRecorder {
+				return adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 			}
 			readStored := func() model.Option {
 				var option model.Option
@@ -2095,7 +2090,7 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 			}
 			assert.False(t, gjson.GetBytes(request_plugin_setting.GetInstances()[0].Config, "reviewEnabled").Bool())
 			payload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewModel":"matrix-review-model",` + selection + `}}]}`
-			response := save(payload, true)
+			response := save(payload)
 			require.Equal(t, http.StatusOK, response.Code)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 			stored := readStored()
@@ -2113,14 +2108,15 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				require.NoError(t, model.LoadOptionsFromDatabase())
 				assert.Equal(t, operator.Id, request_plugin_setting.GetInstances()[0].ReviewOwnerID)
 			}
-			response = save(payload, false)
+			response = save(payload)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
+			// A review setting can change without resubmitting a stored key or a second prompt.
 			omitted := strings.Replace(payload, `"reviewModel":"matrix-review-model",`, "", 1)
-			response = save(omitted, false)
-			assert.Equal(t, http.StatusForbidden, response.Code)
-			assert.Equal(t, stored.Value, readStored().Value)
+			response = save(omitted)
+			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
+			stored = readStored()
 			for _, invalid := range []string{`"reviewApiKey":"obsolete"`, `"_review_secret":"obsolete"`, `"reviewTokenId":0`, `"reviewTokenId":-1`, `"reviewTokenId":"1"`, `"reviewTokenId":1.5`, `"reviewTokenId":null`} {
-				response = save(strings.Replace(payload, selection, invalid, 1), false)
+				response = save(strings.Replace(payload, selection, invalid, 1))
 				assert.Equal(t, http.StatusBadRequest, response.Code, invalid)
 				assert.Equal(t, stored.Value, readStored().Value)
 			}
@@ -2135,7 +2131,7 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 					}))
 					t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
 					before := request_plugin_setting.GetInstances()[0].Config
-					response = save(replacement, true)
+					response = save(replacement)
 					assert.False(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 					assert.NotContains(t, response.Body.String(), "private review")
 					assert.Equal(t, stored.Value, readStored().Value)
@@ -2143,12 +2139,12 @@ func TestRequestPluginReviewSecretDatabaseMatrix(t *testing.T) {
 				})
 			}
 			clearPayload := `{"instances":[{"id":"rp_review_matrix","name":"Review","plugin":"request-filter","enabled":false,"global":true,"config":{"reviewEnabled":false}}]}`
-			response = save(clearPayload, true)
+			response = save(clearPayload)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 			assert.False(t, gjson.Get(readStored().Value, "0.config._review_secret").Exists())
 			assert.False(t, gjson.Get(readStored().Value, "0.config.reviewTokenId").Exists())
 			assert.Zero(t, request_plugin_setting.GetInstances()[0].ReviewOwnerID)
-			response = save(replacement, true)
+			response = save(replacement)
 			require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool())
 			assert.EqualValues(t, other.Id, gjson.Get(readStored().Value, "0.config.reviewTokenId").Int())
 			assert.NotContains(t, response.Body.String(), key)
@@ -2187,33 +2183,36 @@ func TestRequestPluginReviewTokenPickerAndBinding(t *testing.T) {
 		assert.EqualValues(t, 1, data.Get("page_size").Int())
 		assert.JSONEq(t, fmt.Sprintf(`[{"id":%d,"name":%q}]`, token.Id, token.Name), data.Get("items").Raw)
 	}
-	operation := service.VerificationOperation{Scope: service.VerificationScopeRequestPluginReviewUpdate, Context: json.RawMessage(`{"instance_ids":["rp_review0001"]}`)}
 	body := `{"instances":[{"id":"rp_review0001","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":%d}}]}`
-	save := func(payload, proof string) *httptest.ResponseRecorder {
-		return adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+	save := func(payload string) *httptest.ResponseRecorder {
+		return adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 	}
 	for _, token := range tokens[2:] {
-		response := save(fmt.Sprintf(body, token.Id), "")
+		response := save(fmt.Sprintf(body, token.Id))
 		assert.Equal(t, http.StatusBadRequest, response.Code, token.Name)
 		assert.Contains(t, response.Body.String(), "Review API key unavailable. Select another API key.")
 		assert.NotContains(t, response.Body.String(), token.Key)
 	}
 	forged := strings.Replace(fmt.Sprintf(body, tokens[2].Id), `"global":true`, fmt.Sprintf(`"global":true,"review_owner_id":%d`, other.Id), 1)
-	assert.Equal(t, http.StatusBadRequest, save(forged, "").Code)
+	assert.Equal(t, http.StatusBadRequest, save(forged).Code)
 	missing := strings.Replace(body, `,"reviewTokenId":%d`, "", 1)
-	assert.Equal(t, http.StatusBadRequest, save(missing, "").Code)
+	assert.Equal(t, http.StatusBadRequest, save(missing).Code)
 	disabled := strings.Replace(missing, `"reviewEnabled":true`, `"reviewEnabled":false`, 1)
-	require.Equal(t, http.StatusOK, save(disabled, "").Code)
+	require.Equal(t, http.StatusOK, save(disabled).Code)
 	payload := fmt.Sprintf(body, tokens[0].Id)
-	denied := save(payload, "")
+	denied := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleAdminUser, nil, UpdateRequestPluginInstances)
 	assert.Equal(t, http.StatusForbidden, denied.Code)
-	assert.Contains(t, denied.Body.String(), "SECURITY_PROOF_REQUIRED")
-	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
-	wrong := strings.Replace(payload, "rp_review0001", "rp_review0002", 1)
-	assert.Equal(t, http.StatusForbidden, save(wrong, proof).Code)
-	proof = issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
-	response := save(payload, proof)
+	response := save(payload)
 	require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
+	var auditEvent model.AuditEventOutbox
+	require.NoError(t, model.DB.Where("action = ?", "option.update").Last(&auditEvent).Error)
+	var audit struct {
+		Fields []string `json:"changed_fields"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(auditEvent.ParamsJson, &audit))
+	assert.Subset(t, audit.Fields, []string{"config", "reviewEnabled", "reviewTokenId"})
+	assert.NotContains(t, auditEvent.ParamsJson, "malware")
+	assert.NotContains(t, auditEvent.ParamsJson, tokens[0].Key)
 	read := adminUserRequest(http.MethodGet, "/api/request_plugin/instances", "", "", identity, common.RoleRootUser, nil, GetRequestPluginInstances)
 	for _, res := range []*httptest.ResponseRecorder{response, read} {
 		assert.EqualValues(t, tokens[0].Id, gjson.GetBytes(res.Body.Bytes(), "data.instances.0.config.reviewTokenId").Int())
@@ -2223,11 +2222,13 @@ func TestRequestPluginReviewTokenPickerAndBinding(t *testing.T) {
 	}
 	general := adminUserRequest(http.MethodGet, "/api/option/", "", "", identity, common.RoleRootUser, nil, GetOptions)
 	assert.NotContains(t, general.Body.String(), "request_plugin_setting.instances")
-	replayed := save(fmt.Sprintf(body, tokens[1].Id), proof)
-	assert.Equal(t, http.StatusForbidden, replayed.Code)
-	assert.Contains(t, replayed.Body.String(), "SECURITY_PROOF_CONSUMED")
-	assert.Equal(t, http.StatusForbidden, save(disabled, "").Code)
-	assert.Equal(t, http.StatusForbidden, save(`{"instances":[]}`, "").Code)
+	response = save(fmt.Sprintf(body, tokens[1].Id))
+	require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
+	var storedReview model.Option
+	require.NoError(t, model.DB.Where(map[string]any{"key": request_plugin_setting.InstancesOption}).First(&storedReview).Error)
+	assert.EqualValues(t, tokens[1].Id, gjson.Get(storedReview.Value, "0.config.reviewTokenId").Int())
+	assert.Equal(t, http.StatusOK, save(disabled).Code)
+	assert.Equal(t, http.StatusOK, save(`{"instances":[]}`).Code)
 }
 
 func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
@@ -2263,7 +2264,7 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 	}
 }
 
-func TestRequestPluginReviewTokenTransactionFailureConsumesProof(t *testing.T) {
+func TestRequestPluginReviewTokenTransactionFailureLeavesNoMutation(t *testing.T) {
 	_, identity, _ := setupAdminUserTest(t)
 
 	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.Token{}))
@@ -2276,24 +2277,17 @@ func TestRequestPluginReviewTokenTransactionFailureConsumesProof(t *testing.T) {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
 	})
 	payload := fmt.Sprintf(`{"instances":[{"id":"rp_secure_test","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":%d}}]}`, token.Id)
-	operation := service.VerificationOperation{Scope: "request_plugin.review.update", Context: json.RawMessage(`{"instance_ids":["rp_secure_test"]}`)}
-	binding, err := service.BindVerificationOperation(operation)
-	require.NoError(t, err, "the review mutation scope must be registered before the failed-transaction contract is exercised")
-	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
-	require.NoError(t, err)
 	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("review:write-failure", func(tx *gorm.DB) {
 		if tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Option]() {
 			tx.AddError(errors.New("synthetic private SQL credential failure"))
 		}
 	}))
-	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 	assert.NotContains(t, response.Body.String(), "synthetic private SQL")
 	assert.Empty(t, request_plugin_setting.GetInstances())
 	require.NoError(t, model.DB.Callback().Create().Remove("review:write-failure"))
-	// A failed durable mutation does not restore the already-consumed proof.
-	response = adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
-	assert.Empty(t, request_plugin_setting.GetInstances())
+	response = adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+	require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
 }
 
 func TestRequestPluginReviewTokenIDCanBeSavedWithoutServerSecret(t *testing.T) {
@@ -2314,17 +2308,9 @@ func TestRequestPluginReviewTokenIDCanBeSavedWithoutServerSecret(t *testing.T) {
 	}
 	require.NoError(t, token.Insert())
 	const instanceID = "rp_review_token_id"
-	operation := service.VerificationOperation{
-		Scope:   service.VerificationScopeRequestPluginReviewUpdate,
-		Context: []byte(`{"instance_ids":["` + instanceID + `"]}`),
-	}
-	binding, err := service.BindVerificationOperation(operation)
-	require.NoError(t, err)
-	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
-	require.NoError(t, err)
 	payload := `{"instances":[{"id":"` + instanceID + `","name":"Review","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","reviewEnabled":true,"reviewTokenId":` + fmt.Sprint(token.Id) + `}}]}`
 
-	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, proof, identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
+	response := adminUserRequest(http.MethodPut, "/api/request_plugin/instances", payload, "", identity, common.RoleRootUser, nil, UpdateRequestPluginInstances)
 
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.NotContains(t, response.Body.String(), token.Key)

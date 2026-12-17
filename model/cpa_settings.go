@@ -466,10 +466,10 @@ func UpdateCPASettings(ctx context.Context, input CPASettingsUpdate, identity Au
 // WithCPAImportAuthorization binds each disclosure or local import commit to
 // the current CPA configuration, browser session and durable audit obligation.
 // The action performs database work only; credential downloads run outside it.
-func WithCPAImportAuthorization(ctx context.Context, revision string, authorization *AuthFlowAuthorization, audit AuditEventDraft, action func(*gorm.DB) error) error {
-	if authorization == nil || authorization.Scope != "cpa.credentials.import" || authorization.ProofID <= 0 ||
-		strings.HasPrefix(authorization.SessionID, AccessTokenSessionPrefix) ||
-		audit.ActorUserId != authorization.UserID || audit.ActorRole != common.RoleRootUser || audit.AuthMethod != "session" || audit.TokenRef != "" {
+func WithCPAImportAuthorization(ctx context.Context, revision string, identity AuthSessionIdentity, audit AuditEventDraft, action func(*gorm.DB) error) error {
+	if identity.UserID <= 0 || identity.SessionID == "" ||
+		strings.HasPrefix(identity.SessionID, AccessTokenSessionPrefix) ||
+		audit.ActorUserId != identity.UserID || audit.ActorRole != common.RoleRootUser || audit.AuthMethod != "session" || audit.TokenRef != "" {
 		return ErrUserSessionInactive
 	}
 	if revision == "" || len(revision) > 64 {
@@ -504,14 +504,14 @@ func WithCPAImportAuthorization(ctx context.Context, revision string, authorizat
 		if state.LeaseID != "" {
 			return ErrCPABusy
 		}
-		if err := ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 			if errors.Is(err, ErrUserSessionInactive) || errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrUserSessionInactive
 			}
 			return err
 		}
 		var actor User
-		if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil {
+		if err := tx.Select("id", "role").First(&actor, identity.UserID).Error; err != nil {
 			return err
 		}
 		if actor.Role != common.RoleRootUser {

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -23,7 +24,6 @@ const (
 	VerificationMethodPassword                 = "password"
 	VerificationMethodOAuth                    = "oauth"
 	VerificationMethodSession                  = "session"
-	VerificationScopeRequestPluginReviewUpdate = "request_plugin.review.update"
 	VerificationScopeChannelKeyRead            = "channel.key.read"
 	VerificationScopePasskeyRegister           = "passkey.register"
 	VerificationScopePasskeyDelete             = "passkey.delete"
@@ -214,20 +214,6 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
-	case VerificationScopeRequestPluginReviewUpdate:
-		var ids []string
-		if len(fields) != 1 || common.Unmarshal(fields["instance_ids"], &ids) != nil || len(ids) == 0 || len(ids) > 256 {
-			return VerificationBinding{}, ErrVerificationContextInvalid
-		}
-		for _, id := range ids {
-			if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
-				return VerificationBinding{}, ErrVerificationContextInvalid
-			}
-		}
-		slices.Sort(ids)
-		normalized = struct {
-			InstanceIDs []string `json:"instance_ids"`
-		}{slices.Compact(ids)}
 	case VerificationScopeAccountManage:
 		var context AccountManageContext
 		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
@@ -506,7 +492,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			}
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup, VerificationScopeProxyManage,
-		VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage,
+		VerificationScopeAccountManage,
 		VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeTokenKeyRotate,
@@ -560,7 +546,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeRequestPluginReviewUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -578,7 +564,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeProxyManage,
-				VerificationScopeRequestPluginReviewUpdate, VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
+				VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
@@ -656,6 +642,53 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i].Slug < providers[j].Slug })
 	return providers, nil
+}
+
+func verificationWindow(identity AuthIdentity) time.Duration {
+	if _, pat := model.ParseAccessTokenSessionID(identity.SessionID); pat || identity.SessionID == "" {
+		return 0
+	}
+	seconds := common.GetEnvOrDefault("SECURITY_VERIFICATION_WINDOW_SECONDS", 600)
+	return time.Duration(max(0, min(seconds, 86400))) * time.Second
+}
+
+// RememberVerification runs only after the original factor's audit is durable.
+func RememberVerification(identity AuthIdentity, method, provider string) error {
+	window := verificationWindow(identity)
+	if window == 0 || method == VerificationMethodSession {
+		return nil
+	}
+	payload, err := common.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	_, _, err = model.CreateAuthFlow(model.AuthFlowCreate{
+		Purpose: model.AuthFlowPurposeRecentVerification, Intent: method, Provider: provider,
+		UserId: identity.UserID, SessionId: identity.SessionID, Payload: string(payload), ExpiresAt: time.Now().Add(window),
+	})
+	return err
+}
+
+// RecentVerificationMethod never substitutes a weaker factor for the current
+// policy. The target operation still receives its own one-use, bound proof.
+func RecentVerificationMethod(identity AuthIdentity, requirements *VerificationRequirements) (string, error) {
+	window := verificationWindow(identity)
+	if window == 0 {
+		return "", nil
+	}
+	flow, err := model.RecentVerification(identity, window)
+	if err != nil || flow == nil {
+		return "", err
+	}
+	if flow.Intent == VerificationMethodOAuth && !slices.ContainsFunc(requirements.OAuthProviders, func(p VerificationOAuthProvider) bool { return p.Slug == flow.Provider }) {
+		return "", nil
+	}
+	for _, option := range requirements.Methods {
+		if option.Available && option.Method == flow.Intent {
+			return option.Method, nil
+		}
+	}
+	return "", nil
 }
 
 func RequireVerificationMethod(identity AuthIdentity, scope, method string) (*VerificationRequirements, error) {
@@ -763,6 +796,25 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 	binding, err := BindVerificationOperation(VerificationOperation{Scope: input.Scope, Context: input.Context})
 	if err != nil {
 		return nil, err
+	}
+	if input.Method == VerificationMethodSession {
+		requirements, err := GetVerificationRequirements(identity, input.Scope)
+		if err != nil {
+			return nil, err
+		}
+		method, err := RecentVerificationMethod(identity, requirements)
+		if err != nil {
+			return nil, err
+		}
+		if method == "" {
+			return nil, ErrProofMethod
+		}
+		proof, err := CompleteSecurityVerification(identity, binding, method)
+		if err != nil {
+			return nil, err
+		}
+		proof.Method = VerificationMethodSession
+		return proof, nil
 	}
 	if _, err := RequireVerificationMethod(identity, input.Scope, input.Method); err != nil {
 		return nil, err

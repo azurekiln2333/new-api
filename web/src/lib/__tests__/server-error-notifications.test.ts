@@ -182,6 +182,27 @@ it('uses production mutation callbacks to report nested pricing failures only on
   client.clear()
 })
 
+it('does not retry a rate-limited console query during cooldown', async () => {
+  vi.stubEnv('DEV', false)
+  const client = createAppQueryClient()
+  const error = { response: { status: 429 } }
+  const queryFn = vi.fn().mockRejectedValue(error)
+  try {
+    await expect(
+      client.fetchQuery({
+        queryKey: ['rate limited'],
+        queryFn,
+        retryDelay: 0,
+        meta: { errorToast: false },
+      })
+    ).rejects.toBe(error)
+    expect(queryFn).toHaveBeenCalledTimes(1)
+  } finally {
+    client.clear()
+    vi.unstubAllEnvs()
+  }
+})
+
 it('only reports a query failure after retries are exhausted and stays silent when a retry succeeds', async () => {
   const client = createAppQueryClient()
   const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
