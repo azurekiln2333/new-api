@@ -28,8 +28,7 @@ type CPAProbeContext struct {
 	Revision string `json:"revision"`
 }
 
-// Import authorization binds the entire selected identity set, never remote
-// filenames, management credentials or provider secrets.
+// Import input identifies a configuration revision and the selected rows.
 type CPAImportContext struct {
 	Revision    string   `json:"revision"`
 	AuthIndexes []string `json:"auth_indexes"`
@@ -59,14 +58,6 @@ func (input *CPAImportContext) Normalize() error {
 	slices.Sort(input.AuthIndexes)
 	input.AuthIndexes = slices.Compact(input.AuthIndexes)
 	return nil
-}
-
-func CPAImportOperation(input CPAImportContext) (VerificationOperation, error) {
-	if err := input.Normalize(); err != nil {
-		return VerificationOperation{}, err
-	}
-	encoded, err := common.Marshal(input)
-	return VerificationOperation{Scope: VerificationScopeCPAImport, Context: encoded}, err
 }
 
 func CPASettingsOperation(input model.CPASettingsUpdate) (VerificationOperation, error) {

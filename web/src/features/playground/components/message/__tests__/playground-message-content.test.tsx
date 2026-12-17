@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 
 import { Message } from '@/components/ai-elements/message'
 
 import { getMessageAlignment } from '../../../lib'
+import { extractCitationSources } from '../../../lib/message/message-streaming-utils'
 import type {
   Message as MessageType,
   PlaygroundMessageLayoutMode,
@@ -66,6 +68,54 @@ function renderContent(
 }
 
 describe('PlaygroundMessageContent alignment', () => {
+  test('expands safe search citations while a reply streams and keeps them after completion', async () => {
+    const user = userEvent.setup()
+    const current = message('assistant')
+    const sources = extractCitationSources([
+      {
+        type: 'url_citation',
+        url: 'https://example.com/article',
+        title: 'Search article',
+      },
+      {
+        type: 'url_citation',
+        url_citation: {
+          url: 'https://example.com/article',
+          title: 'Duplicate article',
+        },
+      },
+      { type: 'url_citation', url: 'javascript:alert(1)', title: 'Unsafe' },
+    ])
+    const content = (status: MessageType['status']) => (
+      <Message from='assistant'>
+        <PlaygroundMessageContent
+          actions={null}
+          alignment='left'
+          message={{ ...current, sources, status }}
+          versionContent='A cited answer'
+        />
+      </Message>
+    )
+    const view = render(content('streaming'))
+    const trigger = screen.getByRole('button', { name: 'Used 1 sources' })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    await user.click(trigger)
+    const link = await screen.findByRole('link', { name: 'Search article' })
+    expect(link).toHaveAttribute('href', 'https://example.com/article')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noreferrer')
+    expect(
+      screen.queryByRole('link', { name: 'Unsafe' })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Duplicate article')).not.toBeInTheDocument()
+
+    view.rerender(content('complete'))
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('link', { name: 'Search article' })).toBeVisible()
+    expect(screen.getByText('A cited answer')).toBeVisible()
+  })
+
   test('sticks a user bubble to the right edge while its text stays left aligned', () => {
     const { root } = renderContent('user')
 

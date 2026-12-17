@@ -29,6 +29,14 @@ func GetVerificationMethods(c *gin.Context) {
 		writeSecurityOperationError(c, err)
 		return
 	}
+	method, err := service.RecentVerificationMethod(identity, requirements)
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if method != "" {
+		requirements.Methods = []service.VerificationMethodOption{{Method: service.VerificationMethodSession, Available: true}}
+	}
 	common.ApiSuccess(c, requirements)
 }
 
@@ -171,6 +179,9 @@ func UniversalVerify(c *gin.Context) {
 	}
 	proof, err := service.VerifySecurityInput(identity, request)
 	if err != nil {
+		if errors.Is(err, service.ErrVerificationFailed) || errors.Is(err, service.ErrVerificationLocked) {
+			c.Set("security_verification_failed", true)
+		}
 		writeSecurityOperationError(c, err)
 		return
 	}
@@ -198,6 +209,16 @@ func writeSecurityProof(c *gin.Context, userID int, proof *service.SecurityProof
 	}); err != nil {
 		writeSecurityOperationError(c, err)
 		return
+	}
+	if err := c.Request.Context().Err(); err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if identity, ok := middleware.GetSessionAuthIdentity(c); ok && identity.UserID == userID {
+		if err := service.RememberVerification(identity, proof.Method, provider); err != nil {
+			writeSecurityOperationError(c, err)
+			return
+		}
 	}
 	if err := c.Request.Context().Err(); err != nil {
 		writeSecurityOperationError(c, err)

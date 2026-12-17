@@ -15,17 +15,22 @@ async function accountProof(page: Page, action: string, ids: number[]): Promise<
   return result.data.proof_token
 }
 
-async function verifyCredentialAction(page: Page, action: 'import-credentials' | 'export-credentials'): Promise<void> {
+async function verifyCredentialAction(page: Page, interactive: boolean): Promise<void> {
   const verification = page.getByRole('dialog').filter({ has: page.getByLabel('Password', { exact: true }).and(page.locator('input')) })
+  if (!interactive) {
+    await expect(verification).toHaveCount(0)
+    return
+  }
   await expect(verification).toBeVisible()
   await verification.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
   const proof = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/verify' && request.method() === 'POST')
+  await expect(verification.getByRole('button', { name: 'Verify', exact: true })).toBeEnabled()
   await verification.getByRole('button', { name: 'Verify', exact: true }).click()
   // Frozen v3 overrides v1/v2: selected IDs belong to the attachment query,
   // never to either source-file proof context.
   const request = await proof
   expect(request.postDataJSON().scope).toBe('admin.account.manage')
-  expect(request.postDataJSON().context).toEqual({ action, ids: [] })
+  expect(request.postDataJSON().context).toEqual({ action: 'export-credentials', ids: [] })
   await expect(verification).toHaveCount(0)
 }
 
@@ -88,7 +93,7 @@ for (const width of [1440, 375]) {
         const download = page.waitForEvent('download')
         const request = page.waitForRequest((item) => new URL(item.url()).pathname === '/api/account/export/credentials')
         await confirmation.getByRole('button', { name: 'Download', exact: true }).click()
-        await verifyCredentialAction(page, 'export-credentials')
+        await verifyCredentialAction(page, true)
         const query = new URL((await request).url()).searchParams
         expect(query.get('source')).toBe('cliproxy-auth-files')
         expect(query.get('ids')).toBe([...ids].sort((a, b) => a - b).join(','))
@@ -117,7 +122,7 @@ for (const width of [1440, 375]) {
         await page.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const nativeDownload = page.waitForEvent('download')
         await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
-        await verifyCredentialAction(page, 'export-credentials')
+        await verifyCredentialAction(page, false)
         const nativeJSON = JSON.parse((await downloadBytes(await nativeDownload)).toString()) as Record<string, unknown>
         expect(nativeJSON).toMatchObject({ name: `${prefix}-native`, credentials: { api_key: 'synthetic-native' }, concurrency: 0, schedulable: false })
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -142,8 +147,10 @@ test('credential source ZIP rejection, verification cancellation and failed down
   const downloads: Download[] = []
   let releaseLate!: () => void
   let finishLate!: () => void
+  let enterLate!: () => void
   const lateResponse = new Promise<void>((resolve) => { releaseLate = resolve })
   const lateFinished = new Promise<void>((resolve) => { finishLate = resolve })
+  const lateEntered = new Promise<void>((resolve) => { enterLate = resolve })
   page.on('download', (download) => downloads.push(download))
   await page.route('**/api/account/?*', (route) => route.fulfill({ json: { success: true, data: { items: [{ id: 4101, name: 'Synthetic source account', platform: 'codearts', type: 'oauth', credentials_masked: {}, extra: {}, proxy_id: null, proxy_pending: false, status: 'active', schedulable: true, concurrency: 0, priority: 0, rate_multiplier: 1, expires_at: 0, auto_pause_on_expired: false, usage_snapshot: null, usage_fetched_at: 1, created_time: 1, updated_time: 1 }], total: 1 } } }))
   await page.route('**/api/account/export/credentials**', async (route) => {
@@ -154,6 +161,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
       return
     }
     if (exports.length === 3) {
+      enterLate()
       await lateResponse
       try {
         await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'content-disposition': 'attachment; filename="codearts-4101.json"' }, body: '{"cloud_dragon_token":"synthetic-late-export"}' })
@@ -188,18 +196,21 @@ test('credential source ZIP rejection, verification cancellation and failed down
   expect(exports).toHaveLength(0)
   await dialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
-  await verifyCredentialAction(page, 'export-credentials')
+  await verifyCredentialAction(page, true)
   await expect(dialog.getByRole('alert')).toHaveText('Invalid credential file')
   expect(downloads).toHaveLength(0)
+  const retried = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/export/credentials')
   await dialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
   const download = page.waitForEvent('download')
   await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
-  await verifyCredentialAction(page, 'export-credentials')
+  await verifyCredentialAction(page, false)
+  await retried
   expect((await download).suggestedFilename()).toBe('codearts-4101.json')
   await expect(dialog).toHaveCount(0)
   expect(exports).toEqual(['4101', '4101'])
   expect(proofs).toHaveLength(2)
   expect(proofs[0]).not.toBe('')
+  expect(proofs[1]).not.toBe('')
   expect(proofs[1] !== proofs[0]).toBe(true)
   expect(downloads).toHaveLength(1)
   await page.getByRole('button', { name: 'Export accounts', exact: true }).click()
@@ -207,8 +218,12 @@ test('credential source ZIP rejection, verification cancellation and failed down
   await page.getByRole('button', { name: 'Export credentials', exact: true }).click()
   const lateRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/account/export/credentials')
   await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
-  await verifyCredentialAction(page, 'export-credentials')
+  await verifyCredentialAction(page, false)
   await lateRequest
+  await lateEntered
+  expect(proofs).toHaveLength(3)
+  expect(proofs[2]).not.toBe('')
+  expect(new Set(proofs).size).toBe(3)
   await page.getByRole('dialog', { name: 'Export credential files', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('button', { name: 'Export accounts', exact: true }).click()
   await expect(page.getByRole('combobox', { name: 'Credential export format', exact: true })).toHaveValue('sub2api-data')

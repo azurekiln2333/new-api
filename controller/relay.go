@@ -1036,14 +1036,25 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		policy.Successful = false
-		statusCode := http.StatusBadRequest
-		if mjErr.Code == 30 {
-			mjErr.Result = i18n.T(c, i18n.MsgRelayGroupSaturated)
+		statusCode := mjErr.StatusCode
+		switch {
+		case mjErr.Code == 30 && (statusCode == 0 || statusCode == http.StatusOK):
 			statusCode = http.StatusTooManyRequests
+		case statusCode == 0:
+			statusCode = http.StatusBadRequest
 		}
-		reportErr = types.NewErrorWithStatusCode(fmt.Errorf("%s %s", mjErr.Description, mjErr.Result), types.ErrorCodeBadResponseStatusCode, statusCode)
+		clientErrorMessage := fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)
+		clientReportErr := types.NewErrorWithStatusCode(errors.New(clientErrorMessage), types.ErrorCodeBadResponseStatusCode, statusCode)
+		if !mjErr.LocalValidation && !mjErr.LocalError {
+			safeError := service.PrepareSafeClientError(c, clientReportErr)
+			clientErrorMessage = safeError.Error()
+			if safeError.StatusCode != 0 {
+				statusCode = safeError.StatusCode
+			}
+		}
+		reportErr = clientReportErr
 		c.JSON(statusCode, gin.H{
-			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
+			"description": clientErrorMessage,
 			"type":        "upstream_error",
 			"code":        mjErr.Code,
 		})
@@ -1728,20 +1739,52 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	if c.Writer.Written() {
 		return
 	}
-	if middleware.RespondTaskPluginError(c, taskErr) {
-		return
+	if _, pinned := c.Get(pluginruntime.ContextKeyPinnedRoute); pinned {
+		nativeError := *taskErr
+		if !service.HasLocalTaskResponse(taskErr) {
+			nativeError = projectedUpstreamTaskError(c, taskErr)
+			if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+				nativeError.Message = strings.TrimSuffix(nativeError.Message, " (request id: "+requestID+")")
+			}
+		}
+		if middleware.RespondTaskPluginError(c, &nativeError) {
+			return
+		}
 	}
 	respondTaskError(c, taskErr)
 }
 
+func projectedUpstreamTaskError(c *gin.Context, taskErr *taskdto.TaskError) taskdto.TaskError {
+	apiErr := types.WithOpenAIError(types.OpenAIError{
+		Message: taskErr.Message,
+		Type:    "upstream_error",
+		Code:    taskErr.Code,
+	}, taskErr.StatusCode)
+	// Preserve timeout identity and the original cause without trusting a
+	// nested error's provenance.
+	if taskErr.Error != nil {
+		apiErr.Err = taskErr.Error
+	}
+	safeError := service.PrepareSafeClientError(c, apiErr)
+	clientError := *taskErr
+	clientError.StatusCode = safeError.StatusCode
+	clientError.Code = string(safeError.GetErrorCode())
+	clientError.Message = safeError.Error()
+	clientError.Data = nil
+	return clientError
+}
+
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
-	if service.IsUpstreamFirstByteTimeout(taskErr.Error) {
-		taskErr.Message = i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout)
+	clientError := *taskErr
+	if !service.HasLocalTaskResponse(taskErr) {
+		clientError = projectedUpstreamTaskError(c, taskErr)
+	} else if service.IsUpstreamFirstByteTimeout(taskErr.Error) {
+		clientError.Message = i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout)
 	} else if taskErr.StatusCode == http.StatusTooManyRequests && taskErr.Code != string(types.ErrorCodeChannelCapacitySaturated) {
-		taskErr.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
+		clientError.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
 	}
-	c.JSON(taskErr.StatusCode, taskErr)
+	c.JSON(clientError.StatusCode, clientError)
 }
 
 // taskSubmissionAPIError adapts a task error for the shared relay error paths.

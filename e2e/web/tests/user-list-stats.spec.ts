@@ -34,32 +34,25 @@ for (const mobile of [false, true]) {
         })
         const user = result.data?.items.find((item) => item.username === username)
         expect(user).toBeDefined()
-        created.push(user!)
+        if (!user) throw new Error('The created user must be returned by search')
+        created.push(user)
         if (suffix !== 'other') {
           await apiRequest(page, '/api/user/', {
             method: 'PUT',
-            data: { id: user!.id, username, display_name: username, group: 'vip' },
+            data: { id: user.id, username, display_name: username, group: 'vip' },
           })
         }
       }
 
-      const banned = created.find((user) => user.username.endsWith('-banned'))!
-      // Use the existing session-bound, single-use proof. Never bypass the
-      // administrative status-change assurance just to prepare a stats fixture.
-      const verification = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
-        method: 'POST',
-        data: {
-          scope: 'admin.user.manage',
-          context: { user_id: banned.id, action: 'disable' },
-          method: 'password',
-          password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
-        },
+      const banned = created.find((user) => user.username.endsWith('-banned'))
+      if (!banned) throw new Error('The disabled-user fixture must exist')
+      const verificationRequests: string[] = []
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname.startsWith('/api/verify')) verificationRequests.push(request.url())
       })
-      expect(verification.data?.proof_token).toBeTruthy()
       await apiRequest(page, '/api/user/manage', {
         method: 'POST',
         data: { id: banned.id, action: 'disable' },
-        headers: { 'X-Security-Proof': verification.data!.proof_token },
       })
       const stored = await apiRequest<UserRecord>(page, `/api/user/${banned.id}`)
       expect(stored.data?.status).toBe(2)
@@ -92,7 +85,8 @@ for (const mobile of [false, true]) {
 
       await filters.getByRole('button', { name: 'User Group', exact: true }).click()
       await page.getByRole('option', { name: /^vip(?:\s|$)/ }).click()
-      const vipCount = groupBefore.data!.total + 2
+      if (!groupBefore.data) throw new Error('The group baseline must exist')
+      const vipCount = groupBefore.data.total + 2
       await expect(filteredCount).toHaveText(`${vipCount.toLocaleString('en-US')} users`)
       await expect(statistics.getByText('Filtered', { exact: true }).locator('..')).toHaveText(`Filtered${vipCount.toLocaleString('en-US')}`)
       await page.keyboard.press('Escape')
@@ -105,6 +99,19 @@ for (const mobile of [false, true]) {
 
       await page.reload()
       await expect(page.getByRole('status', { name: 'Filtered users', exact: true })).toHaveText('2 users')
+      if (!mobile) {
+        const bannedRow = page.getByRole('row').filter({ hasText: banned.username })
+        for (const action of ['Enable', 'Disable']) {
+          await bannedRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+          const saved = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/user/manage' && response.request().method() === 'POST')
+          await page.getByRole('menuitem', { name: action, exact: true }).click()
+          const response = await saved
+          expect(response.status()).toBe(200)
+          expect((await response.json()).success).toBe(true)
+          await expect(bannedRow.getByText(action === 'Enable' ? 'Enabled' : 'Disabled', { exact: true })).toBeVisible()
+        }
+      }
+      expect(verificationRequests).toEqual([])
       await page.getByRole('button', { name: 'Reset', exact: true }).click()
       await expect(page.getByRole('status', { name: 'Filtered users', exact: true })).toHaveText(`${expected.total.toLocaleString('en-US')} users`)
     } finally {
@@ -118,9 +125,10 @@ for (const mobile of [false, true]) {
             password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
           },
         })
+        if (!proof.data?.proof_token) throw new Error('User deletion requires a security proof')
         await apiRequest(page, `/api/user/${user.id}`, {
           method: 'DELETE',
-          headers: { 'X-Security-Proof': proof.data!.proof_token },
+          headers: { 'X-Security-Proof': proof.data.proof_token },
         })
       }
     }

@@ -1,6 +1,74 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 
 import { loginAsRoot } from './helpers/auth'
+
+async function verifyCpaSave(
+  page: Page,
+  verificationRequests: Request[],
+  assertNoSourceWrite: () => void
+): Promise<string> {
+  const saveButton = page
+    .getByRole('dialog', { name: 'Add CPA source', exact: true })
+    .getByRole('button', { name: 'Save changes', exact: true })
+  const verified = page.waitForResponse((response) => {
+    const request = response.request()
+    return (
+      new URL(request.url()).pathname === '/api/verify' &&
+      request.method() === 'POST'
+    )
+  })
+  const createdReceipt = page.waitForResponse((response) => {
+    const request = response.request()
+    return (
+      new URL(request.url()).pathname === '/api/cpa/sources' &&
+      request.method() === 'POST'
+    )
+  })
+  await saveButton.click()
+  const verification = page.getByRole('dialog', {
+    name: 'Security verification',
+    exact: true,
+  })
+  await expect(verification).toBeVisible()
+  assertNoSourceWrite()
+  await verification
+    .getByLabel('Password', { exact: true })
+    .and(page.locator('input'))
+    .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+  await expect(
+    verification.getByRole('button', { name: 'Verify', exact: true })
+  ).toBeEnabled()
+  await verification
+    .getByRole('button', { name: 'Verify', exact: true })
+    .click()
+  const verifyResponse = await verified
+  const verifyBody = (await verifyResponse.json()) as {
+    success: boolean
+    data: { method: string; scope: string; proof_token: string }
+  }
+  expect(verifyBody.success).toBe(true)
+  expect(verifyBody.data.method).toBe('password')
+  expect(verifyBody.data.scope).toBe('cpa.settings.update')
+  expect(verifyBody.data.proof_token.length).toBeGreaterThan(0)
+  expect(verifyResponse.request().postDataJSON()).toMatchObject({
+    method: 'password',
+    scope: 'cpa.settings.update',
+    context: {
+      base_url: 'https://cpa.azurekiln.cn',
+      revision: 'source:create',
+      key_action: 'replace',
+    },
+  })
+  await expect(verification).toHaveCount(0)
+  const createdResponse = await createdReceipt
+  expect(createdResponse.status()).toBe(200)
+  expect((await createdResponse.json()).success).toBe(true)
+  expect(createdResponse.request().headers()['x-security-proof']).toBe(
+    verifyBody.data.proof_token
+  )
+  expect(verificationRequests).toHaveLength(1)
+  return verifyBody.data.method
+}
 
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark'] as const) {
@@ -39,6 +107,13 @@ for (const width of [1440, 375]) {
       let stopped = false
       let probes = 0
       let utilization = 0
+      const verificationRequests: Request[] = []
+      const sourceWrites: Request[] = []
+      page.on('request', (request) => {
+        const path = new URL(request.url()).pathname
+        if (path === '/api/verify' && request.method() === 'POST') verificationRequests.push(request)
+        if (path === '/api/cpa/sources' && request.method() === 'POST') sourceWrites.push(request)
+      })
 
       const credPrimary = {
         source_id: 1,
@@ -125,7 +200,7 @@ for (const width of [1440, 375]) {
           await route.fulfill({ json: { success: true, data: { items, errors: [], fetched_at: 100 } } })
           return
         }
-        if (path.endsWith('/usage') && request.method() === 'POST') {
+          if (path.endsWith('/usage') && request.method() === 'POST') {
           if (stopped) {
             await route.fulfill({ status: 503, json: { success: false, code: 'CPA_OUTCOME_UNKNOWN', error_class: 'uncertain', message: 'Please try again later.' } })
           } else {
@@ -162,7 +237,9 @@ for (const width of [1440, 375]) {
       await expect(row.getByRole('progressbar', { name: '5h', exact: true })).toHaveAttribute('aria-valuenow', '0')
       await expect(row.getByText('0%', { exact: true })).toBeVisible()
 
-      // Open CPA sources dialog, add a SECOND CPA source, test BEFORE saving without 2FA, and save without 2FA.
+      // Open CPA sources dialog, add a SECOND CPA source, and test BEFORE saving
+      // without step-up. Saving the first management key requires a password
+      // proof; the completed session method then covers later saves.
       await page.getByRole('button', { name: 'CPA sources (1)', exact: true }).click()
       let dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await dialog.getByRole('button', { name: 'Add CPA source', exact: true }).click()
@@ -173,10 +250,16 @@ for (const width of [1440, 375]) {
       await expect(testBtn).toBeEnabled()
       await testBtn.click()
       await expect(dialog.getByText('Connected (1 credentials)', { exact: true })).toBeVisible()
-      await dialog.getByRole('button', { name: 'Save changes', exact: true }).click()
-      await expect(page.getByRole('dialog', { name: 'Security verification', exact: true })).toHaveCount(0)
+      expect(probes).toBe(1)
+      expect(verificationRequests).toHaveLength(0)
+      expect(sourceWrites).toHaveLength(0)
+      const verification = await verifyCpaSave(page, verificationRequests, () => {
+        expect(sourceWrites).toHaveLength(0)
+      })
+      expect(verification).toBe('password')
       dialog = page.getByRole('dialog', { name: 'CPA sources', exact: true })
       await expect(dialog.getByText('cpa.azurekiln.cn', { exact: true })).toBeVisible()
+      expect(sourceWrites).toHaveLength(1)
       await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
 
       // Both CPA sources now appear together in the unified table.

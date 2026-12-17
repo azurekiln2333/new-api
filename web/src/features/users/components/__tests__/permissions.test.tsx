@@ -583,3 +583,55 @@ it('admin cannot edit the audit permission even when the catalog is available', 
   await screen.findByDisplayValue('Managed admin')
   expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
 })
+
+it('resetting an administrator password waits for the target-bound proof', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        proof_token: 'password-update-proof',
+        method: '2fa',
+        scope: 'admin.user.update',
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      },
+    },
+  })
+  renderPermissions(100, true)
+  await screen.findByDisplayValue('Managed admin')
+  await userEvent.type(
+    screen.getByLabelText('Password', { selector: 'input' }),
+    'Replacement-password-123!'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByLabelText('Authenticator code or backup code')
+  expect(put).not.toHaveBeenCalled()
+  await userEvent.type(
+    screen.getByLabelText('Authenticator code or backup code'),
+    '123456'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/',
+      expect.objectContaining({
+        id: target.id,
+        password: 'Replacement-password-123!',
+      }),
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'password-update-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({
+      scope: 'admin.user.update',
+      context: { user_id: target.id },
+    }),
+    expect.anything()
+  )
+})
