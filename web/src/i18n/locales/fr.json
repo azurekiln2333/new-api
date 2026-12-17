@@ -9455,7 +9455,11 @@
     "Response code": "Code de réponse",
     "Response message": "Message de réponse",
     "Response status": "Statut de réponse",
-    "Upstream status codes": "Codes de statut amont"
+    "Upstream status codes": "Codes de statut amont",
+    "Stale instances": "Instances obsolètes",
+    "All instances are stale.": "Toutes les instances sont obsolètes.",
+    "Show all instances": "Afficher toutes les instances",
+    "Filter instances by status": "Filtrer les instances par état"
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",

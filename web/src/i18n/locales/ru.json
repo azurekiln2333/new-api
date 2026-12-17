@@ -9455,7 +9455,11 @@
     "Response code": "Код ответа",
     "Response message": "Текст ответа",
     "Response status": "Статус ответа",
-    "Upstream status codes": "Коды статуса источника"
+    "Upstream status codes": "Коды статуса источника",
+    "Stale instances": "Устаревшие экземпляры",
+    "All instances are stale.": "Все экземпляры устарели.",
+    "Show all instances": "Показать все экземпляры",
+    "Filter instances by status": "Фильтровать экземпляры по состоянию"
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

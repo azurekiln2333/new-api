@@ -9455,7 +9455,11 @@
     "Response code": "Response code",
     "Response message": "Response message",
     "Response status": "Response status",
-    "Upstream status codes": "Upstream status codes"
+    "Upstream status codes": "Upstream status codes",
+    "Stale instances": "Stale instances",
+    "All instances are stale.": "All instances are stale.",
+    "Show all instances": "Show all instances",
+    "Filter instances by status": "Filter instances by status"
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

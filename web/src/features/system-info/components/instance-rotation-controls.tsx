@@ -134,7 +134,17 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
     }
   }
 
-  if (!rotation) return <span className='text-muted-foreground text-xs'>-</span>
+  if (!rotation || !rotation.enabled || rotation.dns === 'disabled') {
+    return (
+      <span
+        className='text-muted-foreground text-xs'
+        title={rotation ? t('disabled') : undefined}
+        aria-label={rotation ? t('disabled') : undefined}
+      >
+        -
+      </span>
+    )
+  }
 
   const healthLabel = t(rotation.health)
   const dnsLabel = t(rotation.dns)

@@ -9455,7 +9455,11 @@
     "Response code": "レスポンスコード",
     "Response message": "レスポンスメッセージ",
     "Response status": "レスポンスステータス",
-    "Upstream status codes": "上流ステータスコード"
+    "Upstream status codes": "上流ステータスコード",
+    "Stale instances": "古いインスタンス",
+    "All instances are stale.": "すべてのインスタンスが古い状態です。",
+    "Show all instances": "すべてのインスタンスを表示",
+    "Filter instances by status": "状態でインスタンスを絞り込む"
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",

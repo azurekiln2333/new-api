@@ -9455,7 +9455,11 @@
     "Response code": "回傳錯誤碼",
     "Response message": "回傳訊息",
     "Response status": "回傳狀態碼",
-    "Upstream status codes": "上游狀態碼"
+    "Upstream status codes": "上游狀態碼",
+    "Stale instances": "失聯實例",
+    "All instances are stale.": "所有實例均已失聯。",
+    "Show all instances": "顯示所有實例",
+    "Filter instances by status": "按狀態篩選實例"
   },
   "All audit outcomes": "全部審計結果",
   "AI review: allowed": "AI 審核：放行",

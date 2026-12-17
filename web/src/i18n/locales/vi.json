@@ -9455,7 +9455,11 @@
     "Response code": "Mã phản hồi",
     "Response message": "Thông báo phản hồi",
     "Response status": "Trạng thái phản hồi",
-    "Upstream status codes": "Mã trạng thái thượng nguồn"
+    "Upstream status codes": "Mã trạng thái thượng nguồn",
+    "Stale instances": "Phiên bản cũ",
+    "All instances are stale.": "Tất cả phiên bản đều đã cũ.",
+    "Show all instances": "Hiển thị tất cả phiên bản",
+    "Filter instances by status": "Lọc phiên bản theo trạng thái"
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",
