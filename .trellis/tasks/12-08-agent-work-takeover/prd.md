@@ -753,3 +753,13 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - 主页保留资源读数，独立控制三个阈值。API 信息固定高度滚动，支持多实例绑定与逐域名复制和跳转。用量概览四卡只保留“全站”。
 - 修复违禁词试运行，保持无模型调用、无费用。套餐改动由管理员显式应用，默认保留已用额度。支持注册邀请码和额度兑换码自定义前缀，明确注册和兑换失败原因。
 - 模型路由支持 Key 优先级和同档随机，保留粘性。基本身份验证仅密码登录默认开启，保留已保存设置。核对 OAuth 设置合并。
+
+## Team 8 worktree reconciliation — 2026-12-17
+
+工作目录 `E:/MyNewProjects/Temp/new-api-feat-t8-ops-cpu-logs-20261217`、分支 `feat/t8-ops-batch-cpu-rawlogs-20261217`，按用户指定基线 `origin/main=8c72298c4` 核对 `.trellis/tasks/11-11-gateway-ops-batch/`、`.trellis/tasks/12-08-long-context-cpu/`、`.trellis/tasks/12-05-raw-request-log-capacity/`，并验证 #113/#115/#116/#118/#160/#170 的集成 ancestry、final-head Actions 和 Docker release 分别记录。不要重做 R69 或其他组已领任务。
+
+- 已确认 R1–R9 产品源自 `b23bc566b1caa09863b328de6b1420bfcd565b00`，是 `8c72298c4` 的祖先；按 `11-11-gateway-ops-batch/reports/FINAL.md` 标注测试/部署未验证项，不把源码合入等同于上线验收。
+- 专项缺口：long-context raw logging 的 final #118 hosted 五样本基准仍比其相同 fixture baseline 慢且分配更多；需检查最小真实热路径并添加针对性回归/优化，性能接受以之后相同 fixture Actions 为准。生产 10 分钟 CPU profile 与同流量部署后对照未测，不能宣称 CPU 目标已达成。
+- Source reconciliation：R1–R9 主功能源在祖先 `b23bc566b1caa09863b328de6b1420bfcd565b00`；R2 AC2.4 的实际 Redis gate 和 R7 的 MySQL/PostgreSQL/ClickHouse 匹配分支仍需该工作树后续 hosted run 才接受。R4 `AzureKiln` 网关实际支持 userinfo `picture` 与 OIDC ID Token `picture`，但 new-api OIDC 的 OAuth provider 只读 userinfo，ID-token-only picture 仍是明确差距；R5 组件单测已报告，真实窄屏浏览器验收未做。R6 的 #118 DB3 实际分支通过覆盖 SQLite/MySQL/PostgreSQL/ClickHouse 缓存语义，但大表/整请求性能仍未测；R9 AC9.2 的 #118 DB4 实际 SQLite/MySQL/PostgreSQL 邀请并发分支通过， supersedes `FINAL.md` 的旧 SQLite-only 记录。详见同目录 `11-11-gateway-ops-batch/reports/FINAL.md` Team 8 reconciliation。
+- CPU acceptance：#113 diagnostics source/CI/release 已记录，但现场 10 分钟采样未做；R7/R8 热路径属于 p1S，不在本 worker 的源修改范围。#115 shared scanner/filter source 已合并；#118 raw storage source/functional CI 已合并但同 fixture 的 final five-sample benchmark 明确回退（Capture 2.079x、Pipeline 3.021x、Read 2.347x），因此不能宣称 raw-log CPU 优化完成；#170 是 CPU admission queue 429/livelock 修复，不是网关总 CPU/吞吐验收。
+- 本轮允许的工作是上述窄范围修复、对应测试和 handoff；禁止无路径 rg/fd 扫盘、全量本地构建/测试、push/release 或改写其他组所有权文件。交接分别标记 `HANDOFF_NEEDED` / `DONE`，后者只表示本审查源码/报告工作已交齐，不代表生产验收完成。
