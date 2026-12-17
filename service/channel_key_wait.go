@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
-	"github.com/google/uuid"
 )
 
 func (c ChannelWaitCandidate) poolIdentity() channelCapacityPool {
@@ -207,7 +206,7 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		keys = append(keys, newQueues...)
 		pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(oldQueues))
 	}
-	owner := uuid.NewString()
+	owner := channelCapacityOwner(0)
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owner)}
 	args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, channelPoolPolicies.bootID}
 	for _, reserved := range reservations {
@@ -304,9 +303,10 @@ return 1
 // limit and entryID. The live ZSETs are authoritative: no generation or
 // recorded count is consulted, and a stale gate or dead boot never blocks the
 // head ticket.
-const channelPoolWaitAcquireLua = `
+const channelPoolWaitAcquireLua = channelCapacityOwnerLua + `
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
+if not capacityAllowed(ARGV[2]) then return {-2,0} end
 local receipt=redis.call('HMGET',KEYS[3],'owner','index','probe')
 if receipt[1] then
   local index=tonumber(receipt[2])
@@ -332,8 +332,8 @@ for i=4,#KEYS,4 do
   local a=6+(index-1)*2
   local limit=tonumber(ARGV[a])
   local member=ARGV[2]..'|'..ARGV[a+1]
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+2],'-inf',now)
+  capacityReap(KEYS[i+1],now)
+  capacityReap(KEYS[i+2],now)
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do
     local alive=redis.call('ZSCORE',KEYS[1],head)
@@ -343,14 +343,12 @@ for i=4,#KEYS,4 do
   end
   if head==ARGV[1] then
     local gate=redis.call('HMGET',KEYS[i+3],'until','probe_until')
-    local count=redis.call('ZCARD',KEYS[i+1])
+    local count=redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')
     if now>=(tonumber(gate[1]) or 0) and now>=(tonumber(gate[2]) or 0) and (limit<=0 or count<limit) then
       if limit>0 then
-        redis.call('ZADD',KEYS[i+1],now+tonumber(ARGV[3]),member)
-        redis.call('PEXPIRE',KEYS[i+1],ARGV[3])
+        capacityAdd(KEYS[i+1],member,now+tonumber(ARGV[3]),ARGV[3])
       end
-      redis.call('ZADD',KEYS[i+2],now+tonumber(ARGV[3]),member)
-      redis.call('PEXPIRE',KEYS[i+2],ARGV[3])
+      capacityAdd(KEYS[i+2],member,now+tonumber(ARGV[3]),ARGV[3])
       local probe=0
       if gate[1] then
         redis.call('HSET',KEYS[i+3],'probe',member,'probe_until',now+tonumber(ARGV[3]))
