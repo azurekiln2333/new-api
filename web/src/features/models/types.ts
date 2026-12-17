@@ -417,6 +417,15 @@ export type ModelKeyRouteItem = {
   channel_type: number
   channel_status: number
   channel_priority: number
+  /** Saved within-channel Key priority; null inherits the Key default. */
+  entry_priority?: number | null
+  /** Saved within-channel Key weight; null inherits the Key default. */
+  entry_weight?: number | null
+  /** Nullable model/group override; null restores inherited routing policy. */
+  priority_override?: number | null
+  weight_override?: number | null
+  effective_priority: number
+  effective_weight: number
   entry_id: string
   key_index: number
   key_name: string
@@ -445,6 +454,12 @@ export type ModelKeyRouteReset = {
 
 export type ModelKeyRouteSave = ModelKeyRouteReset & {
   entry_ids: string[]
+}
+
+export type ModelKeyRouteSettings = ModelKeyRouteReset & {
+  entry_id: string
+  priority: number | null
+  weight: number | null
 }
 
 // ============================================================================

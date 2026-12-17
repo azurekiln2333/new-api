@@ -21,6 +21,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
@@ -45,6 +46,8 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+
+import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
@@ -78,6 +81,7 @@ export function ModelKeyRouteCard(props: {
     props.group
   )
   const [resetRevision, setResetRevision] = useState<string | null>(null)
+  const [routingEntryId, setRoutingEntryId] = useState<string | null>(null)
   const priorityScopes = [
     ...new Set(['', ...props.groups, ...props.overrideScopes]),
   ]
@@ -97,7 +101,12 @@ export function ModelKeyRouteCard(props: {
     value,
     label: value === '' ? t('All Groups') : value,
   }))
-  const order = useModelKeyRouteOrder({ ...props, expanded, visible })
+  const order = useModelKeyRouteOrder({
+    ...props,
+    expanded,
+    visible,
+    editing: routingEntryId !== null,
+  })
   useEffect(() => {
     const target = article.current
     if (!target || typeof IntersectionObserver === 'undefined') return
@@ -122,6 +131,14 @@ export function ModelKeyRouteCard(props: {
     !!snapshot &&
     !order.saving &&
     resetRevision === null
+  const routingEntry = snapshot?.items.find(
+    (item) => item.entry_id === routingEntryId
+  )
+  useEffect(() => {
+    if (!props.available || !props.identity.canWrite || !snapshot) {
+      setRoutingEntryId(null)
+    }
+  }, [props.available, props.identity.canWrite, snapshot])
   let source = t('Loading...')
   if (order.query.isError) {
     source = t('Failed to load Key routing')
@@ -165,7 +182,46 @@ export function ModelKeyRouteCard(props: {
           save={order.save}
           onDraggingChange={order.setDragging}
           onOpenChannel={props.onOpenChannel}
+          onEditRouting={
+            canEdit
+              ? (entryId) => setRoutingEntryId(entryId)
+              : undefined
+          }
         />
+        {routingEntryId !== null && snapshot && (
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open && !order.saving) setRoutingEntryId(null)
+            }}
+            onOpenChangeComplete={(open) => {
+              if (!open) setRoutingEntryId(null)
+            }}
+            title={t('Edit Model Key routing')}
+            description={`${t('Model')}: ${props.model} · ${t('Group')}: ${props.group || t('All Groups')}`}
+          >
+            {routingEntry && (
+              <KeyRoutingPolicyEditor
+                key={`${props.model}:${props.group}:${routingEntry.entry_id}`}
+                priority={routingEntry.priority_override ?? null}
+                weight={routingEntry.weight_override ?? null}
+                priorityLabel={t('Model priority')}
+                weightLabel={t('Model weight')}
+                description={t("Blank inherits this Key's within-channel defaults; 0 remains an explicit override.")}
+                isSaving={order.saving}
+                onCancel={() => setRoutingEntryId(null)}
+                onSave={(priority, weight) => {
+                  void order
+                    .settings(routingEntry.entry_id, snapshot.revision, priority, weight)
+                    .then((saved) => {
+                      if (saved) setRoutingEntryId(null)
+                    })
+                }}
+              />
+            )}
+          </Dialog>
+        )}
+
         {order.saving && (
           <p className='text-muted-foreground mt-2 text-xs' role='status'>
             {t('Saving...')}

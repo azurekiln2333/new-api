@@ -25,6 +25,10 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import {
+  isKeyRoutingPriority,
+  isKeyRoutingWeight,
+} from './lib/key-routing-policy'
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
 import type {
@@ -999,6 +1003,57 @@ export async function setMultiKeyModelMapping(params: {
       models: string[]
       scope_mode: 'all' | 'allowlist'
       channel_models: string[]
+    }
+  }>
+}
+
+/** Set nullable routing defaults for one allocation, without changing channel policy. */
+export async function setMultiKeyRouting(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  priority: number | null
+  weight: number | null
+}, signal?: AbortSignal): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    priority: number | null
+    weight: number | null
+  }
+}> {
+  if (
+    !/^[1-9]\d*$/.test(params.keyEntryId) ||
+    !Number.isSafeInteger(params.expectedRev) ||
+    params.expectedRev < 1
+  ) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  if (!isKeyRoutingPriority(params.priority)) {
+    throw new Error('Priority must be a safe integer.')
+  }
+  if (!isKeyRoutingWeight(params.weight)) {
+    throw new Error('Weight must be an integer between 0 and 1000000.')
+  }
+  return manageMultiKeys({
+    channel_id: params.channelId,
+    action: 'set_key_routing',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    priority: params.priority,
+    weight: params.weight,
+  }, signal) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      priority: number | null
+      weight: number | null
     }
   }>
 }

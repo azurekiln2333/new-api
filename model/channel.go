@@ -89,6 +89,8 @@ type Channel struct {
 	// positional configuration input or part of the public channel response.
 	KeyEntryRemarks            map[int64]string `json:"-" gorm:"-"`
 	KeyEntryConcurrentRequests map[int64]*int   `json:"-" gorm:"-"`
+	KeyEntryPriorities         map[int64]*int64 `json:"-" gorm:"-"`
+	KeyEntryWeights            map[int64]*uint  `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`

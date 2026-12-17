@@ -97,6 +97,8 @@ type ChannelKeyEntry struct {
 	Name                  string `json:"name" gorm:"type:text"`
 	Remark                string `json:"remark" gorm:"type:text"`
 	MaxConcurrentRequests *int   `json:"max_concurrent_requests"`
+	Priority              *int64 `json:"priority" gorm:"type:bigint"`
+	Weight                *uint  `json:"weight"`
 	Status                int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason        string `json:"disabled_reason,omitempty" gorm:"type:text"`
 	DisabledTime          int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
@@ -382,6 +384,8 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	channel.KeyEntryNames = make(map[int64]string, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	channel.KeyEntryConcurrentRequests = make(map[int64]*int, len(entries))
+	channel.KeyEntryPriorities = make(map[int64]*int64, len(entries))
+	channel.KeyEntryWeights = make(map[int64]*uint, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
@@ -400,6 +404,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			if entry.MaxConcurrentRequests != nil {
 				limit := *entry.MaxConcurrentRequests
 				channel.KeyEntryConcurrentRequests[entry.Id] = &limit
+			}
+			if entry.Priority != nil {
+				priority := *entry.Priority
+				channel.KeyEntryPriorities[entry.Id] = &priority
+			}
+			if entry.Weight != nil {
+				weight := *entry.Weight
+				channel.KeyEntryWeights[entry.Id] = &weight
 			}
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
@@ -595,6 +607,12 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		if entry.MaxConcurrentRequests != nil && (*entry.MaxConcurrentRequests < 0 || *entry.MaxConcurrentRequests > dto.MaxChannelConcurrentRequests) {
 			return common.NewMessage("Invalid parameters")
 		}
+		if entry.Priority != nil && (*entry.Priority < -maxSortablePriority || *entry.Priority > maxSortablePriority) {
+			return common.NewMessage("Invalid parameters")
+		}
+		if entry.Weight != nil && *entry.Weight > MaxKeyRoutingWeight {
+			return common.NewMessage("Invalid parameters")
+		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
 			if managed[entry.CredentialRef] {
@@ -612,7 +630,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "priority", "weight", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -860,6 +878,8 @@ type ChannelAllocation struct {
 	Revision              int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
+	Priority              *int64
+	Weight                *uint
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -889,6 +909,8 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Revision:              channel.KeyEntryRevisions[position],
 		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
+		Priority:              channel.KeyEntryPriorities[entryID],
+		Weight:                channel.KeyEntryWeights[entryID],
 	}, true
 }
 
