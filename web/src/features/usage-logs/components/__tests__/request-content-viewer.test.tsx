@@ -814,6 +814,48 @@ describe('RequestContentDialog', () => {
 })
 
 describe('RequestContentSection', () => {
+  it('hides the stored-size badge for a failed storage state with captured bytes', async () => {
+    const get = vi.spyOn(api, 'get')
+    renderSection(
+      <RequestContentSection
+        metadata={{ status: 'storage_failed', captured_bytes: 262144 }}
+      />
+    )
+    const trigger = screen.getByRole('button', { name: /^Original Request/ })
+    await userEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+
+    expect(await screen.findAllByText('Prompt content could not be stored')).toHaveLength(2)
+    expect(screen.queryByText('262.1 KB stored', { exact: true })).not.toBeInTheDocument()
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it.each(['recorded', 'truncated'] as const)(
+    'shows the stored-size badge for %s content',
+    async (status) => {
+      vi.spyOn(api, 'get').mockResolvedValue({
+        data: {
+          success: true,
+          data: {
+            ref: `size-${status}`,
+            status,
+            captured_bytes: 128,
+            truncated: status === 'truncated',
+            payload: { prompt: `${status} content` },
+          },
+        },
+      })
+      renderSection(
+        <RequestContentSection metadata={{ ref: `size-${status}`, status }} />
+      )
+
+      await userEvent.click(screen.getByText('Original Request'))
+
+      expect(await screen.findByText(`${status} content`)).toBeVisible()
+      expect(await screen.findByText('128 B stored', { exact: true })).toBeVisible()
+    }
+  )
+
   it('keeps a versioned single request byte-exact while using parsed JSON only for Messages and Tree', async () => {
     const body =
       ' {"messages":[{"role":"user","content":"single raw evidence"}],"n":1.00}\n'

@@ -872,6 +872,7 @@
   "¥%.6f quota": "¥%.6f 额度",
   "＄%.6f quota": "＄%.6f 额度",
   "plugin scheduled failed: plugin=%s channel_id=%d key_index=%d category=%s": "插件定时任务失败：plugin=%s channel_id=%d key_index=%d category=%s",
+  "request content protected write failed: ref=%s same_store=%t stage=%s error=%s": "请求内容受保护写入失败: ref=%s same_store=%t stage=%s error=%s",
   "audit clear could not retire pending events": "审计清除未能回收待投递事件",
   "audit chain verification failed": "审计链校验失败",
   "audit retention trim failed": "审计日志保留清理失败",
