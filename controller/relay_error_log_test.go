@@ -3,22 +3,31 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -27,6 +36,662 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestTaskErrorResponseSanitizesOnlyUpstreamCopies(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	savedRetryCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	t.Cleanup(func() { require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(savedRetryCodes)) })
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400,403"))
+	const privateDetail = "Provider credits exhausted; visit https://private.example/upgrade sk-task-secret"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		code     string
+		category model.UpstreamErrorCategory
+		cause    error
+	}{
+		{name: "rejected", status: http.StatusBadRequest, code: "provider_code", category: model.UpstreamErrorRejected},
+		{name: "forbidden without cause", status: http.StatusForbidden, code: "provider_code", category: model.UpstreamErrorRejected},
+		{name: "rate limited", status: http.StatusTooManyRequests, code: "provider_code", category: model.UpstreamErrorRateLimit, cause: errors.New(privateDetail)},
+		{name: "unavailable", status: http.StatusBadGateway, code: "provider_code", category: model.UpstreamErrorUnavailable, cause: errors.New(privateDetail)},
+		{name: "provider code is not trusted", status: http.StatusForbidden, code: privateDetail, category: model.UpstreamErrorRejected},
+		{name: "provider pricing code is not trusted", status: http.StatusBadRequest, code: "model_price_error", category: model.UpstreamErrorRejected},
+		{name: "provider cannot inherit another error's response provenance", status: http.StatusForbidden, code: "provider_code", category: model.UpstreamErrorRejected,
+			cause: service.TaskErrorFromAPIError(types.NewErrorWithStatusCode(errors.New(privateDetail), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden)).Error},
+		{name: "provider local-looking cause is not trusted", status: http.StatusForbidden, code: string(types.ErrorCodeChannelCapacitySaturated), category: model.UpstreamErrorRejected,
+			cause: types.NewErrorWithStatusCode(errors.New(privateDetail), types.ErrorCodeChannelCapacitySaturated, http.StatusTooManyRequests)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "task-safe-response")
+			original := &taskdto.TaskError{Code: tc.code, Message: privateDetail, Data: map[string]any{"detail": privateDetail}, StatusCode: tc.status, Error: tc.cause}
+			before := *original
+			beforeData, err := common.Marshal(original.Data)
+			require.NoError(t, err)
+			respondTaskError(c, original)
+			assert.Equal(t, tc.status, response.Code)
+			var wire taskdto.TaskError
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, string(tc.category), wire.Code)
+			assert.Equal(t, model.CurrentRequestPolicy().UpstreamErrorMessage(tc.category, i18n.LangEn)+" (request id: task-safe-response)", wire.Message)
+			assert.Nil(t, wire.Data)
+			assert.NotContains(t, response.Body.String(), "private.example")
+			assert.NotContains(t, response.Body.String(), "sk-task-secret")
+			assert.Equal(t, before, *original, "retry, logs and accounting must retain the original error")
+			afterData, err := common.Marshal(original.Data)
+			require.NoError(t, err)
+			assert.Equal(t, beforeData, afterData)
+		})
+	}
+	for _, tc := range []struct {
+		code, message string
+		status        int
+		fromAPIError  bool
+	}{
+		{code: "invalid_request", message: "A reference image is required", status: http.StatusBadRequest},
+		{code: string(types.ErrorCodeRequestRejected), message: "Configured request-plugin rejection", status: http.StatusBadRequest},
+		{code: string(types.ErrorCodeRequestPluginFailed), message: "Configured request-plugin failure", status: http.StatusInternalServerError},
+		{code: string(types.ErrorCodeChannelCapacitySaturated), message: "Local channel capacity reached", status: http.StatusTooManyRequests},
+		{code: string(types.ErrorCodeInsufficientUserQuota), message: "Insufficient local quota", status: http.StatusForbidden, fromAPIError: true},
+		{code: string(types.ErrorCodeRequestRejected), message: "Configured egress rejection", status: http.StatusBadRequest, fromAPIError: true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+			original := &taskdto.TaskError{Code: tc.code, Message: tc.message, Data: "validation details", LocalError: true, StatusCode: tc.status}
+			if tc.fromAPIError {
+				cause := errors.New(tc.message)
+				original = service.TaskErrorFromAPIError(types.NewErrorWithStatusCode(cause, types.ErrorCode(tc.code), tc.status))
+				assert.False(t, original.LocalError, "response provenance must preserve existing retry and health behavior")
+				assert.ErrorIs(t, original.Error, cause)
+				if tc.code == string(types.ErrorCodeInsufficientUserQuota) {
+					c.Set("channel_id", 908)
+					assert.Equal(t, service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}, decideTaskRetry(c, original, 1))
+					assert.Equal(t, []int{908}, service.RequestPolicy(c).FailedChannelIDs)
+				}
+			}
+			before := *original
+			respondTaskError(c, original)
+			assert.Equal(t, tc.status, response.Code)
+			expected, err := common.Marshal(before)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(expected), response.Body.String())
+			assert.Equal(t, before, *original)
+		})
+	}
+}
+
+func TestNativeTaskSubmissionErrorUsesSafeUpstreamProjection(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const source = `
+export const meta = {apiVersion:1,key:"safe-native-error",name:"Safe native error",version:"1.0.0",author:{name:"Test"},models:["model"],fetchMode:"per_task"};
+export function buildSubmitRequest(){return {url:"https://example.com"};}
+export function parseSubmitResponse(){return {taskId:"one"};}
+export function buildQueryRequest(){return {url:"https://example.com"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}
+`
+	const privateDetail = "Private account https://private.example/job sk-native-secret"
+	for _, renderer := range []string{"fallback", "native"} {
+		pluginSource := source
+		if renderer == "native" {
+			pluginSource += `export const native = {error:function(ctx,error){return {message:error.message,requestId:error.requestId};}};`
+		}
+		plugin, err := pluginruntime.CompilePlugin(pluginSource, pluginruntime.Options{})
+		require.NoError(t, err)
+		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
+			t.Run(fmt.Sprintf("%s/%d", renderer, status), func(t *testing.T) {
+				response := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(response)
+				c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", nil)
+				c.Request.Header.Set("Accept-Language", i18n.LangEn)
+				c.Set(common.RequestIdKey, "native-safe-response")
+				c.Set(pluginruntime.ContextKeyPinnedRoute, pluginruntime.PinnedRoute{Plugin: plugin})
+				c.Set(pluginruntime.ContextKeyRouteRequest, pluginruntime.RouteRequestContext{Path: "/vendor/jobs", Method: http.MethodPost})
+				original := &taskdto.TaskError{Code: "provider_code", Message: privateDetail, Data: privateDetail, StatusCode: status}
+				before := *original
+				respondTaskSubmissionError(c, original)
+				assert.Equal(t, status, response.Code)
+				var wire map[string]any
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+				baseMessage := model.CurrentRequestPolicy().UpstreamErrorMessage(model.UpstreamErrorRejected, i18n.LangEn)
+				if renderer == "native" {
+					assert.Equal(t, map[string]any{
+						"message":   baseMessage,
+						"requestId": "native-safe-response",
+					}, wire)
+				} else {
+					expectedCode := map[int]string{
+						http.StatusBadRequest:   "invalid_request",
+						http.StatusUnauthorized: "authentication_error",
+						http.StatusForbidden:    "permission_denied",
+					}[status]
+					assert.Equal(t, map[string]any{
+						"code":    expectedCode,
+						"message": baseMessage + " (request id: native-safe-response)",
+						"data":    nil,
+					}, wire)
+				}
+				assert.NotContains(t, response.Body.String(), "private.example")
+				assert.NotContains(t, response.Body.String(), "sk-native-secret")
+				assert.Equal(t, before, *original, "projection must not alter retry, logging or accounting input")
+			})
+		}
+	}
+}
+
+func TestTaskPricingErrorsPreserveLocalResponses(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	savedConfig := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		savedConfig[key] = value
+		return nil
+	}))
+	savedRatios, savedPrices := ratio_setting.ModelRatio2JSONString(), ratio_setting.ModelPrice2JSONString()
+	savedSelfUse := operation_setting.SelfUseModeEnabled
+	savedRetryCodes := operation_setting.AutomaticRetryStatusCodesToString()
+	operation_setting.SelfUseModeEnabled = false
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfig))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+		operation_setting.SelfUseModeEnabled = savedSelfUse
+		require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString(savedRetryCodes))
+	})
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400"))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{}`))
+	const modelName = "local-price-model"
+	const source = `
+export const meta = {apiVersion:1,key:"local-price",name:"Local Price",version:"1.0.0",author:{name:"Test"},models:["local-price-model"],fetchMode:"per_task",usageSchema:{seconds:{type:"number",unit:"second",description:"Video generation unit price"}}};
+export function buildSubmitRequest(ctx){return {url:ctx.baseUrl+"/submit",method:"POST",body:{model:ctx.model},action:"text_to_video"};}
+export function parseSubmitResponse(){return {taskId:"1"};}
+export function buildQueryRequest(){return {url:"https://provider.example/query"};}
+export function parseTaskResult(){return {status:"SUCCESS"};}
+export function extractUsage(){return {seconds:2};}
+`
+	for _, tc := range []struct {
+		name, expression, message string
+		legacy, shared            bool
+	}{
+		{name: "ordinary chat expression", expression: `tier("chat", p * 2)`},
+		{name: "fixed task expression", expression: `tier("fixed", fixed(1))`, message: "fixed pricing is not supported for task usage expressions"},
+		{name: "missing task expression", message: "task model local-price-model has no usage expression or meter"},
+		{name: "incompatible shared schema", expression: `tier("shared", u("credits"))`, shared: true, message: "task model local-price-model pricing is not configured for plugin local-price"},
+		{name: "negative task expression", expression: `tier("negative", -1)`, message: "negative task expression result"},
+		{name: "missing legacy price", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := billing_setting.BillingModeTieredExpr
+			if tc.legacy {
+				mode = billing_setting.BillingModeRatio
+			}
+			modes, err := common.Marshal(map[string]string{modelName: mode})
+			require.NoError(t, err)
+			expressions := map[string]string{}
+			if tc.expression != "" {
+				expressions[modelName] = tc.expression
+			}
+			rawExpressions, err := common.Marshal(expressions)
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_mode": string(modes), "billing_setting.billing_expr": string(rawExpressions),
+				billing_setting.PluginBillingExprOption: `{}`, "group_ratio_setting.group_ratio": `{"default":1}`,
+			}))
+			registry := pluginruntime.NewRegistry()
+			plugin, err := registry.Register(source, pluginruntime.Options{})
+			require.NoError(t, err)
+			if tc.shared {
+				_, err = registry.Register(strings.Replace(source, `key:"local-price"`, `key:"other-price"`, 1), pluginruntime.Options{})
+				require.NoError(t, err)
+			}
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://provider.example")
+			c.Set("task_request", map[string]any{"prompt": "A test video"})
+			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+			info := &relaycommon.RelayInfo{OriginModelName: modelName, UserGroup: "default", UsingGroup: "default", TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_local_price"}}
+			result, taskErr := relay.RelayTaskSubmit(c, info)
+			require.Nil(t, result)
+			require.NotNil(t, taskErr)
+			require.Equal(t, "model_price_error", taskErr.Code)
+			assert.False(t, taskErr.LocalError, "outbound provenance must not change retry or channel-health classification")
+			assert.Nil(t, info.Billing, "pricing rejection must precede reservation and upstream submission")
+			wantMessage := tc.message
+			if tc.name == "ordinary chat expression" {
+				wantMessage = i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": "local-price"})
+			} else if tc.legacy {
+				wantMessage = i18n.T(c, i18n.MsgRelayModelPriceNotConfigured, map[string]any{"Model": modelName})
+			}
+			assert.Equal(t, wantMessage, taskErr.Message)
+			c.Set("channel_id", 907)
+			assert.Equal(t, service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}, decideTaskRetry(c, taskErr, 1), "configured HTTP 400 retries retain their prior behavior")
+			assert.Equal(t, []int{907}, service.RequestPolicy(c).FailedChannelIDs, "channel failure tracking retains the original classification")
+			before := *taskErr
+			respondTaskError(c, taskErr)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			var wire taskdto.TaskError
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, "model_price_error", wire.Code)
+			assert.Equal(t, wantMessage, wire.Message)
+			assert.Equal(t, before, *taskErr)
+		})
+	}
+}
+
+func TestTaskResponseStatusUsesCustomRuleMappingOnOutboundCopyOnly(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	previousPolicy := maps.Clone(model.CurrentRequestPolicy().Options)
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	maps.Copy(common.OptionMap, previousPolicy)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		require.NoError(t, model.UpdateRequestPolicyOptions(previousPolicy, i18n.LangEn))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, model.UpdateRequestPolicyOptions(map[string]string{
+		model.UpstreamErrorCustomRulesOption: `[{"id":"mj-429","name":"MJ 429","match_status_codes":"400","match_pattern":"quota exhausted","response_status":429,"response_code":"custom_rate_limit","response_message":"Custom mapped message."}]`,
+	}, i18n.LangEn))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/task/submit", nil)
+	c.Request.Header.Set("Accept-Language", i18n.LangEn)
+	for _, tc := range []struct {
+		name, code, message string
+		status              int
+	}{{name: "upstream 400 mapped to 429", code: "provider_code", message: "quota exhausted for https://private.example", status: http.StatusBadRequest}} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := &taskdto.TaskError{Code: tc.code, Message: tc.message, StatusCode: tc.status}
+			before := *original
+			clientError := projectedUpstreamTaskError(c, original)
+			assert.Equal(t, http.StatusTooManyRequests, clientError.StatusCode, "outbound copy carries the rule response status")
+			assert.Equal(t, "custom_rate_limit", clientError.Code)
+			assert.Contains(t, clientError.Message, "Custom mapped message.")
+			assert.NotContains(t, clientError.Message, "private.example")
+			assert.Equal(t, before, *original, "retry and accounting keep the original error")
+		})
+	}
+}
+
+func TestMidjourneyPreservesLocalValidation(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, tc := range []struct {
+		name, body, description string
+	}{
+		{name: "empty prompt", body: `{}`, description: "prompt_is_required"},
+		{name: "invalid JSON", body: `{`, description: "bind_request_body_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			RelayMidjourney(c)
+			assert.Equal(t, http.StatusBadRequest, response.Code)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			assert.Equal(t, map[string]any{
+				"description": tc.description + " ",
+				"type":        "upstream_error",
+				"code":        float64(constant.MjRequestError),
+			}, wire)
+			assert.Zero(t, service.RequestPolicy(c).Attempts, "validation must fail before contacting upstream")
+		})
+	}
+}
+
+func TestMidjourneyReturnedErrorSanitizesProviderProse(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	originalPrice := ratio_setting.ModelPrice2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"mj_imagine":0}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(originalPrice)) })
+	user := &model.User{Username: "mj-safe-owner", AffCode: "mj-safe-owner", Group: "default", Status: common.UserStatusEnabled, Quota: 100}
+	require.NoError(t, db.Create(user).Error)
+	const privateDetail = "Buy credits at https://private.example/upgrade sk-mj-secret"
+	const callback = "test:mj-returned-error"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" {
+			tx.AddError(errors.New(privateDetail))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, db.Callback().Query().Remove(callback)) })
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodPost, "/mj/submit/imagine", strings.NewReader(`{"prompt":"a small test image"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Accept-Language", i18n.LangEn)
+	c.Set(common.RequestIdKey, "mj-safe-response")
+	c.Set("id", user.Id)
+	common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "mj_imagine")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	RelayMidjourney(c)
+	assert.Equal(t, http.StatusBadRequest, response.Code, "preserve the returned Midjourney error's existing HTTP mapping")
+	assert.NotContains(t, response.Body.String(), "private.example")
+	assert.NotContains(t, response.Body.String(), "sk-mj-secret")
+	assert.Contains(t, response.Body.String(), "mj-safe-response")
+	var wire map[string]any
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+	assert.Equal(t, map[string]any{
+		"description": model.CurrentRequestPolicy().UpstreamErrorMessage(model.UpstreamErrorRejected, i18n.LangEn) + " (request id: mj-safe-response)",
+		"type":        "upstream_error",
+		"code":        float64(4),
+	}, wire)
+}
+
+func TestMidjourneySubmitErrorResponses(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Midjourney{}, &model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.Channel{}))
+	previousPolicy := maps.Clone(model.CurrentRequestPolicy().Options)
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	maps.Copy(common.OptionMap, previousPolicy)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		require.NoError(t, model.UpdateRequestPolicyOptions(previousPolicy, i18n.LangEn))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, model.UpdateRequestPolicyOptions(map[string]string{
+		model.UpstreamErrorMessagesOption: `{"upstream_rate_limit":"Site MJ rate limit.","upstream_unavailable":"Site MJ unavailable.","upstream_rejected":"Site MJ rejected."}`,
+	}, i18n.LangEn))
+	savedConfig := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		savedConfig[key] = value
+		return nil
+	}))
+	savedPrices, savedQuotaPerUnit := ratio_setting.ModelPrice2JSONString(), common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfig))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(savedPrices))
+		common.QuotaPerUnit = savedQuotaPerUnit
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"group_ratio_setting.group_ratio": `{"default":1}`, "group_ratio_setting.group_group_ratio": `{}`,
+	}))
+	const privateDetail = "Buy credits at https://private.example/upgrade sk-mj-secret"
+	for _, tc := range []struct {
+		name, body, price, message string
+		status, code, calls        int
+		upstreamStatus             int
+		stored                     bool
+		swapFace                   bool
+		noChargeCheck              bool
+		clientCode                 int
+		upload                     bool
+		modal                      bool
+		plusAction                 bool
+		plusCustomID               string
+		originStatus               string
+		wantTaskStatus             string
+		rawBody                    string
+	}{
+		{name: "parsed rate limit", status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "HTTP 200 business rate limit", upstreamStatus: http.StatusOK, status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01",
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01",
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "SwapFace HTTP 200 business rate limit", upstreamStatus: http.StatusOK, status: http.StatusTooManyRequests, code: 30, calls: 1, stored: true, price: "0.01", swapFace: true,
+			body: `{"code":30,"description":"` + privateDetail + `","result":"private-result","properties":{"detail":"` + privateDetail + `"}}`, message: "Site MJ rate limit. (request id: mj-submit-error)"},
+		{name: "SwapFace queued", status: http.StatusOK, code: 22, calls: 1, price: "0.01", swapFace: true, clientCode: 22,
+			body: `{"code":22,"description":"queued","result":"job-22"}`},
+		{name: "SwapFace non JSON bad gateway", status: http.StatusBadGateway, code: constant.MjErrorUnknown, calls: 1, price: "0.01", swapFace: true,
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "local pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000",
+			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
+		{name: "local SwapFace pricing overflow", status: http.StatusBadRequest, code: 4, price: "5000", swapFace: true,
+			message: "quota conversion (QuotaFromFloat) overflow: original=2.5e+09, clamped=2147483647 "},
+		{name: "HTTP 200 unparsable body is a bad request", upstreamStatus: http.StatusOK, status: http.StatusBadRequest, code: constant.MjErrorUnknown, calls: 1, price: "0.01",
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ rejected. (request id: mj-submit-error)"},
+		{name: "SwapFace HTTP 200 unparsable body is a bad request", upstreamStatus: http.StatusOK, status: http.StatusBadRequest, code: constant.MjErrorUnknown, calls: 1, price: "0.01", swapFace: true,
+			body: "<html>" + privateDetail + "</html>", message: "Site MJ rejected. (request id: mj-submit-error)"},
+		{name: "HTTP 200 code 21 FAILURE is rejected", upstreamStatus: http.StatusOK, status: http.StatusBadRequest, code: 21, calls: 1, stored: true, price: "0.01",
+			body: `{"code":21,"description":"` + privateDetail + `","result":"private-result","properties":{"status":"FAILURE"}}`, message: "Site MJ rejected. (request id: mj-submit-error)"},
+		{name: "SwapFace HTTP 200 code 1 FAILURE is rejected without charging", upstreamStatus: http.StatusOK, status: http.StatusBadRequest, code: 1, calls: 1, stored: true, price: "0.01", swapFace: true, noChargeCheck: true,
+			body: `{"code":1,"description":"` + privateDetail + `","result":"private-result","properties":{"status":"FAILURE"}}`, message: "Site MJ rejected. (request id: mj-submit-error)"},
+		{name: "HTTP 500 code 1 does not succeed", upstreamStatus: http.StatusInternalServerError, status: http.StatusInternalServerError, code: 1, calls: 1, stored: true, price: "0.01",
+			body: `{"code":1,"description":"` + privateDetail + `","result":"private-result"}`, message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "upload HTTP 500 code 1 does not succeed", upstreamStatus: http.StatusInternalServerError, status: http.StatusInternalServerError, code: 1, calls: 1, stored: true, price: "0.01", upload: true,
+			body: `{"code":1,"description":"` + privateDetail + `","result":"private-result"}`, message: "Site MJ unavailable. (request id: mj-submit-error)"},
+		{name: "upload HTTP 200 code 1 FAILURE is rejected", upstreamStatus: http.StatusOK, status: http.StatusBadRequest, code: 1, calls: 1, stored: true, price: "0.01", upload: true,
+			body: `{"code":1,"description":"` + privateDetail + `","result":"private-result","properties":{"status":"FAILURE"}}`, message: "Site MJ rejected. (request id: mj-submit-error)"},
+		{name: "HTTP 200 code 22 queued", status: http.StatusOK, code: 22, calls: 1, price: "0.01", clientCode: 1,
+			body: `{"code":22,"description":"queued","result":"job-22"}`},
+		{name: "HTTP 200 code 21 in progress is rewritten for imagine", status: http.StatusOK, code: 21, calls: 1, price: "0.01", clientCode: 1, wantTaskStatus: "IN_PROGRESS",
+			body: `{"code":21,"description":"running","result":"job-21","properties":{"status":"IN_PROGRESS","imageUrl":"https://example.com/a.png"}}`},
+		{name: "HTTP 200 code 21 SUCCESS keeps 21 for exempt InPaint action", status: http.StatusOK, code: 21, calls: 1, price: "0.01", clientCode: 21, plusAction: true, plusCustomID: "MJ::JOB::Inpaint::1::3dbbd469-36af-4a0f-8f02-df6c579e7011", originStatus: "SUCCESS", wantTaskStatus: "SUCCESS",
+			body: `{"code":21,"description":"done","result":"job-21","properties":{"status":"SUCCESS","imageUrl":"https://example.com/a.png"}}`},
+		{name: "upload accepted keeps result array and extra fields", status: http.StatusOK, code: 1, calls: 1, price: "0.01", upload: true, wantTaskStatus: "SUCCESS",
+			body:    `{"code":1,"description":"ok","result":["a","b"],"extraField":"kept"}`,
+			rawBody: `{"code":1,"description":"ok","result":["a","b"],"extraField":"kept"}`},
+		{name: "imagine accepted keeps extra fields", status: http.StatusOK, code: 1, calls: 1, price: "0.01", wantTaskStatus: "",
+			body:    `{"code":1,"description":"ok","result":"job-1","version":"v6","extraField":{"a":1}}`,
+			rawBody: `{"code":1,"description":"ok","result":"job-1","version":"v6","extraField":{"a":1}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modelName, path := "mj_imagine", "/mj/submit/imagine"
+			requestBody := `{"prompt":"a small test image"}`
+			if tc.swapFace {
+				modelName, path = "swap_face", "/mj/insight-face/swap"
+				requestBody = `{"sourceBase64":"c291cmNl","targetBase64":"dGFyZ2V0"}`
+			}
+			if tc.upload {
+				modelName, path = "mj_upload", "/mj/submit/upload-discord-images"
+				requestBody = `{"base64Array":["aW1hZ2U="]}`
+			}
+			if tc.modal {
+				path = "/mj/submit/modal"
+				requestBody = `{"taskId":"job-21","prompt":"big"}`
+			}
+			if tc.plusAction {
+				modelName, path = "mj_inpaint", "/mj/submit/action"
+				requestBody = `{"customId":"` + tc.plusCustomID + `","taskId":"job-21"}`
+			}
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+modelName+`":`+tc.price+`}`))
+			user := &model.User{Username: "mj-" + strings.ReplaceAll(tc.name, " ", "-"), AffCode: tc.name, Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
+			require.NoError(t, db.Create(user).Error)
+			if tc.plusAction {
+				channel := &model.Channel{Name: "mj-origin-" + tc.name, Type: constant.ChannelTypeMidjourney, Key: "mj-origin-key", Models: "mj_inpaint", Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer("https://origin.invalid")}
+				require.NoError(t, db.Create(channel).Error)
+				origin := &model.Midjourney{UserId: user.Id, Code: 1, Action: constant.MjActionImagine, MjId: "job-21", Prompt: "a small test image", Status: tc.originStatus, Progress: "100%", ChannelId: channel.Id}
+				require.NoError(t, db.Create(origin).Error)
+			}
+			upstreamStatus := tc.upstreamStatus
+			if upstreamStatus == 0 {
+				upstreamStatus = tc.status
+			}
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, path, r.URL.Path)
+				if tc.swapFace {
+					var request taskdto.SwapFaceRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, "c291cmNl", request.SourceBase64)
+					assert.Equal(t, "dGFyZ2V0", request.TargetBase64)
+				} else if tc.upload {
+					var request map[string]any
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Contains(t, request, "base64Array")
+				} else if tc.modal {
+					var request taskdto.MidjourneyRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, "job-21", request.TaskId)
+				} else if tc.plusAction {
+					var request taskdto.MidjourneyRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, tc.plusCustomID, request.CustomId)
+				} else {
+					var request taskdto.MidjourneyRequest
+					assert.NoError(t, common.DecodeJson(r.Body, &request))
+					assert.Equal(t, "a small test image", request.Prompt)
+				}
+				w.WriteHeader(upstreamStatus)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(upstream.Close)
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(requestBody))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Request.Header.Set("Accept-Language", i18n.LangEn)
+			c.Set(common.RequestIdKey, "mj-submit-error")
+			c.Set("id", user.Id)
+			c.Set("channel_id", 143)
+			c.Set("base_url", upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeMidjourney)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{UpstreamFirstByteTimeoutSeconds: common.GetPointer(0)})
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{Language: i18n.LangEn})
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			if tc.plusAction {
+				// The exempt action resolves its origin channel and base URL from the
+				// stored task instead of the request context; point it at the mock.
+				var originChannel model.Channel
+				require.NoError(t, db.First(&originChannel).Error)
+				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", originChannel.Id).Update("base_url", upstream.URL).Error)
+			}
+			RelayMidjourney(c)
+			assert.Equal(t, tc.status, response.Code)
+			var wire map[string]any
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+			if tc.code == 22 && tc.status == http.StatusOK && tc.clientCode != 0 {
+				// ordinary Submit remaps the queued code 22 to 1 in the compact body;
+				// SwapFace streams the original body and keeps 22.
+				wantClientCode := 1
+				if tc.swapFace {
+					wantClientCode = 22
+				}
+				assert.Equal(t, tc.clientCode, wantClientCode)
+				assert.Equal(t, float64(wantClientCode), wire["code"], "upstream 22 is rewritten for ordinary Submit; SwapFace keeps 22")
+				assert.Equal(t, "job-22", wire["result"])
+				assert.Equal(t, "queued", wire["description"])
+				assert.True(t, service.RequestPolicy(c).Successful)
+				var queued []model.Midjourney
+				require.NoError(t, db.Where("user_id = ?", user.Id).Find(&queued).Error)
+				require.Len(t, queued, 1)
+				assert.Equal(t, 22, queued[0].Code, "stored task keeps the upstream code")
+				assert.Equal(t, "0%", queued[0].Progress, "an accepted queued task stays unfinished for polling")
+				return
+			}
+			if tc.rawBody != "" {
+				assert.JSONEq(t, tc.rawBody, response.Body.String(), "accepted responses pass through the upstream body")
+				assert.True(t, service.RequestPolicy(c).Successful)
+				var acceptedTasks []model.Midjourney
+				require.NoError(t, db.Where("user_id = ?", user.Id).Find(&acceptedTasks).Error)
+				require.Len(t, acceptedTasks, 1)
+				assert.Equal(t, tc.code, acceptedTasks[0].Code)
+				assert.Equal(t, tc.wantTaskStatus, acceptedTasks[0].Status)
+				return
+			}
+			if tc.clientCode != 0 {
+				assert.Equal(t, tc.status, response.Code)
+				assert.Equal(t, float64(tc.clientCode), wire["code"], "output code follows the action-specific rewrite")
+				assert.True(t, service.RequestPolicy(c).Successful)
+				var acceptedTasks []model.Midjourney
+				storedQuery := db.Where("user_id = ? AND mj_id = ?", user.Id, "job-21")
+				if tc.plusAction {
+					storedQuery = storedQuery.Where("action = ?", constant.MjActionInPaint)
+				}
+				require.NoError(t, storedQuery.Find(&acceptedTasks).Error)
+				require.Len(t, acceptedTasks, 1)
+				assert.Equal(t, tc.code, acceptedTasks[0].Code, "stored task keeps the upstream code")
+				assert.Equal(t, tc.wantTaskStatus, acceptedTasks[0].Status)
+				if tc.plusAction {
+					assert.Equal(t, constant.MjActionInPaint, acceptedTasks[0].Action, "the exempt action comes from the plus customId")
+				}
+				return
+			}
+			assert.Equal(t, map[string]any{"description": tc.message, "type": "upstream_error", "code": float64(tc.code)}, wire)
+			assert.NotContains(t, response.Body.String(), "private.example")
+			assert.NotContains(t, response.Body.String(), "sk-mj-secret")
+			assert.NotContains(t, response.Body.String(), "private-result")
+			assert.EqualValues(t, tc.calls, calls.Load())
+			assert.Equal(t, tc.calls, service.RequestPolicy(c).Attempts)
+			assert.False(t, service.RequestPolicy(c).Successful)
+			if tc.calls > 0 {
+				events := service.RequestPolicy(c).Events()
+				var failure *service.PolicyEvent
+				for i := range events {
+					if events[i].Decision.Action == "failure" && events[i].ErrorSource == "upstream" {
+						failure = &events[i]
+						break
+					}
+				}
+				require.NotNil(t, failure)
+				assert.Equal(t, upstreamStatus, failure.Status)
+				assert.Equal(t, fmt.Sprint(tc.code), failure.ErrorCode, "policy keeps the original upstream failure")
+			}
+			var persisted model.User
+			require.NoError(t, db.First(&persisted, user.Id).Error)
+			if !tc.noChargeCheck {
+				assert.Equal(t, user.Quota, persisted.Quota, "rejected submissions never charge the user")
+			}
+			var tasks []model.Midjourney
+			require.NoError(t, db.Where("user_id = ?", user.Id).Find(&tasks).Error)
+			if !tc.stored {
+				assert.Empty(t, tasks)
+				return
+			}
+			require.Len(t, tasks, 1)
+			if tc.upload {
+				assert.Equal(t, tc.code, tasks[0].Code)
+				assert.Equal(t, privateDetail, tasks[0].Description)
+				assert.Equal(t, "FAILURE", tasks[0].Status, "a rejected upload must not be recorded as successful")
+				assert.Equal(t, privateDetail, tasks[0].FailReason)
+				assert.Equal(t, "100%", tasks[0].Progress, "rejected uploads leave the unfinished poll queue")
+				assert.Zero(t, tasks[0].Quota)
+				return
+			}
+			assert.Equal(t, tc.code, tasks[0].Code)
+			assert.Equal(t, privateDetail, tasks[0].Description)
+			assert.Equal(t, privateDetail, tasks[0].FailReason)
+			assert.Equal(t, "FAILURE", tasks[0].Status)
+			assert.Equal(t, "100%", tasks[0].Progress, "rejected tasks leave the unfinished poll queue")
+			assert.Equal(t, "private-result", tasks[0].MjId)
+			assert.Zero(t, tasks[0].Quota)
+			if tc.noChargeCheck {
+				var charged model.User
+				require.NoError(t, db.First(&charged, user.Id).Error)
+				assert.Equal(t, user.Quota, charged.Quota, "a FAILURE SwapFace response must not charge the user")
+			}
+		})
+	}
+}
 
 func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
 	require.NoError(t, i18n.Init())
