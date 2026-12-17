@@ -127,6 +127,12 @@ const firstKey: ModelKeyRouteItem = {
   channel_type: 1,
   channel_status: 1,
   channel_priority: 20,
+  entry_priority: null,
+  entry_weight: null,
+  priority_override: null,
+  weight_override: null,
+  effective_priority: 0,
+  effective_weight: 1,
   entry_id: '9007199254740993',
   key_index: 0,
   key_name: 'Primary',
@@ -255,6 +261,7 @@ function renderModelsPage(
     canManageKeys?: boolean
     routedModel?: string
     failSave?: boolean
+    failKeySettings?: boolean
     holdSave?: boolean
     holdReads?: boolean
     failRead?: boolean
@@ -662,6 +669,48 @@ function renderModelsPage(
         }
       }
       throw new Error(`Unexpected Key action ${request.action}`)
+    }
+    if (url === '/api/channel/model_key_route/settings') {
+      if (options.failKeySettings) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      const request = body as {
+        model: string
+        group: string
+        revision: string
+        entry_id: string
+        priority: number | null
+        weight: number | null
+      }
+      if (request.revision !== serverOrder.revision) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      serverOrder = {
+        ...serverOrder,
+        revision: `${request.revision}-settings`,
+        items: serverOrder.items.map((item) =>
+          item.entry_id === request.entry_id
+            ? {
+                ...item,
+                priority_override: request.priority,
+                weight_override: request.weight,
+                effective_priority: request.priority ?? item.entry_priority ?? 0,
+                effective_weight: request.weight ?? item.entry_weight ?? 1,
+              }
+            : item
+        ),
+      }
+      return { data: { success: true, data: serverOrder } }
     }
     if (url === '/api/channel/model_key_route/order') {
       await saveGate
@@ -2160,6 +2209,9 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
   const edit = within(firstCard).getByRole('button', {
     name: 'Edit Channel: Channel One · Primary',
   })
+  const editRouting = within(firstCard).getByRole('button', {
+    name: 'Edit routing for Key Primary',
+  })
   const handle = within(firstCard).getByRole('button', {
     name: 'Reorder Key Primary',
   })
@@ -2167,9 +2219,14 @@ test('a Key card opens the channel editor for its channel, not for a drag', asyn
   expect(edit).toHaveAttribute('type', 'button')
   expect(edit).toHaveAttribute('aria-haspopup', 'dialog')
   expect(edit).toHaveClass('absolute', 'inset-0', 'size-full')
+  expect(editRouting).not.toHaveAttribute('aria-haspopup')
   expect(edit).not.toContainElement(handle)
   expect(handle).not.toContainElement(edit)
-  expect(within(firstCard).getAllByRole('button')).toEqual([edit, handle])
+  expect(within(firstCard).getAllByRole('button')).toEqual([
+    edit,
+    editRouting,
+    handle,
+  ])
   expect(edit.querySelector('button, a, input, [tabindex]')).toBeNull()
 
   // The drag handle keeps its own behaviour and never opens the editor.
@@ -2293,6 +2350,9 @@ test('a card without channel edit permission is not a button', async () => {
   expect(firstCard).not.toHaveAttribute('tabindex')
   expect(
     within(firstCard).queryByRole('button', { name: /Edit Channel/ })
+  ).not.toBeInTheDocument()
+  expect(
+    within(firstCard).queryByRole('button', { name: /Edit routing/ })
   ).not.toBeInTheDocument()
   await user.click(within(firstCard).getByText('Channel One'))
   expect(
@@ -2569,6 +2629,124 @@ test('read-only cards preserve status and concurrency', async () => {
   expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
   fireEvent.keyDown(handle, { key: 'ArrowRight' })
   expect(post).not.toHaveBeenCalled()
+})
+
+test('model Key routing overrides preserve explicit zero, blank inheritance, cancel and stable entry identity', async () => {
+  const user = userEvent.setup()
+  const order: ModelKeyRouteOrder = {
+    ...initialOrder,
+    items: [
+      {
+        ...firstKey,
+        entry_priority: 5,
+        entry_weight: 2,
+        priority_override: 5,
+        weight_override: 2,
+        effective_priority: 5,
+        effective_weight: 2,
+      },
+      secondKey,
+    ],
+  }
+  const { post } = renderModelsPage({ order })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const row = within(list).getAllByRole('listitem')[0] as HTMLElement
+  await user.click(
+    within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
+  )
+  let editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
+  let priority = within(editor).getByRole('textbox', { name: 'Model priority' })
+  let weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  expect(priority).toHaveValue('5')
+  expect(weight).toHaveValue('2')
+  await user.clear(priority)
+  await user.type(priority, '99')
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+  )
+  expect(post).not.toHaveBeenCalled()
+
+  await user.click(
+    within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
+  )
+  editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
+  priority = within(editor).getByRole('textbox', { name: 'Model priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  await user.clear(priority)
+  await user.type(priority, '0')
+  await user.clear(weight)
+  await user.type(weight, '0')
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/settings',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_id: '9007199254740993',
+        priority: 0,
+        weight: 0,
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+  )
+  expect(within(row).getByText('Key priority: 0')).toBeVisible()
+  expect(within(row).getByText('Key weight: 0')).toBeVisible()
+  expect(within(row).getByText('Effective priority: 0')).toBeVisible()
+  expect(within(row).getByText('Effective weight: 0')).toBeVisible()
+  expect(within(row).getByText('Channel priority: 20')).toBeVisible()
+  fireEvent.keyDown(
+    within(list).getByRole('button', { name: 'Reorder Key Primary' }),
+    { key: 'ArrowRight' }
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v2',
+        entry_ids: ['9007199254740995', '9007199254740993'],
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(within(row).getByText('Effective priority: 0')).toBeVisible()
+  )
+  expect(within(row).getByText('Effective weight: 0')).toBeVisible()
+
+  await user.click(
+    within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
+  )
+  editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
+  priority = within(editor).getByRole('textbox', { name: 'Model priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  await user.clear(priority)
+  await user.clear(weight)
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_key_route/settings',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v2',
+        entry_id: '9007199254740993',
+        priority: null,
+        weight: null,
+      },
+      expect.anything()
+    )
+  )
 })
 
 test('a channel edit refreshes the expanded routing cards without a reload', async () => {

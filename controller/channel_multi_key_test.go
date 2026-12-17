@@ -765,6 +765,82 @@ func TestMultiKeyConcurrencyFollowsStableAllocation(t *testing.T) {
 	assert.Equal(t, loaded.KeyEntryConcurrentRequests, cached.KeyEntryConcurrentRequests)
 }
 
+func TestMultiKeyRoutingPolicy(t *testing.T) {
+	assert.True(t, multiKeyActionRequiresSensitiveWrite("set_key_routing"))
+	rootID := setupChannelCreateTest(t)
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "routing-one\nrouting-two", Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2}}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	model.InitChannelCache()
+	entryID := channel.KeyEntryIDStrings[1]
+	loaded := channel
+	for _, tc := range []struct{ priority, weight, wantP, wantW string }{
+		{"5", "3", "5", "3"},
+		{"0", "0", "0", "0"},
+		{"null", "null", "nil", "nil"},
+		{"-9007199254740991", "1000000", "-9007199254740991", "1000000"},
+	} {
+		rev := loaded.KeyEntryRevisions[1]
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_routing", KeyEntryID: entryID, ExpectedRev: &rev, Priority: []byte(tc.priority), Weight: []byte(tc.weight)})
+		var result map[string]any
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.Equal(t, true, result["success"], response.Body.String())
+		data := result["data"].(map[string]any)
+		assert.Equal(t, entryID, data["key_entry_id"])
+		assert.Equal(t, float64(rev+1), data["rev"])
+		var err error
+		loaded, err = model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[1])
+		require.NoError(t, err)
+		if tc.wantP == "nil" {
+			assert.Nil(t, entry.Priority)
+			assert.Nil(t, entry.Weight)
+			assert.Nil(t, data["priority"])
+			assert.Nil(t, data["weight"])
+			assert.Nil(t, loaded.KeyEntryPriorities[channel.KeyEntryIDs[1]])
+			assert.Nil(t, loaded.KeyEntryWeights[channel.KeyEntryIDs[1]])
+		} else {
+			require.NotNil(t, entry.Priority)
+			require.NotNil(t, entry.Weight)
+			assert.Equal(t, tc.wantP, strconv.FormatInt(*entry.Priority, 10))
+			assert.Equal(t, tc.wantW, strconv.FormatUint(uint64(*entry.Weight), 10))
+			assert.Equal(t, float64(*entry.Priority), data["priority"])
+			assert.Equal(t, float64(*entry.Weight), data["weight"])
+			assert.Equal(t, entry.Priority, loaded.KeyEntryPriorities[channel.KeyEntryIDs[1]])
+			assert.Equal(t, entry.Weight, loaded.KeyEntryWeights[channel.KeyEntryIDs[1]])
+		}
+		assert.Nil(t, loaded.KeyEntryPriorities[channel.KeyEntryIDs[0]], "the neighbor keeps its own defaults")
+		stale := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_routing", KeyEntryID: entryID, ExpectedRev: &rev, Priority: []byte("1"), Weight: []byte("1")})
+		assert.Equal(t, http.StatusConflict, stale.Code)
+	}
+	list := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "get_key_status"})
+	var result map[string]any
+	require.NoError(t, common.Unmarshal(list.Body.Bytes(), &result))
+	require.Equal(t, true, result["success"], list.Body.String())
+	keys := result["data"].(map[string]any)["keys"].([]any)
+	assert.Equal(t, float64(-9007199254740991), keys[1].(map[string]any)["priority"])
+	assert.Equal(t, float64(1000000), keys[1].(map[string]any)["weight"])
+	assert.Nil(t, keys[0].(map[string]any)["priority"])
+	assert.Nil(t, keys[0].(map[string]any)["weight"])
+	rev := loaded.KeyEntryRevisions[1]
+	for _, tc := range []struct{ priority, weight string }{
+		{"1.5", "1"}, {"9007199254740992", "1"}, {"-9007199254740992", "1"}, {"1", "-1"}, {"1", "1000001"}, {"1", "1.5"}, {"true", "1"}, {"\"1\"", "1"}, {"[]", "1"}, {"1", ""}, {"", "1"},
+	} {
+		response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_routing", KeyEntryID: entryID, ExpectedRev: &rev, Priority: []byte(tc.priority), Weight: []byte(tc.weight)})
+		var invalid map[string]any
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &invalid))
+		assert.Equal(t, false, invalid["success"], "priority=%s weight=%s: %s", tc.priority, tc.weight, response.Body.String())
+		entry, err := model.ChannelKeyEntryByID(channel.Id, channel.KeyEntryIDs[1])
+		require.NoError(t, err)
+		require.NotNil(t, entry.Priority)
+		assert.Equal(t, int64(-9007199254740991), *entry.Priority)
+		assert.Equal(t, rev, entry.ConfigRevision)
+	}
+}
+
 func TestMultiKeyConcurrencyRejectsInvalidAndRollsBack(t *testing.T) {
 	assert.True(t, multiKeyActionRequiresSensitiveWrite("set_key_concurrency"))
 	rootID := setupChannelCreateTest(t)

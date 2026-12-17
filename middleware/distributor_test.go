@@ -909,6 +909,127 @@ func seedDistributorModelKeyRouteAffinity(t *testing.T, mode, group string, chan
 	}
 }
 
+func TestModelKeyRouteKeyPriorityWeight(t *testing.T) {
+	t.Run("unweighted saved order keeps position order and Key default priority wins", func(t *testing.T) {
+		for _, cached := range []bool{false, true} {
+			t.Run(fmt.Sprintf("cache=%t", cached), func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, false)
+				order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				dbOrder := []int64{second.KeyEntryIDs[1], first.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0]}
+				_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, dbOrder)
+				require.NoError(t, err)
+				for i := 0; i < 4; i++ {
+					c := newDistributorModelKeyRouteContext()
+					state := service.RequestPolicy(c)
+					selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+					require.Nil(t, selectErr)
+					require.NotNil(t, selected)
+					assert.Equal(t, second.KeyEntryIDs[1], state.KeyRouteEntryID)
+					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+					assert.Equal(t, second.GetKeys()[1], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+					cacheChannel, cacheErr := model.CacheGetChannel(selected.Id)
+					require.NoError(t, cacheErr)
+					assert.Zero(t, cacheChannel.ChannelInfo.MultiKeyPollingIndex, "exact route selection must not advance the polling cursor")
+				}
+				require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", first.KeyEntryIDs[0]).Update("priority", int64(5)).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				c := newDistributorModelKeyRouteContext()
+				state := service.RequestPolicy(c)
+				selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				assert.Equal(t, first.Id, selected.Id)
+				assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, first.GetKeys()[0], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+			})
+		}
+	})
+
+	t.Run("explicit zero weight leaves the weighted draw and model override beats Key default", func(t *testing.T) {
+		for _, cached := range []bool{false, true} {
+			t.Run(fmt.Sprintf("cache=%t", cached), func(t *testing.T) {
+				db, first, second := setupDistributorModelKeyRoute(t, cached, false)
+				order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, []int64{second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1], second.KeyEntryIDs[1]})
+				require.NoError(t, err)
+				// Save a zero weight on the first saved entry (second's first Key):
+				// it is removed from the positive weighted draw with its same-tier peer.
+				order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				zero := uint(0)
+				one := uint(1)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, second.KeyEntryIDs[0], nil, &zero)
+				require.NoError(t, err)
+				order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, first.KeyEntryIDs[0], nil, &one)
+				require.NoError(t, err)
+				order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, first.KeyEntryIDs[1], nil, &one)
+				require.NoError(t, err)
+				order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, second.KeyEntryIDs[1], nil, &one)
+				require.NoError(t, err)
+				// Key default priority lifts second's second Key above the zero-weight tier.
+				require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", second.KeyEntryIDs[1]).Updates(map[string]any{"priority": int64(20), "weight": uint(1)}).Error)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				c := newDistributorModelKeyRouteContext()
+				state := service.RequestPolicy(c)
+				selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				assert.Equal(t, second.Id, selected.Id)
+				assert.Equal(t, second.KeyEntryIDs[1], state.KeyRouteEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, second.GetKeys()[1], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+
+				// A model-scope priority override raises first's first Key above it.
+				order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				priority := int64(30)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, first.KeyEntryIDs[0], &priority, nil)
+				require.NoError(t, err)
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				c = newDistributorModelKeyRouteContext()
+				state = service.RequestPolicy(c)
+				selected, _, selectErr = service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				assert.Equal(t, first.Id, selected.Id)
+				assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				assert.Equal(t, first.GetKeys()[0], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+			})
+		}
+	})
+
+	t.Run("pinned channel keeps pin and set-up uses its ordinary allocation", func(t *testing.T) {
+		_, first, second := setupDistributorModelKeyRoute(t, false, false)
+		order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+		require.NoError(t, err)
+		_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, []int64{second.KeyEntryIDs[1], first.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0]})
+		require.NoError(t, err)
+		c := newDistributorModelKeyRouteContext()
+		service.GetChannelConstraints(c).AddPin(filterdto.ChannelPin{ChannelId: second.Id, Source: filterdto.PinSourceToken, Rank: filterdto.PinRankToken})
+		state := service.RequestPolicy(c)
+		selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+		require.Nil(t, selectErr)
+		require.NotNil(t, selected)
+		assert.Equal(t, second.Id, selected.Id)
+		assert.Equal(t, second.KeyEntryIDs[1], state.KeyRouteEntryID, "a pinned channel starts with its saved route's first eligible allocation")
+		require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+		assert.Equal(t, second.GetKeys()[1], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+		cacheChannel, cacheErr := model.CacheGetChannel(selected.Id)
+		require.NoError(t, cacheErr)
+		assert.Zero(t, cacheChannel.ChannelInfo.MultiKeyPollingIndex, "exact allocation setup must not advance the polling cursor")
+	})
+}
+
 func TestModelKeyRouteRuntime(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cache=%t", cached), func(t *testing.T) {
@@ -1062,10 +1183,12 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					require.Nil(t, selectErr)
 					require.NotNil(t, selected)
 					assert.Equal(t, first.Id, selected.Id)
-					if tc.noCustom || tc.exhausted || tc.pinned || tc.boundSelf && !tc.boundRetry {
-						assert.Zero(t, state.KeyRouteEntryID, "stronger routing and no-order paths clear a stale forced allocation")
-					} else if tc.boundRetry {
-						assert.Equal(t, first.KeyEntryIDs[1], state.KeyRouteEntryID)
+					if tc.pinned && !tc.noCustom && !tc.exhausted {
+						assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID, "a pinned channel starts with its saved route's first eligible allocation")
+					} else if tc.noCustom || tc.exhausted {
+						assert.Zero(t, state.KeyRouteEntryID, "no-order paths clear a stale forced allocation")
+					} else if tc.boundSelf {
+						assert.Equal(t, first.KeyEntryIDs[1], state.KeyRouteEntryID, "the user-bound Key is the only eligible allocation of its channel")
 					} else {
 						assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID)
 					}
@@ -1162,6 +1285,31 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 						return
 					}
 					routed := !tc.noCustom && !tc.unusable && !tc.pinned && !tc.bound && (!tc.hit || tc.mode != "strict")
+					if tc.pinned && !tc.noCustom && !tc.unusable {
+						routed = false
+					}
+					if tc.pinned && !tc.noCustom && !tc.unusable {
+						assert.Equal(t, first.Id, selected.Id)
+						assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID, "a pinned channel starts with its saved route's first eligible allocation")
+						require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+						assert.Equal(t, "key-1", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+						return
+					}
+					if tc.mode == "strict" && tc.hit && !tc.noCustom && !tc.unusable {
+						assert.Equal(t, first.Id, selected.Id)
+						assert.Equal(t, first.KeyEntryIDs[0], state.KeyRouteEntryID, "a strict session keeps its channel but starts with its saved route's first eligible allocation")
+						require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+						assert.Equal(t, "key-1", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+						return
+					}
+					if tc.bound && !tc.noCustom && !tc.unusable {
+						assert.Equal(t, first.Id, selected.Id)
+						assert.Equal(t, first.KeyEntryIDs[1], state.KeyRouteEntryID, "the user-bound Key is the only eligible allocation of its channel")
+						require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+						assert.Equal(t, "key-2", common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+						assert.True(t, service.UserBoundChannelRouted(c))
+						return
+					}
 					if !routed {
 						assert.Equal(t, first.Id, selected.Id)
 						assert.Zero(t, state.KeyRouteEntryID)

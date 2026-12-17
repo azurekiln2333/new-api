@@ -882,6 +882,7 @@ for (const mobile of [false, true]) {
     const channelNames = [`${modelPrefix}-Primary`.padEnd(255, 'C'), `${modelPrefix}-Backup`.padEnd(255, '渠')]
     const keyNames = ['K'.repeat(255), '键'.repeat(255)]
     const ids: number[] = []
+    const settingsPath = '**/api/channel/model_key_route/settings'
     try {
       for (const [index, channel] of [
         { name: 'Primary', priority: 30, weight: 1 },
@@ -890,11 +891,15 @@ for (const mobile of [false, true]) {
         const created = await apiRequest<{ id: number }>(page, '/api/channel/', {
           method: 'POST',
           data: {
-            mode: 'single',
+            mode: index === 0 ? 'multi_to_single' : 'single',
+            multi_key_mode: index === 0 ? 'random' : undefined,
             channel: {
               type: 1,
               name: channelNames[index],
-              key: `sk-e2e-routing-${channel.name}`,
+              key:
+                index === 0
+                  ? `sk-e2e-routing-${channel.name}-one\nsk-e2e-routing-${channel.name}-two`
+                  : `sk-e2e-routing-${channel.name}`,
               base_url: 'https://routing-fixture.invalid',
               models: model,
               group: 'default',
@@ -1016,6 +1021,163 @@ for (const mobile of [false, true]) {
         await page.screenshot({ path: testInfo.outputPath(`routing-priority-controls-${width}.png`) })
       }
       if (mobile) await page.setViewportSize({ width: 390, height: 844 })
+
+      // Verify both edit scopes in a concrete group at desktop and 375px.
+      await group.click()
+      await page.getByRole('option', { name: 'default', exact: true }).click()
+      for (const width of [1440, 375]) {
+        await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
+        const firstRouteID = (await apiRequest<{
+          items: Array<{ entry_id: string; channel_id: number }>
+        }>(page, '/api/channel/model_key_route/order', {
+          params: { model, group: 'default' },
+        })).data?.items.find((entry) => entry.channel_id === ids[0])?.entry_id
+        if (!firstRouteID) throw new Error('The first Key route identity was not returned')
+        const routeCard = page.getByRole('article', { name: model, exact: true })
+        const routeHeader = routeCard.getByRole('button', {
+          name: /^(Expand|Collapse) Keys for /,
+        })
+        if ((await routeHeader.getAttribute('aria-expanded')) !== 'true') {
+          await routeHeader.click()
+        }
+        const routeRows = routeCard.getByRole('list', { name: `Keys for ${model}`, exact: true })
+        const firstRoute = routeRows.locator(`[data-route-entry-id="${firstRouteID}"]`)
+        await firstRoute.getByRole('button', { name: /Edit Channel:/ }).click()
+        const channelEditor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
+        await expect(channelEditor.getByRole('button', { name: 'Manage Keys', exact: true })).toBeVisible()
+        await channelEditor.getByRole('button', { name: 'Manage Keys', exact: true }).click()
+        const keyManager = page.getByRole('dialog', { name: /Multi-Key Management/ })
+        const firstKeyRow = keyManager.getByRole('row').filter({ hasText: firstRouteID })
+        await firstKeyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Edit Key routing', exact: true }).click()
+        let defaultEditor = page.getByRole('dialog', { name: 'Edit Key routing', exact: true })
+        await defaultEditor.getByRole('textbox', { name: 'Priority', exact: true }).fill('-5')
+        await defaultEditor.getByRole('textbox', { name: 'Weight', exact: true }).fill('0')
+        const defaultSaved = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
+          response.request().method() === 'POST' &&
+          response.request().postDataJSON().action === 'set_key_routing'
+        )
+        await defaultEditor.getByRole('button', { name: 'Save', exact: true }).click()
+        const defaultResponse = await defaultSaved
+        expect(defaultResponse.request().postDataJSON()).toMatchObject({
+          channel_id: ids[0],
+          action: 'set_key_routing',
+          key_entry_id: firstRouteID,
+          priority: -5,
+          weight: 0,
+        })
+        await expect(defaultEditor).toHaveCount(0)
+        await page.keyboard.press('Escape')
+        await expect(keyManager).toHaveCount(0)
+        await page.keyboard.press('Escape')
+        await expect(channelEditor).toHaveCount(0)
+        const defaultStatus = await apiRequest<{
+          keys: Array<{ id: string; priority: number | null; weight: number | null }>
+        }>(page, '/api/channel/multi_key/manage', {
+          method: 'POST',
+          data: { channel_id: ids[0], action: 'get_key_status' },
+        })
+        expect(defaultStatus.data?.keys.find((entry) => entry.id === firstRouteID)).toMatchObject({
+          priority: -5,
+          weight: 0,
+        })
+        await page.reload()
+        await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+        await group.click()
+        await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+        const defaultReloadCard = page.getByRole('article', { name: model, exact: true })
+        await defaultReloadCard.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+        const defaultReloadRow = defaultReloadCard.getByRole('list', { name: `Keys for ${model}`, exact: true })
+          .locator(`[data-route-entry-id="${firstRouteID}"]`)
+        await expect(defaultReloadRow.getByText('Key priority: -5', { exact: true })).toBeVisible()
+        await expect(defaultReloadRow.getByText('Key weight: 0', { exact: true })).toBeVisible()
+        await defaultReloadRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
+        let modelEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
+        const modelPriority = modelEditor.getByRole('textbox', { name: 'Model priority', exact: true })
+        const modelWeight = modelEditor.getByRole('textbox', { name: 'Model weight', exact: true })
+        await expect(modelPriority).toHaveValue('')
+        await expect(modelWeight).toHaveValue('')
+        await page.route(settingsPath, async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: false, message: 'Key route changed. Refresh and try again.' }),
+          })
+        })
+        await modelPriority.fill('12')
+        await modelWeight.fill('0')
+        const failed = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/channel/model_key_route/settings' &&
+          response.request().method() === 'POST'
+        )
+        await modelEditor.getByRole('button', { name: 'Save', exact: true }).click()
+        const rejected = await failed
+        expect(rejected.request().postDataJSON()).toMatchObject({
+          model,
+          group: 'default',
+          entry_id: firstRouteID,
+          priority: 12,
+          weight: 0,
+        })
+        await expect(page.getByText('Key route changed. Refresh and try again.', { exact: true })).toBeVisible()
+        await expect(modelEditor).toBeVisible()
+        await page.unroute(settingsPath)
+        await modelEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await expect(modelEditor).toHaveCount(0)
+        await defaultReloadRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
+        modelEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
+        await modelEditor.getByRole('textbox', { name: 'Model priority', exact: true }).fill('0')
+        await modelEditor.getByRole('textbox', { name: 'Model weight', exact: true }).fill('0')
+        const modelSaved = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/channel/model_key_route/settings' &&
+          response.request().method() === 'POST'
+        )
+        await modelEditor.getByRole('button', { name: 'Save', exact: true }).click()
+        const modelResponse = await modelSaved
+        const modelRequest = modelResponse.request().postDataJSON()
+        const savedModelOrder = await modelResponse.json() as { data: { revision: string } }
+        expect(modelRequest).toMatchObject({
+          model,
+          group: 'default',
+          entry_id: firstRouteID,
+          priority: 0,
+          weight: 0,
+        })
+        await expect(modelEditor).toHaveCount(0)
+        await expect(defaultReloadRow.getByText('Model priority: 0', { exact: true })).toBeVisible()
+        await expect(defaultReloadRow.getByText('Model weight: 0', { exact: true })).toBeVisible()
+        await page.reload()
+        await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
+        await group.click()
+        await page.getByRole('option', { name: 'All Groups', exact: true }).click()
+        const refreshedCard = page.getByRole('article', { name: model, exact: true })
+        await refreshedCard.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
+        const refreshedRow = refreshedCard.getByRole('list', { name: `Keys for ${model}`, exact: true })
+          .locator(`[data-route-entry-id="${firstRouteID}"]`)
+        await expect(refreshedRow.getByText('Model priority: 0', { exact: true })).toBeVisible()
+        await expect(refreshedRow.getByText('Model weight: 0', { exact: true })).toBeVisible()
+        await refreshedRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
+        const resetEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
+        await resetEditor.getByRole('textbox', { name: 'Model priority', exact: true }).fill('')
+        await resetEditor.getByRole('textbox', { name: 'Model weight', exact: true }).fill('')
+        const resetResponse = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/channel/model_key_route/settings' &&
+          response.request().method() === 'POST'
+        )
+        await resetEditor.getByRole('button', { name: 'Save', exact: true }).click()
+        expect((await resetResponse).request().postDataJSON()).toMatchObject({
+          model,
+          group: 'default',
+          revision: savedModelOrder.data.revision,
+          entry_id: firstRouteID,
+          priority: null,
+          weight: null,
+        })
+        await expect(resetEditor).toHaveCount(0)
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      }
+      await page.unroute(settingsPath)
 
       for (const url of ['/models/?section=priority', '/models/priority']) {
         await page.goto(url)
