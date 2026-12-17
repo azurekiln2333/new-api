@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -32,6 +33,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
+import { FormNavigationGuard } from '../components/form-navigation-guard'
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
@@ -45,6 +47,7 @@ import {
 type OAuthDomainsSectionProps = {
   allowedOrigins: string
   serverAddress: string
+  onDirtyChange?: (dirty: boolean) => void
 }
 
 export function OAuthDomainsSection(props: OAuthDomainsSectionProps) {
@@ -55,6 +58,11 @@ export function OAuthDomainsSection(props: OAuthDomainsSectionProps) {
     defaultValues: { allowedOrigins: props.allowedOrigins },
   })
   useResetForm(form, { allowedOrigins: props.allowedOrigins })
+  const isDirty = form.formState.isDirty
+  const onDirtyChange = props.onDirtyChange
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
 
   const onSubmit = async (values: OAuthDomainsFormValues) => {
     try {
@@ -72,6 +80,7 @@ export function OAuthDomainsSection(props: OAuthDomainsSectionProps) {
 
   return (
     <SettingsSection title={t('OAuth login domains')}>
+      {!onDirtyChange && <FormNavigationGuard when={isDirty} />}
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
