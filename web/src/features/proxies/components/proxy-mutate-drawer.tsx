@@ -37,6 +37,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { saveProxy } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
 import { proxyFormSchema, type ProxyFormValues } from '../lib/proxy-form'
+import { engineHostLabel } from '../lib/proxy-display'
 import type { ProxyInput, ProxyView } from '../types'
 
 export function ProxyMutateDrawer(props: {
@@ -54,7 +55,9 @@ export function ProxyMutateDrawer(props: {
     defaultValues: {
       name: props.proxy?.name ?? '',
       protocol: props.proxy?.protocol ?? 'http',
-      host: props.proxy?.host ?? '',
+      // The stored default listener host is shown by its loopback address;
+      // an unchanged save sends the value the admin sees.
+      host: props.proxy?.host ? engineHostLabel(props.proxy.host) : '',
       port: props.proxy?.port ?? 8080,
       username: '',
       password: '',
@@ -86,7 +89,11 @@ export function ProxyMutateDrawer(props: {
     const input: ProxyInput = {
       name: values.name,
       protocol: values.protocol,
-      host: values.host,
+      // Keep the stored connection values when the neutral display value was
+      // not meaningfully edited.
+      host: props.proxy?.host && engineHostLabel(props.proxy.host) === values.host
+        ? props.proxy.host
+        : values.host,
       port: values.port,
       status: values.status,
       expires_at: values.expires_at

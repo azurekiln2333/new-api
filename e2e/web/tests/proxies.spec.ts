@@ -29,7 +29,7 @@ async function verifyProxyAction(
 
 for (const width of [1440, 375]) {
   for (const theme of ['light', 'dark'] as const) {
-    test(`proxy management ${width} ${theme}: real CRUD, write-only secrets, Clash and optional sidecar`, async ({ page }) => {
+    test(`proxy management ${width} ${theme}: real CRUD, write-only secrets, node subscription import and optional engine`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
       await loginAsRoot(page)
@@ -119,12 +119,29 @@ for (const width of [1440, 375]) {
       await expect(page.getByText(`${name}-edited`, { exact: true })).toHaveCount(0)
 
       await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
-      await expect(page.getByText('mihomo is not enabled', { exact: true })).toBeVisible()
-      await page.getByRole('button', { name: 'Import Clash subscription', exact: true }).click()
-      const importer = page.getByRole('dialog', { name: 'Import Clash subscription', exact: true })
-      const subscriptionName = `synthetic-clash-${width}-${theme}`
+      // Fixed product copy on the subscription panel: the import entry and
+      // the import dialog's fields, placeholders and values. Node
+      // subscriptions keep the names their owners entered, so user rows are
+      // not part of this check.
+      await expect(page.getByRole('button', { name: 'Import node subscription', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Import node subscription', exact: true }).click()
+      const importer = page.getByRole('dialog', { name: 'Import node subscription', exact: true })
+      await expect(importer).toBeVisible()
+      const fixedCopy = [
+        importer.getByText('Name', { exact: true }),
+        importer.getByText('Subscription file', { exact: true }),
+        importer.getByRole('button', { name: 'Import', exact: true }),
+        importer.getByRole('button', { name: 'Cancel', exact: true }),
+        importer.getByLabel('Name', { exact: true }),
+        importer.getByLabel('Subscription file', { exact: true }),
+      ]
+      for (const item of fixedCopy) {
+        await expect(item).not.toHaveText(/mihomo|clash/i)
+      }
+      await expect(importer.locator('input')).not.toHaveValue(/mihomo|clash/i)
+      const subscriptionName = `synthetic-sub-${width}-${theme}`
       await importer.getByLabel('Name', { exact: true }).fill(subscriptionName)
-      await importer.getByLabel('Clash file', { exact: true }).setInputFiles({
+      await importer.getByLabel('Subscription file', { exact: true }).setInputFiles({
         name: 'synthetic.yaml', mimeType: 'application/yaml',
         buffer: Buffer.from('proxies:\n  - {name: Synthetic SS, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node-only}\nproxy-groups:\n  - {name: Synthetic group, type: select, proxies: [Synthetic SS]}\n'),
       })
@@ -151,12 +168,16 @@ for (const width of [1440, 375]) {
       await expect(page.getByText('Synthetic SS', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Enable Synthetic SS', exact: true })).toBeDisabled()
       await expect(page.locator('body')).not.toContainText('synthetic-node-only')
-      await page.getByRole('button', { name: 'mihomo settings', exact: true }).click()
-      const settings = page.getByRole('dialog', { name: 'mihomo settings', exact: true })
+      await page.getByRole('button', { name: 'Proxy engine settings', exact: true }).click()
+      const settings = page.getByRole('dialog', { name: 'Proxy engine settings', exact: true })
       await expect(settings.getByLabel('Controller URL', { exact: true })).toHaveValue('')
       await expect(settings.getByLabel('Controller secret', { exact: true })).toHaveValue('')
-      await expect(settings.getByText('Keep mihomo unconfigured to manage ordinary proxies without a sidecar.')).toBeVisible()
-      await expect(settings.getByRole('button', { name: 'Synchronize mihomo', exact: true })).toBeDisabled()
+      await expect(settings.getByLabel('Listener host', { exact: true })).toHaveValue('127.0.0.1')
+      await expect(settings.getByLabel('Listener port base', { exact: true })).toHaveValue('17890')
+      await expect(settings.getByText('Leave empty to manage ordinary proxies and cluster egress without an external engine.')).toBeVisible()
+      await expect(settings.getByRole('button', { name: 'Sync nodes', exact: true })).toBeDisabled()
+      await expect(settings.locator('input')).not.toHaveValue(/mihomo/i)
+      await expect(settings).not.toContainText(/mihomo|clash/i)
     })
   }
 }

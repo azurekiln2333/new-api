@@ -236,3 +236,82 @@ describe('multi-select batch paste', () => {
     expect(input).toHaveValue('')
   })
 })
+
+const pluginOptions = [
+  { value: 'alias-b', label: 'ALPHA' },
+  { value: 'alias-a', label: 'Alpha' },
+  { value: 'plain', label: 'plain' },
+]
+
+function LegacyFixture(props: {
+  initialSelected?: string[]
+  allowCreate?: boolean
+  options?: { label: string; value: string }[]
+}) {
+  const [selected, setSelected] = useState(props.initialSelected ?? [])
+  return (
+    <>
+      <MultiSelect
+        options={props.options ?? pluginOptions}
+        selected={selected}
+        onChange={setSelected}
+        allowCreate={props.allowCreate ?? true}
+      />
+      <output aria-label='Selected values'>{selected.join(',')}</output>
+    </>
+  )
+}
+
+describe('multi-select label search for legacy callers', () => {
+  it('still matches the raw key of an option whose label differs from its value', async () => {
+    const user = userEvent.setup()
+    render(<LegacyFixture />)
+    const input = screen.getByRole('combobox')
+    await user.click(input)
+    await user.type(input, 'alias-b')
+    const offered = screen.getAllByRole('option')
+    expect(offered.map((option) => option.textContent)).toEqual(['ALPHA'])
+    await user.click(offered[0] as HTMLElement)
+    expect(screen.getByLabelText('Selected values')).toHaveTextContent(
+      /^alias-b$/
+    )
+    expect(
+      [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    ).toEqual(['ALPHA'])
+  })
+
+  it('matches the display label as well and keeps creating custom values', async () => {
+    const user = userEvent.setup()
+    render(<LegacyFixture />)
+    const input = screen.getByRole('combobox')
+    await user.click(input)
+    await user.type(input, 'Alpha')
+    expect(
+      screen.getAllByRole('option').map((option) => option.textContent)
+    ).toEqual(['ALPHA', 'Alpha', 'Add "Alpha"'])
+    await user.click(screen.getByRole('option', { name: 'Add "Alpha"' }))
+    expect(screen.getByLabelText('Selected values')).toHaveTextContent(/^Alpha$/)
+    expect(input).toHaveValue('')
+    await user.type(input, 'alias-a')
+    expect(
+      screen.getAllByRole('option').map((option) => option.textContent)
+    ).toEqual(['Alpha'])
+    await user.click(screen.getByRole('option', { name: 'Alpha' }))
+    expect(screen.getByLabelText('Selected values')).toHaveTextContent(
+      /^Alpha,alias-a$/
+    )
+  })
+
+  it('keeps searching plain values by their raw text', async () => {
+    const user = userEvent.setup()
+    render(<LegacyFixture />)
+    const input = screen.getByRole('combobox')
+    await user.click(input)
+    await user.type(input, 'plain')
+    expect(
+      screen.getAllByRole('option').map((option) => option.textContent)
+    ).toEqual(['plain'])
+  })
+})

@@ -3,7 +3,7 @@ import type { ProxyView } from '../types'
 export function proxyAvailabilityLabel(proxy: ProxyView): string {
   switch (proxy.availability) {
     case 'mihomo_not_enabled':
-      return 'mihomo is not enabled'
+      return 'Proxy engine is not enabled'
     case 'node_unsupported':
       return 'Unsupported node'
     case 'node_pending':

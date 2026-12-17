@@ -179,6 +179,9 @@ export interface ChannelSettings {
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string
+  /** Egress node policy (design-proxy-mihomo-egress.md §4). */
+  egress_node_mode?: 'direct' | 'include' | 'exclude'
+  egress_node_refs?: string[]
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
   /** Skips automatic/all-channel health tests; normal traffic is unchanged. */

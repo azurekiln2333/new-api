@@ -60,8 +60,8 @@ export function ProxySubscriptions() {
   if (subscriptions.data.items.length === 0) {
     return (
       <EmptyState
-        title={t('No Clash subscriptions found')}
-        description={t('Select a Clash YAML file or paste its contents.')}
+        title={t('No node subscriptions found')}
+        description={t('Select a YAML subscription file or paste its contents.')}
       />
     )
   }
