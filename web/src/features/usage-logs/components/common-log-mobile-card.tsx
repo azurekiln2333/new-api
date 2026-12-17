@@ -35,7 +35,7 @@ import {
   formatTimestampToDate,
   formatNumber,
 } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../data/schema'
@@ -82,7 +82,7 @@ export function CommonLogMobileCard<TData>(props: {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const context = useUsageLogsContext()
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const isAdmin = role >= ROLE.ADMIN
+  const isAdmin = isAdminRole(role)
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)

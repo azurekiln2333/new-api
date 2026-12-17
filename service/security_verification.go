@@ -65,11 +65,12 @@ const (
 	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
 	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
 	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
+	VerificationScopeAdminUserRole         = "admin.user.role"
 	verificationScopeAdminUserPrefix       = "admin.user."
 )
 
-// adminUserManageActions are the ManageUser actions that change a user's
-// status or role. Quota adjustments are not gated and deletion has its own scope.
+// Legacy status actions keep their existing proof contract; arbitrary tier
+// changes use the separate target-and-role-bound scope.
 var adminUserManageActions = []string{"disable", "enable", "promote", "demote"}
 
 var (
@@ -136,6 +137,11 @@ type AdminUserBindingContext struct {
 
 type AdminUserCreateContext struct {
 	Role int `json:"role"`
+}
+
+type AdminUserRoleContext struct {
+	UserID int `json:"user_id"`
+	Role   int `json:"role"`
 }
 
 // AuditRetentionContext binds a retention change to the exact day value written,
@@ -321,7 +327,22 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopeAdminUserCreate:
 		var context AdminUserCreateContext
-		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil || context.Role < common.RoleAdminUser || !common.IsValidateRole(context.Role) {
+		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Role = common.NormalizeRole(context.Role)
+		if !common.IsAdminRole(context.Role) || !common.IsValidateRole(context.Role) || context.Role == common.RoleRootUser {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAdminUserRole:
+		var context AdminUserRoleContext
+		if len(fields) != 2 || common.GetJsonType(fields["user_id"]) != "number" || common.GetJsonType(fields["role"]) != "number" ||
+			common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Role = common.NormalizeRole(context.Role)
+		if context.Role != common.RoleCommonUser && (!common.IsAdminRole(context.Role) || context.Role == common.RoleRootUser) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -480,7 +501,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			return nil, model.ErrTwoFANotEnabled
 		}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
-		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
+		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
+		VerificationScopeAdminUserRole:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -546,10 +568,10 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore || scope == VerificationScopeAuditExport || scope == VerificationScopeAdminUserRole) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
-	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
+	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && !common.IsAdminRole(state.Role) {
 		return nil, ErrVerificationForbidden
 	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
@@ -570,7 +592,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
-				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
+				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
+				VerificationScopeAdminUserRole:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

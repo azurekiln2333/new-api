@@ -211,15 +211,74 @@ const (
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
 )
 
+// Administrator tiers. The numeric value is the tier: a higher number means
+// broader authority, so every `a.Role > b.Role` comparison ranks tiers
+// correctly. model.MigrateAdminRoles upgrades the legacy administrator value.
 const (
-	RoleGuestUser  = 0
-	RoleCommonUser = 1
-	RoleAdminUser  = 10
-	RoleRootUser   = 100
+	RoleGuestUser       = 0
+	RoleCommonUser      = 1
+	RoleAuditor         = 30 // L4
+	RoleSupport         = 50 // L3
+	RoleChannelOperator = 70 // L2
+	RoleAdminUser       = 90 // L1 (legacy pre-tier value: 10)
+	RoleRootUser        = 100
+	// RoleLegacyAdminUser is accepted only for upgrade and read compatibility.
+	RoleLegacyAdminUser = 10
 )
 
+// NormalizeRole maps values persisted or submitted by older releases to the
+// current tier numbers.
+func NormalizeRole(role int) int {
+	if role == RoleLegacyAdminUser {
+		return RoleAdminUser
+	}
+	return role
+}
+
+// IsAdminRole reports whether role is an administrator tier (L1-L4 or root).
+// Only the known admin tier values qualify: an unknown number such as 200 is
+// not treated as an administrator.
+func IsAdminRole(role int) bool {
+	switch NormalizeRole(role) {
+	case RoleAuditor, RoleSupport, RoleChannelOperator, RoleAdminUser, RoleRootUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// AdminLevelName returns the tier level name (L0-L4) for a role value, or an
+// empty string for non-administrator roles.
+func AdminLevelName(role int) string {
+	switch NormalizeRole(role) {
+	case RoleRootUser:
+		return "L0"
+	case RoleAdminUser:
+		return "L1"
+	case RoleChannelOperator:
+		return "L2"
+	case RoleSupport:
+		return "L3"
+	case RoleAuditor:
+		return "L4"
+	default:
+		return ""
+	}
+}
+
+// NonRootAuditActorRoles lists the actor_role values a non-root audit viewer
+// may see, including the immutable pre-tier administrator value.
+func NonRootAuditActorRoles() []int {
+	return []int{RoleCommonUser, RoleLegacyAdminUser, RoleAuditor, RoleSupport, RoleChannelOperator, RoleAdminUser}
+}
+
 func IsValidateRole(role int) bool {
-	return role == RoleGuestUser || role == RoleCommonUser || role == RoleAdminUser || role == RoleRootUser
+	role = NormalizeRole(role)
+	switch role {
+	case RoleGuestUser, RoleCommonUser, RoleAuditor, RoleSupport, RoleChannelOperator, RoleAdminUser, RoleRootUser:
+		return true
+	}
+	return false
 }
 
 var (

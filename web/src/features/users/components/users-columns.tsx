@@ -35,6 +35,7 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
+import { normalizeRole } from '@/lib/roles'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
@@ -255,7 +256,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
         accessorKey: 'role',
         header: t('Role'),
         cell: ({ row }) => {
-          const roleValue = row.getValue('role') as number
+          const roleValue = normalizeRole(row.getValue('role') as number)
           const roleConfig = USER_ROLES[roleValue as keyof typeof USER_ROLES]
 
           if (!roleConfig) {
@@ -265,11 +266,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
           return <span className='text-sm'>{t(roleConfig.labelKey)}</span>
         },
         filterFn: (row, id, value) => {
-          return value.includes(String(row.getValue(id)))
-        },
-        enableSorting: false,
-        size: 120,
-        meta: { mobileOrder: 20 },
+          return value.includes(String(normalizeRole(row.getValue(id) as number)))
       },
       {
         id: 'invite_info',

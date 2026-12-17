@@ -59,7 +59,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
+import { hasPermission } from '@/lib/admin-permissions'
 import { toIntlLocale } from '@/i18n/languages'
+import { useAuthStore } from '@/stores/auth-store'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
@@ -229,6 +231,7 @@ function SyncCell(props: SyncCellProps) {
 }
 
 type SystemInstancesTableProps = {
+  canWrite: boolean
   instances: SystemInstance[]
   sync?: NodeSync
   deletingNodeName: string | null
@@ -416,10 +419,10 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
-                  <InstanceRotationControls
+                  {props.canWrite && <InstanceRotationControls
                     nodeName={instance.node_name}
                     rotation={instance.rotation}
-                  />
+                  />}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <span className='text-muted-foreground text-xs'>
@@ -487,7 +490,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
-                  {instance.status === 'stale' ? (
+                  {props.canWrite && instance.status === 'stale' ? (
                     <TooltipProvider delay={100}>
                       <Tooltip>
                         <TooltipTrigger
@@ -645,11 +648,11 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               <div className='mb-2 text-xs font-medium'>
                 {t('DNS rotation')}
               </div>
-              <InstanceRotationControls
+              {props.canWrite && <InstanceRotationControls
                 nodeName={instance.node_name}
                 rotation={instance.rotation}
                 compact
-              />
+              />}
             </div>
             {instance.status === 'stale' && (
               <Button
@@ -679,6 +682,9 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
 
 export function SystemInstancesPanel() {
   const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const canRead = hasPermission(user, 'instance', 'read')
+  const canWrite = hasPermission(user, 'instance', 'write')
   const mobile = useMediaQuery('(max-width: 639px)')
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
@@ -694,13 +700,13 @@ export function SystemInstancesPanel() {
       }
       return res.data
     },
-    enabled: visibility.visible,
+    enabled: visibility.visible && canRead,
     refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     retry: false,
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
-  const syncQuery = useNodeSync(undefined, visibility.visible)
+  const syncQuery = useNodeSync(undefined, visibility.visible && canRead)
 
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
@@ -809,6 +815,7 @@ export function SystemInstancesPanel() {
     instancesContent = (
       <div className='p-4 sm:p-5'>
         <InstanceList
+          canWrite={canWrite}
           instances={instances}
           sync={syncQuery.data}
           deletingNodeName={deletingNodeName}
@@ -849,7 +856,7 @@ export function SystemInstancesPanel() {
                 seconds: INSTANCE_POLL_INTERVAL_MS / 1000,
               })}
             </span>
-            {hasStaleInstances ? (
+            {hasStaleInstances && canWrite ? (
               <Button
                 type='button'
                 variant='destructive'
@@ -899,7 +906,7 @@ export function SystemInstancesPanel() {
         <div aria-busy={instancesQuery.isFetching}>{instancesContent}</div>
       </section>
 
-      <ConfirmDialog
+      {canWrite && <ConfirmDialog
         open={deleteAllConfirmOpen}
         onOpenChange={setDeleteAllConfirmOpen}
         title={t('Delete stale instances')}
@@ -915,9 +922,9 @@ export function SystemInstancesPanel() {
             : t('Delete')
         }
         handleConfirm={() => deleteStaleInstancesMutation.mutate()}
-      />
+      />}
 
-      <ConfirmDialog
+      {canWrite && <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null)
@@ -940,7 +947,7 @@ export function SystemInstancesPanel() {
           if (!deleteTarget) return
           deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
         }}
-      />
+      />}
     </>
   )
 }

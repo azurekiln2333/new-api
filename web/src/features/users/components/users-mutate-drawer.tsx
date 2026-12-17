@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -70,7 +70,10 @@ import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   EMPTY_PERMISSION_CATALOG,
+  EMPTY_ROLE_CATALOG,
+  canManageUserTarget,
   hasPermission,
+  isAdminRole,
   normalizeAdminPermissions,
   type AdminPermissionMatrix,
 } from '@/lib/admin-permissions'
@@ -83,7 +86,7 @@ import {
 } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { accountPasswordSchema } from '@/lib/password-policy'
-import { ROLE } from '@/lib/roles'
+import { ROLE, normalizeRole } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -94,6 +97,8 @@ import {
   getUser,
   getGroups,
   getPermissionCatalog,
+  getRoleCatalog,
+  setUserRole,
   adjustUserQuota,
 } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
@@ -140,6 +145,9 @@ export function UsersMutateDrawer({
   // A state update is not visible to a click handler fired in the same tick, so
   // the button label alone cannot stop a double submit of the quota change.
   const quotaSubmitLock = useRef(false)
+  const roleSubmitLock = useRef(false)
+  const [selectedTier, setSelectedTier] = useState<number | undefined>()
+  const [isChangingRole, setIsChangingRole] = useState(false)
 
   // Fetch groups
   const { data: groupsData } = useQuery({
@@ -155,7 +163,21 @@ export function UsersMutateDrawer({
     queryKey: ['admin-permission-catalog'],
     queryFn: async () => requireServerSuccess(await getPermissionCatalog()),
     staleTime: 5 * 60 * 1000,
+    enabled: currentUser?.role === ROLE.SUPER_ADMIN,
   })
+  const { data: roleCatalog = EMPTY_ROLE_CATALOG } = useQuery({
+    queryKey: ['user-role-catalog'],
+    queryFn: getRoleCatalog,
+    staleTime: 5 * 60 * 1000,
+    enabled: currentUser?.role === ROLE.SUPER_ADMIN,
+  })
+  const roleOptions = useMemo(
+    () =>
+      roleCatalog.roles
+        .filter((tier) => tier.assignable && tier.role !== ROLE.SUPER_ADMIN)
+        .sort((left, right) => left.rank - right.rank),
+    [roleCatalog.roles]
+  )
 
   const form = useForm<UserFormValues>({
     resolver: zodResolver(userFormSchema),
@@ -249,11 +271,98 @@ export function UsersMutateDrawer({
     userLoadState.id === currentRow?.id &&
     userLoadState.status === 'error'
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
-  const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
+  const targetIsAdmin = isAdminRole(selectedRole ?? currentRow?.role)
+  const normalizedCurrentRole = currentRow
+    ? normalizeRole(currentRow.role)
+    : undefined
+  const nextRole = selectedTier ?? normalizedCurrentRole ?? normalizeRole(selectedRole)
+  const selectedRoleKey =
+    roleCatalog.roles.find(
+      (role) => role.role === (isUpdate ? normalizedCurrentRole : normalizeRole(selectedRole))
+    )?.key ?? 'senior_admin'
+  const canEditProfile =
+    hasPermission(currentUser, 'user_admin', 'operate') &&
+    (!currentRow || canManageUserTarget(currentUser?.role, currentRow.role))
+  const canAdjustQuota =
+    hasPermission(currentUser, 'user_admin', 'quota') &&
+    (!currentRow || canManageUserTarget(currentUser?.role, currentRow.role))
+  const tierChanged =
+    canEditAdminPermissions &&
+    isUpdate &&
+    isUserReady &&
+    hasPermission(currentUser, 'admin_role', 'write') &&
+    currentRow?.id !== currentUser?.id &&
+    normalizedCurrentRole !== ROLE.SUPER_ADMIN &&
+    roleOptions.some((tier) => tier.role === nextRole) &&
+    normalizedCurrentRole !== nextRole
+
+  const sid = useAuthStore((state) => state.auth.session?.sid)
+  const roleOperationEpoch = useRef(0)
+  useLayoutEffect(() => {
+    roleOperationEpoch.current += 1
+    setSelectedTier(undefined)
+    return () => {
+      roleOperationEpoch.current += 1
+    }
+  }, [open, currentRow?.id, currentUser, sid])
+
+  const handleSetRole = async () => {
+    if (
+      !currentRow ||
+      nextRole === undefined ||
+      !tierChanged ||
+      roleSubmitLock.current
+    ) {
+      return
+    }
+    const epoch = roleOperationEpoch.current
+    const targetId = currentRow.id
+    const role = normalizeRole(nextRole)
+    roleSubmitLock.current = true
+    setIsChangingRole(true)
+    try {
+      const proof = await requestVerification({
+        scope: 'admin.user.role',
+        context: { user_id: targetId, role },
+        title: t('Verify to change administrator tier'),
+        description: t(
+          'Confirm your identity before changing the tier of {{username}}.',
+          { username: currentRow.username }
+        ),
+      })
+      if (
+        !proof ||
+        roleOperationEpoch.current !== epoch ||
+        activeUserId.current !== targetId ||
+        useAuthStore.getState().auth.user !== currentUser
+      ) return
+      const result = await setUserRole(
+        { id: targetId, action: 'set_role', value: role },
+        proof.proof_token
+      )
+      if (!result.success) {
+        handleServerError(result, t('Failed to change administrator tier'))
+        return
+      }
+      if (roleOperationEpoch.current !== epoch) return
+      toast.success(t('Administrator tier updated successfully'))
+      setSelectedTier(undefined)
+      triggerRefresh()
+      onOpenChange(false)
+    } catch (error) {
+      handleServerError(
+        AuthOperationError.from(error),
+        t(ERROR_MESSAGES.UNEXPECTED)
+      )
+    } finally {
+      roleSubmitLock.current = false
+      setIsChangingRole(false)
+    }
+  }
 
   const onSubmit = async (data: UserFormValues) => {
     const targetId = currentRow?.id
-    if (!isUserReady || (isUpdate && targetId === undefined)) return
+    if (!canEditProfile || !isUserReady || (isUpdate && targetId === undefined)) return
 
     if (!isUpdate || data.password) {
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
@@ -270,8 +379,14 @@ export function UsersMutateDrawer({
       const payload = transformFormDataToPayload(
         data,
         targetId,
-        permissionCatalog
+        permissionCatalog,
+        isUpdate ? selectedRoleKey : undefined
       )
+
+      if (!canEditAdminPermissions) delete payload.admin_permissions
+      if (isUpdate && !hasPermission(currentUser, 'user_admin', 'sensitive_write')) {
+        delete payload.password
+      }
       if (
         isUpdate &&
         payload.admin_permissions &&
@@ -279,7 +394,8 @@ export function UsersMutateDrawer({
           JSON.stringify(
             normalizeAdminPermissions(
               loadedPermissions.current,
-              permissionCatalog
+              permissionCatalog,
+              selectedRoleKey
             )
           )
       ) {
@@ -302,7 +418,7 @@ export function UsersMutateDrawer({
           if (!proof) return
           proofToken = proof.proof_token
         }
-      } else if ((payload.role ?? 0) >= ROLE.ADMIN) {
+      } else if (isAdminRole(payload.role)) {
         const proof = await requestVerification({
           scope: 'admin.user.create',
           context: { role: payload.role ?? ROLE.ADMIN },
@@ -349,7 +465,14 @@ export function UsersMutateDrawer({
   }
 
   const handleConfirmQuota = async () => {
-    if (!currentRow || !isUserReady || quotaSubmitLock.current) return
+    if (
+      !currentRow ||
+      !isUserReady ||
+      !canAdjustQuota ||
+      quotaSubmitLock.current
+    ) {
+      return
+    }
     const targetId = currentRow.id
     const originalQuota = loadedQuota.current
     if (!originalQuota || originalQuota.id !== targetId) return
@@ -460,7 +583,7 @@ export function UsersMutateDrawer({
             onSubmit={form.handleSubmit(onSubmit)}
             aria-busy={isUserLoading}
             inert={
-              !isUserReady || isSubmitting || isAdjustingQuota
+              !isUserReady || isSubmitting || isAdjustingQuota || isChangingRole
                 ? true
                 : undefined
             }
@@ -497,8 +620,21 @@ export function UsersMutateDrawer({
                       <FormLabel>{t('Role')}</FormLabel>
                       <Select
                         items={[
-                          { value: '1', label: t('Common User') },
-                          { value: '10', label: t('Admin') },
+                          ...roleOptions
+                            .filter((tier) =>
+                              currentUser?.role === ROLE.SUPER_ADMIN
+                                ? true
+                                : tier.role === ROLE.USER
+                            )
+                            .map((tier) => ({
+                              value: String(tier.role),
+                              label: tier.level
+                                ? `${tier.level} · ${t(tier.name)}`
+                                : t(tier.name),
+                            })),
+                          ...(!roleOptions.some((tier) => tier.role === ROLE.USER)
+                            ? [{ value: String(ROLE.USER), label: t('Common User') }]
+                            : []),
                         ]}
                         onValueChange={(value) =>
                           value !== null &&
@@ -513,10 +649,24 @@ export function UsersMutateDrawer({
                         </FormControl>
                         <SelectContent alignItemWithTrigger={false}>
                           <SelectGroup>
-                            <SelectItem value='1'>
-                              {t('Common User')}
-                            </SelectItem>
-                            <SelectItem value='10'>{t('Admin')}</SelectItem>
+                            {roleOptions
+                              .filter((tier) =>
+                                currentUser?.role === ROLE.SUPER_ADMIN
+                                  ? true
+                                  : tier.role === ROLE.USER
+                              )
+                              .map((tier) => (
+                                <SelectItem key={tier.role} value={String(tier.role)}>
+                                  {tier.level
+                                    ? `${tier.level} · ${t(tier.name)}`
+                                    : t(tier.name)}
+                                </SelectItem>
+                              ))}
+                            {!roleOptions.some((tier) => tier.role === ROLE.USER) && (
+                              <SelectItem value={String(ROLE.USER)}>
+                                {t('Common User')}
+                              </SelectItem>
+                            )}
                           </SelectGroup>
                         </SelectContent>
                       </Select>
@@ -562,6 +712,14 @@ export function UsersMutateDrawer({
                       <PasswordInput
                         {...field}
                         value={field.value ?? ''}
+                        disabled={
+                          isUpdate &&
+                          !hasPermission(
+                            currentUser,
+                            'user_admin',
+                            'sensitive_write'
+                          )
+                        }
                         autoComplete='new-password'
                         placeholder={
                           isUpdate
@@ -638,6 +796,7 @@ export function UsersMutateDrawer({
                           type='button'
                           variant='outline'
                           disabled={
+                            !canAdjustQuota ||
                             !isUserReady ||
                             isAdjustingQuota ||
                             loadedQuota.current?.id !== currentRow?.id ||
@@ -683,7 +842,7 @@ export function UsersMutateDrawer({
             {isUpdate && currentRow && (
               <SideDrawerSection>
                 <h3 className='text-sm font-medium'>{t('Rate Limiting')}</h3>
-                <UserRateLimitSection userId={currentRow.id} />
+                <UserRateLimitSection userId={currentRow.id} disabled={!canEditProfile} />
               </SideDrawerSection>
             )}
 
@@ -705,7 +864,8 @@ export function UsersMutateDrawer({
                     render={({ field }) => {
                       const selected = normalizeAdminPermissions(
                         field.value,
-                        permissionCatalog
+                        permissionCatalog,
+                        selectedRoleKey
                       )
                       return (
                         <FormItem>
@@ -734,6 +894,53 @@ export function UsersMutateDrawer({
                   )}
                 </SideDrawerSection>
               )}
+
+            {canEditAdminPermissions && isUpdate && currentRow?.id !== currentUser?.id && normalizedCurrentRole !== ROLE.SUPER_ADMIN && roleOptions.length > 0 && (
+              <SideDrawerSection>
+                <h3 className='text-sm font-medium'>{t('Administrator Tier')}</h3>
+                <p className='text-muted-foreground text-xs'>
+                  {t('Choose the preset permissions this administrator signs in with.')}
+                </p>
+                <div className='flex items-center gap-2'>
+                  <Select
+                    items={roleOptions.map((tier) => ({
+                      value: String(tier.role),
+                      label: tier.level ? `${tier.level} · ${t(tier.name)}` : t(tier.name),
+                    }))}
+                    value={String(nextRole)}
+                    onValueChange={(value) => {
+                      if (value !== null) setSelectedTier(Number(value))
+                    }}
+                    disabled={!isUserReady || isChangingRole}
+                  >
+                    <SelectTrigger aria-label={t('Administrator Tier')}>
+                      <SelectValue placeholder={t('Select a tier')} />
+                    </SelectTrigger>
+                    <SelectContent alignItemWithTrigger={false}>
+                      <SelectGroup>
+                        {roleOptions.map((tier) => (
+                          <SelectItem key={tier.role} value={String(tier.role)}>
+                            {tier.level ? `${tier.level} · ${t(tier.name)}` : t(tier.name)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    aria-label={t('Change administrator tier')}
+                    disabled={!tierChanged || isChangingRole}
+                    onClick={handleSetRole}
+                  >
+                    {isChangingRole ? t('Processing...') : t('Confirm')}
+                  </Button>
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {t('Changing the tier signs the user out and applies the preset permissions of the new tier.')}
+                </p>
+              </SideDrawerSection>
+            )}
 
             {/* Binding Information (Read-only) */}
             {isUpdate && (
@@ -774,7 +981,7 @@ export function UsersMutateDrawer({
           <Button
             form='user-form'
             type='submit'
-            disabled={isSubmitting || !isUserReady || isAdjustingQuota}
+            disabled={isSubmitting || !isUserReady || isAdjustingQuota || isChangingRole || !canEditProfile}
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}
           </Button>

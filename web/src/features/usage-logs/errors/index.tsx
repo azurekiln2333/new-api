@@ -25,7 +25,6 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { hasPermission } from '@/lib/admin-permissions'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -57,7 +56,7 @@ export function ErrorMonitor() {
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
   const canRead = hasPermission(user, 'log', 'read')
-  const authorized = !!user && !!sid && user.role >= ROLE.ADMIN && canRead
+  const authorized = !!user && !!sid && canRead
   const identity = JSON.stringify([user?.id, sid, user?.role, canRead])
 
   return (

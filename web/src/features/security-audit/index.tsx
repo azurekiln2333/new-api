@@ -30,7 +30,6 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditSummary } from './api'
@@ -79,8 +78,6 @@ export function SecurityAuditPage(
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const canRead =
-    !!user &&
-    user.role >= ROLE.ADMIN &&
     hasPermission(
       user,
       ADMIN_PERMISSION_RESOURCES.AUDIT,

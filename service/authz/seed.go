@@ -9,13 +9,16 @@ import (
 )
 
 func seedBuiltInRoles(db *gorm.DB) error {
+	if err := db.Model(&model.AuthzRole{}).Where("key = ?", BuiltInRoleAdmin).Update("enabled", false).Error; err != nil {
+		return err
+	}
 	for _, spec := range builtInRoles {
 		role := model.AuthzRole{
 			Key:         spec.Key,
 			Name:        spec.Name,
 			Description: spec.Description,
 			BuiltIn:     spec.BuiltIn,
-			Enabled:     true,
+			Enabled:     spec.Enabled,
 			Sort:        spec.Sort,
 		}
 		if err := db.Clauses(clause.OnConflict{
@@ -35,7 +38,7 @@ func seedBuiltInRoles(db *gorm.DB) error {
 }
 
 func resetBuiltInRolePolicies(db *gorm.DB) error {
-	subjects := make([]string, 0, len(builtInRoles))
+	subjects := []string{RoleSubject(BuiltInRoleAdmin)}
 	for _, spec := range builtInRoles {
 		subjects = append(subjects, RoleSubject(spec.Key))
 	}
@@ -53,7 +56,7 @@ func seedDefaultPolicies() error {
 	}
 
 	for _, spec := range builtInRoles {
-		if spec.Superuser {
+		if spec.Superuser || !spec.Enabled {
 			continue
 		}
 		for _, permission := range PermissionsForRole(spec.Key) {

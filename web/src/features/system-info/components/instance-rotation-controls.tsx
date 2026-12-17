@@ -29,6 +29,8 @@ import {
   useSecureVerification,
 } from '@/features/auth/secure-verification'
 import { formatTimestampToDate } from '@/lib/format'
+import { hasPermission } from '@/lib/admin-permissions'
+import { useAuthStore } from '@/stores/auth-store'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
@@ -84,6 +86,11 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const rotation = props.rotation
+  const canManage = hasPermission(
+    useAuthStore((state) => state.auth.user),
+    'instance',
+    'write'
+  )
   const isManualOut = rotation?.manual_out ?? false
   const canRestore = rotation?.health === 'healthy'
   const nextManualOut = !isManualOut
@@ -172,7 +179,7 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
             })
           : t('Not checked yet')}
       </div>
-      {rotation.enabled && (
+      {rotation.enabled && canManage && (
         <Button
           type='button'
           variant={nextManualOut ? 'outline' : 'default'}
@@ -199,7 +206,7 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
           {t('Restore is available after a healthy probe.')}
         </span>
       )}
-      <ConfirmDialog
+      {canManage && <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={t(
@@ -220,7 +227,7 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
             : t(nextManualOut ? 'Remove instance' : 'Restore instance')
         }
         handleConfirm={() => void submitRotation()}
-      />
+      />}
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )

@@ -33,23 +33,26 @@ func TestInitSeedsBuiltInRolesAndPoliciesOnce(t *testing.T) {
 	require.NoError(t, Init(db))
 	require.NoError(t, Init(db))
 
-	// root is a superuser role and is granted everything implicitly, so only the
-	// admin baseline is written as explicit policy rows.
+	// Root is implicit; the other four tiers receive explicit preset rows.
 	var count int64
 	require.NoError(t, db.Model(&model.CasbinRule{}).Count(&count).Error)
-	assert.Equal(t, int64(len(PermissionsForRole(BuiltInRoleAdmin))), count)
+	wantPolicies := 0
+	for _, role := range []string{BuiltInRoleSeniorAdmin, BuiltInRoleChannelOperator, BuiltInRoleSupport, BuiltInRoleAuditor} {
+		wantPolicies += len(PermissionsForRole(role))
+	}
+	assert.Equal(t, int64(wantPolicies), count)
 
 	var roles []model.AuthzRole
 	require.NoError(t, db.Order("sort asc").Find(&roles).Error)
-	require.Len(t, roles, 2)
-	assert.Equal(t, BuiltInRoleRoot, roles[0].Key)
-	assert.Equal(t, BuiltInRoleAdmin, roles[1].Key)
+	require.Len(t, roles, 5)
+	assert.Equal(t, []string{BuiltInRoleRoot, BuiltInRoleSeniorAdmin, BuiltInRoleChannelOperator, BuiltInRoleSupport, BuiltInRoleAuditor}, []string{roles[0].Key, roles[1].Key, roles[2].Key, roles[3].Key, roles[4].Key})
 
 	assert.True(t, Can(1, common.RoleRootUser, ChannelSensitiveWrite))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelRead))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelOperate))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelWrite))
-	assert.False(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite))
+	assert.True(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite))
+	assert.False(t, Can(2, common.RoleAdminUser, ChannelSecretView))
 	assert.False(t, Can(3, common.RoleCommonUser, ChannelRead))
 }
 
@@ -75,6 +78,7 @@ func TestInitOnSlaveOnlyLoadsPolicies(t *testing.T) {
 	require.NoError(t, db.Model(&model.CasbinRule{}).Count(&policyCount).Error)
 	assert.Equal(t, int64(0), policyCount)
 	assert.False(t, Can(2, common.RoleAdminUser, ChannelRead))
+	assert.False(t, Can(2, common.RoleAuditor, ChannelRead))
 }
 
 func TestLegacyScopedPoliciesDoNotExpandPermissions(t *testing.T) {

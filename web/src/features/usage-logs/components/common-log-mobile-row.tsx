@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatNumber, formatUseTime } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -116,7 +116,7 @@ export function CommonLogMobileRow<TData>(props: {
   // off even if such a payload were ever delivered.
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
   const observedHits =
-    role >= ROLE.ADMIN
+    isAdminRole(role)
       ? countObservedHits(other?.admin_info?.request_plugins ?? [])
       : 0
 

@@ -43,7 +43,7 @@ func notifyAdmins(notifyType string, receives func(role int, setting dto.UserSet
 	var users []model.User
 	if err := model.DB.
 		Select("id", "email", "role", "status", "setting").
-		Where("status = ? AND role >= ?", common.UserStatusEnabled, common.RoleAdminUser).
+		Where("status = ? AND role IN ?", common.UserStatusEnabled, []int{common.RoleLegacyAdminUser, common.RoleAuditor, common.RoleSupport, common.RoleChannelOperator, common.RoleAdminUser, common.RoleRootUser}).
 		Find(&users).Error; err != nil {
 		common.SysLog(common.LogText("failed to query administrators to notify: %s", err.Error()))
 		return 0

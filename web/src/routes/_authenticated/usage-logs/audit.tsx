@@ -19,13 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuditLogs } from '@/features/usage-logs/audit'
-import { ROLE } from '@/lib/roles'
+import { hasPermission } from '@/lib/admin-permissions'
+import { isAdminRole } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/usage-logs/audit')({
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (user && user.role >= ROLE.ADMIN) {
+    if (user && isAdminRole(user.role) && hasPermission(user, 'audit', 'read')) {
       throw redirect({
         to: '/security-audit',
         search: { tab: 'logs' },

@@ -48,8 +48,11 @@ import {
 } from '@/components/ui/tooltip'
 import type { AdminUserManageAction } from '@/features/auth/secure-verification'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
+import { canManageUserTarget, hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE, isAdminRole } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
 import {
@@ -186,17 +189,29 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     }
   }
 
+  const actor = useAuthStore((state) => state.auth.user)
+  const canOperate = hasPermission(actor, 'user_admin', 'operate')
+  const canManageTarget =
+    !!actor && canManageUserTarget(actor.role, user.role)
+  const canManageSensitive =
+    hasPermission(actor, 'user_admin', 'sensitive_write') && canManageTarget
+  const canManageSubscriptions = hasPermission(actor, 'subscription', 'write')
+  const canManageBindings = canManageSensitive
+  const canManageStatus = canOperate && canManageTarget
+  const canChangeRole = actor?.role === ROLE.SUPER_ADMIN && user.id !== actor.id
   const isDisabled = user.status === USER_STATUS.DISABLED
-  const isAdmin = user.role >= USER_ROLE.ADMIN
+  const isAdmin = isAdminRole(user.role)
   const isRoot = user.role === USER_ROLE.ROOT
 
   if (isUserDeleted(user)) {
     return null
   }
 
+  if (!canManageTarget) return null
+
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
-      <Tooltip>
+      {canOperate && <Tooltip>
         <TooltipTrigger
           render={
             <Button
@@ -210,13 +225,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <Pencil />
         </TooltipTrigger>
         <TooltipContent>{t('Edit')}</TooltipContent>
-      </Tooltip>
+      </Tooltip>}
 
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
         contentClassName='w-48'
       >
-        {isDisabled ? (
+        {canManageStatus && (isDisabled ? (
           <DropdownMenuItem onClick={() => handleManage('enable')}>
             {t('Enable')}
             <DropdownMenuShortcut>
@@ -233,9 +248,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               <PowerOff size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
-        )}
+        ))}
 
-        {isAdmin && !isRoot && (
+        {canChangeRole && isAdmin && !isRoot && (
           <DropdownMenuItem onClick={() => handleManage('demote')}>
             {t('Demote')}
             <DropdownMenuShortcut>
@@ -244,7 +259,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         )}
 
-        {!isAdmin && (
+        {canChangeRole && !isAdmin && (
           <DropdownMenuItem onClick={() => handleManage('promote')}>
             {t('Promote')}
             <DropdownMenuShortcut>
@@ -253,7 +268,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         )}
 
-        <DropdownMenuItem
+        {canManageBindings && <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
             setBindingDialogOpen(true)
@@ -263,9 +278,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <DropdownMenuShortcut>
             <Link2 size={16} />
           </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
 
-        <DropdownMenuItem
+        {canManageSubscriptions && <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
             setSubscriptionsDialogOpen(true)
@@ -275,11 +290,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <DropdownMenuShortcut>
             <CreditCard size={16} />
           </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
 
-        <DropdownMenuSeparator />
+        {canManageSensitive && <DropdownMenuSeparator />}
 
-        <DropdownMenuItem
+        {canManageSensitive && <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
             setResetPasskeyOpen(true)
@@ -290,9 +305,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <DropdownMenuShortcut>
             <KeyRound size={16} />
           </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
 
-        <DropdownMenuItem
+        {canManageSensitive && <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault()
             setResetTwoFAOpen(true)
@@ -303,11 +318,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <DropdownMenuShortcut>
             <ShieldAlert size={16} />
           </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
 
-        <DropdownMenuSeparator />
+        {canManageSensitive && <DropdownMenuSeparator />}
 
-        <DropdownMenuItem
+        {canManageSensitive && <DropdownMenuItem
           onClick={handleDelete}
           className='text-destructive focus:text-destructive'
           disabled={isRoot}
@@ -316,7 +331,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           <DropdownMenuShortcut>
             <Trash2 size={16} />
           </DropdownMenuShortcut>
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
       </DataTableRowActionMenu>
 
       <ConfirmDialog
@@ -344,14 +359,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       />
 
       <UserBindingDialog
-        open={bindingDialogOpen}
+        open={bindingDialogOpen && canManageBindings}
         onOpenChange={setBindingDialogOpen}
         userId={user.id}
         onUnbindSuccess={triggerRefresh}
       />
 
       <UserSubscriptionsDialog
-        open={subscriptionsDialogOpen}
+        open={subscriptionsDialogOpen && canManageSubscriptions}
         onOpenChange={setSubscriptionsDialogOpen}
         user={{ id: user.id, username: user.username }}
         onSuccess={triggerRefresh}

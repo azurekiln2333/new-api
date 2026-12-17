@@ -143,7 +143,7 @@ func securityAuditBusinessQuery(ctx context.Context, viewerRole int) *gorm.DB {
 	query := LOG_DB.WithContext(ctx).Model(&AuditLog{}).
 		Where("event_id <> ?", SecurityAuditReservedCheckpointEventID)
 	if viewerRole > 0 && viewerRole < common.RoleRootUser {
-		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+		query = query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 	}
 	return query
 }
@@ -941,9 +941,7 @@ func WriteSecurityAuditSessionEvent(ctx context.Context, input SecurityAuditSess
 		params["self"] = true
 	}
 	role := input.ActorRole
-	switch role {
-	case common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser:
-	default:
+	if role != common.RoleGuestUser && !common.IsAdminRole(role) && role != common.RoleCommonUser {
 		role = 0
 	}
 	return WriteAuditLogEntry(ctx, AuditLog{
