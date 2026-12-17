@@ -43,7 +43,10 @@ test('common log audit outcome filter is sent with the page scope and cleared on
       startTime: String(now - 86_400_000), endTime: String(now + 86_400_000),
     })
     await page.goto(`/usage-logs/common?${query}`)
-    await expect(page.getByRole('button', { name: 'Search', exact: true })).toBeVisible()
+    // The header also has a disabled "Search" submit button; the log filter
+    // toolbar is the one inside the main content.
+    const searchButton = page.getByRole('main').getByRole('button', { name: 'Search', exact: true })
+    await expect(searchButton).toBeVisible()
 
     const filter = page.getByRole('combobox', { name: 'Security audit outcome', exact: true })
     await expect(filter).toBeVisible()
@@ -51,7 +54,7 @@ test('common log audit outcome filter is sent with the page scope and cleared on
     await page.getByRole('option', { name: 'AI review: violation', exact: true }).click()
 
     lists.length = 0
-    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await searchButton.click()
     await expect.poll(() => new URL(page.url()).searchParams.get('auditFilter')).toBe('review_rejected')
     expect(new URL(page.url()).searchParams.get('page')).toBe('1')
 
