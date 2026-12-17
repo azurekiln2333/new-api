@@ -120,10 +120,10 @@ describe('SubscriptionPlansCard recommended tier', () => {
     }
     // The recommended card keeps its primary border accent; the base
     // border-border was dropped by the merge in favour of the accent.
-    const starterMerged = cn(starterCard!.className)
+    const starterMerged = cn(starterCard?.className)
     expect(starterMerged).toMatch(/(^|\s)border-primary\/70(\s|$)/)
     expect(starterMerged).not.toMatch(/(^|\s)border-border(\s|$)/)
-    expect(cn(proCard!.className)).not.toMatch(/(^|\s)border-primary\/70(\s|$)/)
+    expect(cn(proCard?.className)).not.toMatch(/(^|\s)border-primary\/70(\s|$)/)
     expect(starterCard).toHaveAttribute('data-card-hover', 'false')
     expect(proCard).toHaveAttribute('data-card-hover', 'false')
   })

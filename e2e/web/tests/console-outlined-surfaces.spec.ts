@@ -242,8 +242,7 @@ for (const width of [1440, 375]) {
         await expectFlatEdge(firstPlan, 'recommended plan card')
         await expectFlatEdge(secondPlan, 'second plan card')
         const distinct = await page.evaluate(([a, b]) => {
-          const headingFor = (title: string) => [...document.querySelectorAll('h4')]
-            .find((element) => element.textContent?.trim() === title) ?? null
+          const headingFor = (title: string) => Array.from(document.querySelectorAll('h4')).find((element) => element.textContent?.trim() === title) ?? null
           const ownCard = (title: string) => headingFor(title)?.closest("[data-slot='card']") ?? null
           const first = ownCard(a)
           const second = ownCard(b)
