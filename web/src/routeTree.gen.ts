@@ -28,6 +28,7 @@ import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedSecurityAuditRouteImport } from './routes/_authenticated/security-audit'
+import { Route as AuthenticatedOpsMonitorRouteImport } from './routes/_authenticated/ops-monitor'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
@@ -183,6 +184,12 @@ const AuthenticatedSecurityAuditRoute =
   AuthenticatedSecurityAuditRouteImport.update({
     id: '/security-audit',
     path: '/security-audit',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpsMonitorRoute =
+  AuthenticatedOpsMonitorRouteImport.update({
+    id: '/ops-monitor',
+    path: '/ops-monitor',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedSystemSettingsRouteRoute =
@@ -519,6 +526,7 @@ export interface FileRoutesByFullPath {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/security-audit': typeof AuthenticatedSecurityAuditRoute
+  '/ops-monitor': typeof AuthenticatedOpsMonitorRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/pricing/': typeof PricingIndexRoute
@@ -591,6 +599,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/security-audit': typeof AuthenticatedSecurityAuditRoute
+  '/ops-monitor': typeof AuthenticatedOpsMonitorRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
   '/pricing': typeof PricingIndexRoute
@@ -667,6 +676,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/_authenticated/security-audit': typeof AuthenticatedSecurityAuditRoute
+  '/_authenticated/ops-monitor': typeof AuthenticatedOpsMonitorRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
   '/pricing/': typeof PricingIndexRoute
@@ -742,6 +752,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/security-audit'
+    | '/ops-monitor'
     | '/oauth/$provider'
     | '/about/'
     | '/pricing/'
@@ -814,6 +825,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/chat2link'
     | '/security-audit'
+    | '/ops-monitor'
     | '/oauth/$provider'
     | '/about'
     | '/pricing'
@@ -889,6 +901,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/chat2link'
     | '/_authenticated/security-audit'
+    | '/_authenticated/ops-monitor'
     | '/oauth/$provider'
     | '/about/'
     | '/pricing/'
@@ -1096,6 +1109,13 @@ declare module '@tanstack/react-router' {
       path: '/security-audit'
       fullPath: '/security-audit'
       preLoaderRoute: typeof AuthenticatedSecurityAuditRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/ops-monitor': {
+      id: '/_authenticated/ops-monitor'
+      path: '/ops-monitor'
+      fullPath: '/ops-monitor'
+      preLoaderRoute: typeof AuthenticatedOpsMonitorRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/system-settings': {
@@ -1608,6 +1628,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
   AuthenticatedSecurityAuditRoute: AuthenticatedSecurityAuditRoute,
+  AuthenticatedOpsMonitorRoute: AuthenticatedOpsMonitorRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,

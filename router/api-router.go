@@ -359,6 +359,7 @@ func SetApiRouter(router *gin.Engine) {
 		accountOAuthRoute.POST("/complete", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.CompleteAccountOAuth)
 		registerChannelRoutes(apiRouter)
 		registerManagedProxyRoutes(apiRouter)
+		registerOpsMonitorRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
