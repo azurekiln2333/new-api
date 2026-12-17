@@ -269,6 +269,10 @@ for (const width of [1440, 375]) {
         await planTrigger.click()
         const selectContent = page.locator("[data-slot='select-content']")
         const selectOptions = selectContent.locator("[data-slot='select-item']")
+        await expect(selectContent).toBeVisible()
+        await expect.poll(() => selectContent.evaluate((element) =>
+          element.getAnimations().every((animation) => animation.playState === 'finished')
+        )).toBe(true)
         await expectFlatEdge(selectContent, 'select menu')
         const visibleOptions = await selectOptions.all()
         expect(visibleOptions.length).toBeGreaterThan(0)
