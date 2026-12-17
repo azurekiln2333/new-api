@@ -30,6 +30,7 @@ import { UserAvatar } from '@/components/user-avatar'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { hasSessionHint } from '@/lib/session-hint'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -95,6 +96,12 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   const user = auth.user
   const isAuthenticated = !!user
+  // A returning visitor carries only the HttpOnly refresh cookie, so the
+  // session is still being resolved on the first paint. Rendering "Sign in"
+  // during that window flashes a signed-out header at a signed-in user.
+  // Visitors without a session hint skip the refresh and get the normal link.
+  const authPending =
+    !user && auth.bootstrapState === 'checking' && hasSessionHint()
   const displaySiteName = customSiteName || systemName
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
 
@@ -136,7 +143,7 @@ export function PublicHeader(props: PublicHeaderProps) {
       </Link>
     )
   }
-  if (loading) authContent = <Skeleton className='h-8 w-20 rounded-lg' />
+  if (loading || authPending) authContent = <Skeleton className='h-8 w-20 rounded-lg' />
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20)
@@ -344,6 +351,9 @@ export function PublicHeader(props: PublicHeaderProps) {
                   />
                 </Link>
               )}
+              {showAuthButtons && !loading && authPending && (
+                <Skeleton className='size-7 rounded-full' />
+              )}
               <Button
                 type='button'
                 variant='ghost'
@@ -445,15 +455,21 @@ export function PublicHeader(props: PublicHeaderProps) {
             )}
             style={{ transitionDelay: mobileOpen ? '250ms' : '0ms' }}
           >
-            {showAuthButtons && (
-              <Link
-                to={isAuthenticated ? '/dashboard' : '/sign-in'}
-                onClick={() => setMobileOpen(false)}
-                className='bg-foreground text-background inline-flex h-10 items-center justify-center rounded-lg text-sm font-medium transition-opacity hover:opacity-90 active:opacity-80'
-              >
-                {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
-              </Link>
-            )}
+            {showAuthButtons &&
+              (authPending ? (
+                <span
+                  aria-hidden='true'
+                  className='bg-foreground/10 inline-flex h-10 w-28 items-center justify-center rounded-lg'
+                />
+              ) : (
+                <Link
+                  to={isAuthenticated ? '/dashboard' : '/sign-in'}
+                  onClick={() => setMobileOpen(false)}
+                  className='bg-foreground text-background inline-flex h-10 items-center justify-center rounded-lg text-sm font-medium transition-opacity hover:opacity-90 active:opacity-80'
+                >
+                  {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
+                </Link>
+              ))}
           </div>
         </div>
       </div>
