@@ -95,14 +95,15 @@ func writeNonCPAOption(tx *gorm.DB, key, value string) error {
 }
 
 func writeAuditRetentionOption(tx *gorm.DB, key, value string) error {
-	if key != operation_setting.AuditRetentionDaysOptionKey {
+	if key != operation_setting.AuditRetentionDaysOptionKey && key != operation_setting.OpsBackupRetentionDaysOptionKey {
 		return common.NewMessage("Invalid parameters")
 	}
 	return writeOptionWithAuditRetention(tx, key, value, true)
 }
 
 func writeOptionWithAuditRetention(tx *gorm.DB, key, value string, allowAuditRetention bool) error {
-	if IsCPAOption(key) || (IsAuditRetentionOptionKey(key) && !(allowAuditRetention && key == operation_setting.AuditRetentionDaysOptionKey)) {
+	reservedRetention := allowAuditRetention && (key == operation_setting.AuditRetentionDaysOptionKey || key == operation_setting.OpsBackupRetentionDaysOptionKey)
+	if IsCPAOption(key) || ((IsAuditRetentionOptionKey(key) || IsOpsBackupRetentionOptionKey(key)) && !reservedRetention) {
 		return common.NewMessage("Invalid parameters")
 	}
 	store := tx.Session(&gorm.Session{Logger: logger.Discard})
@@ -124,7 +125,7 @@ func writeOptionWithAuditRetention(tx *gorm.DB, key, value string, allowAuditRet
 		// Explicit CONVERT/COLLATE prevents the connection's default collation
 		// from deciding equality differently from the actual unique key.
 		operand := "CONVERT(? USING " + column.CharacterSetName + ") COLLATE " + column.CollationName
-		reservedKeys := []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured", "cpa.sources_migrated", operation_setting.AuditRetentionDaysOptionKey}
+		reservedKeys := []string{"cpa.base_url", "cpa.management_key", "cpa.auth_failed_at", "cpa.dispatch_state", "cpa.management_key_configured", "cpa.sources_migrated", operation_setting.AuditRetentionDaysOptionKey, operation_setting.OpsBackupRetentionDaysOptionKey}
 		// Only the dedicated proof-authorized writer may persist the canonical
 		// retention key. A collation-equivalent spelling is rejected even when
 		// the canonical row does not exist yet.
@@ -148,7 +149,7 @@ func writeOptionWithAuditRetention(tx *gorm.DB, key, value string, allowAuditRet
 		return common.NewMessage("Failed to update settings")
 	}
 	if len(matched) != 1 || IsCPAOption(matched[0].Key) ||
-		(matched[0].Key != key && (IsAuditRetentionOptionKey(matched[0].Key) || IsAuditRetentionOptionKey(key))) {
+		(matched[0].Key != key && (IsAuditRetentionOptionKey(matched[0].Key) || IsAuditRetentionOptionKey(key) || IsOpsBackupRetentionOptionKey(matched[0].Key) || IsOpsBackupRetentionOptionKey(key))) {
 		return common.NewMessage("Invalid parameters")
 	}
 	return nil

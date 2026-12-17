@@ -415,6 +415,9 @@ func is64BitIntegerType(dbType common.DatabaseType, dataType string) bool {
 }
 
 func migrateDB() error {
+	if err := migrateOpsBackupRestoreStateColumns(DB); err != nil {
+		return err
+	}
 	if err := migrateTokenKeyUniqueness(DB); err != nil {
 		return err
 	}
@@ -493,6 +496,9 @@ func migrateDB() error {
 		&ChannelBudgetOperation{},
 		&ManagementOperationBatch{},
 		&AuditEventOutbox{},
+		&SystemOperationLock{},
+		&OpsBackup{},
+		&OpsBackupSafetySnapshot{},
 	)
 	if err != nil {
 		return err

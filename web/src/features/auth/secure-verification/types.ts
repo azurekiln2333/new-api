@@ -53,6 +53,11 @@ export type SecurityProofScope =
   | 'audit.clear'
   | 'audit.export'
   | 'audit.retention'
+  | 'ops.backup.create'
+  | 'ops.backup.download'
+  | 'ops.backup.restore'
+  | 'ops.backup.delete'
+  | 'ops.backup.retention'
   | 'admin.account.manage'
   | 'cpa.settings.update'
   | 'cpa.connection.test'
@@ -137,6 +142,11 @@ export type VerificationOperation =
   | { scope: 'audit.clear'; context?: Record<string, never> }
   | { scope: 'audit.export'; context?: Record<string, never> }
   | { scope: 'audit.retention'; context: { retention_days: number } }
+  | { scope: 'ops.backup.create'; context: { retention_days: number } }
+  | { scope: 'ops.backup.download'; context: { backup_id: string } }
+  | { scope: 'ops.backup.restore'; context: { backup_id: string } }
+  | { scope: 'ops.backup.delete'; context: { backup_id: string } }
+  | { scope: 'ops.backup.retention'; context: { retention_days: number } }
   | {
       scope: Exclude<
         SecurityProofScope,
@@ -151,6 +161,11 @@ export type VerificationOperation =
         | 'audit.clear'
         | 'audit.export'
         | 'audit.retention'
+        | 'ops.backup.create'
+        | 'ops.backup.download'
+        | 'ops.backup.restore'
+        | 'ops.backup.delete'
+        | 'ops.backup.retention'
         | `admin.user.${string}`
         | 'admin.account.manage'
         | 'cpa.settings.update'

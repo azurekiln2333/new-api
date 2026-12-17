@@ -2,6 +2,7 @@ package operation_setting
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -11,6 +12,7 @@ const (
 	LogMaxRangeDaysOptionKey             = "log_setting.max_range_days"
 	LogRetentionDaysOptionKey            = "log_setting.retention_days"
 	AuditRetentionDaysOptionKey          = "log_setting.audit_retention_days"
+	OpsBackupRetentionDaysOptionKey      = "log_setting.ops_backup_retention_days"
 	RecordIPLogOptionKey                 = "log_setting.record_ip_enabled"
 	RequestContentRetentionDaysOptionKey = "log_setting.request_content_retention_days"
 	RequestContentEnabledOptionKey       = "log_setting.request_content_enabled"
@@ -35,6 +37,10 @@ type LogSetting struct {
 	// AuditRetentionDays trims the oldest audit chain rows only. Zero keeps the
 	// whole chain; the trimmed prefix stays a verifiable retention fact.
 	AuditRetentionDays int `json:"audit_retention_days"`
+	// OpsBackupRetentionDays trims completed ops backup archives. Nil means the
+	// shipped default applies; an explicit 0 keeps archives until an operator
+	// deletes them.
+	OpsBackupRetentionDays *int `json:"ops_backup_retention_days,omitempty"`
 	// RecordIPEnabled is the single switch for writing client IP addresses into
 	// usage and error logs. Users cannot override it; their own setting field is
 	// retained for compatibility but no longer decides whether an IP is stored.
@@ -54,6 +60,7 @@ func DefaultLogSetting() LogSetting {
 		MaxRangeDays:                365,
 		RecordIPEnabled:             true,
 		RequestContentRetentionDays: 3,
+		OpsBackupRetentionDays:      new(int(30)),
 		RequestContentEnabled:       true,
 		RequestContentMaxBytes:      common.RequestContentDefaultMaxBytes,
 		RequestContentCapacityBytes: 0,
@@ -89,6 +96,25 @@ func AuditRetentionDays() int {
 	return logSetting.AuditRetentionDays
 }
 
+// OpsBackupRetentionDays snapshots the ops backup archive retention. A missing
+// setting uses the shipped default; an explicit 0 keeps archives until an
+// operator deletes them. Out-of-range stored values fall back to the default
+// instead of deleting archives unexpectedly.
+func OpsBackupRetentionDays() int {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	if logSetting.OpsBackupRetentionDays == nil {
+		return 30
+	}
+	days := *logSetting.OpsBackupRetentionDays
+	if days < 0 || days > logMaxBackupRetentionDays {
+		return 30
+	}
+	return days
+}
+
+const logMaxBackupRetentionDays = 3650
+
 // RecordIPEnabled reports whether client IPs may be stored in usage and error
 // logs. The default is on, including for users who previously stored an off
 // preference: the personal flag never overrides this site-wide decision.
@@ -112,6 +138,11 @@ func ValidateLogStorageOption(key, value string) error {
 		days, err := strconv.Atoi(value)
 		if err != nil || days < 0 || days > MaxLogRetentionDays {
 			return common.NewMessage("Retention must be a whole number of days between 0 and 36500")
+		}
+	case OpsBackupRetentionDaysOptionKey:
+		days, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || days < 0 || days > logMaxBackupRetentionDays {
+			return common.NewMessage("Retention must be a whole number of days between 0 and 3650")
 		}
 	case RequestContentEnabledOptionKey:
 		if value != "true" && value != "false" {

@@ -70,6 +70,16 @@ var auditRouteActions = map[string]string{
 	"POST /api/performance/profile/cancel": "performance.profile_cancel",
 	"DELETE /api/performance/profile/:id":  "performance.profile_delete",
 
+	// Ops backup handlers record their own event with the archive id or counts;
+	// the middleware fallback only maps the route when a handler returned early
+	// without reaching its own audit call (for example a proof error).
+	"POST /api/ops-backup/":             "ops.backup.create",
+	"POST /api/ops-backup/:id/download": "ops.backup.download",
+	"POST /api/ops-backup/:id/restore":  "ops.backup.restore",
+	"DELETE /api/ops-backup/:id":        "ops.backup.delete",
+	"POST /api/ops-backup/cleanup":      "ops.backup.cleanup",
+	"PUT /api/ops-backup/retention":     "ops.backup.retention",
+
 	// 兑换码
 	"PUT /api/redemption/":           "redemption.update",
 	"POST /api/redemption/batch":     "redemption.delete_batch",
