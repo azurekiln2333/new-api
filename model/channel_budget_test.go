@@ -346,7 +346,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			}
 			assert.Equal(t, 2, rejected, "existing actual usage leaves less than ten; no overshoot")
 			t.Run("task funding and recovery survive channel deletion", func(t *testing.T) {
-				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}))
+				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &UserSubscription{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}))
 				user := User{Username: "settlement-owner", Quota: 80}
 				require.NoError(t, db.Create(&user).Error)
 				token := Token{UserId: user.Id, Key: "settlement-token", RemainQuota: 30, UsedQuota: 20}
@@ -459,6 +459,382 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.First(&storedToken, token.Id).Error)
 				assert.Equal(t, 50, storedToken.RemainQuota)
 				assert.Zero(t, storedToken.UsedQuota)
+
+				// A subscription-funded terminal settlement caps the subscription at
+				// its total while the task, token and budget keep the actual cost.
+				// channel.Delete retired the channel and its allocation, so rebuild an
+				// active channel and allocation and fund an independent token for the
+				// second charge.
+				subChannel := Channel{Name: "subscription-task-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				require.NoError(t, db.Create(&subChannel).Error)
+				subEntry := ChannelKeyEntry{ChannelId: subChannel.Id, Key: "upstream", Status: common.ChannelStatusEnabled, ScopeMode: "all", ConfigRevision: 1}
+				require.NoError(t, db.Create(&subEntry).Error)
+				sub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: 60, Status: "active"}
+				require.NoError(t, db.Create(&sub).Error)
+				subToken := Token{UserId: user.Id, Key: "subscription-task-token", RemainQuota: 100, UsedQuota: 0}
+				require.NoError(t, db.Create(&subToken).Error)
+				chargedReservation, err := ReserveChannelBudgets(ctx, BudgetReserveRequest{
+					AttemptKey: dialect + ":task-subscription-cap", ReserveQuota: 40,
+					Selection: BudgetSelection{ChannelID: subChannel.Id, AllocationID: subEntry.Id, AllocationRevision: 1, UserID: user.Id, Group: "default", ModelName: "m"},
+				})
+				require.NoError(t, err)
+				require.NoError(t, MarkChannelBudgetForwarded(ctx, chargedReservation.Id))
+				// Submission: the task row, its prepaid charge (40) and the open
+				// ledger target commit together; the submission's initial
+				// settlement then moves the hold into usage.
+				chargedTask := Task{TaskID: "task-subscription-cap", ChannelId: subChannel.Id, UserId: user.Id, Quota: 40, Status: TaskStatusInProgress,
+					PrivateData: TaskPrivateData{BudgetReservationId: chargedReservation.Id, TokenId: subToken.Id, BillingSource: "subscription", SubscriptionId: sub.Id,
+						AllocationId: subEntry.Id, AllocationRevision: 1}}
+				var committed *TaskBudgetInsertResult
+				require.NoError(t, db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+					var insertErr error
+					committed, insertErr = InsertTaskWithBudgetSubmit(tx, &chargedTask, nil, TaskBudgetSubmit{
+						Total: 40, Delta: 40, SubscriptionID: sub.Id, TokenID: subToken.Id,
+					})
+					return insertErr
+				}))
+				require.Equal(t, chargedReservation.Id, committed.ReservationID)
+				require.NoError(t, ApplySubmissionChannelBudgetSettlement(ctx, committed.ReservationID, committed.DesiredRevision))
+				openReservation, err := ReadChannelBudgetReservation(ctx, chargedReservation.Id)
+				require.NoError(t, err)
+				assert.Equal(t, BudgetReservationPhaseOpen, openReservation.Phase)
+				assert.False(t, openReservation.ReconcilePending)
+				assert.EqualValues(t, 40, openReservation.SettledQuota)
+				var prepaid UserSubscription
+				require.NoError(t, db.First(&prepaid, sub.Id).Error)
+				assert.EqualValues(t, 100, prepaid.AmountUsed, "the prepaid 40 fills the plan from 60")
+				var prepaidToken Token
+				require.NoError(t, db.First(&prepaidToken, subToken.Id).Error)
+				assert.Equal(t, 60, prepaidToken.RemainQuota)
+				assert.Equal(t, 40, prepaidToken.UsedQuota)
+
+				// Terminal settlement to 70: the task moves 40 -> 70 and charges
+				// the remaining 30, while the subscription is already exhausted.
+				chargedTask.Status = TaskStatusSuccess
+				delta, won, err = CommitTaskBudgetTerminalTransition(ctx, &chargedTask, TaskStatusInProgress, 70, sub.Id, false)
+				require.NoError(t, err)
+				assert.True(t, won)
+				assert.Equal(t, 30, delta)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, chargedReservation.Id))
+				var capped UserSubscription
+				require.NoError(t, db.First(&capped, sub.Id).Error)
+				assert.EqualValues(t, 100, capped.AmountUsed, "settlement caps the subscription at its total")
+				var settledTask Task
+				require.NoError(t, db.First(&settledTask, chargedTask.ID).Error)
+				assert.Equal(t, TaskStatus(TaskStatusSuccess), settledTask.Status)
+				assert.Equal(t, 70, settledTask.Quota, "the task keeps the actual cost")
+				var chargedToken Token
+				require.NoError(t, db.First(&chargedToken, subToken.Id).Error)
+				assert.Equal(t, 30, chargedToken.RemainQuota, "the token keeps the actual settled delta: 100 - 40 - 30")
+				assert.Equal(t, 70, chargedToken.UsedQuota)
+				require.NoError(t, db.First(&storedUser, user.Id).Error)
+				assert.Equal(t, 100, storedUser.Quota, "a subscription settlement does not touch the wallet")
+				settledReservation, err := ReadChannelBudgetReservation(ctx, chargedReservation.Id)
+				require.NoError(t, err)
+				assert.Equal(t, BudgetReservationPhaseSettled, settledReservation.Phase)
+				assert.EqualValues(t, 70, settledReservation.SettledQuota)
+
+				// Replaying the same terminal settlement is a no-op for every side.
+				replayDelta, replayedWon, err := CommitTaskBudgetTerminalTransition(ctx, &chargedTask, TaskStatusInProgress, 70, sub.Id, false)
+				require.NoError(t, err)
+				assert.False(t, replayedWon)
+				assert.Zero(t, replayDelta)
+				require.NoError(t, db.First(&capped, sub.Id).Error)
+				assert.EqualValues(t, 100, capped.AmountUsed)
+				require.NoError(t, db.First(&chargedToken, subToken.Id).Error)
+				assert.Equal(t, 30, chargedToken.RemainQuota)
+
+				// Capped submission then failure: the task was pre-paid 40 and its
+				// submission delta of 30 was capped away (the subscription was
+				// already at its total). Refunding the book cost of 70 would take
+				// 30 from other requests; the subscription only gets back the 40 it
+				// was actually charged, so its used amount returns to 60.
+				cappedChannel := Channel{Name: "subscription-refund-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				require.NoError(t, db.Create(&cappedChannel).Error)
+				cappedEntry := ChannelKeyEntry{ChannelId: cappedChannel.Id, Key: "upstream", Status: common.ChannelStatusEnabled, ScopeMode: "all", ConfigRevision: 1}
+				require.NoError(t, db.Create(&cappedEntry).Error)
+				refundSub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: 60, Status: "active"}
+				require.NoError(t, db.Create(&refundSub).Error)
+				refundToken := Token{UserId: user.Id, Key: "subscription-refund-token", RemainQuota: 60, UsedQuota: 40}
+				require.NoError(t, db.Create(&refundToken).Error)
+				// The request pre-paid 40 on the subscription before the task was
+				// submitted (amount_used 60 -> 100).
+				require.NoError(t, db.Model(&refundSub).Update("amount_used", 100).Error)
+				refundReservation, err := ReserveChannelBudgets(ctx, BudgetReserveRequest{
+					AttemptKey: dialect + ":task-subscription-refund", ReserveQuota: 40,
+					Selection: BudgetSelection{ChannelID: cappedChannel.Id, AllocationID: cappedEntry.Id, AllocationRevision: 1, UserID: user.Id, Group: "default", ModelName: "m"},
+				})
+				require.NoError(t, err)
+				require.NoError(t, MarkChannelBudgetForwarded(ctx, refundReservation.Id))
+				refundTask := Task{TaskID: "task-subscription-refund", ChannelId: cappedChannel.Id, UserId: user.Id, Quota: 70, Status: TaskStatusInProgress,
+					PrivateData: TaskPrivateData{BudgetReservationId: refundReservation.Id, TokenId: refundToken.Id, BillingSource: "subscription", SubscriptionId: refundSub.Id,
+						AllocationId: cappedEntry.Id, AllocationRevision: 1}}
+				refundCommitted, err := InsertTaskWithBudgetSubmit(db, &refundTask, nil, TaskBudgetSubmit{
+					Total: 70, Delta: 30, SubscriptionID: refundSub.Id, TokenID: refundToken.Id,
+				})
+				require.NoError(t, err)
+				assert.Zero(t, refundCommitted.SubscriptionDelta, "the capped submission delta is not charged to the subscription")
+				require.NoError(t, ApplySubmissionChannelBudgetSettlement(ctx, refundCommitted.ReservationID, refundCommitted.DesiredRevision))
+				var storedTask Task
+				require.NoError(t, db.First(&storedTask, refundTask.ID).Error)
+				assert.Equal(t, 70, storedTask.Quota)
+				assert.EqualValues(t, 40, *storedTask.PrivateData.SubscriptionCharged, "the persisted charge is the prepaid 40")
+				var afterSubmit UserSubscription
+				require.NoError(t, db.First(&afterSubmit, refundSub.Id).Error)
+				assert.EqualValues(t, 100, afterSubmit.AmountUsed)
+				var afterSubmitToken Token
+				require.NoError(t, db.First(&afterSubmitToken, refundToken.Id).Error)
+				assert.Equal(t, 30, afterSubmitToken.RemainQuota, "the token is charged the full 30 submission delta: 60 - 30")
+
+				storedTask.Status = TaskStatusFailure
+				storedTask.FailReason = "Task timed out"
+				refundDelta, refundWon, err := CommitTaskBudgetTerminalTransition(ctx, &storedTask, TaskStatusInProgress, 0, refundSub.Id, true)
+				require.NoError(t, err)
+				assert.True(t, refundWon)
+				assert.Equal(t, -70, refundDelta, "the token and task refund the full book cost")
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, refundReservation.Id))
+				var afterFailure UserSubscription
+				require.NoError(t, db.First(&afterFailure, refundSub.Id).Error)
+				assert.EqualValues(t, 60, afterFailure.AmountUsed, "the refund returns only the 40 the subscription was actually charged")
+				var failedTask Task
+				require.NoError(t, db.First(&failedTask, refundTask.ID).Error)
+				assert.Equal(t, TaskStatus(TaskStatusFailure), failedTask.Status)
+				assert.Zero(t, failedTask.Quota)
+				assert.Zero(t, failedTask.PrivateData.SubscriptionChargedValue())
+				var refundedToken Token
+				require.NoError(t, db.First(&refundedToken, refundToken.Id).Error)
+				assert.Equal(t, 100, refundedToken.RemainQuota)
+				assert.Zero(t, refundedToken.UsedQuota)
+				failedReservation, err := ReadChannelBudgetReservation(ctx, refundReservation.Id)
+				require.NoError(t, err)
+				assert.Equal(t, BudgetReservationPhaseReleased, failedReservation.Phase)
+				assert.Zero(t, failedReservation.SettledQuota)
+				require.NoError(t, db.First(&storedUser, user.Id).Error)
+				assert.Equal(t, 100, storedUser.Quota, "the wallet is untouched by a subscription task")
+
+				// Downward recalculation of a capped submission: the book cost
+				// drops 70 -> 50 but the subscription was only charged 40, so the
+				// freed 20 is not taken from other requests' usage either.
+				recalcSub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: 100, Status: "active"}
+				require.NoError(t, db.Create(&recalcSub).Error)
+				recalcToken := Token{UserId: user.Id, Key: "subscription-recalc-token", RemainQuota: 60, UsedQuota: 40}
+				require.NoError(t, db.Create(&recalcToken).Error)
+				recalcReservation, err := ReserveChannelBudgets(ctx, BudgetReserveRequest{
+					AttemptKey: dialect + ":task-subscription-recalc", ReserveQuota: 40,
+					Selection: BudgetSelection{ChannelID: cappedChannel.Id, AllocationID: cappedEntry.Id, AllocationRevision: 1, UserID: user.Id, Group: "default", ModelName: "m"},
+				})
+				require.NoError(t, err)
+				require.NoError(t, MarkChannelBudgetForwarded(ctx, recalcReservation.Id))
+				recalcTask := Task{TaskID: "task-subscription-recalc", ChannelId: cappedChannel.Id, UserId: user.Id, Quota: 70, Status: TaskStatusInProgress,
+					PrivateData: TaskPrivateData{BudgetReservationId: recalcReservation.Id, TokenId: recalcToken.Id, BillingSource: "subscription", SubscriptionId: recalcSub.Id,
+						AllocationId: cappedEntry.Id, AllocationRevision: 1}}
+				recalcCommitted, err := InsertTaskWithBudgetSubmit(db, &recalcTask, nil, TaskBudgetSubmit{
+					Total: 70, Delta: 30, SubscriptionID: recalcSub.Id, TokenID: recalcToken.Id,
+				})
+				require.NoError(t, err)
+				require.NoError(t, ApplySubmissionChannelBudgetSettlement(ctx, recalcCommitted.ReservationID, recalcCommitted.DesiredRevision))
+				var recalced Task
+				require.NoError(t, db.First(&recalced, recalcTask.ID).Error)
+				assert.EqualValues(t, 40, *recalced.PrivateData.SubscriptionCharged)
+				recalced.Status = TaskStatusSuccess
+				recalcDelta, recalcWon, err := CommitTaskBudgetTerminalTransition(ctx, &recalced, TaskStatusInProgress, 50, recalcSub.Id, false)
+				require.NoError(t, err)
+				assert.True(t, recalcWon)
+				assert.Equal(t, -20, recalcDelta)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, recalcReservation.Id))
+				var afterRecalc UserSubscription
+				require.NoError(t, db.First(&afterRecalc, recalcSub.Id).Error)
+				assert.EqualValues(t, 100, afterRecalc.AmountUsed, "the recalculation does not refund quota the subscription never paid")
+				var storedRecalc Task
+				require.NoError(t, db.First(&storedRecalc, recalcTask.ID).Error)
+				assert.Equal(t, 50, storedRecalc.Quota, "the task keeps the recalculated book cost")
+				assert.EqualValues(t, 40, *storedRecalc.PrivateData.SubscriptionCharged)
+				var recalcTokenRow Token
+				require.NoError(t, db.First(&recalcTokenRow, recalcToken.Id).Error)
+				assert.Equal(t, 50, recalcTokenRow.RemainQuota, "the token gets the full 20 book difference back: 30 + 20")
+				assert.Equal(t, 50, recalcTokenRow.UsedQuota)
+				recalcReservationView, err := ReadChannelBudgetReservation(ctx, recalcReservation.Id)
+				require.NoError(t, err)
+				assert.Equal(t, BudgetReservationPhaseSettled, recalcReservationView.Phase)
+				assert.EqualValues(t, 50, recalcReservationView.SettledQuota)
+				require.NoError(t, db.First(&storedUser, user.Id).Error)
+				assert.Equal(t, 100, storedUser.Quota)
+			})
+			t.Run("legacy subscription task without recorded charge settles against its book quota", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &UserSubscription{}))
+				user := User{Username: "legacy-subscription-owner", Quota: 100}
+				require.NoError(t, db.Create(&user).Error)
+				channel := Channel{Name: "legacy-subscription-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				require.NoError(t, db.Create(&channel).Error)
+				entry := ChannelKeyEntry{ChannelId: channel.Id, Key: "upstream", Status: common.ChannelStatusEnabled, ScopeMode: "all", ConfigRevision: 1}
+				require.NoError(t, db.Create(&entry).Error)
+
+				// A row written before subscription_charged existed: the old code
+				// charged the subscription and the token the book quota without
+				// writing that field, so the stored JSON has no such key. Build
+				// those bytes explicitly rather than marshalling the current
+				// struct, which would write the key as null.
+				seedLegacy := func(t *testing.T, name string, bookQuota int, used int64, tokenRemain int) (Task, UserSubscription, Token) {
+					t.Helper()
+					sub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: used, Status: "active"}
+					require.NoError(t, db.Create(&sub).Error)
+					token := Token{UserId: user.Id, Key: name + "-token", RemainQuota: tokenRemain, UsedQuota: bookQuota}
+					require.NoError(t, db.Create(&token).Error)
+					reservation, err := ReserveChannelBudgets(ctx, BudgetReserveRequest{
+						AttemptKey: dialect + ":" + name, ReserveQuota: 40,
+						Selection: BudgetSelection{ChannelID: channel.Id, AllocationID: entry.Id, AllocationRevision: 1, UserID: user.Id, Group: "default", ModelName: "m"},
+					})
+					require.NoError(t, err)
+					require.NoError(t, MarkChannelBudgetForwarded(ctx, reservation.Id))
+					task := Task{TaskID: "task-" + name, ChannelId: channel.Id, UserId: user.Id, Quota: bookQuota, Status: TaskStatusInProgress}
+					require.NoError(t, db.Create(&task).Error)
+					stored, err := common.Marshal(map[string]any{
+						"budget_reservation_id": reservation.Id, "token_id": token.Id, "billing_source": "subscription", "subscription_id": sub.Id,
+						"allocation_id": entry.Id, "allocation_revision": 1,
+					})
+					require.NoError(t, err)
+					assert.NotContains(t, string(stored), "subscription_charged")
+					require.NoError(t, db.Model(&ChannelBudgetReservation{}).Where("id = ?", reservation.Id).Updates(map[string]any{
+						"task_id": task.TaskID, "expires_at": 0, "desired_quota": bookQuota, "desired_final": false, "reconcile_pending": true,
+					}).Error)
+					require.NoError(t, db.Model(&task).UpdateColumn("private_data", string(stored)).Error)
+					require.NoError(t, db.First(&task, task.ID).Error)
+					require.Nil(t, task.PrivateData.SubscriptionCharged)
+					return task, sub, token
+				}
+
+				// Timeout after the upgrade: the subscription was charged 40 and
+				// still sits at 100 because another request used 60. Refunding
+				// only the recorded charge would leave the used amount at 100.
+				failedTask, failedSub, failedToken := seedLegacy(t, "legacy-refund", 40, 100, 60)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, failedTask.PrivateData.BudgetReservationId))
+				failedTask.Status = TaskStatusFailure
+				delta, won, err := CommitTaskBudgetTerminalTransition(ctx, &failedTask, TaskStatusInProgress, 0, failedSub.Id, true)
+				require.NoError(t, err)
+				require.True(t, won)
+				assert.Equal(t, -40, delta)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, failedTask.PrivateData.BudgetReservationId))
+				var failedSubRow UserSubscription
+				require.NoError(t, db.First(&failedSubRow, failedSub.Id).Error)
+				assert.EqualValues(t, 60, failedSubRow.AmountUsed, "the legacy refund returns the whole book charge")
+				var failedStored Task
+				require.NoError(t, db.First(&failedStored, failedTask.ID).Error)
+				assert.Zero(t, failedStored.Quota)
+				require.NotNil(t, failedStored.PrivateData.SubscriptionCharged)
+				assert.Zero(t, *failedStored.PrivateData.SubscriptionCharged)
+				var failedTokenRow Token
+				require.NoError(t, db.First(&failedTokenRow, failedToken.Id).Error)
+				assert.Equal(t, 100, failedTokenRow.RemainQuota)
+				// A repeated terminal transition is still a no-op.
+				replayDelta, replayed, err := CommitTaskBudgetTerminalTransition(ctx, &failedStored, TaskStatusInProgress, 0, failedSub.Id, true)
+				require.NoError(t, err)
+				assert.False(t, replayed)
+				assert.Zero(t, replayDelta)
+				require.NoError(t, db.First(&failedSubRow, failedSub.Id).Error)
+				assert.EqualValues(t, 60, failedSubRow.AmountUsed)
+
+				// Downward recalculation while the plan still has room: the book
+				// cost drops 40 -> 30 and the subscription was charged 40, so 10
+				// goes back instead of charging another 30.
+				recalcTask, recalcSub, recalcToken := seedLegacy(t, "legacy-recalc", 40, 60, 60)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, recalcTask.PrivateData.BudgetReservationId))
+				recalcTask.Status = TaskStatusSuccess
+				delta, won, err = CommitTaskBudgetTerminalTransition(ctx, &recalcTask, TaskStatusInProgress, 30, recalcSub.Id, false)
+				require.NoError(t, err)
+				require.True(t, won)
+				assert.Equal(t, -10, delta)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, recalcTask.PrivateData.BudgetReservationId))
+				var recalcSubRow UserSubscription
+				require.NoError(t, db.First(&recalcSubRow, recalcSub.Id).Error)
+				assert.EqualValues(t, 50, recalcSubRow.AmountUsed, "the recalculation refunds the difference of the legacy charge; other requests' 20 stay used")
+				var recalcStored Task
+				require.NoError(t, db.First(&recalcStored, recalcTask.ID).Error)
+				assert.Equal(t, 30, recalcStored.Quota)
+				require.NotNil(t, recalcStored.PrivateData.SubscriptionCharged)
+				assert.Equal(t, 30, *recalcStored.PrivateData.SubscriptionCharged)
+				var recalcTokenRow Token
+				require.NoError(t, db.First(&recalcTokenRow, recalcToken.Id).Error)
+				assert.Equal(t, 70, recalcTokenRow.RemainQuota)
+				assert.Equal(t, 30, recalcTokenRow.UsedQuota)
+				replayDelta, replayed, err = CommitTaskBudgetTerminalTransition(ctx, &recalcStored, TaskStatusInProgress, 30, recalcSub.Id, false)
+				require.NoError(t, err)
+				assert.False(t, replayed)
+				assert.Zero(t, replayDelta)
+				require.NoError(t, db.First(&recalcSubRow, recalcSub.Id).Error)
+				assert.EqualValues(t, 50, recalcSubRow.AmountUsed)
+			})
+
+			// A null value and an explicit zero are both new-format rows: null
+			// falls back to the book quota, an explicit zero is not charged back.
+			t.Run("legacy subscription task with null or zero recorded charge", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &UserSubscription{}))
+				user := User{Username: "recorded-subscription-owner", Quota: 100}
+				require.NoError(t, db.Create(&user).Error)
+				channel := Channel{Name: "recorded-subscription-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
+				require.NoError(t, db.Create(&channel).Error)
+				entry := ChannelKeyEntry{ChannelId: channel.Id, Key: "upstream", Status: common.ChannelStatusEnabled, ScopeMode: "all", ConfigRevision: 1}
+				require.NoError(t, db.Create(&entry).Error)
+				seedRecorded := func(t *testing.T, name string, recorded any, bookQuota int, used int64, tokenRemain int) (Task, UserSubscription, Token) {
+					t.Helper()
+					sub := UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: used, Status: "active"}
+					require.NoError(t, db.Create(&sub).Error)
+					token := Token{UserId: user.Id, Key: name + "-token", RemainQuota: tokenRemain, UsedQuota: bookQuota}
+					require.NoError(t, db.Create(&token).Error)
+					reservation, err := ReserveChannelBudgets(ctx, BudgetReserveRequest{
+						AttemptKey: dialect + ":" + name, ReserveQuota: 40,
+						Selection: BudgetSelection{ChannelID: channel.Id, AllocationID: entry.Id, AllocationRevision: 1, UserID: user.Id, Group: "default", ModelName: "m"},
+					})
+					require.NoError(t, err)
+					require.NoError(t, MarkChannelBudgetForwarded(ctx, reservation.Id))
+					task := Task{TaskID: "task-" + name, ChannelId: channel.Id, UserId: user.Id, Quota: bookQuota, Status: TaskStatusInProgress}
+					require.NoError(t, db.Create(&task).Error)
+					private := map[string]any{
+						"budget_reservation_id": reservation.Id, "token_id": token.Id, "billing_source": "subscription", "subscription_id": sub.Id,
+						"allocation_id": entry.Id, "allocation_revision": 1,
+					}
+					if recorded != nil {
+						private["subscription_charged"] = recorded
+					}
+					stored, err := common.Marshal(private)
+					require.NoError(t, err)
+					require.NoError(t, db.Model(&ChannelBudgetReservation{}).Where("id = ?", reservation.Id).Updates(map[string]any{
+						"task_id": task.TaskID, "expires_at": 0, "desired_quota": bookQuota, "desired_final": false, "reconcile_pending": true,
+					}).Error)
+					require.NoError(t, db.Model(&task).UpdateColumn("private_data", string(stored)).Error)
+					require.NoError(t, db.First(&task, task.ID).Error)
+					return task, sub, token
+				}
+
+				nullTask, nullSub, _ := seedRecorded(t, "null-charge", nil, 40, 100, 60)
+				require.Nil(t, nullTask.PrivateData.SubscriptionCharged)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, nullTask.PrivateData.BudgetReservationId))
+				nullTask.Status = TaskStatusFailure
+				delta, won, err := CommitTaskBudgetTerminalTransition(ctx, &nullTask, TaskStatusInProgress, 0, nullSub.Id, true)
+				require.NoError(t, err)
+				require.True(t, won)
+				assert.Equal(t, -40, delta)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, nullTask.PrivateData.BudgetReservationId))
+				var nullSubRow UserSubscription
+				require.NoError(t, db.First(&nullSubRow, nullSub.Id).Error)
+				assert.EqualValues(t, 60, nullSubRow.AmountUsed, "a null recorded charge refunds the whole book charge")
+
+				zeroTask, zeroSub, _ := seedRecorded(t, "zero-charge", 0, 70, 100, 30)
+				require.NotNil(t, zeroTask.PrivateData.SubscriptionCharged)
+				require.Zero(t, *zeroTask.PrivateData.SubscriptionCharged)
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, zeroTask.PrivateData.BudgetReservationId))
+				zeroTask.Status = TaskStatusFailure
+				delta, won, err = CommitTaskBudgetTerminalTransition(ctx, &zeroTask, TaskStatusInProgress, 0, zeroSub.Id, true)
+				require.NoError(t, err)
+				require.True(t, won)
+				assert.Equal(t, -70, delta, "the token and task refund the full book cost")
+				require.NoError(t, ApplyQueuedChannelBudgetSettlement(ctx, zeroTask.PrivateData.BudgetReservationId))
+				var zeroSubRow UserSubscription
+				require.NoError(t, db.First(&zeroSubRow, zeroSub.Id).Error)
+				assert.EqualValues(t, 100, zeroSubRow.AmountUsed, "an explicit zero recorded charge refunds nothing from the subscription")
+				var zeroStored Task
+				require.NoError(t, db.First(&zeroStored, zeroTask.ID).Error)
+				require.NotNil(t, zeroStored.PrivateData.SubscriptionCharged)
+				assert.Zero(t, *zeroStored.PrivateData.SubscriptionCharged)
 			})
 		})
 	}

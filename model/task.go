@@ -124,12 +124,21 @@ type TaskPrivateData struct {
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
-	BillingSource  string              `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
-	SubscriptionId int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
-	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
-	NodeName       string              `json:"node_name,omitempty"`       // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
-	RequestContent *TaskRequestContent `json:"request_content,omitempty"`
-	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	BillingSource  string `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
+	SubscriptionId int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
+	// SubscriptionCharged is the subscription quota this task was actually
+	// charged (the pre-consume plus applied submission/settlement deltas,
+	// capped at the plan total). Refund and downward settlement adjust only
+	// this amount; the task, token and ledger keep the full cost. A nil pointer
+	// is a row written before this field existed, whose charges were recorded
+	// on the subscription as the book quota; a pointer to zero is a task whose
+	// charges were all capped away. Legacy rows decode as nil whether the JSON
+	// omits the member or carries null, which is what the field writes for them.
+	SubscriptionCharged *int                `json:"subscription_charged"`
+	TokenId             int                 `json:"token_id,omitempty"`  // 令牌 ID，用于令牌额度退款
+	NodeName            string              `json:"node_name,omitempty"` // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
+	RequestContent      *TaskRequestContent `json:"request_content,omitempty"`
+	BillingContext      *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
 	// BudgetReservationId and BudgetSettlementRevision link the durable task to
 	// its local channel/allocation budget reservation. Task settlement and
 	// refund adjust that reservation idempotently and never reroute accounting
@@ -269,6 +278,15 @@ func GenerateTaskID() string {
 	return "task_" + key
 }
 
+// SubscriptionChargedValue reports the recorded subscription charge, or 0 for
+// a legacy row that predates the field.
+func (p TaskPrivateData) SubscriptionChargedValue() int {
+	if p.SubscriptionCharged == nil {
+		return 0
+	}
+	return *p.SubscriptionCharged
+}
+
 func (p *TaskPrivateData) Scan(val any) error {
 	bytesValue := jsonScanBytes(val)
 	if len(bytesValue) == 0 {
@@ -280,6 +298,7 @@ func (p *TaskPrivateData) Scan(val any) error {
 func (p TaskPrivateData) Value() (driver.Value, error) {
 	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
+		p.SubscriptionCharged == nil &&
 		p.TokenId == 0 && p.NodeName == "" && p.RequestContent == nil && p.BillingContext == nil &&
 		p.BudgetReservationId == 0 && !p.BudgetPending && p.AllocationId == 0 &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
@@ -437,10 +456,20 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
+// unfinishedTasks keeps tasks whose status is neither FAILURE nor SUCCESS.
+// It writes the condition as the ranges around the two terminal statuses
+// (FAILURE sorts before SUCCESS), so the database can answer it from the
+// status index instead of scanning every finished task. Callers keep their
+// own progress filter.
+func unfinishedTasks(tx *gorm.DB) *gorm.DB {
+	return tx.Where("status < ? OR (status > ? AND status < ?) OR status > ?",
+		TaskStatusFailure, TaskStatusFailure, TaskStatusSuccess, TaskStatusSuccess)
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("progress != ?", "100%").
-		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+	err := DB.Scopes(unfinishedTasks).
+		Where("progress != ?", "100%").
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -455,7 +484,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = DB.Scopes(unfinishedTasks).Where("progress != ?", "100%").Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -469,9 +498,8 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 func HasUnfinishedSyncTasks() bool {
 	var id int64
 	err := DB.Model(&Task{}).
+		Scopes(unfinishedTasks).
 		Where("progress != ?", "100%").
-		Where("status != ?", TaskStatusFailure).
-		Where("status != ?", TaskStatusSuccess).
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
