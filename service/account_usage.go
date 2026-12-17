@@ -281,7 +281,7 @@ func (fetcher AccountUsageFetcher) fetch(ctx context.Context, account *model.Acc
 }
 
 func accountHasPendingProxy(account *model.Account) bool {
-	if account.ImportData == "" {
+	if account == nil || account.ProxyId != nil || model.AccountProxyUnbound(account) || account.ImportData == "" {
 		return false
 	}
 	raw, err := account.OpenImportData()
