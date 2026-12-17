@@ -32,9 +32,18 @@ type SystemInstanceInfo struct {
 	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
 	Host          SystemInstanceHostInfo    `json:"host"`
 	Resources     SystemInstanceResources   `json:"resources"`
+	Egress        *SystemInstanceEgressInfo `json:"egress,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
+}
+
+// SystemInstanceEgressInfo publishes only the explicit dedicated relay origin.
+// Readiness describes the local receiver; observers must separately probe it.
+type SystemInstanceEgressInfo struct {
+	RelayURL        string `json:"relay_url"`
+	Ready           bool   `json:"ready"`
+	ProtocolVersion int    `json:"protocol_version"`
 }
 
 type SystemInstanceRoleInfo struct {
@@ -106,11 +115,7 @@ func ReportCurrentSystemInstance() error {
 	hostname, hostnameErr := os.Hostname()
 	if strings.TrimSpace(identity.Name) == "" {
 		if hostnameErr != nil || strings.TrimSpace(hostname) == "" {
-			err := fmt.Errorf("system instance node name is empty")
-			if hostnameErr != nil {
-				err = fmt.Errorf("system instance node name is empty: %w", hostnameErr)
-			}
-			return model.CreateHeartbeatNodeNameError(err)
+			return fmt.Errorf("system instance node name is empty")
 		}
 		identity.Name = hostname
 		identity.Source = common.NodeNameSourceHostname
@@ -163,7 +168,8 @@ func ReportCurrentSystemInstance() error {
 			},
 			Monitoring: monitoring,
 		},
-		Sync: NodeSyncStates(),
+		Egress: configuredNodeEgress(),
+		Sync:   NodeSyncStates(),
 	}
 	// Read the local override on every heartbeat, including before the watcher starts.
 	info.Host.instanceAddress = configuredInstanceAddress()
@@ -181,15 +187,17 @@ func ReportCurrentSystemInstance() error {
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
 		model.InvalidateUserSessionSigningKeyLease()
-		// Name the failing branch only. The wrapped error can carry driver
-		// text with the SQL statement and bound values, which never belong in
-		// a process log line.
-		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", model.HeartbeatFailureCause(err)))
+		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
 		return
 	}
+	registrationCtx, cancelRegistration := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := model.RegisterSystemInstanceEgressEndpoints(registrationCtx); err != nil {
+		logger.LogWarn(context.Background(), "egress endpoint registration failed")
+	}
+	cancelRegistration()
 	// A rotation can initially be deferred while an old instance's heartbeat
 	// remains live. Retry on this existing schedule once the cluster converges.
 	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
-		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", model.HeartbeatFailureCause(err)))
+		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", err))
 	}
 }

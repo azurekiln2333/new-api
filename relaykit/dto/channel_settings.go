@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -24,6 +25,11 @@ type ChannelSettings struct {
 	// SupportedEndpoints declares upstream text API capabilities. Empty preserves
 	// legacy routing; it does not restrict the protocols accepted from clients.
 	SupportedEndpoints []string `json:"supported_endpoints,omitempty"`
+	// EgressNodeMode selects direct, include-only or exclude-node channel egress.
+	// Empty is the legacy/default direct mode. EgressNodeRefs are stable endpoint
+	// or group references, never relationship-row IDs.
+	EgressNodeMode string   `json:"egress_node_mode,omitempty"`
+	EgressNodeRefs []string `json:"egress_node_refs,omitempty"`
 	// MaxConcurrentRequests limits active attempts across all keys of this channel.
 	// Nil and zero leave admission unlimited.
 	MaxConcurrentRequests *int `json:"max_concurrent_requests,omitempty"`
@@ -101,6 +107,11 @@ const (
 	// text upstream. It is only accepted for channels whose adaptor can serve
 	// that protocol.
 	ChannelEndpointMessages            = "messages"
+	EgressNodeModeDirect               = "direct"
+	EgressNodeModeInclude              = "include"
+	EgressNodeModeExclude              = "exclude"
+	MaxEgressNodeRefs                  = 128
+	MaxEgressNodeRefBytes              = 32
 	HTTPProtocolAuto                   = "auto"
 	HTTPProtocolHTTP1                  = "http1"
 	MaxHTTP2ConnectionShards           = 8
@@ -196,6 +207,54 @@ func (s *ChannelSettings) ValidateSupportedEndpoints() error {
 	if s.PassThroughBodyEnabled {
 		return fmt.Errorf("supported_endpoints cannot be combined with pass_through_body_enabled")
 	}
+	return nil
+}
+
+// NormalizeEgressNodePolicy validates stable endpoint/group references and keeps
+// their first-seen order. Direct is the only explicit operation that clears refs.
+func (s *ChannelSettings) NormalizeEgressNodePolicy() error {
+	if s == nil {
+		return nil
+	}
+	mode := s.EgressNodeMode
+	if mode == "" {
+		if len(s.EgressNodeRefs) != 0 {
+			return fmt.Errorf("egress_node_mode is required with egress_node_refs")
+		}
+		return nil
+	}
+	switch mode {
+	case EgressNodeModeDirect:
+		s.EgressNodeRefs = nil
+	case EgressNodeModeInclude, EgressNodeModeExclude:
+		if len(s.EgressNodeRefs) == 0 || len(s.EgressNodeRefs) > MaxEgressNodeRefs {
+			return fmt.Errorf("egress_node_refs must contain between 1 and %d references", MaxEgressNodeRefs)
+		}
+		refs := make([]string, 0, len(s.EgressNodeRefs))
+		seen := make(map[string]struct{}, len(s.EgressNodeRefs))
+		for _, ref := range s.EgressNodeRefs {
+			if len(ref) == 0 || len(ref) > MaxEgressNodeRefBytes || strings.TrimSpace(ref) != ref {
+				return fmt.Errorf("invalid egress_node_refs entry")
+			}
+			kind, rawID, ok := strings.Cut(ref, ":")
+			if !ok || (kind != "member" && kind != "group") || rawID == "" {
+				return fmt.Errorf("invalid egress_node_refs entry")
+			}
+			id, err := strconv.ParseInt(rawID, 10, 64)
+			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != rawID {
+				return fmt.Errorf("invalid egress_node_refs entry")
+			}
+			if _, exists := seen[ref]; exists {
+				continue
+			}
+			seen[ref] = struct{}{}
+			refs = append(refs, ref)
+		}
+		s.EgressNodeRefs = refs
+	default:
+		return fmt.Errorf("invalid egress_node_mode")
+	}
+	s.EgressNodeMode = mode
 	return nil
 }
 

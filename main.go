@@ -59,6 +59,8 @@ func main() {
 		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
 		return
 	}
+	egressCtx, stopEgress := context.WithCancel(context.Background())
+	defer stopEgress()
 
 	common.SysLog(common.LogText("New API %s started", common.Version))
 	if os.Getenv("GIN_MODE") != "debug" {
@@ -128,6 +130,9 @@ func main() {
 		if err := model.ReloadChannelCache(ctx); err != nil {
 			return err
 		}
+		if err := service.PublishNodeEgressRuntimeSnapshot(ctx); err != nil {
+			return err
+		}
 		if common.IsMasterNode {
 			return service.ScanScheduledPlugins(ctx)
 		}
@@ -140,11 +145,22 @@ func main() {
 		model.RefreshPricing()
 		return nil
 	})
+	service.RegisterSyncTopic(model.SyncTopicEgress, func(ctx context.Context) error {
+		return service.PublishNodeEgressRuntimeSnapshot(ctx)
+	})
+	if err := service.PublishNodeEgressRuntimeSnapshot(context.Background()); err != nil {
+		service.SyncTopicLoadFailed(model.SyncTopicEgress, err)
+	}
+	service.StartNodeEgressRuntimeSnapshotRefresh(egressCtx)
 	if !common.RedisEnabled {
 		// With Redis every node shares the plan cache.
 		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
 	}
 	service.StartNodeSync()
+	if err := service.StartNodeEgressRelayServer(egressCtx); err != nil {
+		common.SysError(common.LogText("node egress relay listener is unavailable; restricted egress remains disabled"))
+	}
+	service.StartNodeEgressProbeRefresh(egressCtx)
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
@@ -261,7 +277,7 @@ func main() {
 	host := os.Getenv("HOST")
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
-		Handler: server,
+		Handler: service.NodeEgressHTTPHandler(server),
 	}
 	if common.ConsoleForwardSettings != nil && common.IsMasterNode {
 		// Keep the master's idle lifetime longer than the worker pool's 45s.
@@ -283,6 +299,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
+	stopEgress()
 
 	// Queue tickets are removed before the HTTP server drains so a rolling
 	// restart leaves no dead waiter at the head of a shared Redis queue.

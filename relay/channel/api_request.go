@@ -587,6 +587,12 @@ type WebSocketPreparer interface {
 // request context, and reports a rejected handshake as a *types.NewAPIError
 // carrying the upstream status code (types.NewError preserves it).
 func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
+	if info != nil && info.ChannelMeta != nil {
+		settings := info.ChannelMeta.ChannelSetting
+		if settings.NormalizeEgressNodePolicy() != nil || settings.EgressNodeMode != "" && settings.EgressNodeMode != dto.EgressNodeModeDirect {
+			return nil, types.NewErrorWithStatusCode(service.ErrNodeEgressUnavailable, types.ErrorCode("node_egress_unavailable"), http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if err := validateAttemptUpstreamProtocol(c, info, true); err != nil {
 		return nil, err
 	}
@@ -704,6 +710,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// transparent stream retries.
 	relayClient := *client
 	relayClient.CheckRedirect = keepUpstreamRedirectResponse
+	// All HTTP/form/task callers have finished upstream signing here. Bind to
+	// this attempt, never an ingress context's earlier selected channel.
+	if info.ChannelMeta != nil {
+		relayClient.Transport, err = service.WithNodeEgressTransport(req.Context(), info.ChannelMeta.ChannelId, info.ChannelMeta.ChannelSetting, relayClient.Transport)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if common2.DebugEnabled && req != nil && req.URL != nil {
 		policy := service.NormalizeHTTPTransportPolicy(settings)
 		policy.UpstreamFirstByteTimeoutSeconds = firstByteTimeout

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -988,8 +989,36 @@ func parseChannelMultiKeyInput(channel *model.Channel) ([]string, []int, error) 
 	return keys, indices, nil
 }
 
+// channelEgressIdentity limits restricted channel policies to the live root
+// browser session that authenticated this request. PATs and ordinary sessions
+// intentionally return nil; direct channel operations keep their existing auth.
+func channelEgressIdentity(c *gin.Context) *model.AuthSessionIdentity {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok || c.GetBool("use_access_token") || c.GetInt("role") != common.RoleRootUser || identity.UserID != c.GetInt("id") {
+		return nil
+	}
+	if _, token := model.ParseAccessTokenSessionID(identity.SessionID); token {
+		return nil
+	}
+	return &identity
+}
+
+func channelEgressPolicyFieldsProvided(requestData map[string]any, setting *string) bool {
+	if _, provided := requestData["setting"]; !provided || setting == nil || strings.TrimSpace(*setting) == "" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(*setting, &fields); err != nil {
+		return false
+	}
+	_, modeProvided := fields["egress_node_mode"]
+	_, refsProvided := fields["egress_node_refs"]
+	return modeProvided || refsProvided
+}
+
 func AddChannel(c *gin.Context) {
 	addChannelRequest := AddChannelRequest{}
+	egressIdentity := channelEgressIdentity(c)
 	err := c.ShouldBindJSON(&addChannelRequest)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1112,7 +1141,8 @@ func AddChannel(c *gin.Context) {
 	// missing its audit event, and no post-commit write to the log database runs
 	// on this path.
 	err = model.BatchInsertChannelsWithAudit(channels, model.BatchChannelPublication{
-		Audit: actor.draft("channel.create", createAuditParams, true),
+		Audit:          actor.draft("channel.create", createAuditParams, true),
+		EgressIdentity: egressIdentity,
 	})
 	if err != nil {
 		common.ApiError(c, err)
@@ -1385,6 +1415,7 @@ type ChannelStatusBatchRequest struct {
 
 func UpdateChannel(c *gin.Context) {
 	channel := PatchChannel{}
+	egressIdentity := channelEgressIdentity(c)
 	rawBody, err := c.GetRawData()
 	if err != nil {
 		common.ApiError(c, err)
@@ -1436,6 +1467,7 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// Do not merge inherited additive fields until the freshly locked edit.
 	channel.Setting = channelToValidate.Setting
+	egressPolicyFieldsProvided := channelEgressPolicyFieldsProvided(requestData, channel.Setting)
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
@@ -1627,7 +1659,13 @@ func UpdateChannel(c *gin.Context) {
 	// updateDraft records the change set the same way regardless of which fields
 	// the request supplied; the committed row supplies the final values in Prepare.
 	auditActor := snapshotChannelAuditActor(c)
+	var egressPolicyPreLock func(tx *gorm.DB) error
+	if egressPolicyFieldsProvided {
+		egressPolicyPreLock = model.EgressPolicyWritePreLock
+	}
 	edit := model.ChannelConfigEdit{
+		PreLock:        egressPolicyPreLock,
+		EgressIdentity: egressIdentity,
 		EditKeys: func(tx *gorm.DB, stored *model.Channel) error {
 			if channel.ExpectedRevision != nil && *channel.ExpectedRevision != stored.ChannelInfo.KeyEntryRevision {
 				return model.ErrChannelKeyEntryRevisionStale
@@ -2354,7 +2392,7 @@ func CopyChannel(c *gin.Context) {
 	}
 
 	// insert
-	if err := clone.Insert(); err != nil {
+	if err := clone.InsertWithEgressIdentity(channelEgressIdentity(c)); err != nil {
 		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
 		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return

@@ -20,16 +20,29 @@ func dbWithContext(ctx context.Context) *gorm.DB {
 // All ledger mutations serialize on the owning channel, including adjustments
 // to retired allocations. No network work belongs in this transaction.
 func ChannelBudgetTransaction(ctx context.Context, channelID int, fn func(*gorm.DB) error) error {
-	return channelBudgetTransaction(ctx, channelID, false, fn)
+	return channelBudgetTransactionBeforeChannelLock(ctx, channelID, false, nil, fn)
+}
+
+func ChannelBudgetTransactionWithPreLock(ctx context.Context, channelID int, preLock func(*gorm.DB) error, fn func(*gorm.DB) error) error {
+	return channelBudgetTransactionBeforeChannelLock(ctx, channelID, false, preLock, fn)
 }
 
 func channelBudgetTransaction(ctx context.Context, channelID int, allowDeleted bool, fn func(*gorm.DB) error) error {
+	return channelBudgetTransactionBeforeChannelLock(ctx, channelID, allowDeleted, nil, fn)
+}
+
+func channelBudgetTransactionBeforeChannelLock(ctx context.Context, channelID int, allowDeleted bool, preLock func(*gorm.DB) error, fn func(*gorm.DB) error) error {
 	if channelID <= 0 {
 		return ErrBudgetConfigInvalid
 	}
 	return dbWithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+				return err
+			}
+		}
+		if preLock != nil {
+			if err := preLock(tx); err != nil {
 				return err
 			}
 		}

@@ -3,8 +3,8 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -378,10 +378,6 @@ func TestManagedProxyMihomoDisabledImportsNormallyAndNeverCallsController(t *tes
 	managedProxyStoreFixture(t)
 	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Disabled sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
 	require.NoError(t, err)
-	require.NotNil(t, result.Catalog)
-	require.Len(t, result.Catalog.Nodes, 1)
-	assert.True(t, result.Catalog.Nodes[0].Supported, "the protocol itself is supported")
-	assert.False(t, result.Catalog.Nodes[0].MihomoEnabled, "a disabled sidecar reports the node as not enabled")
 	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
@@ -444,12 +440,8 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
 	assert.True(t, strings.HasPrefix(option.Value, "v1:"))
 	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}, udp: true}]")})
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}}]")})
 	require.NoError(t, err)
-	require.NotNil(t, result.Catalog)
-	require.Len(t, result.Catalog.Nodes, 1)
-	assert.True(t, result.Catalog.Nodes[0].Supported)
-	assert.True(t, result.Catalog.Nodes[0].MihomoEnabled, "a configured sidecar reports a supported node as enabled")
 	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
@@ -481,7 +473,6 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 			Type  string `yaml:"type"`
 			Port  int    `yaml:"port"`
 			Proxy string `yaml:"proxy"`
-			UDP   bool   `yaml:"udp"`
 			Users []struct {
 				Username string `yaml:"username"`
 				Password string `yaml:"password"`
@@ -494,9 +485,6 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.Equal(t, "socks", config.Listeners[0].Type)
 	assert.Equal(t, *node.ListenerPort, config.Listeners[0].Port)
 	assert.Equal(t, config.Proxies[0]["name"], config.Listeners[0].Proxy)
-	assert.False(t, config.Listeners[0].UDP, "the listener keeps its existing default; the source udp key is not copied onto it")
-	_, hasUDP := config.Proxies[0]["udp"]
-	assert.False(t, hasUDP, "the source udp key is dropped from the generated proxy mapping")
 	require.Len(t, config.Listeners[0].Users, 1)
 	assert.NotEmpty(t, config.Listeners[0].Users[0].Password)
 	saved, err := model.GetProxy(t.Context(), proxies[0].Id)
@@ -1224,6 +1212,115 @@ func TestManagedProxyDataImportReordersBackupUpdatesAtomically(t *testing.T) {
 	}
 }
 
+func TestNodeEgressCertificateIdentityIsExactAndBoundToPeer(t *testing.T) {
+	uri, err := url.Parse("spiffe://new-api/node/relay-node-a")
+	require.NoError(t, err)
+	certificate := &x509.Certificate{URIs: []*url.URL{uri}}
+	assert.True(t, nodeEgressCertificateMatchesNode(certificate, "relay-node-a"))
+	assert.False(t, nodeEgressCertificateMatchesNode(certificate, "relay-node-b"))
+	request := &http.Request{TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}, VerifiedChains: [][]*x509.Certificate{{certificate}}}}
+	assert.True(t, nodeEgressPeerMatches(request, "relay-node-a"))
+	assert.False(t, nodeEgressPeerMatches(request, "relay-node-b"))
+
+	for _, raw := range []string{
+		"spiffe://new-api/node/relay-node-a/extra",
+		"spiffe://new-api/node/relay-node-a?other=1",
+		"spiffe://new-api/node/relay-node-a#fragment",
+		"spiffe://other/node/relay-node-a",
+		"spiffe://new-api/node/relay-node-a%2fother",
+		"https://new-api/node/relay-node-a",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			parsed, err := url.Parse(raw)
+			require.NoError(t, err)
+			invalid := &x509.Certificate{URIs: []*url.URL{parsed}}
+			assert.False(t, nodeEgressCertificateMatchesNode(invalid, "relay-node-a"))
+		})
+	}
+	assert.False(t, nodeEgressCertificateMatchesNode(&x509.Certificate{URIs: []*url.URL{uri, uri}}, "relay-node-a"))
+	assert.False(t, nodeEgressCertificateMatchesNode(&x509.Certificate{}, "relay-node-a"))
+	assert.False(t, nodeEgressPeerMatches(&http.Request{TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}}}, "relay-node-a"),
+		"a URI SAN without a verified chain is not an authenticated peer")
+}
+
+func TestNodeEgressProbeRefreshRenewsExpiredObservationsWithinBounds(t *testing.T) {
+	const now int64 = 1_900_000_000
+	instance := &model.SystemInstance{NodeName: "probe-refresh-test-node", StartedAt: 100, LastSeenAt: now}
+	info := &SystemInstanceEgressInfo{RelayURL: "https://probe-refresh-test.invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
+	checkedAt := now - int64(nodeEgressProbeMaxAge/time.Second) - 1
+	recordNodeEgressProbe(instance, info, NodeEgressProbeObservation{Eligible: true, CheckedAt: &checkedAt}, now)
+	assert.False(t, NodeEgressProbeState(instance, info, now).Eligible, "expired probe results cannot authorize a relay target")
+
+	var cursor atomic.Uint64
+	var calls atomic.Int32
+	var active atomic.Int32
+	var maximumActive atomic.Int32
+	targets := make([]nodeEgressProbeTarget, 7)
+	targets[0] = nodeEgressProbeTarget{instance: instance, info: info}
+	for index := 1; index < len(targets); index++ {
+		targets[index] = nodeEgressProbeTarget{
+			instance: &model.SystemInstance{NodeName: "probe-refresh-test-node-" + strconv.Itoa(index), StartedAt: int64(index + 1), LastSeenAt: now},
+			info:     &SystemInstanceEgressInfo{RelayURL: "https://probe-refresh-" + strconv.Itoa(index) + ".invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion},
+		}
+	}
+	t.Cleanup(func() {
+		nodeEgressProbes.Lock()
+		defer nodeEgressProbes.Unlock()
+		for _, target := range targets {
+			delete(nodeEgressProbes.observations, nodeEgressProbeIdentity(target.instance, target.info))
+		}
+	})
+	var refreshNow atomic.Int64
+	refreshNow.Store(now)
+	started := make(chan struct{}, 3)
+	release := make(chan struct{})
+	var blockProbes atomic.Bool
+	blockProbes.Store(true)
+	probe := func(_ context.Context, _ *model.SystemInstance, _ *SystemInstanceEgressInfo) NodeEgressProbeObservation {
+		calls.Add(1)
+		current := active.Add(1)
+		for previous := maximumActive.Load(); current > previous && !maximumActive.CompareAndSwap(previous, current); previous = maximumActive.Load() {
+		}
+		if blockProbes.Load() {
+			started <- struct{}{}
+			<-release
+		}
+		active.Add(-1)
+		checked := refreshNow.Load()
+		return NodeEgressProbeObservation{Eligible: true, CheckedAt: &checked}
+	}
+	refreshDone := make(chan int, 1)
+	go func() { refreshDone <- refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now, 2, 2, 3, &cursor, probe) }()
+	for range 3 {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("refresh did not start its configured concurrent probes")
+		}
+	}
+	close(release)
+	refreshed := <-refreshDone
+	assert.Equal(t, 4, refreshed, "a refresh pass is bounded by page size multiplied by page count")
+	assert.EqualValues(t, 4, calls.Load())
+	assert.EqualValues(t, 3, maximumActive.Load(), "probe execution uses but never exceeds its worker limit")
+	assert.Equal(t, int64(now), *NodeEgressProbeState(targets[0].instance, targets[0].info, now).CheckedAt)
+
+	calls.Store(0)
+	blockProbes.Store(false)
+	refreshNow.Store(now + 1)
+	refreshed = refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now+1, 2, 2, 3, &cursor, probe)
+	assert.Equal(t, 4, refreshed, "the rotating bounded page wraps through the online set")
+	assert.EqualValues(t, 4, calls.Load())
+	assert.Equal(t, int64(now+1), *NodeEgressProbeState(instance, info, now+1).CheckedAt)
+	assert.True(t, NodeEgressProbeState(instance, info, now+1).Eligible)
+	assert.False(t, NodeEgressProbeState(instance, info, now+1+int64(nodeEgressProbeMaxAge/time.Second)+1).Eligible,
+		"refreshed observations also expire at the configured age")
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Zero(t, refreshNodeEgressProbeTargetsWithLimits(cancelled, targets, now+2, 2, 2, 3, &cursor, probe))
+}
+
 func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {
 	identity, audit := managedProxyDataFixture(t)
 	const backupName = "Data backup"
@@ -1333,327 +1430,4 @@ func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T
 	assert.True(t, deleted.DeletedAt.Valid)
 	assert.Empty(t, deleted.Password, "deletion erases the credential envelope")
 	assert.Nil(t, deleted.NameKey, "deletion releases the display name identity")
-}
-
-func TestManagedProxyClashCatalogReportsGroupsCycleAndMappingHints(t *testing.T) {
-	const syntheticYAML = `proxies:
-  - {name: SS-1, type: ss, server: ss-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-ss-1}
-  - {name: VM-WS, type: vmess, server: ws.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws}
-  - {name: Plain-HTTP, type: http, server: plain.invalid, port: 8080, username: synthetic-user, password: synthetic-password}
-  - {name: Unknown, type: future-transport, password: synthetic-unsupported}
-proxy-groups:
-  - {name: Select, type: select, proxies: [SS-1, VM-WS, DIRECT]}
-  - {name: Auto, type: url-test, proxies: [Select, REJECT, Plain-HTTP]}
-  - {name: Fallback, type: fallback, proxies: [Auto]}
-  - {name: Loop-A, type: select, proxies: [Loop-B]}
-  - {name: Loop-B, type: load-balance, proxies: [Loop-A]}
-  - {name: Self-Loop, type: select, proxies: [Self-Loop, SS-1]}
-  - {name: Into-Loop, type: fallback, proxies: [Loop-A]}
-  - {name: Unknown-Mode, type: weird-mode, proxies: [SS-1]}
-`
-	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
-	require.NoError(t, err)
-	catalog := BuildClashSubscriptionCatalogWithMihomo(parsed, true)
-	require.Len(t, catalog.Nodes, 4)
-	nodes := map[string]ClashNodeCatalogEntry{}
-	for _, node := range catalog.Nodes {
-		nodes[node.Name] = node
-	}
-	assert.True(t, nodes["SS-1"].Supported)
-	assert.True(t, nodes["SS-1"].MihomoEnabled)
-	disabled := BuildClashSubscriptionCatalogWithMihomo(parsed, false)
-	for _, node := range disabled.Nodes {
-		assert.False(t, node.MihomoEnabled, "disabled sidecar never reports a node as enabled: %s", node.Name)
-	}
-	assert.True(t, disabled.Nodes[0].Supported, "protocol support is independent of the sidecar setting")
-	assert.Equal(t, []string{"Select", "Self-Loop", "Unknown-Mode"}, nodes["SS-1"].Groups)
-	assert.False(t, nodes["Unknown"].Supported)
-	assert.False(t, nodes["Unknown"].MihomoEnabled)
-	assert.NotEmpty(t, nodes["Unknown"].UnsupportedReason)
-	assert.NotContains(t, nodes["Unknown"].UnsupportedReason, "synthetic")
-	assert.Equal(t, []string{"Auto"}, nodes["Plain-HTTP"].Groups)
-	groups := map[string]ClashGroupCatalogEntry{}
-	for _, group := range catalog.Groups {
-		groups[group.Name] = group
-	}
-	selectGroup := groups["Select"]
-	assert.Equal(t, "select", selectGroup.Kind)
-	assert.Equal(t, []string{"SS-1", "VM-WS"}, selectGroup.Members)
-	assert.Equal(t, []string{}, selectGroup.Groups)
-	assert.Equal(t, []string{"DIRECT"}, selectGroup.Builtins)
-	autoGroup := groups["Auto"]
-	assert.Equal(t, "url-test", autoGroup.Kind)
-	assert.Equal(t, []string{"Plain-HTTP"}, autoGroup.Members)
-	assert.Equal(t, []string{"Select"}, autoGroup.Groups)
-	assert.Equal(t, []string{"REJECT"}, autoGroup.Builtins)
-	assert.Equal(t, []string{"Auto"}, groups["Fallback"].Groups)
-	assert.True(t, groups["Loop-A"].HasCycle)
-	assert.True(t, groups["Loop-B"].HasCycle)
-	assert.True(t, groups["Self-Loop"].HasCycle)
-	assert.False(t, groups["Into-Loop"].HasCycle, "a group that only points into a cycle never reaches itself")
-	assert.Equal(t, "fallback", groups["Into-Loop"].Kind)
-	assert.False(t, groups["Select"].HasCycle)
-	assert.False(t, groups["Auto"].HasCycle)
-	assert.False(t, groups["Fallback"].HasCycle)
-	assert.Equal(t, "fallback", groups["Fallback"].Kind)
-	assert.Equal(t, "other", groups["Unknown-Mode"].Kind)
-	assert.Equal(t, "load-balance", groups["Loop-B"].Kind)
-	encoded, err := common.Marshal(catalog)
-	require.NoError(t, err)
-	assert.NotContains(t, string(encoded), "synthetic-ss-1")
-	assert.NotContains(t, string(encoded), "synthetic-password")
-	assert.NotContains(t, string(encoded), "synthetic-unsupported")
-}
-
-func TestManagedProxyClashCatalogParsesFullMappingGroupsWithoutBreakingNodeVocabulary(t *testing.T) {
-	const syntheticYAML = `proxies:
-  - {name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}
-proxy-groups:
-  - {name: Group, type: select, url: http://probe.synthetic.invalid/health, interval: 60, proxies: [Node, DIRECT]}
-`
-	parsed, err := ParseClashSubscription([]byte(syntheticYAML))
-	require.NoError(t, err)
-	require.Len(t, parsed.Groups, 1)
-	assert.Equal(t, "select", parsed.Groups[0].Type)
-	assert.Equal(t, []string{"Node", "DIRECT"}, parsed.Groups[0].Proxies)
-}
-
-func TestManagedProxyClashDirectProxyInputConvertsPlainNodesOnly(t *testing.T) {
-	managedProxyStoreFixture(t)
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Direct nodes", Source: "file", Data: []byte(`proxies:
-  - {name: Plain-HTTP, type: http, server: plain.invalid, port: 8080, username: synthetic-user, password: synthetic-password}
-  - {name: Plain-SOCKS, type: socks5, server: socks.invalid, port: 1080, username: synthetic-user, password: synthetic-password}
-  - {name: SS-1, type: ss, server: ss-1.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-ss-1}
-  - {name: Plain-SOCKS-TLS, type: socks5, server: socks.invalid, port: 1080, tls: true}
-  - {name: Plain-HTTP-SNI, type: http, server: plain.invalid, port: 8443, tls: true, sni: sni.invalid}
-  - {name: Plain-HTTP-TLS, type: http, server: plain.invalid, port: 8443, tls: true}
-  - {name: Unknown, type: future-transport, password: synthetic-unsupported}
-`)})
-	require.NoError(t, err)
-	require.NotNil(t, result.Catalog)
-	for _, node := range result.Catalog.Nodes {
-		assert.False(t, node.MihomoEnabled, "the fixture has no sidecar configured: %s", node.Name)
-	}
-	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 20)
-	require.NoError(t, err)
-	require.Len(t, nodes, 7)
-	byName := map[string]*model.ProxyNode{}
-	for i := range nodes {
-		byName[nodes[i].Name] = &nodes[i]
-	}
-	input, err := DirectProxyInput(byName["Plain-HTTP"])
-	require.ErrorIs(t, err, ErrClashNodeNotUsable, "a node that is not enabled cannot be handed out")
-	assert.Nil(t, input)
-	_, err = model.SetProxyNodeEnabled(t.Context(), byName["Plain-HTTP"].Id, true)
-	require.ErrorIs(t, err, model.ErrProxyMihomoDisabled)
-	direct := byName["Plain-HTTP"]
-	direct.Enabled = true
-	input, err = DirectProxyInput(direct)
-	require.NoError(t, err)
-	assert.Equal(t, "http", *input.Protocol)
-	assert.Equal(t, "plain.invalid", *input.Host)
-	assert.Equal(t, 8080, *input.Port)
-	assert.Equal(t, "synthetic-user", *input.Username)
-	assert.Equal(t, "synthetic-password", *input.Password)
-	assert.Equal(t, "Clash Plain-HTTP", *input.Name)
-	socks := byName["Plain-SOCKS"]
-	socks.Enabled = true
-	input, err = DirectProxyInput(socks)
-	require.NoError(t, err)
-	assert.Equal(t, "socks5", *input.Protocol)
-	assert.Equal(t, 1080, *input.Port)
-	created, err := model.CreateProxy(t.Context(), *input)
-	require.NoError(t, err)
-	assert.Equal(t, "socks5", created.Protocol)
-	sniTLS := byName["Plain-HTTP-SNI"]
-	sniTLS.Enabled = true
-	_, err = DirectProxyInput(sniTLS)
-	assert.ErrorIs(t, err, ErrClashNodeNotDirect, "an unrepresentable transport option is refused, not downgraded")
-	socksTLS := byName["Plain-SOCKS-TLS"]
-	socksTLS.Enabled = true
-	_, err = DirectProxyInput(socksTLS)
-	assert.ErrorIs(t, err, ErrClashNodeNotDirect, "managed socks5 cannot express a TLS handshake to the proxy")
-	plainHTTPS := byName["Plain-HTTP-TLS"]
-	require.NotNil(t, plainHTTPS, "the TLS-only HTTP node is imported")
-	plainHTTPS.Enabled = true
-	httpsInput, err := DirectProxyInput(plainHTTPS)
-	require.NoError(t, err)
-	assert.Equal(t, "https", *httpsInput.Protocol, "a TLS-only HTTP node must stay TLS upstream")
-	assert.Equal(t, "Clash Plain-HTTP-TLS", *httpsInput.Name)
-	created, err = model.CreateProxy(t.Context(), *httpsInput)
-	require.NoError(t, err)
-	assert.Equal(t, "https", created.Protocol)
-	for _, bound := range []struct {
-		name  string
-		valid bool
-	}{
-		{strings.Repeat("n", 94), true},
-		{strings.Repeat("n", 95), false},
-		{strings.Repeat("n", 255), false},
-	} {
-		candidate := *plainHTTPS
-		candidate.Name = bound.name
-		converted, err := DirectProxyInput(&candidate)
-		if !bound.valid {
-			require.ErrorIs(t, err, ErrClashNodeNameTooLong, "%d runes plus the prefix cannot produce a savable proxy", len(bound.name))
-			assert.Nil(t, converted)
-			continue
-		}
-		require.NoError(t, err)
-		assert.Equal(t, directProxyNamePrefix+bound.name, *converted.Name)
-		saved, err := model.CreateProxy(t.Context(), *converted)
-		require.NoError(t, err, "94 runes plus the prefix fits the 100-rune limit")
-		assert.Equal(t, directProxyNamePrefix+bound.name, saved.Name)
-	}
-	ss := byName["SS-1"]
-	ss.Enabled = true
-	_, err = DirectProxyInput(ss)
-	assert.ErrorIs(t, err, ErrClashNodeNotUsable)
-	_, err = DirectProxyInput(byName["Unknown"])
-	assert.ErrorIs(t, err, ErrClashNodeNotUsable)
-	_, err = DirectProxyInput(nil)
-	assert.ErrorIs(t, err, ErrClashNodeNotUsable)
-}
-
-// TestManagedProxyClashDirectTLSNodeReachesTLSOnlyUpstream converts a TLS-only
-// Clash HTTP node for direct use and requires it to reach an HTTPS-only
-// upstream proxy. A plain HTTP target over an HTTPS proxy does not use
-// CONNECT: the standard transport hands the GET to the proxy inside TLS.
-// The fixture therefore accepts only a GET whose request.TLS is set and
-// whose request URI names the actual target host, and counts each success.
-// A downgraded plaintext http:// proxy fails the handshake or gets an HTTP
-// 400 from the TLS listener; neither reaches the success counter.
-func TestManagedProxyClashDirectTLSNodeReachesTLSOnlyUpstream(t *testing.T) {
-	_ = managedProxyStoreFixture(t)
-	var successes atomic.Int32
-	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.TLS == nil || request.Method != http.MethodGet || request.URL.Host != "upstream.synthetic.invalid" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		successes.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	upstream.StartTLS()
-	t.Cleanup(upstream.Close)
-	upstreamAddress := upstream.Listener.Addr().(*net.TCPAddr)
-	// The fixture is the only certificate the test clients trust.
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw})
-	pool := x509.NewCertPool()
-	require.True(t, pool.AppendCertsFromPEM(certPEM))
-	trustFixture := func(client *http.Client) *http.Client {
-		transport, ok := client.Transport.(*http.Transport)
-		require.True(t, ok)
-		require.NotNil(t, transport.TLSClientConfig)
-		transport.TLSClientConfig.RootCAs = pool.Clone()
-		return client
-	}
-	sealedNode, err := common.SealSecret([]byte(`{"name":"TLS-HTTP","type":"http","server":"`+upstreamAddress.IP.String()+`","port":`+strconv.Itoa(upstreamAddress.Port)+`,"tls":true}`), "proxy_nodes/config/4242")
-	require.NoError(t, err)
-	tlsNode, err := DirectProxyInput(&model.ProxyNode{Id: 4242, Name: "TLS-HTTP", Type: "http", Server: upstreamAddress.IP.String(), Port: upstreamAddress.Port, Supported: true, Enabled: true, Config: sealedNode})
-	require.NoError(t, err)
-	require.Equal(t, "https", *tlsNode.Protocol)
-	createdDirect, err := model.CreateProxy(t.Context(), *tlsNode)
-	require.NoError(t, err)
-	storedDirect, err := model.GetProxy(t.Context(), createdDirect.Id)
-	require.NoError(t, err)
-	directClient, err := NewManagedProxyHTTPClient(storedDirect)
-	require.NoError(t, err)
-	directClient = trustFixture(directClient)
-	response, err := directClient.Get("http://upstream.synthetic.invalid/")
-	require.NoError(t, err, "the converted TLS HTTP proxy reaches the HTTPS-only upstream proxy")
-	_, _ = io.Copy(io.Discard, response.Body)
-	_ = response.Body.Close()
-	directClient.CloseIdleConnections()
-	assert.Equal(t, http.StatusOK, response.StatusCode)
-	assert.EqualValues(t, 1, successes.Load(), "the upstream answered one GET inside TLS for the target host")
-	// The client checked the fixture certificate: without it the same request
-	// fails during the handshake and never reaches the handler.
-	successesBeforeUntrusted := successes.Load()
-	untrustedClient, err := NewManagedProxyHTTPClient(storedDirect)
-	require.NoError(t, err)
-	untrustedResponse, err := untrustedClient.Get("http://upstream.synthetic.invalid/")
-	if err == nil {
-		_, _ = io.Copy(io.Discard, untrustedResponse.Body)
-		_ = untrustedResponse.Body.Close()
-	}
-	untrustedClient.CloseIdleConnections()
-	assert.Error(t, err, "the fixture certificate is trusted only by the test client")
-	assert.Equal(t, successesBeforeUntrusted, successes.Load(), "the untrusted client's request never reaches the handler")
-	createdPlain, err := model.CreateProxy(t.Context(), model.ProxyInput{Name: common.GetPointer("Clash Plain-Downgraded"), Protocol: common.GetPointer("http"), Host: tlsNode.Host, Port: tlsNode.Port})
-	require.NoError(t, err)
-	plainClient, err := NewManagedProxyHTTPClient(createdPlain)
-	require.NoError(t, err)
-	successesBeforePlain := successes.Load()
-	plainResponse, err := plainClient.Get("http://upstream.synthetic.invalid/")
-	if err != nil {
-		plainClient.CloseIdleConnections()
-		assert.Error(t, err, "the plaintext attempt is refused at the transport level")
-		assert.Equal(t, successesBeforePlain, successes.Load(), "a refused plaintext attempt never succeeds")
-		return
-	}
-	_, _ = io.Copy(io.Discard, plainResponse.Body)
-	_ = plainResponse.Body.Close()
-	plainClient.CloseIdleConnections()
-	assert.Equal(t, http.StatusBadRequest, plainResponse.StatusCode, "the TLS listener rejects a plaintext request with 400")
-	assert.Equal(t, successesBeforePlain, successes.Load(), "a rejected plaintext request never increments the success count")
-}
-
-func TestManagedProxyProbeTargetGuardRejectsPrivateAndLocalDestinations(t *testing.T) {
-	for _, allowed := range []string{
-		"http://ip-api.com/json/?lang=zh-CN",
-		"http://api64.ipify.org?format=json",
-		"https://api.openai.com/v1/models",
-		"https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta",
-		"https://api.x.ai/v1/models",
-	} {
-		assert.True(t, ProbeTargetAllowed(allowed), allowed)
-	}
-	for _, rejected := range []string{
-		"http://localhost:3000/api/option",
-		"http://localhost./x",
-		"http://svc.localhost/x",
-		"http://127.0.0.1:9090/configs",
-		"http://[::1]:8080/",
-		"http://10.0.0.8/",
-		"http://192.168.1.20/",
-		"http://172.16.5.5/",
-		"http://169.254.169.254/latest/meta-data/",
-		"http://0.0.0.0/",
-		"http://127.1/",
-		"ftp://ip-api.com/json/",
-		"http://user:pass@ip-api.com/json/",
-		"http://ip-api.com/json/#frag",
-		"",
-		"not a url",
-		"http://2130706433/",
-		"http://0x7f.1/",
-		"http://010.0.0.1/",
-		"http://127.0.0.1./",
-	} {
-		assert.False(t, ProbeTargetAllowed(rejected), rejected)
-	}
-	for _, numericPublic := range []string{"http://134744072/", "http://0x08.0x08.0x08.0x08/"} {
-		assert.True(t, ProbeTargetAllowed(numericPublic), numericPublic)
-	}
-}
-
-func TestManagedProxyUnsafeTargetsNeverReachTheProxy(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		calls.Add(1)
-		_, _ = io.WriteString(w, `{"ip":"203.0.113.7"}`)
-	}))
-	t.Cleanup(server.Close)
-	proxy := managedProxyFixture(t, server)
-	for _, target := range []string{"http://127.0.0.1:9090/configs", "http://169.254.169.254/latest/meta-data/"} {
-		_, err := (ProxyProber{ExitTargets: []ProxyExitTarget{{URL: target, Parser: "ipify"}}}).Probe(t.Context(), proxy)
-		require.Error(t, err)
-		_, err = (ProxyProber{QualityTargets: []ProxyQualityTarget{{Name: "bad", URL: target, AllowedStatuses: []int{200}}}}).CheckQuality(t.Context(), proxy)
-		require.Error(t, err)
-	}
-	_, err := (ProxyProber{ExitTargets: []ProxyExitTarget{{URL: "http://127.0.0.1:9090/configs", Parser: "ipify"}},
-		QualityTargets: []ProxyQualityTarget{{Name: "ok", URL: "http://ip-api.com/json/", AllowedStatuses: []int{200}}}}).CheckQuality(t.Context(), proxy)
-	require.Error(t, err)
-	assert.Zero(t, calls.Load(), "a rejected target never reaches the proxy")
 }

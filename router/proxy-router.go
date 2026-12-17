@@ -19,7 +19,18 @@ func registerManagedProxyRoutes(apiRouter *gin.RouterGroup) {
 	group.Use(middleware.DisableCache())
 	group.Use(middleware.RootAuth())
 
-	// Static segments are registered before the :id forms they neighbour.
+	// Egress paths must precede numeric :id forms so static group and endpoint
+	// actions are never consumed by the existing proxy detail routes.
+	egress := group.Group("/egress")
+	egress.GET("/endpoints", controller.GetEgressEndpoints)
+	egress.GET("/groups", controller.GetEgressGroups)
+	egressWrite := egress.Group("")
+	egressWrite.Use(middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("managed-proxies"))
+	egressWrite.POST("/groups", controller.CreateEgressGroup)
+	egressWrite.PUT("/groups/:id", controller.UpdateEgressGroup)
+	egressWrite.DELETE("/groups/:id", controller.DeleteEgressGroup)
+	egressWrite.POST("/endpoints/:id/test", controller.TestEgressEndpoint)
+
 	group.GET("/", controller.GetManagedProxies)
 	group.GET("/subscriptions", controller.GetManagedProxySubscriptions)
 	group.GET("/subscriptions/:id/nodes", controller.GetManagedProxyNodes)

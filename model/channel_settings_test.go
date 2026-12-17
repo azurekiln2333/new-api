@@ -159,6 +159,52 @@ func TestChannelValidateSettingsRequestLimits(t *testing.T) {
 	}
 }
 
+func TestChannelEgressPolicyPatchPreservesRestrictions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		patch   string
+		mode    string
+		refs    []string
+		invalid bool
+	}{
+		{name: "old client", patch: `{"proxy":"http://proxy.example.test:8080"}`, mode: "exclude", refs: []string{"member:12"}},
+		{name: "null fields preserve", patch: `{"egress_node_mode":null,"egress_node_refs":null}`, mode: "exclude", refs: []string{"member:12"}},
+		{name: "only mode inherits refs", patch: `{"egress_node_mode":"include"}`, mode: "include", refs: []string{"member:12"}},
+		{name: "only refs inherits mode", patch: `{"egress_node_refs":["group:7"]}`, mode: "exclude", refs: []string{"group:7"}},
+		{name: "direct clears", patch: `{"egress_node_mode":"direct"}`, mode: "direct"},
+		{name: "empty restricted refs rejected", patch: `{"egress_node_refs":[]}`, invalid: true},
+		{name: "unknown mode rejected", patch: `{"egress_node_mode":"automatic"}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := Channel{Setting: common.GetPointer(`{"proxy":"","egress_node_mode":"exclude","egress_node_refs":["member:12"],"model_id_case_insensitive":false}`)}
+			require.NoError(t, channel.MergeSettingPatch(&tc.patch))
+			settings := channel.GetSetting()
+			err := settings.NormalizeEgressNodePolicy()
+			if tc.invalid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.mode, settings.EgressNodeMode)
+			assert.Equal(t, tc.refs, settings.EgressNodeRefs)
+			require.NotNil(t, settings.ModelIDCaseInsensitive)
+			assert.False(t, *settings.ModelIDCaseInsensitive)
+		})
+	}
+	for _, tc := range []dto.ChannelSettings{
+		{EgressNodeRefs: []string{"member:12"}},
+		{EgressNodeMode: "include"},
+		{EgressNodeMode: "include", EgressNodeRefs: []string{"member:012"}},
+		{EgressNodeMode: "exclude", EgressNodeRefs: []string{"group:+7"}},
+		{EgressNodeMode: "exclude", EgressNodeRefs: []string{"member:9223372036854775808"}},
+	} {
+		assert.Error(t, tc.NormalizeEgressNodePolicy())
+	}
+	deduplicated := dto.ChannelSettings{EgressNodeMode: "include", EgressNodeRefs: []string{"member:12", "group:7", "member:12"}}
+	require.NoError(t, deduplicated.NormalizeEgressNodePolicy())
+	assert.Equal(t, []string{"member:12", "group:7"}, deduplicated.EgressNodeRefs)
+}
+
 func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(t *testing.T) {
 	inferenceRoute := dto.AdvancedCustomRoute{
 		IncomingPath: "/v1/chat/completions",

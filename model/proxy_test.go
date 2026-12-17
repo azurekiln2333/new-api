@@ -42,7 +42,7 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(databaseType)
-			tables := []any{&ProxyNode{}, &ProxySubscription{}, &Proxy{}}
+			tables := []any{&ProxyNode{}, &ProxySubscription{}, &Proxy{}, &EgressEndpoint{}, &EgressGroup{}, &EgressGroupMember{}}
 			t.Cleanup(func() {
 				assert.NoError(t, db.Migrator().DropTable(tables...))
 				DB = previousDB
