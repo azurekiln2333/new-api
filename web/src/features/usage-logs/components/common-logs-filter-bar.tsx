@@ -66,7 +66,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
-import type { CommonLogFilters } from '../types'
+import {
+  LOG_AUDIT_FILTER_VALUES,
+  type CommonLogFilters,
+  type LogAuditFilter,
+} from '../types'
 import { CommonLogsStats } from './common-logs-stats'
 import { CompactDateTimeRangePicker } from './compact-date-time-range-picker'
 import { ExportLogsDialog } from './dialogs/export-logs-dialog'
@@ -81,6 +85,15 @@ import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
 type LogTypeValue = (typeof LOG_TYPE_FILTERS)[number]['value']
+
+const AUDIT_FILTER_LABELS: Record<LogAuditFilter, string> = {
+  word_blocked: 'Prohibited words blocked',
+  word_observed: 'Prohibited words suspected',
+  review_rejected: 'AI review: violation',
+  review_allowed: 'AI review: allowed',
+  review_failed: 'AI review failed',
+}
+
 const logTypeValueSet = new Set<string>(
   LOG_TYPE_FILTERS.map((type) => type.value)
 )
@@ -116,6 +129,7 @@ function buildSearchSourceKey(values: {
   upstreamRequestId?: unknown
   match?: unknown
   type?: unknown
+  auditFilter?: unknown
 }) {
   return [
     values.startTime,
@@ -129,6 +143,7 @@ function buildSearchSourceKey(values: {
     values.upstreamRequestId,
     values.match,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
+    values.auditFilter,
   ]
     .map((value) => String(value ?? ''))
     .join('\u001f')
@@ -362,6 +377,9 @@ export function CommonLogsFilterBar<TData>(
       upstreamRequestId: searchParams.upstreamRequestId,
       match: searchParams.match,
       type: searchParams.type,
+      // The audit outcome filter is an administrator view; common viewers
+      // never carry or send it.
+      auditFilter: isAdmin ? searchParams.auditFilter : undefined,
     }
     const filters: CommonLogFilters = {
       startTime: searchParams.startTime
@@ -376,6 +394,7 @@ export function CommonLogsFilterBar<TData>(
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
       match: searchParams.match === 'exact' ? 'exact' : 'fuzzy',
+      auditFilter: isAdmin ? searchParams.auditFilter : undefined,
     }
     return {
       sourceKey: buildSearchSourceKey(sourceValues),
@@ -394,6 +413,8 @@ export function CommonLogsFilterBar<TData>(
     searchParams.upstreamRequestId,
     searchParams.match,
     searchParams.type,
+    searchParams.auditFilter,
+    isAdmin,
   ])
   const [draft, setDraft] = useState<CommonLogDraft>(() => searchState)
   const activeDraft =
@@ -424,8 +445,11 @@ export function CommonLogsFilterBar<TData>(
         params: { section: 'common' },
         search: {
           ...filterParams,
+          auditFilter: isAdmin ? nextFilters.auditFilter : undefined,
           user_scope: isAdmin ? userScope : undefined,
           type: [logType],
+          // A changed predicate starts from the first page; the URL and
+          // query cache hold only the new filter set.
           page: 1,
         },
       })
@@ -445,7 +469,7 @@ export function CommonLogsFilterBar<TData>(
     }
     setDraft({
       sourceKey: buildSearchSourceKey(resetSearch),
-      filters: resetFilters,
+      filters: { ...resetFilters, auditFilter: undefined },
       logType: LOG_TYPE_ALL_VALUE,
     })
 
@@ -455,8 +479,10 @@ export function CommonLogsFilterBar<TData>(
       search: {
         page: 1,
         user_scope: isAdmin ? userScope : undefined,
+        auditFilter: undefined,
         ...resetSearch,
       },
+      replace: true,
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
@@ -483,6 +509,7 @@ export function CommonLogsFilterBar<TData>(
     !!filters.group ||
     hasTypeFilter ||
     hasExactMatch ||
+    !!filters.auditFilter ||
     hasExpandedFilters
 
   const expandedFilterCount = [
@@ -509,6 +536,8 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
+  // CommonLogsStats itself labels unfiltered totals while an audit filter is
+  // active, so the same bar stays in place.
   const statsBar = <CommonLogsStats />
   const sensitiveToggle = (
     <Tooltip>
@@ -713,6 +742,45 @@ export function CommonLogsFilterBar<TData>(
     </>
   )
 
+  // Security audit outcome filter: administrators only. A common viewer's
+  // options come from the server role projection and never show this control.
+  const auditOutcomeFilter = isAdmin ? (
+    <LogsFilterField>
+      <Select
+        value={filters.auditFilter ?? ''}
+        onValueChange={(value) =>
+          handleChange(
+            'auditFilter',
+            value === '' ? undefined : (value as LogAuditFilter)
+          )
+        }
+      >
+        <SelectTrigger
+          aria-label={t('Security audit outcome')}
+          className='h-8 w-[190px]'
+        >
+          <SelectValue placeholder={t('Security audit outcome')}>
+            <span className='truncate'>
+              {filters.auditFilter
+                ? t(AUDIT_FILTER_LABELS[filters.auditFilter])
+                : t('Security audit outcome')}
+            </span>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectItem value=''>{t('All audit outcomes')}</SelectItem>
+            {LOG_AUDIT_FILTER_VALUES.map((value) => (
+              <SelectItem key={value} value={value}>
+                {t(AUDIT_FILTER_LABELS[value])}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </LogsFilterField>
+  ) : null
+
   const matchModeFilter = (
     <LogsFilterField>
       <LogsMatchModeToggle
@@ -741,6 +809,7 @@ export function CommonLogsFilterBar<TData>(
           {modelFilter}
           {groupFilter}
           {typeFilter}
+          {auditOutcomeFilter}
           {matchModeFilter}
         </>
       }
@@ -751,13 +820,18 @@ export function CommonLogsFilterBar<TData>(
           {modelFilter}
           {groupFilter}
           {typeFilter}
+          {auditOutcomeFilter}
           {matchModeFilter}
           {advancedFilters}
         </>
       }
       mobileFilterCount={
-        [filters.model, filters.group, hasTypeFilter].filter(Boolean).length +
-        expandedFilterCount
+        [
+          filters.model,
+          filters.group,
+          hasTypeFilter,
+          filters.auditFilter,
+        ].filter(Boolean).length + expandedFilterCount
       }
       hasAdvancedActiveFilters={hasExpandedFilters}
       advancedFilterCount={expandedFilterCount}

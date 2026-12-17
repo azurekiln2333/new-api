@@ -1065,6 +1065,82 @@ func TestSigningKeySameFingerprintNodesAndChangedKeyLeases(t *testing.T) {
 	assert.Error(t, ensureUserSessionSigningKeyActive(DB), "the old lease cannot authorize a node now reporting a different key")
 }
 
+func TestSigningKeyHeartbeatFailureCauseNamesBranchWithoutDriverText(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		cause string
+		plant func(t *testing.T, nodeName string)
+	}{
+		{name: "retired signing key", cause: "key_retired", plant: func(t *testing.T, _ string) {
+			fingerprint := UserSessionSigningKeyFingerprint()
+			require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", fingerprint).
+				Updates(map[string]any{"retired_at": 1, "retired_reason": "superseded"}).Error)
+		}},
+		{name: "newer instance owns the node name", cause: "newer_instance", plant: func(t *testing.T, nodeName string) {
+			require.NoError(t, DB.Model(&SystemInstance{}).Where("node_name = ?", nodeName).
+				Update("started_at", common.StartTime+60).Error)
+		}},
+		{name: "read lease belongs to another key", cause: "lease_conflict", plant: func(t *testing.T, nodeName string) {
+			leaseID := sessionSigningKeyReadLeaseID(nodeName, UserSessionSigningKeyFingerprint())
+			require.NoError(t, DB.Model(&SessionSigningKeyEpoch{}).Where("fingerprint = ?", leaseID).
+				Update("lease_fingerprint", strings.Repeat("9", 64)).Error)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupSigningKeyReporterTest(t)
+			test.plant(t, sessionSigningKeyNodeName())
+			err := ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime)
+			require.ErrorIs(t, err, ErrUserSessionInactive, "authorization callers keep the sentinel")
+			assert.Equal(t, test.cause, HeartbeatFailureCause(err))
+			assert.Equal(t, test.cause, HeartbeatFailureCause(fmt.Errorf("wrapped: %w", err)), "wrapping keeps the cause")
+		})
+	}
+
+	t.Run("invalid input", func(t *testing.T) {
+		setupSigningKeyTest(t)
+		err := ReportSystemInstanceHeartbeat("", nil, common.StartTime)
+		require.ErrorIs(t, err, ErrUserSessionInvalid)
+		assert.Equal(t, "invalid_input", HeartbeatFailureCause(err))
+	})
+
+	t.Run("unencodable info is an input failure, not a database one", func(t *testing.T) {
+		setupSigningKeyReporterTest(t)
+		unencodable := map[string]any{"bad": make(chan int)}
+		err := ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), unencodable, common.StartTime)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrUserSessionInvalid, "pre-transaction encoding failures keep the invalid sentinel")
+		assert.Equal(t, "info_encode_failed", HeartbeatFailureCause(err),
+			"an unencodable info payload must not be reported as a database failure")
+		assert.NotEqual(t, "database_error", HeartbeatFailureCause(err))
+		assert.Equal(t, "info_encode_failed", HeartbeatFailureCause(fmt.Errorf("wrapped: %w", err)))
+	})
+
+	t.Run("node name lookup failure is not a database failure", func(t *testing.T) {
+		setupSigningKeyTest(t)
+		err := CreateHeartbeatNodeNameError(errors.New("hostname lookup failed"))
+		assert.ErrorIs(t, err, errHeartbeatNodeNameEmpty)
+		assert.Equal(t, "node_name_missing", HeartbeatFailureCause(err))
+		assert.NotEqual(t, "database_error", HeartbeatFailureCause(err))
+		assert.Equal(t, "node_name_missing", HeartbeatFailureCause(fmt.Errorf("wrapped: %w", err)))
+	})
+
+	t.Run("driver failure is not echoed", func(t *testing.T) {
+		setupSigningKeyReporterTest(t)
+		const callback = "test:d8-heartbeat-cause-driver-text"
+		require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+			if tx.Statement.Table == "system_instances" {
+				tx.AddError(errors.New("INSERT INTO system_instances ... bound secret-123"))
+			}
+		}))
+		t.Cleanup(func() { assert.NoError(t, DB.Callback().Create().Remove(callback)) })
+		err := ReportSystemInstanceHeartbeat(sessionSigningKeyNodeName(), nil, common.StartTime)
+		require.Error(t, err)
+		cause := HeartbeatFailureCause(err)
+		assert.Equal(t, "database_error", cause)
+		assert.NotContains(t, cause, "INSERT", "log category must not echo SQL or bound values")
+	})
+}
+
 func TestSigningKeyReadDoesNotBootstrapMissingReporter(t *testing.T) {
 	setupSigningKeyTest(t)
 	now := common.GetTimestamp()

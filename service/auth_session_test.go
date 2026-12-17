@@ -413,6 +413,38 @@ func TestSigningKeyStaleReporterCannotRenewWithReadableAuthorityStore(t *testing
 	require.NoError(t, err, "a successful persisted heartbeat restores the session")
 }
 
+func TestSigningKeyHeartbeatLogNamesCauseWithoutDriverText(t *testing.T) {
+	useTestSessionSecret(t)
+	setupAuthSessionTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	reportSystemInstanceWithLog()
+
+	var logBuffer bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousErrorWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logBuffer
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousErrorWriter
+		common.LogWriterMu.Unlock()
+	})
+
+	const callback = "test:d8-heartbeat-log-driver-text"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_instances" {
+			tx.AddError(errors.New("INSERT INTO system_instances bound secret-123"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+	reportSystemInstanceWithLog()
+	reportSystemInstanceWithLog()
+	line := logBuffer.String()
+	assert.Contains(t, line, "database_error", "the warning names the failing branch")
+	assert.NotContains(t, line, "INSERT", "the warning never echoes SQL or bound values")
+	assert.NotContains(t, line, "secret-123")
+}
+
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)

@@ -9456,5 +9456,13 @@
     "Response message": "Message de réponse",
     "Response status": "Statut de réponse",
     "Upstream status codes": "Codes de statut amont"
-  }
+  },
+  "All audit outcomes": "Tous les résultats d'audit",
+  "AI review: allowed": "Revue IA : autorisé",
+  "AI review: violation": "Revue IA : violation",
+  "Prohibited words suspected": "Mots interdits suspects",
+  "Security audit outcome": "Résultat d'audit de sécurité",
+  "AI review failed": "Échec de la revue IA",
+  "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit",
+  "Prohibited words blocked": "Mots interdits bloqués"
 }

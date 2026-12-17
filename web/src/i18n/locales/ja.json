@@ -9456,5 +9456,13 @@
     "Response message": "レスポンスメッセージ",
     "Response status": "レスポンスステータス",
     "Upstream status codes": "上流ステータスコード"
-  }
+  },
+  "All audit outcomes": "すべての監査結果",
+  "AI review: allowed": "AI 審査：許可",
+  "AI review: violation": "AI 審査：違反",
+  "Prohibited words suspected": "禁止語の疑い",
+  "Security audit outcome": "セキュリティ監査結果",
+  "AI review failed": "AI 審査失敗",
+  "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません",
+  "Prohibited words blocked": "禁止語をブロック"
 }

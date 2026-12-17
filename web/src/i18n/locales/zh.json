@@ -9456,5 +9456,13 @@
     "Response message": "返回消息",
     "Response status": "返回状态码",
     "Upstream status codes": "上游状态码"
-  }
+  },
+  "All audit outcomes": "全部审计结果",
+  "AI review: allowed": "AI 审核：放行",
+  "AI review: violation": "AI 审核：违规",
+  "Prohibited words suspected": "违禁词疑似",
+  "Security audit outcome": "安全审计结果",
+  "AI review failed": "AI 审核失败",
+  "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化",
+  "Prohibited words blocked": "违禁词已拦截"
 }
