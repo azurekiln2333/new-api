@@ -274,6 +274,8 @@ type SecurityAuditOverview struct {
 }
 
 func securityAuditHighRisk(query *gorm.DB) *gorm.DB {
+	// Success binds as a Go bool so PostgreSQL boolean columns match regardless
+	// of which database owns LOG_DB.
 	return query.Where("success = ?", false).Where("category IN ?", []string{AuditCategoryLogin, AuditCategorySecurity})
 }
 
@@ -298,82 +300,75 @@ func GetSecurityAuditOverviewFor(ctx context.Context, viewerRole int, now int64,
 		return overview, ErrSecurityAuditQuery
 	}
 	windowStart := now - SecurityAuditOverviewWindowSeconds
+	last24hStart := now - 24*60*60
 	window := func(start int64) *gorm.DB {
 		return securityAuditBusinessQuery(ctx, viewerRole).Where("created_at >= ?", start).Where("created_at <= ?", now)
 	}
-	outcomes := func(start int64) (SecurityAuditOutcomeCounts, error) {
-		counts := SecurityAuditOutcomeCounts{}
-		if err := window(start).Count(&counts.Total).Error; err != nil {
-			return counts, err
-		}
-		if err := window(start).Where("success = ?", true).Count(&counts.Success).Error; err != nil {
-			return counts, err
-		}
-		counts.Failure = counts.Total - counts.Success
-		return counts, nil
+	// Every windowed counter reads the same rows and differs only in its
+	// predicate, so one aggregate row replaces the 13 COUNT scans. The closed
+	// 7-day window is the outer filter; last_24h keeps the same inclusive
+	// 24h boundary as the previous COUNT. CASE WHEN is portable across all
+	// three databases. Success binds as a Go bool so a PostgreSQL LOG_DB works
+	// even when the primary database sets commonTrueVal to 1/0; the boundary
+	// and window parameters are bound in the same order as the placeholders.
+	categories := []string{AuditCategoryLogin, AuditCategorySecurity, AuditCategoryOperation, AuditCategoryAccessToken}
+	var selectSQL strings.Builder
+	args := make([]any, 0, 2)
+	selectSQL.WriteString("COUNT(*) AS total, ")
+	selectSQL.WriteString("COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS total24h, ")
+	args = append(args, last24hStart)
+	selectSQL.WriteString("COALESCE(SUM(CASE WHEN created_at >= ? AND success = ? THEN 1 ELSE 0 END), 0) AS ok24h, ")
+	args = append(args, last24hStart, true)
+	for _, category := range categories {
+		selectSQL.WriteString("COALESCE(SUM(CASE WHEN category = '" + category + "' THEN 1 ELSE 0 END), 0) AS c_" + category + ", ")
+		selectSQL.WriteString("COALESCE(SUM(CASE WHEN category = '" + category + "' AND success = ? THEN 1 ELSE 0 END), 0) AS s_" + category + ", ")
+		args = append(args, true)
 	}
-	var err error
-	if overview.Last24h, err = outcomes(now - 24*60*60); err != nil {
+	selectSQL.WriteString("COALESCE(SUM(CASE WHEN category = '" + AuditCategoryLogin + "' AND success = ? THEN 1 ELSE 0 END), 0) AS failed_logins, ")
+	args = append(args, false)
+	selectSQL.WriteString("COALESCE(SUM(CASE WHEN success = ? AND category IN ('" + AuditCategoryLogin + "', '" + AuditCategorySecurity + "') THEN 1 ELSE 0 END), 0) AS high_risk")
+	args = append(args, false)
+	var row struct {
+		Total, Total24h, Ok24h, FailedLogins, HighRisk     int64
+		CLogin, SLogin, CSecurity, SSecurity               int64
+		COperation, SOperation, CAccessToken, SAccessToken int64
+	}
+	if err := window(windowStart).
+		Select(selectSQL.String(), args...).
+		Scan(&row).Error; err != nil {
 		return overview, err
 	}
-	windowCounts, err := outcomes(windowStart)
-	if err != nil {
-		return overview, err
-	}
-	overview.Total = windowCounts.Total
-	for _, category := range []string{AuditCategoryLogin, AuditCategorySecurity, AuditCategoryOperation, AuditCategoryAccessToken} {
-		entry := SecurityAuditCategoryCount{Category: category}
-		if err := window(windowStart).Where("category = ?", category).Count(&entry.Count).Error; err != nil {
-			return overview, err
-		}
+	overview.Total = row.Total
+	overview.Last24h = SecurityAuditOutcomeCounts{Total: row.Total24h, Success: row.Ok24h, Failure: row.Total24h - row.Ok24h}
+	overview.FailedLogins = row.FailedLogins
+	overview.HighRisk = row.HighRisk
+	for _, entry := range []SecurityAuditCategoryCount{
+		{Category: AuditCategoryLogin, Count: row.CLogin, SuccessCount: row.SLogin},
+		{Category: AuditCategorySecurity, Count: row.CSecurity, SuccessCount: row.SSecurity},
+		{Category: AuditCategoryOperation, Count: row.COperation, SuccessCount: row.SOperation},
+		{Category: AuditCategoryAccessToken, Count: row.CAccessToken, SuccessCount: row.SAccessToken},
+	} {
 		if entry.Count == 0 {
 			continue
-		}
-		if err := window(windowStart).Where("category = ? AND success = ?", category, true).Count(&entry.SuccessCount).Error; err != nil {
-			return overview, err
 		}
 		entry.FailureCount = entry.Count - entry.SuccessCount
 		overview.Categories = append(overview.Categories, entry)
 	}
-	if err := window(windowStart).Where("category = ? AND success = ?", AuditCategoryLogin, false).Count(&overview.FailedLogins).Error; err != nil {
-		return overview, err
-	}
-	if err := securityAuditHighRisk(window(windowStart)).Count(&overview.HighRisk).Error; err != nil {
-		return overview, err
-	}
 	type ipTotal struct {
-		IP    string
-		Count int64
+		IP           string
+		Count        int64
+		FailureCount int64
 	}
 	var totals []ipTotal
-	if err := window(windowStart).Where("ip <> ?", "").Select("ip, COUNT(*) AS count").
+	if err := window(windowStart).Where("ip <> ?", "").
+		Select("ip, COUNT(*) AS count, COALESCE(SUM(CASE WHEN success = ? THEN 1 ELSE 0 END), 0) AS failure_count", false).
 		Group("ip").Order("count DESC").Order("ip ASC").Limit(securityAuditTopIPLimit).Scan(&totals).Error; err != nil {
 		return overview, err
 	}
-	if len(totals) > 0 {
-		ips := make([]string, 0, len(totals))
-		for _, entry := range totals {
-			ips = append(ips, entry.IP)
-		}
-		type ipFailures struct {
-			IP           string
-			FailureCount int64
-		}
-		var failures []ipFailures
-		if err := window(windowStart).Where("ip IN ? AND success = ?", ips, false).
-			Select("ip, COUNT(*) AS failure_count").Group("ip").Scan(&failures).Error; err != nil {
-			return overview, err
-		}
-		failureByIP := make(map[string]int64, len(failures))
-		for _, entry := range failures {
-			failureByIP[entry.IP] = entry.FailureCount
-		}
-		for _, entry := range totals {
-			failure := failureByIP[entry.IP]
-			overview.TopIPs = append(overview.TopIPs, SecurityAuditIPCount{
-				IP: entry.IP, Count: entry.Count, FailureCount: failure, SuccessCount: entry.Count - failure,
-			})
-		}
+	for _, entry := range totals {
+		overview.TopIPs = append(overview.TopIPs, SecurityAuditIPCount{
+			IP: entry.IP, Count: entry.Count, FailureCount: entry.FailureCount, SuccessCount: entry.Count - entry.FailureCount,
+		})
 	}
 	var recent []*AuditLog
 	if err := securityAuditHighRisk(window(windowStart)).Order("created_at DESC").Order("event_id DESC").
@@ -388,6 +383,8 @@ func GetSecurityAuditOverviewFor(ctx context.Context, viewerRole int, now int64,
 		AuditWindowStart: windowStart, AuditWindowEnd: now,
 		FailedLoginsSource: "audit_logs", BlockedBurstSource: "request_error_monitor_occurrences", CountrySource: "ip",
 	}
+	// Coverage starts at the earliest visible business row regardless of the
+	// overview window; only the counter below is time-filtered.
 	var earliest struct{ CreatedAt *int64 }
 	if err := securityAuditBusinessQuery(ctx, viewerRole).Select("MIN(created_at) AS created_at").Scan(&earliest).Error; err != nil {
 		return overview, err

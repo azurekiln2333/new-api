@@ -64,7 +64,7 @@ export function PerformanceHealthPanel() {
     <section
       role='region'
       aria-label={t('Performance health')}
-      className='bg-card h-full overflow-hidden rounded-2xl border shadow-xs'
+      className='bg-card h-full overflow-hidden rounded-2xl border shadow-none'
     >
       <div className='flex items-center gap-2 border-b px-4 py-3 sm:px-5'>
         <IconBadge tone='success' size='sm'>

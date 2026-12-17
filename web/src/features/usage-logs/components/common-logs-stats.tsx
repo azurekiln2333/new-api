@@ -76,7 +76,7 @@ function RateStatBadge(props: {
       aria-haspopup='dialog'
       aria-label={`${props.label} ${props.value}`}
       onClick={props.onOpenTrend}
-      className='border-border/60 bg-muted/25 hover:border-border hover:bg-muted/50 h-7 cursor-pointer gap-1 rounded-md border px-1.5 text-[10px] font-normal whitespace-nowrap shadow-xs transition-colors sm:gap-2 sm:px-2.5 sm:text-xs'
+      className='border-border/60 bg-muted/25 hover:border-border hover:bg-muted/50 h-7 cursor-pointer gap-1 rounded-md border px-1.5 text-[10px] font-normal whitespace-nowrap transition-colors sm:gap-2 sm:px-2.5 sm:text-xs'
     >
       <span
         className={cn('h-3.5 w-0.5 rounded-full max-sm:hidden', props.accent)}
@@ -499,7 +499,7 @@ export function CommonLogsStats() {
             title={t('Cache Hit Rate')}
             triggerLabel={`${t('Cache Hit Rate')} ${cacheHitRate}`}
             className='w-auto shrink-0'
-            triggerClassName='border-border/60 bg-muted/25 text-foreground/85 h-7 w-auto justify-center gap-1 rounded-md border px-1.5 py-0 text-[10px] shadow-xs'
+            triggerClassName='border-border/60 bg-muted/25 text-foreground/85 h-7 w-auto justify-center gap-1 rounded-md border px-1.5 py-0 text-[10px] shadow-none'
             details={[
               { label: t('Cache Hit Rate'), value: cacheHitRate },
               {

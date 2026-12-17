@@ -133,6 +133,9 @@ func NewManagedProxyHTTPClient(proxy *model.Proxy) (*http.Client, error) {
 }
 
 func (prober ProxyProber) Probe(ctx context.Context, proxy *model.Proxy) (*ProxyProbeResult, error) {
+	if len(prober.ExitTargets) > 0 && !ProbeTargetsAllowed(prober.ExitTargets, nil) {
+		return nil, &ProxyProbeError{Class: "configuration"}
+	}
 	callContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := callContext.Err(); err != nil {
@@ -240,6 +243,9 @@ func (prober ProxyProber) probeExit(ctx context.Context, client *http.Client) (*
 }
 
 func (prober ProxyProber) CheckQuality(ctx context.Context, proxy *model.Proxy) (*ProxyQualityResult, error) {
+	if (len(prober.ExitTargets) > 0 || len(prober.QualityTargets) > 0) && !ProbeTargetsAllowed(prober.ExitTargets, prober.QualityTargets) {
+		return nil, &ProxyProbeError{Class: "configuration"}
+	}
 	callContext, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if err := callContext.Err(); err != nil {

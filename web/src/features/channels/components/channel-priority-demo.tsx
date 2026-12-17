@@ -183,7 +183,7 @@ export function ChannelPriorityDemo(props: {
                 peer && 'border-primary bg-primary/5',
                 target && same && 'border-primary',
                 target && !same && 'border-amber-500',
-                lifted && 'bg-background z-10 shadow-lg',
+                lifted && 'bg-background z-10 shadow-none',
                 lifted && same && 'border-primary',
                 name === 'C' &&
                   !same &&
