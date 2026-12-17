@@ -38,6 +38,15 @@ function unwrap<T>(envelope: ApiEnvelope<T>, fallback: string): T {
   return data
 }
 
+export type OpsTab = 'dashboard' | 'rules' | 'events' | 'logs'
+
+export const OPS_MONITOR_TABS: readonly OpsTab[] = [
+  'dashboard',
+  'rules',
+  'events',
+  'logs',
+]
+
 export type OpsWindowTotals = {
   start_timestamp: number
   end_timestamp: number
@@ -275,8 +284,10 @@ export async function getOpsSettings(): Promise<OpsSettings> {
 
 export async function listOpsAlertRules(): Promise<OpsAlertRule[]> {
   const res = await api.get(`${BASE}/alert-rules`)
-  return unwrap<{ items: OpsAlertRule[] }>(res.data, 'Failed to load alert rules')
-    .items
+  return unwrap<{ items: OpsAlertRule[] }>(
+    res.data,
+    'Failed to load alert rules'
+  ).items
 }
 
 export async function createOpsAlertRule(

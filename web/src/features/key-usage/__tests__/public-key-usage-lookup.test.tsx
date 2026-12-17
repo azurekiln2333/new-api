@@ -44,14 +44,14 @@ vi.mock('@/hooks/use-status', () => ({
 }))
 
 const turnstileMock = vi.hoisted(() => ({
-  render: vi.fn((_element: HTMLElement, _options: Record<string, unknown>) =>
-    'widget-1'
+  render: vi.fn(
+    (_element: HTMLElement, _options: Record<string, unknown>) => 'widget-1'
   ),
   reset: vi.fn(),
   remove: vi.fn(),
 }))
 
-function useTurnstileMock() {
+function setupTurnstileMock() {
   ;(window as { turnstile?: unknown }).turnstile = turnstileMock
 }
 
@@ -60,7 +60,7 @@ function enableTurnstile() {
     turnstile_check: true,
     turnstile_site_key: 'site-key',
   }
-  useTurnstileMock()
+  setupTurnstileMock()
 }
 
 function baseUsage(overrides: Partial<PublicKeyUsage> = {}): PublicKeyUsage {
@@ -510,9 +510,7 @@ describe('PublicKeyUsageLookup', () => {
     render(<PublicKeyUsageLookup />)
     await user.type(screen.getByLabelText('API Key'), 'sk-abcdef0123456789')
     await user.click(screen.getByRole('button', { name: 'Look up' }))
-    expect(
-      await screen.findByText('No recent usage details')
-    ).toBeTruthy()
+    expect(await screen.findByText('No recent usage details')).toBeTruthy()
     expect(
       screen.getByText(
         'Usage logs for the last 7 days are not available for display. The summaries above still count recorded usage.'
@@ -528,9 +526,7 @@ describe('PublicKeyUsageLookup', () => {
       within(sevenDayCard as HTMLElement).getByText(formatLogQuota(42))
     ).toBeTruthy()
     expect(
-      screen.queryByText(
-        'This key has no recorded usage in the last 7 days.'
-      )
+      screen.queryByText('This key has no recorded usage in the last 7 days.')
     ).toBeNull()
   })
 })

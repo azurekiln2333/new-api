@@ -25,7 +25,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { getOpsSystemLogs, type OpsSettings, type OpsSystemLogEntry } from '../api'
+import {
+  getOpsSystemLogs,
+  type OpsSettings,
+  type OpsSystemLogEntry,
+} from '../api'
 
 /**
  * Bounded system log viewer. Pages are fetched by cursor (`before_id`) so the
@@ -33,6 +37,12 @@ import { getOpsSystemLogs, type OpsSettings, type OpsSystemLogEntry } from '../a
  * retained ring instead of only the first page. Every message shown is already
  * redacted on the server before it entered the ring.
  */
+function levelVariant(level: string): 'danger' | 'warning' | 'neutral' {
+  if (level === 'fatal') return 'danger'
+  if (level === 'error') return 'warning'
+  return 'neutral'
+}
+
 export function SystemLogsTab(props: {
   settings: OpsSettings | undefined
   refreshKey?: number
@@ -68,7 +78,11 @@ export function SystemLogsTab(props: {
           >
             {t('Refresh')}
           </Button>
-          <Button variant='destructive' size='sm' onClick={props.onRequestClear}>
+          <Button
+            variant='destructive'
+            size='sm'
+            onClick={props.onRequestClear}
+          >
             {t('Clear logs')}
           </Button>
         </div>
@@ -100,13 +114,15 @@ export function SystemLogsTab(props: {
       )}
       <Card>
         <CardContent>
-          {logsQuery.isPending ? (
+          {logsQuery.isPending && (
             <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
-          ) : items.length === 0 ? (
+          )}
+          {!logsQuery.isPending && items.length === 0 && (
             <p className='text-muted-foreground text-sm'>
               {t('No system logs retained')}
             </p>
-          ) : (
+          )}
+          {!logsQuery.isPending && items.length > 0 && (
             <ul className='space-y-1 font-mono text-xs'>
               {items.map((entry) => (
                 <li
@@ -118,13 +134,7 @@ export function SystemLogsTab(props: {
                   </span>
                   <StatusBadge
                     label={entry.level}
-                    variant={
-                      entry.level === 'fatal'
-                        ? 'danger'
-                        : entry.level === 'error'
-                          ? 'warning'
-                          : 'neutral'
-                    }
+                    variant={levelVariant(entry.level)}
                     copyable={false}
                   />
                   <span className='min-w-0 break-all whitespace-pre-wrap'>

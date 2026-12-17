@@ -43,8 +43,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { hasPermission } from '@/lib/admin-permissions'
 import { toIntlLocale } from '@/i18n/languages'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -57,11 +57,10 @@ import {
   type OpsAlertEvent,
   type OpsDashboardData,
   type OpsLatencyDistribution,
+  type OpsTab,
 } from './api'
 import { AlertRulesTab } from './components/alert-rules-tab'
 import { SystemLogsTab } from './components/system-logs-tab'
-
-type OpsTab = 'dashboard' | 'rules' | 'events' | 'logs'
 
 const WINDOWS = [300, 900, 3600, 21600, 86400]
 const DEFAULT_WINDOW = 3600
@@ -101,7 +100,9 @@ export function OpsMonitorPage() {
   const canDashboard =
     !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'ops', 'dashboard')
   const canLogs =
-    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'ops', 'system_logs')
+    !!user &&
+    user.role >= ROLE.ADMIN &&
+    hasPermission(user, 'ops', 'system_logs')
   const canRules =
     !!user &&
     user.role >= ROLE.ADMIN &&
@@ -149,9 +150,7 @@ export function OpsMonitorPage() {
                 {t('Ops access required')}
               </h3>
               <p className='text-muted-foreground text-sm'>
-                {t(
-                  'You need the ops monitoring permission to open this page.'
-                )}
+                {t('You need the ops monitoring permission to open this page.')}
               </p>
             </div>
           </div>
@@ -378,7 +377,9 @@ function DashboardTab(props: {
         <Card>
           <CardHeader>
             <CardTitle>{t('System pressure')}</CardTitle>
-            <CardDescription>{t('Current process monitor sample')}</CardDescription>
+            <CardDescription>
+              {t('Current process monitor sample')}
+            </CardDescription>
           </CardHeader>
           <CardContent className='space-y-1 text-sm'>
             <div className='flex justify-between'>
@@ -532,9 +533,9 @@ function ErrorBreakdown(props: { data: OpsDashboardData; locale: string }) {
   }
   return (
     <ul className='space-y-2 text-sm'>
-      {props.data.errors.map((row, index) => (
+      {props.data.errors.map((row) => (
         <li
-          key={`${row.category}-${row.code}-${row.status_code}-${index}`}
+          key={`${row.category}-${row.code}-${row.status_code}`}
           className='flex items-center justify-between gap-2'
         >
           <span className='min-w-0 truncate'>
@@ -596,6 +597,10 @@ function ChannelHealthTable(props: { data: OpsDashboardData; locale: string }) {
   )
 }
 
+function eventStatusVariant(status: OpsAlertEvent['status']) {
+  return status === 'firing' ? 'danger' : 'success'
+}
+
 function AlertEventsTab() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -619,13 +624,15 @@ function AlertEventsTab() {
       </div>
       <Card>
         <CardContent>
-          {eventsQuery.isPending ? (
+          {eventsQuery.isPending && (
             <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
-          ) : events.length === 0 ? (
+          )}
+          {!eventsQuery.isPending && events.length === 0 && (
             <p className='text-muted-foreground text-sm'>
               {t('No alert events recorded yet')}
             </p>
-          ) : (
+          )}
+          {!eventsQuery.isPending && events.length > 0 && (
             <ul className='space-y-2 text-sm'>
               {events.map((event) => (
                 <li
@@ -643,9 +650,7 @@ function AlertEventsTab() {
                   <span className='flex items-center gap-2 text-xs'>
                     <StatusBadge
                       label={event.status}
-                      variant={
-                        event.status === 'firing' ? 'danger' : 'success'
-                      }
+                      variant={eventStatusVariant(event.status)}
                       copyable={false}
                     />
                     <span className='tabular-nums'>
@@ -662,10 +667,3 @@ function AlertEventsTab() {
     </div>
   )
 }
-
-export const OPS_MONITOR_TABS: readonly OpsTab[] = [
-  'dashboard',
-  'rules',
-  'events',
-  'logs',
-]

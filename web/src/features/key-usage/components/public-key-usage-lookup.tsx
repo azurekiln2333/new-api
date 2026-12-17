@@ -51,12 +51,17 @@ import {
   formatUseTime,
 } from '@/lib/format'
 
-import { lookupPublicKeyUsage } from '../api'
-import type { PublicKeyUsageOutcome } from '../api'
+import { lookupPublicKeyUsage, type PublicKeyUsageOutcome } from '../api'
 import type { PublicKeyUsage, PublicKeyUsageWindow } from '../types'
 
 // The server verifies the Turnstile action "key_usage" (service/public_key_usage.go).
 const TURNSTILE_ACTION = 'key_usage'
+
+function recentLogTypeLabel(type: number): string {
+  if (type === 2) return 'Consume'
+  if (type === 6) return 'Refund'
+  return 'Error'
+}
 
 // A lookup failure, including the local "verification not completed" state.
 type LookupFailure = PublicKeyUsageOutcome['kind'] | 'challenge'
@@ -173,7 +178,9 @@ export function PublicKeyUsageLookup() {
   const failureText = (() => {
     switch (failure) {
       case 'rate_limited':
-        return t('Too many lookup attempts. Please wait a minute and try again.')
+        return t(
+          'Too many lookup attempts. Please wait a minute and try again.'
+        )
       case 'disabled':
         return t('The public key usage lookup page is not enabled.')
       case 'error':
@@ -366,9 +373,7 @@ export function PublicKeyUsageLookup() {
 
             <Card>
               <CardHeader>
-                <CardTitle className='text-base'>
-                  {t('Recent usage')}
-                </CardTitle>
+                <CardTitle className='text-base'>{t('Recent usage')}</CardTitle>
               </CardHeader>
               <CardContent>
                 {result.recent_logs.length === 0 ? (
@@ -396,19 +401,15 @@ export function PublicKeyUsageLookup() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {result.recent_logs.map((log, index) => (
-                        <TableRow key={`${log.created_at}-${index}`}>
+                      {result.recent_logs.map((log) => (
+                        <TableRow
+                          key={`${log.created_at}-${log.type}-${log.quota}-${log.prompt_tokens}-${log.completion_tokens}-${log.use_time}`}
+                        >
                           <TableCell>
                             {formatTimestamp(log.created_at)}
                           </TableCell>
                           <TableCell>
-                            {t(
-                              log.type === 2
-                                ? 'Consume'
-                                : log.type === 6
-                                  ? 'Refund'
-                                  : 'Error'
-                            )}
+                            {t(recentLogTypeLabel(log.type))}
                           </TableCell>
                           <TableCell>{formatLogQuota(log.quota)}</TableCell>
                           <TableCell>

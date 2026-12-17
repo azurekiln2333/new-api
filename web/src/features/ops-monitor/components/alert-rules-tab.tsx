@@ -65,6 +65,11 @@ const RULE_KIND_KEYS: Record<string, string> = {
   channel_unavailable: 'Channel unavailable',
 }
 
+function ruleKindLabel(rule: OpsAlertRule, t: (key: string) => string) {
+  const key = RULE_KIND_KEYS[rule.kind]
+  return key ? t(key) : rule.kind
+}
+
 const EMPTY_FORM: OpsAlertRuleInput = {
   name: '',
   kind: 'error_rate',
@@ -114,9 +119,7 @@ export function AlertRulesTab() {
     },
     onSuccess: () => {
       toast.success(
-        editingId != null
-          ? t('Alert rule updated')
-          : t('Alert rule created')
+        editingId != null ? t('Alert rule updated') : t('Alert rule created')
       )
       setForm(EMPTY_FORM)
       setEditingId(null)
@@ -226,7 +229,9 @@ export function AlertRulesTab() {
                 }}
               >
                 <SelectTrigger aria-label={t('Kind')} className='w-full'>
-                  <SelectValue>{t(RULE_KIND_KEYS[form.kind] ?? form.kind)}</SelectValue>
+                  <SelectValue>
+                    {t(RULE_KIND_KEYS[form.kind] ?? form.kind)}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent alignItemWithTrigger={false}>
                   <SelectGroup>
@@ -274,7 +279,9 @@ export function AlertRulesTab() {
               />
             </div>
             <div className='space-y-1'>
-              <Label htmlFor='ops-rule-cooldown'>{t('Cooldown (seconds)')}</Label>
+              <Label htmlFor='ops-rule-cooldown'>
+                {t('Cooldown (seconds)')}
+              </Label>
               <Input
                 id='ops-rule-cooldown'
                 type='number'
@@ -408,13 +415,15 @@ export function AlertRulesTab() {
 
       <Card>
         <CardContent>
-          {rulesQuery.isPending ? (
+          {rulesQuery.isPending && (
             <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
-          ) : rules.length === 0 ? (
+          )}
+          {!rulesQuery.isPending && rules.length === 0 && (
             <p className='text-muted-foreground text-sm'>
               {t('No alert rules yet')}
             </p>
-          ) : (
+          )}
+          {!rulesQuery.isPending && rules.length > 0 && (
             <ul className='space-y-2'>
               {rules.map((rule) => (
                 <li
@@ -425,7 +434,7 @@ export function AlertRulesTab() {
                     <div className='flex flex-wrap items-center gap-2 text-sm font-medium'>
                       {rule.name}
                       <StatusBadge
-                        label={t(RULE_KIND_KEYS[rule.kind] ?? rule.kind)}
+                        label={ruleKindLabel(rule, t)}
                         variant='neutral'
                         copyable={false}
                       />
