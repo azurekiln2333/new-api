@@ -23,6 +23,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import type {
   NodeSync,
   NodeSyncResponse,
+  SecretBoxStatusResponse,
   SystemInstanceDeleteResponse,
   SystemInstanceListResponse,
   SystemTaskHistoryDeleteResponse,
@@ -40,6 +41,24 @@ export async function listSystemInstances() {
     '/api/system-info/instances'
   )
   return res.data
+}
+
+/**
+ * Whether live nodes agree with this master node's secret-box key.
+ * The response only names nodes; it never carries keys or fingerprints.
+ */
+export async function getSecretBoxStatus(): Promise<SecretBoxStatusResponse> {
+  const res = await api.get<{
+    success: boolean
+    message: string
+    data?: Partial<SecretBoxStatusResponse>
+  }>('/api/system-info/secret-box/status')
+  const status = requireServerSuccess(res.data).data
+  return {
+    configured: status?.configured === true,
+    mismatched_nodes: status?.mismatched_nodes ?? [],
+    unreported_nodes: status?.unreported_nodes ?? [],
+  }
 }
 
 export async function deleteStaleSystemInstances() {

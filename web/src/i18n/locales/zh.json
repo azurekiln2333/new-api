@@ -9460,7 +9460,13 @@
     "Concurrency refreshed": "并发数已刷新",
     "Failed to refresh concurrency": "并发数刷新失败",
     "Refresh concurrency": "刷新并发数",
-    "Refreshing concurrency...": "正在刷新并发数..."
+    "Refreshing concurrency...": "正在刷新并发数...",
+    "Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.": "当前无法检查实例密钥是否一致。请重新检查此状态后，用当前密钥重启实例。",
+    "Instance secret-box keys need attention": "实例加密密钥需要处理",
+    "Key mismatch ({{count}})": "密钥不一致（{{count}}）",
+    "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "各节点使用此主节点的加密密钥加密账号凭据。请用相同的密钥重启不一致的节点，或重新保存其凭据。",
+    "Not reported ({{count}})": "未上报（{{count}}）",
+    "We could not load the secret-box key status.": "无法加载加密密钥状态。"
   },
   "All audit outcomes": "全部审计结果",
   "AI review: allowed": "AI 审核：放行",

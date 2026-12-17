@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +26,50 @@ var systemInstanceReporterOnce sync.Once
 var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
-	BootID        string                    `json:"boot_id,omitempty"`
-	SchemaVersion int                       `json:"schema_version"`
-	Node          common.NodeIdentity       `json:"node"`
-	Role          SystemInstanceRoleInfo    `json:"role"`
-	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
-	Host          SystemInstanceHostInfo    `json:"host"`
-	Resources     SystemInstanceResources   `json:"resources"`
+	BootID               string                    `json:"boot_id,omitempty"`
+	SchemaVersion        int                       `json:"schema_version"`
+	Node                 common.NodeIdentity       `json:"node"`
+	Role                 SystemInstanceRoleInfo    `json:"role"`
+	Runtime              SystemInstanceRuntimeInfo `json:"runtime"`
+	Host                 SystemInstanceHostInfo    `json:"host"`
+	Resources            SystemInstanceResources   `json:"resources"`
+	SecretBoxFingerprint string                    `json:"secret_box_fingerprint,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
+}
+
+type SecretBoxNodeStatus struct {
+	Mismatched []string `json:"mismatched_nodes"`
+	Unreported []string `json:"unreported_nodes"`
+}
+
+// GetSecretBoxNodeStatus compares live instance heartbeats with the local
+// write-key fingerprint. Stale nodes do not participate in the comparison.
+func GetSecretBoxNodeStatus(current string, now int64) (SecretBoxNodeStatus, error) {
+	instances, err := model.ListSystemInstances()
+	if err != nil {
+		return SecretBoxNodeStatus{}, err
+	}
+	status := SecretBoxNodeStatus{Mismatched: []string{}, Unreported: []string{}}
+	for _, instance := range instances {
+		if now-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
+			continue
+		}
+		var info struct {
+			Fingerprint string `json:"secret_box_fingerprint"`
+		}
+		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Fingerprint == "" {
+			status.Unreported = append(status.Unreported, instance.NodeName)
+			continue
+		}
+		if current != "" && info.Fingerprint != current {
+			status.Mismatched = append(status.Mismatched, instance.NodeName)
+		}
+	}
+	slices.Sort(status.Mismatched)
+	slices.Sort(status.Unreported)
+	return status, nil
 }
 
 type SystemInstanceRoleInfo struct {
@@ -165,6 +200,9 @@ func ReportCurrentSystemInstance() error {
 			Monitoring: monitoring,
 		},
 		Sync: NodeSyncStates(),
+	}
+	if keys, err := common.SecretBoxKeyFingerprints(); err == nil {
+		info.SecretBoxFingerprint = keys.Current
 	}
 	// Read the local override on every heartbeat, including before the watcher starts.
 	info.Host.instanceAddress = configuredInstanceAddress()

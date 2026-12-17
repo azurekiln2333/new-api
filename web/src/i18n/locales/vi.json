@@ -9460,7 +9460,13 @@
     "Concurrency refreshed": "Đã làm mới số liệu đồng thời",
     "Failed to refresh concurrency": "Không thể làm mới số liệu đồng thời",
     "Refresh concurrency": "Làm mới số liệu đồng thời",
-    "Refreshing concurrency...": "Đang làm mới số liệu đồng thời..."
+    "Refreshing concurrency...": "Đang làm mới số liệu đồng thời...",
+    "Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.": "Hiện không kiểm tra được sự không khớp khóa giữa các phiên bản. Hãy kiểm tra lại trạng thái này rồi khởi động lại các phiên bản với khóa hiện tại.",
+    "Instance secret-box keys need attention": "Khóa secret-box của các phiên bản cần được xử lý",
+    "Key mismatch ({{count}})": "Khóa không khớp ({{count}})",
+    "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Các nút mã hóa thông tin xác thực tài khoản bằng khóa secret-box của nút chính này. Hãy khởi động lại nút không khớp với cùng khóa hoặc lưu lại thông tin xác thực của nút đó.",
+    "Not reported ({{count}})": "Chưa báo cáo ({{count}})",
+    "We could not load the secret-box key status.": "Không thể tải trạng thái khóa secret-box."
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",

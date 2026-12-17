@@ -9460,7 +9460,13 @@
     "Concurrency refreshed": "Concurrence actualisée",
     "Failed to refresh concurrency": "Échec de l’actualisation de la concurrence",
     "Refresh concurrency": "Actualiser la concurrence",
-    "Refreshing concurrency...": "Actualisation de la concurrence..."
+    "Refreshing concurrency...": "Actualisation de la concurrence...",
+    "Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.": "Les différences de clés entre instances ne sont pas vérifiées pour le moment. Redémarrez les instances avec la clé actuelle après avoir vérifié à nouveau cet état.",
+    "Instance secret-box keys need attention": "Les clés secret-box des instances nécessitent votre attention",
+    "Key mismatch ({{count}})": "Clés différentes ({{count}})",
+    "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Les nœuds chiffrent les identifiants de comptes avec la clé secret-box de ce nœud maître. Redémarrez un nœud incompatible avec la même clé ou enregistrez à nouveau ses identifiants.",
+    "Not reported ({{count}})": "Non signalé ({{count}})",
+    "We could not load the secret-box key status.": "Impossible de charger l’état des clés secret-box."
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",

@@ -442,7 +442,7 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.NotContains(t, string(encoded), "synthetic-mihomo-controller-key")
 	var option model.Option
 	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
-	assert.True(t, strings.HasPrefix(option.Value, "v1:"))
+	assert.True(t, strings.HasPrefix(option.Value, "v2:"))
 	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
 	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}, udp: true}]")})
 	require.NoError(t, err)

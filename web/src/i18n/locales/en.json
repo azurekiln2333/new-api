@@ -9460,7 +9460,13 @@
     "Concurrency refreshed": "Concurrency refreshed",
     "Failed to refresh concurrency": "Failed to refresh concurrency",
     "Refresh concurrency": "Refresh concurrency",
-    "Refreshing concurrency...": "Refreshing concurrency..."
+    "Refreshing concurrency...": "Refreshing concurrency...",
+    "Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.": "Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.",
+    "Instance secret-box keys need attention": "Instance secret-box keys need attention",
+    "Key mismatch ({{count}})": "Key mismatch ({{count}})",
+    "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.": "Nodes encrypt account credentials with this master node’s secret-box key. Restart a mismatched node with the same key or re-save its credentials.",
+    "Not reported ({{count}})": "Not reported ({{count}})",
+    "We could not load the secret-box key status.": "We could not load the secret-box key status."
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

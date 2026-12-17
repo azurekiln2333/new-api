@@ -24,6 +24,7 @@ import {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -43,6 +44,12 @@ import type {
   SystemInstance,
   SystemInstanceStatus,
 } from '../types'
+
+const healthySecretBox = {
+  configured: true,
+  mismatched_nodes: [],
+  unreported_nodes: [],
+}
 
 const synced: NodeSyncTopicState = {
   synced: true,
@@ -126,6 +133,9 @@ beforeEach(() => {
     }
     if (url === '/api/system-info/sync') {
       return { data: { success: true, message: '', data: sync } }
+    }
+    if (url === '/api/system-info/secret-box/status') {
+      return { data: { success: true, message: '', data: healthySecretBox } }
     }
     throw new Error(`Unexpected GET ${url}`)
   })
@@ -364,4 +374,179 @@ test('mobile cards keep instance actions and show the probe reason', async () =>
   expect(
     within(card).getByRole('button', { name: 'Restore DNS rotation' })
   ).toBeDisabled()
+})
+
+function mockSecretBoxStatus(respond: (url: string) => unknown) {
+  const base = vi.mocked(api.get).getMockImplementation()
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/system-info/secret-box/status') return respond(url)
+    if (base) return base(url)
+    throw new Error(`Unexpected GET ${url}`)
+  })
+}
+
+function secretBoxAlert() {
+  const alerts = screen.queryAllByRole('alert')
+  return alerts.find((alert) => alert.textContent?.includes('secret-box'))
+}
+
+test('mismatched and unreported live nodes are listed together', async () => {
+  mockSecretBoxStatus(() => ({
+    data: {
+      success: true,
+      message: '',
+      data: {
+        configured: true,
+        mismatched_nodes: ['node-b', 'node-e'],
+        unreported_nodes: ['node-c'],
+      },
+    },
+  }))
+  renderPanel()
+
+  let alert!: HTMLElement
+  await waitFor(() => {
+    alert = secretBoxAlert() as HTMLElement
+    expect(alert).toBeVisible()
+  })
+  expect(alert).toHaveTextContent('Instance secret-box keys need attention')
+  expect(alert).toHaveTextContent('Key mismatch (2)')
+  expect(alert).toHaveTextContent('node-b, node-e')
+  expect(alert).toHaveTextContent('Not reported (1)')
+  expect(alert).toHaveTextContent('node-c')
+  expect(screen.getAllByRole('row')).toHaveLength(6)
+})
+
+test('only the affected category is listed when the other one is empty', async () => {
+  mockSecretBoxStatus(() => ({
+    data: {
+      success: true,
+      message: '',
+      data: {
+        configured: true,
+        mismatched_nodes: [],
+        unreported_nodes: ['node-c'],
+      },
+    },
+  }))
+  renderPanel()
+  let alert!: HTMLElement
+  await waitFor(() => {
+    alert = secretBoxAlert() as HTMLElement
+    expect(alert).toBeVisible()
+  })
+  expect(alert).toHaveTextContent('Not reported (1)')
+  expect(alert).not.toHaveTextContent('Key mismatch')
+
+  mockSecretBoxStatus(() => ({
+    data: {
+      success: true,
+      message: '',
+      data: {
+        configured: true,
+        mismatched_nodes: ['node-b'],
+        unreported_nodes: [],
+      },
+    },
+  }))
+  cleanup()
+  renderPanel()
+  await waitFor(() => {
+    alert = secretBoxAlert() as HTMLElement
+    expect(alert).toHaveTextContent('node-b')
+  })
+  expect(alert).toHaveTextContent('Key mismatch (1)')
+  expect(alert).not.toHaveTextContent('Not reported')
+})
+
+test('a healthy or disabled secret-box status shows no warning', async () => {
+  renderPanel()
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  await waitFor(() =>
+    expect(api.get).toHaveBeenCalledWith('/api/system-info/secret-box/status')
+  )
+  expect(secretBoxAlert()).toBeUndefined()
+
+  mockSecretBoxStatus(() => ({
+    data: {
+      success: true,
+      message: '',
+      data: { configured: false, mismatched_nodes: [], unreported_nodes: [] },
+    },
+  }))
+  cleanup()
+  renderPanel()
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  expect(secretBoxAlert()).toBeUndefined()
+})
+
+test('a failed secret-box status read warns and can be retried', async () => {
+  let fail = true
+  mockSecretBoxStatus(() => {
+    if (fail) throw new Error('status unavailable')
+    return {
+      data: {
+        success: true,
+        message: '',
+        data: {
+          configured: true,
+          mismatched_nodes: ['node-b'],
+          unreported_nodes: [],
+        },
+      },
+    }
+  })
+  renderPanel()
+
+  let alert!: HTMLElement
+  await waitFor(() => {
+    alert = secretBoxAlert() as HTMLElement
+    expect(alert).toBeVisible()
+  })
+  expect(alert).toHaveTextContent(
+    'We could not load the secret-box key status.'
+  )
+  const statusReads = () =>
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(
+        ([url]) => url === '/api/system-info/secret-box/status'
+      ).length
+  const readsBeforeRetry = statusReads()
+  expect(readsBeforeRetry).toBeGreaterThanOrEqual(1)
+  fail = false
+  fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+
+  await waitFor(() => {
+    const recovered = secretBoxAlert() as HTMLElement
+    expect(recovered).toBeVisible()
+    expect(recovered).toHaveTextContent('node-b')
+  })
+  expect(secretBoxAlert()).not.toHaveTextContent(
+    'We could not load the secret-box key status.'
+  )
+  expect(statusReads()).toBeGreaterThan(readsBeforeRetry)
+})
+
+test('the refresh button also re-reads the secret-box status', async () => {
+  const user = userEvent.setup()
+  renderPanel()
+  const refresh = await screen.findByRole('button', { name: 'Refresh' })
+  const reads = () =>
+    vi
+      .mocked(api.get)
+      .mock.calls.filter(
+        ([url]) => url === '/api/system-info/secret-box/status'
+      ).length
+  await waitFor(() => expect(reads()).toBe(1))
+
+  await waitFor(() => expect(refresh).toBeEnabled())
+  await user.click(refresh)
+
+  await waitFor(() => expect(reads()).toBeGreaterThanOrEqual(2))
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => url === '/api/system-info/instances')
+  ).toBe(true)
 })
