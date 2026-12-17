@@ -175,7 +175,7 @@ func ReportCurrentSystemInstance() error {
 	if instanceRotationEnabled.Load() && strings.TrimSpace(os.Getenv("SESSION_SECRET")) != "" {
 		info.BootID = instanceBootID
 	}
-	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
+	return model.ReportSystemInstanceHeartbeatWithCapabilities(identity.Name, info, common.StartTime, NodeUpdateCapable())
 }
 
 func reportSystemInstanceWithLog() {

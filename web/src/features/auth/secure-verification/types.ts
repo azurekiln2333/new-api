@@ -59,6 +59,7 @@ export type SecurityProofScope =
   | 'instance_dns.update'
   | 'instance_dns.test'
   | 'instance_dns.rotation'
+  | 'instance_update.trigger'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -94,6 +95,10 @@ export type VerificationOperation =
         | 'instance_dns.test'
         | 'instance_dns.rotation'
       context: { digest: string }
+    }
+  | {
+      scope: 'instance_update.trigger'
+      context: { mode: 'rolling' | 'parallel'; nodes: string[] }
     }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
@@ -158,6 +163,7 @@ export type VerificationOperation =
         | 'instance_dns.update'
         | 'instance_dns.test'
         | 'instance_dns.rotation'
+        | 'instance_update.trigger'
       >
       context?: Record<string, never>
     }

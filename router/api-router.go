@@ -472,6 +472,9 @@ func SetApiRouter(router *gin.Engine) {
 			systemInfoRoute.GET("/sync", controller.GetNodeSync)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)
 			systemInfoRoute.DELETE("/instances/:node_name", controller.DeleteStaleSystemInstance)
+			systemInfoRoute.GET("/update/targets", middleware.DisableCache(), controller.NodeUpdateTargets)
+			systemInfoRoute.GET("/update/status", middleware.DisableCache(), controller.NodeUpdateStatus)
+			systemInfoRoute.POST("/update", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TriggerNodeUpdate)
 		}
 
 		dataRoute := apiRouter.Group("/data")

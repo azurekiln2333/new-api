@@ -267,6 +267,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
+	// Node updates restart production containers: root browser sessions only.
+	"GET /api/system-info/update/targets": accessTokenSessionRule,
+	"GET /api/system-info/update/status":  accessTokenSessionRule,
+	"POST /api/system-info/update":        accessTokenSessionRule,
 
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),
