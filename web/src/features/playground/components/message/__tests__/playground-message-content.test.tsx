@@ -104,7 +104,9 @@ describe('PlaygroundMessageContent alignment', () => {
     expect(link).toHaveAttribute('href', 'https://example.com/article')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
-    expect(screen.queryByRole('link', { name: 'Unsafe' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Unsafe' })
+    ).not.toBeInTheDocument()
     expect(screen.queryByText('Duplicate article')).not.toBeInTheDocument()
 
     view.rerender(content('complete'))

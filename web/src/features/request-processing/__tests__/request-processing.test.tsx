@@ -779,19 +779,17 @@ test('review token save goes through without a second prompt and stays out of mu
   })
   const post = vi.spyOn(api, 'post')
   const credential = 'reviewApiKey'
-  const put = vi
-    .spyOn(api, 'put')
-    .mockImplementation(async (_url, body) => {
-      const next = (body as { instances: RequestPluginInstance[] }).instances
-      return {
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+    const next = (body as { instances: RequestPluginInstance[] }).instances
+    return {
+      data: {
+        success: true,
         data: {
-          success: true,
-          data: {
-            instances: next,
-          },
+          instances: next,
         },
-      }
-    })
+      },
+    }
+  })
   const user = userEvent.setup()
   renderInstances()
   await user.click(
@@ -866,19 +864,13 @@ test('a failed review token save keeps the editor open with the selected ID and 
   })
   const post = vi.spyOn(api, 'post')
   const put = vi.spyOn(api, 'put').mockRejectedValue(
-    new AxiosError(
-      'Failed to save',
-      undefined,
-      undefined,
-      undefined,
-      {
-        status: 500,
-        statusText: 'Internal Server Error',
-        headers: {},
-        config: { headers: {} } as never,
-        data: { success: false, message: 'Failed to save' },
-      }
-    )
+    new AxiosError('Failed to save', undefined, undefined, undefined, {
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: {},
+      config: { headers: {} } as never,
+      data: { success: false, message: 'Failed to save' },
+    })
   )
   const user = userEvent.setup()
   renderInstances()
