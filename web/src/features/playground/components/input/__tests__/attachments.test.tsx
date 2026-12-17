@@ -28,7 +28,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { FileUIPart } from 'ai'
-import { useState } from 'react'
+import { type ComponentProps, useState } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -59,9 +59,15 @@ import {
   validateDraftCapacity,
 } from '../../../lib/input/playground-attachments'
 import { buildChatCompletionPayload } from '../../../lib/streaming/payload-builder'
-import type { ChatCompletionRequest, Message } from '../../../types'
+import type {
+  ChatCompletionRequest,
+  Message,
+  PlaygroundConfig,
+} from '../../../types'
 import { PlaygroundMessageContent } from '../../message/playground-message-content'
 import { PlaygroundInput } from '../playground-input'
+
+type PlaygroundInputProps = ComponentProps<typeof PlaygroundInput>
 
 const originalAuth = useAuthStore.getState().auth
 let blobs: Map<string, Blob>
@@ -125,10 +131,14 @@ function getComposerForm(textarea: HTMLElement): HTMLFormElement {
   return form
 }
 
-function ConversationComposer() {
+function ConversationComposer(props: {
+  config?: PlaygroundConfig
+  onConfigChange?: PlaygroundInputProps['onConfigChange']
+} = {}) {
   const [messages, updateMessages] = useState<Message[]>([])
+  const [config, setConfig] = useState(props.config ?? DEFAULT_CONFIG)
   const chat = useChatHandler({
-    config: { ...DEFAULT_CONFIG, model: 'model', stream: false },
+    config,
     parameterEnabled: DEFAULT_PARAMETER_ENABLED,
     onMessageUpdate: updateMessages,
   })
@@ -138,9 +148,18 @@ function ConversationComposer() {
     sendChat: chat.sendChat,
     conversationId: 'chat',
   })
+  const handleConfigChange: PlaygroundInputProps['onConfigChange'] = <
+    K extends keyof PlaygroundConfig,
+  >(
+    key: K,
+    value: PlaygroundConfig[K]
+  ) => {
+    setConfig((current) => ({ ...current, [key]: value }))
+    props.onConfigChange?.(key, value)
+  }
   return (
     <PlaygroundInput
-      config={DEFAULT_CONFIG}
+      config={config}
       messages={messages}
       getSendHistory={conversation.getSendHistory}
       onSubmit={conversation.handleSendMessage}
@@ -151,7 +170,7 @@ function ConversationComposer() {
       groups={[{ label: 'default', value: 'default', ratio: 1 }]}
       groupValue='default'
       onGroupChange={vi.fn()}
-      onConfigChange={vi.fn()}
+      onConfigChange={handleConfigChange}
       onParameterEnabledChange={vi.fn()}
       parameterEnabled={DEFAULT_PARAMETER_ENABLED}
     />
@@ -861,6 +880,95 @@ test('the tab budget includes simultaneous drafts and history and releases a rem
     },
   })
   expect(screen.getByText('draft-2.txt')).toBeInTheDocument()
+})
+
+test('Web Search cannot be turned off during attachment conversion and stays enabled in the request', async () => {
+  const user = userEvent.setup()
+  const config = {
+    ...DEFAULT_CONFIG,
+    model: 'model',
+    stream: false,
+    web_search: true,
+  }
+  const onConfigChange: PlaygroundInputProps['onConfigChange'] = vi.fn()
+  let finishPost:
+    | ((response: Awaited<ReturnType<typeof api.post>>) => void)
+    | undefined
+  const response = {
+    data: {
+      id: 'reply',
+      object: 'chat.completion',
+      created: 1,
+      model: 'model',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'answer' },
+          finish_reason: 'stop',
+        },
+      ],
+    },
+  } as Awaited<ReturnType<typeof api.post>>
+  const post = vi.spyOn(api, 'post').mockImplementation(
+    () =>
+      new Promise<Awaited<ReturnType<typeof api.post>>>((resolve) => {
+        finishPost = resolve
+      })
+  )
+  let reader: FileReader | undefined
+  vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (
+    this: FileReader
+  ) {
+    reader = this
+  })
+
+  render(<ConversationComposer config={config} onConfigChange={onConfigChange} />)
+  await user.type(screen.getByPlaceholderText('Ask anything'), 'Question')
+  await user.upload(screen.getByLabelText('Upload files'), imageFile())
+  await user.click(screen.getByRole('button', { name: 'Submit' }))
+
+  await waitFor(() => expect(reader).toBeDefined())
+  const turnOffSearch = screen.getByRole('button', {
+    name: 'Turn off Web Search',
+  })
+  const searchToggle = screen.getByRole('button', { name: 'Search' })
+  expect(turnOffSearch).toBeDisabled()
+  expect(searchToggle).toBeDisabled()
+  await user.click(turnOffSearch)
+  expect(onConfigChange).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+
+  await act(async () => {
+    if (!reader) throw new Error('Attachment conversion did not start')
+    Object.defineProperty(reader, 'result', {
+      configurable: true,
+      value: 'data:image/png;base64,aW1hZ2U=',
+    })
+    reader.dispatchEvent(new ProgressEvent('load'))
+  })
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(post).toHaveBeenCalledWith(
+    '/pg/chat/completions',
+    expect.objectContaining({
+      web_search_options: { search_context_size: 'medium' },
+    }),
+    expect.any(Object)
+  )
+  expect(turnOffSearch).toBeDisabled()
+  await user.click(turnOffSearch)
+  expect(onConfigChange).not.toHaveBeenCalled()
+  await act(async () => {
+    if (!finishPost) throw new Error('Chat request did not start')
+    finishPost(response)
+  })
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Turn off Web Search' })
+    ).toBeEnabled()
+  )
+  await user.click(screen.getByRole('button', { name: 'Turn off Web Search' }))
+  expect(onConfigChange).toHaveBeenLastCalledWith('web_search', false)
+  expect(post).toHaveBeenCalledTimes(1)
 })
 
 test('a pending send disables draft mutation and a rejected replacement preserves its picker draft', async () => {

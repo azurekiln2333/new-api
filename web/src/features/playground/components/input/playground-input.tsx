@@ -32,6 +32,11 @@ import {
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 import type { ModelGroupSelectorProps } from '@/components/model-group-selector'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 import {
@@ -118,6 +123,7 @@ export function PlaygroundInput({
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [expiredDraft, setExpiredDraft] = useState(false)
+  const [isInputSubmitting, setIsInputSubmitting] = useState(false)
   const onFilesChange = useAttachmentDraft()
 
   const handleSubmit = async (
@@ -146,7 +152,10 @@ export function PlaygroundInput({
   }
 
   return (
-    <div className='grid shrink-0 gap-4 px-1 md:pb-4'>
+    <div
+      className='grid shrink-0 gap-4 px-1 md:pb-4'
+      data-testid='playground-input-area'
+    >
       {channelUnavailable && (
         <p role='alert' className='text-destructive text-sm'>
           {t(
@@ -154,6 +163,14 @@ export function PlaygroundInput({
           )}
         </p>
       )}
+      <PlaygroundWebSearchNotice
+        disabled={
+          disabled || isGenerating || !canSend || isInputSubmitting
+        }
+        modelValue={modelValue}
+        onConfigChange={onConfigChange}
+        webSearchEnabled={config.web_search}
+      />
       <PromptInput
         className='relative'
         groupClassName='bg-background/95 dark:bg-background/80 border-border/70 shadow-[0_18px_60px_-32px_rgba(0,0,0,0.65)] ring-1 ring-foreground/5 rounded-xl overflow-hidden transition-all duration-200 focus-within:border-primary/45 focus-within:ring-primary/15 focus-within:shadow-[0_22px_70px_-34px_rgba(0,0,0,0.75)]'
@@ -168,6 +185,7 @@ export function PlaygroundInput({
         attachmentIdleMs={ATTACHMENT_IDLE_MS}
         validateFiles={validateDraftCapacity}
         onFilesChange={onFilesChange}
+        onSubmittingChange={setIsInputSubmitting}
         beforeSubmit={(files) => {
           if (disabled || !canSend || (expiredDraft && files.length === 0)) {
             return false
@@ -243,7 +261,7 @@ export function PlaygroundInput({
             tools={
               <AttachmentInputTools
                 config={config}
-                disabled={disabled || !canSend}
+                disabled={disabled || isGenerating || !canSend}
                 hasMessages={hasMessages}
                 onConfigChange={onConfigChange}
                 onClearMessages={onClearMessages}
@@ -268,6 +286,44 @@ function AttachmentInputTools(
       disabled={props.disabled || attachments.disabled}
       onAttach={attachments.openFileDialog}
     />
+  )
+}
+
+function PlaygroundWebSearchNotice(props: {
+  disabled: boolean
+  modelValue: string
+  onConfigChange: PlaygroundInputProps['onConfigChange']
+  webSearchEnabled: boolean
+}) {
+  const { t } = useTranslation()
+  if (!props.webSearchEnabled || !props.modelValue.trim()) return null
+
+  return (
+    <Alert
+      aria-live='polite'
+      className='flex flex-wrap items-center justify-between gap-2'
+      role='status'
+    >
+      <div className='min-w-0 flex-1'>
+        <AlertTitle>
+          {t('Native Web Search support has not been verified for {{model}}.', {
+            model: props.modelValue,
+          })}
+        </AlertTitle>
+        <AlertDescription>
+          {t('The upstream may reject a request with Web Search enabled.')}
+        </AlertDescription>
+      </div>
+      <Button
+        disabled={props.disabled}
+        onClick={() => props.onConfigChange('web_search', false)}
+        size='sm'
+        type='button'
+        variant='outline'
+      >
+        {t('Turn off Web Search')}
+      </Button>
+    </Alert>
   )
 }
 
