@@ -1016,6 +1016,12 @@ func AddChannel(c *gin.Context) {
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
 		(addChannelRequest.Channel.BaseURL == nil || strings.TrimSpace(*addChannelRequest.Channel.BaseURL) == "")
 	// 使用统一的校验函数
+	if addChannelRequest.Channel != nil {
+		if err := validateChannelAccountPoolSettings(addChannelRequest.Channel.Setting); err != nil {
+			writeInvalidChannelAccountPool(c)
+			return
+		}
+	}
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1023,6 +1029,17 @@ func AddChannel(c *gin.Context) {
 	if err := checkPluginChannelKeys(c, addChannelRequest.Channel, addChannelRequest.Channel.Key, ""); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	poolConfigured, err := accountPoolConfigured(addChannelRequest.Channel.Setting)
+	if err != nil {
+		writeInvalidChannelAccountPool(c)
+		return
+	}
+	if poolConfigured {
+		if err := validateRootAccountPoolSession(c, nil); err != nil {
+			rejectAccountPoolWrite(c)
+			return
+		}
 	}
 
 	// A channel of a plugin that logs in may start without a key and wait for
@@ -1115,7 +1132,11 @@ func AddChannel(c *gin.Context) {
 		Audit: actor.draft("channel.create", createAuditParams, true),
 	})
 	if err != nil {
-		common.ApiError(c, err)
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) {
+			writeInvalidChannelAccountPool(c)
+		} else {
+			common.ApiError(c, err)
+		}
 		return
 	}
 	// The audit event is durable now, so the middleware fallback must not add a
@@ -1374,6 +1395,39 @@ type PatchChannel struct {
 	ToMultiKey       *bool   `json:"to_multi_key"` // 单key渠道转多key渠道
 }
 
+func writeInvalidChannelAccountPool(c *gin.Context) {
+	common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(
+		"Invalid channel settings format: {{error}}",
+		map[string]any{"error": "Invalid channel account pool"},
+	))
+}
+
+func settingContainsAccountPool(setting *string) bool {
+	if setting == nil || strings.TrimSpace(*setting) == "" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if common.UnmarshalJsonStr(*setting, &fields) != nil {
+		return false
+	}
+	_, exists := fields["account_pool"]
+	return exists
+}
+
+func validateChannelAccountPoolSettings(setting *string) error {
+	if !settingContainsAccountPool(setting) {
+		return nil
+	}
+	var channelSettings dto.ChannelSettings
+	if err := common.UnmarshalJsonStr(*setting, &channelSettings); err != nil {
+		return model.ErrChannelAccountPoolInvalid
+	}
+	if channelSettings.AccountPool != nil && channelSettings.AccountPool.Validate() != nil {
+		return model.ErrChannelAccountPoolInvalid
+	}
+	return nil
+}
+
 type ChannelStatusRequest struct {
 	Status int `json:"status"`
 }
@@ -1430,6 +1484,10 @@ func UpdateChannel(c *gin.Context) {
 			channelToValidate = &checked
 		}
 	}
+	if err := validateChannelAccountPoolSettings(channel.Setting); err != nil {
+		writeInvalidChannelAccountPool(c)
+		return
+	}
 	if err := validateChannel(channelToValidate, false); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1439,6 +1497,7 @@ func UpdateChannel(c *gin.Context) {
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
+	poolSettingProvided := settingProvided && settingContainsAccountPool(channel.Setting)
 	if settingProvided {
 		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
@@ -1619,6 +1678,7 @@ func UpdateChannel(c *gin.Context) {
 	// The configuration edit and the key edit commit together with the ability
 	// rows and the audit obligation, so a full update is one transaction.
 	var keyBefore, keyAfter string
+	var editTx *gorm.DB
 	// auditBaseline is the locked row as committed before this edit; Apply fills it
 	// from the transaction so the audit never diffs against a pre-transaction read.
 	var auditBaseline *model.Channel
@@ -1629,6 +1689,7 @@ func UpdateChannel(c *gin.Context) {
 	auditActor := snapshotChannelAuditActor(c)
 	edit := model.ChannelConfigEdit{
 		EditKeys: func(tx *gorm.DB, stored *model.Channel) error {
+			editTx = tx
 			if channel.ExpectedRevision != nil && *channel.ExpectedRevision != stored.ChannelInfo.KeyEntryRevision {
 				return model.ErrChannelKeyEntryRevisionStale
 			}
@@ -1680,6 +1741,22 @@ func UpdateChannel(c *gin.Context) {
 			mergedSetting := stored.Setting
 			applyChannelConfigEdit(&channel, stored, requestData["models"] != nil)
 			stored.Setting = mergedSetting
+			if stored.Setting != nil && len(*stored.Setting) > model.MaxChannelSettingBytes {
+				return fmt.Errorf("channel setting exceeds %d bytes", model.MaxChannelSettingBytes)
+			}
+			poolChanged, err := accountPoolSettingsChanged(baseline.Setting, stored.Setting)
+			if err != nil {
+				return model.ErrChannelAccountPoolInvalid
+			}
+			if poolChanged {
+				if err := validateRootAccountPoolSession(c, editTx); err != nil {
+					return err
+				}
+				stored.RequireAccountPoolValidation()
+				if err := model.ValidateChannelAccountPool(editTx, stored); err != nil {
+					return err
+				}
+			}
 			// The audit baseline is the locked row before this edit, so a field
 			// another writer changed in the meantime is not misreported as ours.
 			auditBaseline = baseline
@@ -1693,11 +1770,19 @@ func UpdateChannel(c *gin.Context) {
 			return auditActor.draft("channel.update", updateAuditParams(stored, auditBaseline), true), nil
 		},
 	}
-	if !keyChanged && !modeChanged && !toMultiKey {
+	if !keyChanged && !modeChanged && !toMultiKey && !poolSettingProvided {
 		edit.EditKeys = nil
 	}
 	updated, err := model.UpdateChannelConfigAtomic(channel.Id, edit)
 	if err != nil {
+		if errors.Is(err, model.ErrChannelAccountPoolInvalid) {
+			writeInvalidChannelAccountPool(c)
+			return
+		}
+		if errors.Is(err, errAccountPoolRootRequired) {
+			rejectAccountPoolWrite(c)
+			return
+		}
 		if keyChanged || modeChanged || toMultiKey {
 			channelKeyManageError(c, err)
 			return

@@ -1,12 +1,115 @@
 package controller
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"slices"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
+
+var errAccountPoolRootRequired = errors.New("account-pool channel settings require a root browser session")
+
+type effectiveAccountPoolSettings struct {
+	Present       bool
+	Configured    bool
+	Platform      string
+	Bindings      []dto.AccountPoolBinding
+	BindingsSet   bool
+	GroupNames    []string
+	StickySeconds *int
+}
+
+func accountPoolSettings(setting *string) (effectiveAccountPoolSettings, error) {
+	var channelSettings dto.ChannelSettings
+	poolPresent := false
+	if setting != nil && *setting != "" {
+		var fields map[string]json.RawMessage
+		if err := common.UnmarshalJsonStr(*setting, &fields); err != nil {
+			return effectiveAccountPoolSettings{}, err
+		}
+		_, poolPresent = fields["account_pool"]
+		if err := common.UnmarshalJsonStr(*setting, &channelSettings); err != nil {
+			return effectiveAccountPoolSettings{}, err
+		}
+	}
+	config := channelSettings.AccountPool
+	if config == nil {
+		return effectiveAccountPoolSettings{Present: poolPresent}, nil
+	}
+	policy := effectiveAccountPoolSettings{Present: true, Configured: true, Platform: config.Platform, BindingsSet: config.Bindings != nil}
+	if config.Bindings != nil {
+		policy.Bindings = config.EffectiveBindings()
+	} else if len(config.AccountIDs) > 0 {
+		policy.Bindings = config.EffectiveBindings()
+	}
+	if len(config.GroupNames) > 0 {
+		policy.GroupNames = slices.Clone(config.GroupNames)
+	}
+	if config.StickySeconds != nil {
+		seconds := *config.StickySeconds
+		policy.StickySeconds = &seconds
+	}
+	return policy, nil
+}
+
+func accountPoolSettingsChanged(before, after *string) (bool, error) {
+	previous, err := accountPoolSettings(before)
+	if err != nil {
+		return false, err
+	}
+	current, err := accountPoolSettings(after)
+	if err != nil {
+		return false, err
+	}
+	return !reflect.DeepEqual(previous, current), nil
+}
+
+func accountPoolConfigured(setting *string) (bool, error) {
+	var channelSettings dto.ChannelSettings
+	if setting != nil && *setting != "" {
+		if err := common.UnmarshalJsonStr(*setting, &channelSettings); err != nil {
+			return false, err
+		}
+	}
+	return channelSettings.AccountPool != nil, nil
+}
+
+func validateRootAccountPoolSession(c *gin.Context, tx *gorm.DB) error {
+	identity, session := middleware.GetSessionAuthIdentity(c)
+	if !session || identity.UserID != c.GetInt("id") || c.GetInt("role") != common.RoleRootUser {
+		return errAccountPoolRootRequired
+	}
+	_, user, err := service.ValidateLoginSession(identity)
+	if err != nil || user.Role != common.RoleRootUser {
+		return errAccountPoolRootRequired
+	}
+	if tx == nil {
+		return nil
+	}
+	if err := model.ValidateAuthSessionWithTx(tx, identity); err != nil {
+		return errAccountPoolRootRequired
+	}
+	var actor model.User
+	if err := tx.Select("id", "role").First(&actor, identity.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
+		return errAccountPoolRootRequired
+	}
+	return nil
+}
+
+func rejectAccountPoolWrite(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+}
 
 func requireChannelSensitiveWrite(c *gin.Context) bool {
 	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {

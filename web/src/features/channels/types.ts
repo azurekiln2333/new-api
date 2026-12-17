@@ -148,7 +148,24 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+export interface AccountPoolBinding {
+  account_id: number
+  priority?: number
+  weight?: number
+  enabled?: boolean
+  models?: string[]
+}
+
+export interface AccountPoolConfig {
+  platform: 'anthropic' | 'openai'
+  account_ids?: number[]
+  bindings?: AccountPoolBinding[]
+  group_names?: string[]
+  sticky_seconds?: number
+}
+
 export interface ChannelSettings {
+  account_pool?: AccountPoolConfig | null
   base_urls?: string[]
   homepage_url?: string
   model_id_case_insensitive?: boolean | null
