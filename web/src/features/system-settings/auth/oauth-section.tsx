@@ -240,7 +240,22 @@ const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
 type OAuthSectionProps = {
   defaultValues: FlatOAuthDefaults
   serverAddress: string
+  onDirtyChange?: (dirty: boolean) => void
 }
+
+// Write-only secrets are redacted from the options echo, so a field whose saved
+// value the form typed as a secret is compared against the last submitted
+// value rather than the redacted echo. Other fields are server-echoable and
+// always follow the echoed option.
+// Only the string secret keys: `ReadonlySet.has` cannot narrow a keyof union.
+const writeOnlySecretKeys = [
+  'GitHubClientSecret',
+  'discord.client_secret',
+  'oidc.client_secret',
+  'telegram.client_secret',
+  'LinuxDOClientSecret',
+  'WeChatServerToken',
+] as const satisfies ReadonlyArray<keyof FlatOAuthDefaults>
 
 export function OAuthSection(props: OAuthSectionProps) {
   const { t } = useTranslation()
@@ -282,18 +297,40 @@ export function OAuthSection(props: OAuthSectionProps) {
     resolver: zodResolver(oauthSchema),
     defaultValues: formDefaults,
   })
+  const isDirty = form.formState.isDirty
+  const onDirtyChange = props.onDirtyChange
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
 
   const baselineRef = useRef<FlatOAuthDefaults>(props.defaultValues)
   const baselineSerializedRef = useRef<string>(
     JSON.stringify(props.defaultValues)
   )
+  // Whether local edits exist that the echoed defaults no longer reflect.
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
 
   useEffect(() => {
     const serialized = JSON.stringify(props.defaultValues)
     if (serialized === baselineSerializedRef.current) return
-    baselineRef.current = props.defaultValues
+    const previous = baselineRef.current
+    const next = props.defaultValues
+    const merged: FlatOAuthDefaults = { ...next }
+    for (const key of writeOnlySecretKeys) {
+      // The server echo redacts a saved secret to an empty value. Keep the
+      // last submitted secret as the baseline for that key until the server
+      // echoes a real value for it; other keys always follow the echo.
+      if (next[key] === '' && previous[key]) {
+        merged[key] = previous[key]
+      }
+    }
+    baselineRef.current = merged
     baselineSerializedRef.current = serialized
-    form.reset(buildFormDefaults(props.defaultValues))
+    // Another panel's save refreshes the echoed defaults. Only a clean form
+    // adopts them; unsaved drafts in this panel stay intact for their turn.
+    if (dirtyRef.current) return
+    form.reset(buildFormDefaults(merged))
   }, [props.defaultValues, form])
 
   const onSubmit = async (values: OAuthFormValues) => {
@@ -361,9 +398,15 @@ export function OAuthSection(props: OAuthSectionProps) {
       return
     }
 
-    await updateOption.mutateAsync(
-      changedKeys.map((key) => ({ key, value: normalized[key] }))
-    )
+    try {
+      await updateOption.mutateAsync(
+        changedKeys.map((key) => ({ key, value: normalized[key] }))
+      )
+    } catch {
+      // The mutation reports the error. Both workspace drafts remain available
+      // for retry rather than leaking a rejected submit promise.
+      return
+    }
 
     baselineRef.current = normalized
     baselineSerializedRef.current = JSON.stringify(normalized)
@@ -377,7 +420,7 @@ export function OAuthSection(props: OAuthSectionProps) {
 
   return (
     <>
-      <FormNavigationGuard when={form.formState.isDirty} />
+      {!onDirtyChange && <FormNavigationGuard when={isDirty} />}
 
       <SettingsSection title={t('OAuth Integrations')}>
         <Form {...form}>
@@ -388,17 +431,19 @@ export function OAuthSection(props: OAuthSectionProps) {
               isSaving={form.formState.isSubmitting}
               isResetDisabled={!form.formState.isDirty}
             />
-            <FormDirtyIndicator isDirty={form.formState.isDirty} />
+            {!onDirtyChange && <FormDirtyIndicator isDirty={isDirty} />}
 
-            <Tabs value={activeTab} onValueChange={setActiveTab}>
-              <TabsList className='grid w-full grid-cols-6'>
-                <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>
-                <TabsTrigger value='discord'>{t('Discord')}</TabsTrigger>
-                <TabsTrigger value='oidc'>{t('OIDC')}</TabsTrigger>
-                <TabsTrigger value='telegram'>{t('Telegram')}</TabsTrigger>
-                <TabsTrigger value='linuxdo'>{t('LinuxDO')}</TabsTrigger>
-                <TabsTrigger value='wechat'>{t('WeChat')}</TabsTrigger>
-              </TabsList>
+            <Tabs value={activeTab} onValueChange={setActiveTab} className='min-w-0'>
+              <div className='min-w-0 overflow-x-auto pb-1'>
+                <TabsList className='grid w-full min-w-max grid-cols-6'>
+                  <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>
+                  <TabsTrigger value='discord'>{t('Discord')}</TabsTrigger>
+                  <TabsTrigger value='oidc'>{t('OIDC')}</TabsTrigger>
+                  <TabsTrigger value='telegram'>{t('Telegram')}</TabsTrigger>
+                  <TabsTrigger value='linuxdo'>{t('LinuxDO')}</TabsTrigger>
+                  <TabsTrigger value='wechat'>{t('WeChat')}</TabsTrigger>
+                </TabsList>
+              </div>
 
               <TabsContent value='github' className={oauthTabContentClassName}>
                 <OAuthSetupGuide

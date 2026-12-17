@@ -25,6 +25,9 @@ import {
 } from './section-registry.tsx'
 
 const defaultSecuritySettings: SecuritySettings = {
+  TurnstileCheckEnabled: false,
+  TurnstileSiteKey: '',
+  TurnstileSecretKey: '',
   ModelRequestRateLimitEnabled: false,
   ModelRequestRateLimitCount: 0,
   ModelRequestRateLimitSuccessCount: 1000,

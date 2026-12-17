@@ -44,6 +44,7 @@ function Fixture() {
             QuotaForNewUser: 0,
             QuotaForInviter: 0,
             QuotaForInvitee: 0,
+            AffiliateCardEnabled: true,
             TopUpLink: '',
             quota_setting: {
               enable_free_model_pre_consume: true,
@@ -145,3 +146,33 @@ test.each(['', '-1'])(
     expect(api.put).not.toHaveBeenCalled()
   }
 )
+
+const referralCardDescription =
+  'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'
+
+test('referral card display switch sits beside the referral reward settings and saves independently', async () => {
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  await renderSettings()
+  const inviter = screen.getByRole('spinbutton', { name: 'Inviter Reward' })
+  const invitee = screen.getByRole('spinbutton', { name: 'Invitee Reward' })
+  const card = screen.getByRole('switch', {
+    name: 'Show the referral card in Wallet',
+  })
+  expect(card).toHaveAttribute('aria-checked', 'true')
+  expect(card).toHaveAccessibleDescription(referralCardDescription)
+  expect(
+    inviter.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(
+    invitee.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+
+  fireEvent.click(card)
+  expect(card).toHaveAttribute('aria-checked', 'false')
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/option/batch', {
+      options: [{ key: 'AffiliateCardEnabled', value: false }],
+    })
+  )
+})

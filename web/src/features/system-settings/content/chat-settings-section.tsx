@@ -152,6 +152,11 @@ export function ChatSettingsSection({
                 name='Chats'
                 render={({ field }) => (
                   <FormItem>
+                    <FormDescription>
+                      {t(
+                        'Client presets appear in the Import configuration dialog on API Keys.'
+                      )}
+                    </FormDescription>
                     <FormControl>
                       <ChatSettingsVisualEditor
                         value={field.value}

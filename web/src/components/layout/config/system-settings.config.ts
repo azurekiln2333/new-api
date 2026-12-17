@@ -61,6 +61,11 @@ function getSystemSettingsNavGroups(
           items: getSiteSectionNavItems(t),
         },
         {
+          title: t('Console Content'),
+          icon: Layout,
+          items: getContentSectionNavItems(t),
+        },
+        {
           title: t('Authentication'),
           icon: Shield,
           items: getAuthSectionNavItems(t),
@@ -87,11 +92,6 @@ function getSystemSettingsNavGroups(
           title: t('Security & Limits'),
           icon: ShieldAlert,
           items: getSecuritySectionNavItems(t),
-        },
-        {
-          title: t('Console Content'),
-          icon: Layout,
-          items: getContentSectionNavItems(t),
         },
         {
           title: t('Operations'),
