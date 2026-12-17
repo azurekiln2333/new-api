@@ -332,6 +332,28 @@ func channelInfoChanged(before []byte, after ChannelInfo) bool {
 	next, err := common.Marshal(after)
 	return err != nil || string(next) != string(before)
 }
+
+// channelKeyProjectionChanged reports whether a ChannelInfo edit can change
+// what the allocation rows project. The authorization epoch is channel-level
+// and never changes a row, so a status or transport edit that only advances it
+// must not rewrite every Key or bump KeyEntryRevision.
+func channelKeyProjectionChanged(before []byte, after ChannelInfo) bool {
+	if !channelInfoChanged(before, after) {
+		return false
+	}
+	var previous ChannelInfo
+	if err := common.Unmarshal(before, &previous); err != nil {
+		return true
+	}
+	projection := func(info ChannelInfo) (string, bool) {
+		info.AuthorizationEpoch = 0
+		encoded, err := common.Marshal(info)
+		return string(encoded), err == nil
+	}
+	previousProjection, previousOK := projection(previous)
+	afterProjection, afterOK := projection(after)
+	return !previousOK || !afterOK || previousProjection != afterProjection
+}
 func nextKeyEntryRevision(revision int64) int64 { return revision + 1 }
 func formatKeyEntryID(id int64) string          { return strconv.FormatInt(id, 10) }
 func (channel *Channel) ChannelKeyEntryIDsAsStrings() []string {
@@ -876,6 +898,7 @@ type ChannelAllocation struct {
 	Remark                string
 	UserID                int
 	Revision              int64
+	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
 	Priority              *int64
@@ -907,6 +930,7 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Remark:                channel.KeyEntryRemarks[entryID],
 		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
 		Revision:              channel.KeyEntryRevisions[position],
+		AuthorizationEpoch:    channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
 		Priority:              channel.KeyEntryPriorities[entryID],
@@ -915,7 +939,8 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the
-// exact selected allocation and revision. Reordering does not change identity.
+// exact selected allocation, row revision and channel authorization epoch.
+// Reordering does not change identity; revoke/restore ABA invalidates evidence.
 func UpdateChannelAllocationStatus(ctx context.Context, selected ChannelAllocation, status int, reason string) bool {
 	return UpdateChannelAllocationStatusChecked(ctx, selected, status, reason, nil)
 }
@@ -924,7 +949,7 @@ func UpdateChannelAllocationStatusChecked(ctx context.Context, selected ChannelA
 	var source Channel
 	committed, _, err := mutateChannelKeyEntries(ctx, selected.ChannelID, 0, func(_ *gorm.DB, current *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
 		source = *current
-		if check != nil && !check(current) {
+		if current.ChannelInfo.AuthorizationEpoch != selected.AuthorizationEpoch || check != nil && !check(current) {
 			return nil, nil, nil
 		}
 		for i := range entries {
@@ -1174,8 +1199,12 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 			}
 			return 0
 		})
+		previous := updated
 		next, retired, err := mutate(tx, &updated, entries)
 		if err != nil {
+			return err
+		}
+		if err := updated.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
 		if next == nil && retired == nil {

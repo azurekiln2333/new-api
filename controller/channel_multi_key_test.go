@@ -423,6 +423,11 @@ func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
 					assert.Equal(t, tc.wantStatus, loaded.Status)
 					if tc.wantStatus == common.ChannelStatusEnabled {
 						assert.Equal(t, "", loaded.GetOtherInfo()["status_reason"])
+					} else {
+						// The manual or tag disable must be the reason the database
+						// holds; a leftover key-exhaustion reason would let the next
+						// key enable reopen the channel.
+						assert.NotEqual(t, model.ChannelStatusReasonAllKeysDisabled, loaded.GetOtherInfo()["status_reason"])
 					}
 					assert.NotContains(t, loaded.ChannelInfo.MultiKeyStatusList, 0)
 					assert.NotContains(t, loaded.ChannelInfo.MultiKeyDisabledReason, 0)
@@ -5156,6 +5161,174 @@ func TestMultiKeyStatusReadStorageFailures(t *testing.T) {
 			assert.Equal(t, rootID, body.Data.Keys[0].UserId)
 			assert.Empty(t, body.Data.Keys[0].Username, "display-name failure retains the existing best-effort fallback")
 			require.NotNil(t, body.Data.Keys[0].Quota)
+		})
+	}
+}
+
+// Tag batches read their candidate ids first, so the tag must be verified again
+// under the row lock: a channel another administrator moved to tag Y after the
+// read must keep its status, configuration, epoch and abilities when the old
+// tag X batch continues with enable, disable or rename.
+//
+// The move has to commit while the X batch already holds its row lock, which is
+// exactly the case the per-row transactions cover. On a shared SQLite file the
+// second connection would instead wait on the file writer lock, so SQLite drives
+// the same row-level write through the locked entry points below.
+func TestChannelByTagSkipsChannelMovedToAnotherTag(t *testing.T) {
+	for _, action := range []string{"enable", "disable", "rename"} {
+		t.Run(action, func(t *testing.T) {
+			setupChannelCreateTest(t)
+			common.MemoryCacheEnabled = true
+			tagX, tagY := "tag-x-"+action, "tag-y-"+action
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-tag-moved", Models: "model-a", Group: "default",
+				Status: common.ChannelStatusEnabled, Tag: &tagX}
+			require.NoError(t, channel.Insert())
+			model.InitChannelCache()
+			if action == "enable" {
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{"status": common.ChannelStatusManuallyDisabled, "other_info": `{"status_reason":"manual operation"}`}).Error)
+				model.InitChannelCache()
+			}
+			before, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			snapshot, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			moved := false
+			if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+				// The batch reads the X candidates, then another connection commits
+				// the move to Y before the first per-row transaction starts.
+				const callback = "test:tag-batch-moved-channel"
+				var moveErr error
+				require.NoError(t, model.DB.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+					ids, ok := tx.Statement.Dest.(*[]int)
+					if moved || tx.Error != nil || !ok || len(*ids) != 1 || (*ids)[0] != channel.Id {
+						return
+					}
+					moved = true
+					moveErr = model.DB.Session(&gorm.Session{NewDB: true}).Model(&model.Channel{}).Where("id = ?", channel.Id).Update("tag", tagY).Error
+				}))
+				t.Cleanup(func() { require.NoError(t, model.DB.Callback().Query().After("gorm:after_query").Remove(callback)) })
+				switch action {
+				case "enable":
+					require.NoError(t, model.EnableChannelByTag(tagX))
+				case "disable":
+					require.NoError(t, model.DisableChannelByTag(tagX))
+				case "rename":
+					newTag := "tag-z-" + action
+					require.NoError(t, model.EditChannelByTag(tagX, &newTag, nil, nil, nil, nil, nil, nil, nil))
+				}
+				require.True(t, moved, "the tag batch must have read its candidate ids before the move")
+				require.NoError(t, moveErr, "the concurrent X to Y move must commit")
+			} else {
+				// The X candidate list was read before the move committed. Run the
+				// move and the X row write on one connection so the write sees the
+				// committed move, as the batch's per-row transaction does.
+				moved = true
+				err := model.DB.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("tag", tagY).Error; err != nil {
+						return err
+					}
+					switch action {
+					case "rename":
+						newTag := "tag-z-" + action
+						updated, err := model.UpdateChannelConfigAtomic(channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, stored *model.Channel) error {
+							stored.Tag = &newTag
+							return nil
+						}})
+						if err != nil {
+							return err
+						}
+						if updated != nil {
+							return fmt.Errorf("the X batch edited a channel moved to tag Y")
+						}
+					default:
+						status := common.ChannelStatusManuallyDisabled
+						if action == "enable" {
+							status = common.ChannelStatusEnabled
+						}
+						changed, err := model.UpdateChannelStatusAtomic(channel.Id, status, "manual tag operation")
+						if err != nil {
+							return err
+						}
+						if changed {
+							return fmt.Errorf("the X batch changed the status of a channel moved to tag Y")
+						}
+					}
+					return nil
+				})
+				require.NoError(t, err)
+			}
+			require.True(t, moved, "the tag batch must have read its candidate ids before the move")
+			loaded, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			tag := tagY
+			assert.Equal(t, &tag, loaded.Tag, "the channel stays on tag Y")
+			assert.Equal(t, before.Status, loaded.Status)
+			assert.Equal(t, before.OtherInfo, loaded.OtherInfo)
+			assert.Equal(t, before.Models, loaded.Models)
+			assert.Equal(t, before.ChannelInfo.AuthorizationEpoch, loaded.ChannelInfo.AuthorizationEpoch, "a skipped row keeps its authorization epoch")
+			assert.Equal(t, before.ChannelInfo.KeyEntryRevision, loaded.ChannelInfo.KeyEntryRevision)
+			afterSnapshot, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, snapshot.KeyEntryRevisions, afterSnapshot.KeyEntryRevisions, "a skipped row keeps its key revisions")
+			assert.Equal(t, snapshot.ChannelInfo.AuthorizationEpoch, afterSnapshot.ChannelInfo.AuthorizationEpoch)
+			var abilities []model.Ability
+			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
+			require.NotEmpty(t, abilities)
+			for _, ability := range abilities {
+				assert.Equal(t, tagY, ability.Tag, "abilities still describe tag Y")
+				assert.Equal(t, loaded.Status == common.ChannelStatusEnabled, ability.Enabled)
+			}
+			cached, err := model.GetChannelById(channel.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, tagY, cached.GetTag(), "the published routing entry stays on tag Y")
+		})
+	}
+}
+
+// Tag-level edits must go through the same per-channel locked write as a single
+// channel save so an old HTTP result or WebSocket pin cannot outlive the edit.
+func TestChannelByTagAuthorizationEpoch(t *testing.T) {
+	for _, change := range []string{"header", "status", "weight"} {
+		t.Run(change, func(t *testing.T) {
+			setupChannelCreateTest(t)
+			tag := "tag-epoch-" + change
+			channel := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-tag-epoch", Models: "model-a", Group: "default",
+				Status: common.ChannelStatusEnabled, Tag: &tag}
+			require.NoError(t, channel.Insert())
+			t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+			before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			stale, ok := before.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			require.Equal(t, int64(0), stale.AuthorizationEpoch)
+			switch change {
+			case "header":
+				headerOverride := `{"X-Test":"1"}`
+				require.NoError(t, model.EditChannelByTag(tag, nil, nil, nil, nil, nil, nil, nil, &headerOverride))
+			case "status":
+				require.NoError(t, model.DisableChannelByTag(tag))
+				require.NoError(t, model.EnableChannelByTag(tag))
+			case "weight":
+				weight := uint(7)
+				require.NoError(t, model.EditChannelByTag(tag, nil, nil, nil, nil, nil, &weight, nil, nil))
+			}
+			after, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+			require.NoError(t, err)
+			current, ok := after.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			if change == "weight" {
+				assert.Equal(t, before.ChannelInfo.AuthorizationEpoch, after.ChannelInfo.AuthorizationEpoch, "a weight-only edit must not advance the epoch")
+				return
+			}
+			expectedEpoch := before.ChannelInfo.AuthorizationEpoch + 1
+			if change == "status" {
+				// Disable and enable are two distinct authorization transitions.
+				expectedEpoch++
+			}
+			assert.Equal(t, expectedEpoch, after.ChannelInfo.AuthorizationEpoch)
+			assert.Equal(t, before.KeyEntryRevisions, after.KeyEntryRevisions)
+			assert.False(t, model.UpdateChannelAllocationStatus(t.Context(), stale, common.ChannelStatusAutoDisabled, "late pre-edit failure"), "an allocation selected before the tag edit is stale")
+			assert.True(t, model.UpdateChannelAllocationStatus(t.Context(), current, common.ChannelStatusAutoDisabled, "fresh failure"), "the current allocation is still accepted")
 		})
 	}
 }

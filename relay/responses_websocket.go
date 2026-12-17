@@ -152,6 +152,7 @@ type responsesWSSession struct {
 	lockedKeyIndex           int
 	lockedAllocationID       int64
 	lockedAllocationRevision int64
+	lockedAuthorizationEpoch int64
 	lockedContext            map[appconstant.ContextKey]any
 	lockedRoute              dto.AdvancedCustomRoute
 	goalHeaderUsed           bool
@@ -596,6 +597,7 @@ retryEncrypted:
 				s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 				allocation, _ := common.GetContextKeyType[appmodel.ChannelAllocation](c, appconstant.ContextKeyChannelAllocation)
 				s.lockedAllocationID, s.lockedAllocationRevision = allocation.EntryID, allocation.Revision
+				s.lockedAuthorizationEpoch = allocation.AuthorizationEpoch
 				s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 				s.lockedContext = make(map[appconstant.ContextKey]any)
 				for _, key := range []appconstant.ContextKey{
@@ -997,7 +999,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		// only the allocation that authorized the established upstream socket.
 		keyIndex = slices.Index(channel.KeyEntryIDs, s.lockedAllocationID)
 		allocation, keyEnabled = channel.ChannelAllocationByPosition(keyIndex)
-		keyEnabled = keyEnabled && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
+		keyEnabled = keyEnabled && allocation.AuthorizationEpoch == s.lockedAuthorizationEpoch && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
 			(allocation.UserID == 0 || allocation.UserID == c.GetInt("id"))
 	} else if channel.ChannelInfo.KeyEntryRevision == 0 {
 		// Only a legacy, unmigrated channel can reuse its old credential pin
@@ -1315,7 +1317,7 @@ func (s *responsesWSSession) disconnectEncryptedTarget() {
 	// Response IDs are scoped to an upstream connection. The replacement
 	// provider may legitimately issue the same ID as the retired connection.
 	s.lastResponseID = ""
-	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision = 0, 0, 0
+	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision, s.lockedAuthorizationEpoch = 0, 0, 0, 0
 	s.lockedKey, s.lockedGroup, s.lockedContext = "", "", nil
 }
 

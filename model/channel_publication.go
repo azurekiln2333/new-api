@@ -328,6 +328,7 @@ func BatchInsertChannelsWithAudit(channels []Channel, publication BatchChannelPu
 		}
 		for _, chunkChannel := range chunk {
 			chunkChannel.ChannelInfo.KeyEntryRevision = 0
+			chunkChannel.ChannelInfo.AuthorizationEpoch = 0
 			if err := CreateChannelKeyEntries(tx, chunkChannel); err != nil {
 				tx.Rollback()
 				return err
@@ -462,6 +463,14 @@ func UpdateChannelHiddenAtomic(ctx context.Context, channelID int, hidden bool) 
 // The channel, abilities and sync obligation commit together before publication;
 // individual allocation status and scope are preserved, including disabled keys.
 func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, error) {
+	return updateChannelStatusAtomic(channelID, status, reason, nil)
+}
+
+// updateChannelStatusAtomic applies the status change only while requiredTag
+// accepts the locked row's tag. A tag batch reads its candidate ids before the
+// per-row transactions, so a row another writer moved out of the tag after that
+// read is skipped without touching its status, epoch, routing or sync obligation.
+func updateChannelStatusAtomic(channelID int, status int, reason string, requiredTag *string) (bool, error) {
 	channelPublicationLock.Lock()
 	defer channelPublicationLock.Unlock()
 	pollingLock := GetChannelPollingLock(channelID)
@@ -472,6 +481,9 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 		stored, err := loadChannelRoutingSnapshot(tx, channelID)
 		if err != nil {
 			return err
+		}
+		if requiredTag != nil && stored.GetTag() != *requiredTag {
+			return nil
 		}
 		// A request failure must not replace an administrator's manual disable, so
 		// automatic recovery cannot re-enable the channel later. Same guard the
@@ -486,14 +498,19 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 		if stored.Status == status && !overridesKeyExhaustion {
 			return nil
 		}
+		previous := *stored
+		updates := map[string]any{}
 		// A multi-key channel keeps its per-allocation state: the same handler the
 		// in-place path uses decides whether the channel status follows its keys,
 		// so no key status, reason or cursor is overwritten by this write.
-		updates := map[string]any{}
 		if stored.ChannelInfo.IsMultiKey {
 			handlerMultiKeyUpdate(stored, "", status, reason)
 			updates["status"] = stored.Status
 			updates["channel_info"] = stored.ChannelInfo
+			// The status reason lives in other_info; the in-place path always
+			// writes it, so a manual or tag disable replaces the key-exhaustion
+			// reason that would otherwise let a later key enable reopen the channel.
+			updates["other_info"] = stored.OtherInfo
 		} else {
 			stored.Status = status
 			info["status_reason"] = reason
@@ -502,6 +519,10 @@ func UpdateChannelStatusAtomic(channelID int, status int, reason string) (bool, 
 			updates["status"] = stored.Status
 			updates["other_info"] = stored.OtherInfo
 		}
+		if err := stored.ReconcileAuthorizationEpoch(&previous); err != nil {
+			return err
+		}
+		updates["channel_info"] = stored.ChannelInfo
 		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 			return err
 		}
@@ -551,6 +572,13 @@ type ChannelConfigEdit struct {
 // key edit with the ability rows and the audit obligation in one transaction,
 // then publishes the committed routing locally.
 func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel, error) {
+	return updateChannelConfigAtomic(channelID, edit, nil)
+}
+
+// updateChannelConfigAtomic applies edit only while requiredTag accepts the
+// locked row's tag, so a tag batch never edits a row that was moved out of the
+// tag after the candidate ids were read. A skipped row changes nothing.
+func updateChannelConfigAtomic(channelID int, edit ChannelConfigEdit, requiredTag *string) (*Channel, error) {
 	if channelID <= 0 {
 		return nil, ErrChannelKeyEntryNotFound
 	}
@@ -565,6 +593,9 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 		var stored Channel
 		if err := tx.First(&stored, channelID).Error; err != nil {
 			return err
+		}
+		if requiredTag != nil && stored.GetTag() != *requiredTag {
+			return nil
 		}
 		// baseline keeps the locked row as committed before this edit, so a
 		// changed-field report never compares against a stale pre-transaction read.
@@ -648,6 +679,9 @@ func UpdateChannelConfigAtomic(channelID int, edit ChannelConfigEdit) (*Channel,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if committed == nil {
+		return nil, nil
 	}
 	if keyChanged {
 		CacheUpdateChannelKey(channelID, committed.Key)
