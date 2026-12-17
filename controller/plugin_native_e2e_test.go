@@ -805,19 +805,7 @@ export function egress(ctx, req) {
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "rp-video"})
 	require.NoError(t, database.Create(&channel).Error)
 
-	submit := func(instances, taskID string) (*httptest.ResponseRecorder, *reservingBilling, *taskdto.TaskError) {
-		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
-		sent = nil
-		recorder := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(recorder)
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks/rp-video", strings.NewReader(`{"model":"rp-video-1","prompt":"mail a@b.c a cat"}`))
-		c.Request.Header.Set("Content-Type", "application/json")
-		c.Params = gin.Params{{Key: "key", Value: "rp-video"}}
-		common.SetContextKey(c, constant.ContextKeyUserId, 7)
-		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
-		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
-		common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
-		common.SetContextKey(c, constant.ContextKeyUserQuota, 1_000_000)
+	runSubmission := func(c *gin.Context, recorder *httptest.ResponseRecorder, taskID string) (*reservingBilling, *taskdto.TaskError) {
 		middleware.PrepareTaskPluginSubmit()(c)
 		require.False(t, c.IsAborted(), recorder.Body.String())
 		require.Nil(t, middleware.SetupContextForSelectedChannel(c, &channel, "rp-video-1"))
@@ -833,6 +821,51 @@ export function egress(ctx, req) {
 		} else {
 			presentTaskSubmission(c, outcome)
 		}
+		return billing, taskErr
+	}
+	requestContext := func(c *gin.Context, taskID string) {
+		common.SetContextKey(c, constant.ContextKeyUserId, 7)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUserQuota, 1_000_000)
+	}
+	submit := func(instances, taskID string) (*httptest.ResponseRecorder, *reservingBilling, *taskdto.TaskError) {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
+		sent = nil
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks/rp-video", strings.NewReader(`{"model":"rp-video-1","prompt":"mail a@b.c a cat"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "key", Value: "rp-video"}}
+		c.Set(common.RequestIdKey, taskID)
+		requestContext(c, taskID)
+		billing, taskErr := runSubmission(c, recorder, taskID)
+		return recorder, billing, taskErr
+	}
+	// submitThroughDiagnostics runs the same submission behind the real
+	// RequestLogDiagnostics middleware, which supplies the evidence capture
+	// and its end-of-request cleanup.
+	submitThroughDiagnostics := func(instances, taskID string) (*httptest.ResponseRecorder, *reservingBilling, *taskdto.TaskError) {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
+		sent = nil
+		recorder := httptest.NewRecorder()
+		var billing *reservingBilling
+		var taskErr *taskdto.TaskError
+		engine := gin.New()
+		engine.Use(func(c *gin.Context) {
+			c.Set("id", 7)
+			c.Set("username", "task-plugins-user")
+			c.Set(common.RequestIdKey, taskID)
+			requestContext(c, taskID)
+			c.Next()
+		}, middleware.RequestLogDiagnostics())
+		engine.POST("/v1/tasks/:key", func(c *gin.Context) {
+			billing, taskErr = runSubmission(c, recorder, taskID)
+		})
+		request := httptest.NewRequest(http.MethodPost, "/v1/tasks/rp-video", strings.NewReader(`{"model":"rp-video-1","prompt":"mail a@b.c a cat"}`))
+		request.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(recorder, request)
 		return recorder, billing, taskErr
 	}
 	lastLog := func(logType int) model.Log {
@@ -894,6 +927,28 @@ export function egress(ctx, req) {
 	errorLog = lastLog(model.LogTypeError)
 	assert.Equal(t, channel.Id, errorLog.ChannelId)
 	assert.JSONEq(t, `{"plugin":"rp-task","name":{"en":"Task"},"stage":"egress","rejected":{"code":"blocked.egress"}}`, gjson.Get(errorLog.Other, `request_plugins.#(stage=="egress")`).Raw)
+
+	// With error logging off, the task ingress rejection writes no ordinary
+	// error log yet keeps one searchable interception record and its original
+	// bytes.
+	constant.ErrorLogEnabled = false
+	require.NoError(t, model.MigrateInterceptionStore())
+	require.NoError(t, database.AutoMigrate(&model.AuditEventOutbox{}))
+	recorder, billing, taskErr = submitThroughDiagnostics(`[{"id":"door","name":"Door","plugin":"rp-task","enabled":true,"global":true,"config":{"reject":true}}]`, "task_rp_rejected_off")
+	require.NotNil(t, taskErr)
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	var offLogs int64
+	require.NoError(t, database.Model(&model.Log{}).Where("request_id = ?", "task_rp_rejected_off").Count(&offLogs).Error)
+	assert.Zero(t, offLogs, "with error logging off no ordinary error log is written")
+	page, pageErr := model.QueryInterceptionLog(t.Context(), model.InterceptionQuery{ViewerRole: common.RoleRootUser, RequestID: "task_rp_rejected_off"})
+	require.NoError(t, pageErr)
+	require.Len(t, page.Items, 1, "the task ingress rejection must still retain an interception record")
+	evidence, evidenceErr := model.GetAuditEvidence(t.Context(), "task_rp_rejected_off", common.RoleRootUser)
+	require.NoError(t, evidenceErr)
+	require.NotNil(t, evidence)
+	assert.Contains(t, string(evidence.Body), "a@b.c")
+	assert.True(t, evidence.BodyAvailable)
+	constant.ErrorLogEnabled = true
 }
 
 // On a native route the plugin decodes the body again after ingress changed

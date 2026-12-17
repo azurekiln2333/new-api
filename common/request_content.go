@@ -182,6 +182,11 @@ type requestContentCapture struct {
 	captured bool
 	enabled  bool
 	maxBytes int
+	// original leases the request's first installed body storage for
+	// independent interception evidence. It keeps a reopenable descriptor,
+	// not a heap copy: the bytes are read only when a decision needs them.
+	original *requestContentRawSource
+	origin   BodyStorage
 }
 
 // BeginRequestContentCapture marks an authenticated inference request before any
@@ -217,6 +222,28 @@ func BeginRequestContentCapture(c *gin.Context) bool {
 	return true
 }
 
+// BeginEvidenceOriginalCapture marks an authenticated inference request so its
+// first installed body storage can be re-read for independent interception
+// evidence. No copy is made here; the caller reads the retained storage only
+// when a decision needs evidence. Usage-log switches and detail limits do not
+// govern the lease, and RequestContent reports nothing for the request.
+func BeginEvidenceOriginalCapture(c *gin.Context) bool {
+	if c == nil || c.Request == nil || IsSiteReview(c) || c.Request.Method != http.MethodPost || c.GetInt("id") <= 0 {
+		return false
+	}
+	if _, exists := c.Get(requestContentContextKey); exists {
+		return false
+	}
+	if c.GetString(RequestIdKey) == "" {
+		c.Set(RequestIdKey, NewRequestId())
+	}
+	c.Set(requestContentContextKey, &requestContentCapture{
+		enabled: false, captured: true,
+		snapshot: RequestContentSnapshot{RequestID: c.GetString(RequestIdKey)},
+	})
+	return true
+}
+
 // RequestContent returns a detached, immutable snapshot. Payload owns its bytes.
 func RequestContent(c *gin.Context) *RequestContentSnapshot {
 	if c == nil || IsSiteReview(c) {
@@ -228,6 +255,10 @@ func RequestContent(c *gin.Context) *RequestContentSnapshot {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.snapshot.Ref == "" {
+		// Evidence-only capture has no usage-log snapshot to report.
+		return nil
+	}
 	snapshot := state.snapshot
 	snapshot.Payload = slices.Clone(snapshot.Payload)
 	return &snapshot
@@ -246,6 +277,9 @@ func RequestContentRawSnapshot(c *gin.Context) *RequestContentSnapshot {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.snapshot.Ref == "" {
+		return nil
+	}
 	snapshot := state.snapshot
 	snapshot.Payload = nil
 	if snapshot.Raw != nil {
@@ -291,6 +325,9 @@ func captureRequestContent(c *gin.Context, storage BodyStorage) {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.original == nil {
+		retainEvidenceOriginalLocked(state, storage)
+	}
 	if state.captured {
 		return
 	}
