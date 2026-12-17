@@ -147,8 +147,10 @@ test('credential source ZIP rejection, verification cancellation and failed down
   const downloads: Download[] = []
   let releaseLate!: () => void
   let finishLate!: () => void
+  let enterLate!: () => void
   const lateResponse = new Promise<void>((resolve) => { releaseLate = resolve })
   const lateFinished = new Promise<void>((resolve) => { finishLate = resolve })
+  const lateEntered = new Promise<void>((resolve) => { enterLate = resolve })
   page.on('download', (download) => downloads.push(download))
   await page.route('**/api/account/?*', (route) => route.fulfill({ json: { success: true, data: { items: [{ id: 4101, name: 'Synthetic source account', platform: 'codearts', type: 'oauth', credentials_masked: {}, extra: {}, proxy_id: null, proxy_pending: false, status: 'active', schedulable: true, concurrency: 0, priority: 0, rate_multiplier: 1, expires_at: 0, auto_pause_on_expired: false, usage_snapshot: null, usage_fetched_at: 1, created_time: 1, updated_time: 1 }], total: 1 } } }))
   await page.route('**/api/account/export/credentials**', async (route) => {
@@ -159,6 +161,7 @@ test('credential source ZIP rejection, verification cancellation and failed down
       return
     }
     if (exports.length === 3) {
+      enterLate()
       await lateResponse
       try {
         await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'content-disposition': 'attachment; filename="codearts-4101.json"' }, body: '{"cloud_dragon_token":"synthetic-late-export"}' })
@@ -217,7 +220,9 @@ test('credential source ZIP rejection, verification cancellation and failed down
   await page.getByRole('alertdialog').getByRole('button', { name: 'Download', exact: true }).click()
   await verifyCredentialAction(page, false)
   await lateRequest
+  await lateEntered
   expect(proofs).toHaveLength(3)
+  expect(proofs[2]).not.toBe('')
   expect(new Set(proofs).size).toBe(3)
   await page.getByRole('dialog', { name: 'Export credential files', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('button', { name: 'Export accounts', exact: true }).click()
