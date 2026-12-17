@@ -169,6 +169,32 @@ export async function getChannelConcurrency(
   return requireServerSuccess(response.data).data.items ?? []
 }
 
+export type ChannelConcurrencyRefreshResult = {
+  expired_owners: number
+  retired_boot_owners: number
+}
+
+/** Reconcile stale owners through the shared service and return safe counts only. */
+export async function refreshChannelConcurrency(
+  signal?: AbortSignal
+): Promise<ChannelConcurrencyRefreshResult> {
+  const response = await api.post<{
+    success: boolean
+    data?: ChannelConcurrencyRefreshResult
+  }>('/api/channel/concurrency/refresh', {}, { signal })
+  const result = requireServerSuccess(response.data).data
+  if (
+    !result ||
+    !Number.isSafeInteger(result.expired_owners) ||
+    result.expired_owners < 0 ||
+    !Number.isSafeInteger(result.retired_boot_owners) ||
+    result.retired_boot_owners < 0
+  ) {
+    throw new Error('Concurrency readings are unavailable')
+  }
+  return result
+}
+
 export type TaskPluginOption = {
   sortPriority?: number
   website?: string

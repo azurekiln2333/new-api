@@ -9455,7 +9455,12 @@
     "Response code": "レスポンスコード",
     "Response message": "レスポンスメッセージ",
     "Response status": "レスポンスステータス",
-    "Upstream status codes": "上流ステータスコード"
+    "Upstream status codes": "上流ステータスコード",
+    "Concurrency readings are unavailable": "同時実行数を取得できません",
+    "Concurrency refreshed": "同時実行数を更新しました",
+    "Failed to refresh concurrency": "同時実行数の更新に失敗しました",
+    "Refresh concurrency": "同時実行数を更新",
+    "Refreshing concurrency...": "同時実行数を更新中..."
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",

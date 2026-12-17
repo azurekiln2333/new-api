@@ -9455,7 +9455,12 @@
     "Response code": "Mã phản hồi",
     "Response message": "Thông báo phản hồi",
     "Response status": "Trạng thái phản hồi",
-    "Upstream status codes": "Mã trạng thái thượng nguồn"
+    "Upstream status codes": "Mã trạng thái thượng nguồn",
+    "Concurrency readings are unavailable": "Không có số liệu về mức đồng thời",
+    "Concurrency refreshed": "Đã làm mới số liệu đồng thời",
+    "Failed to refresh concurrency": "Không thể làm mới số liệu đồng thời",
+    "Refresh concurrency": "Làm mới số liệu đồng thời",
+    "Refreshing concurrency...": "Đang làm mới số liệu đồng thời..."
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",

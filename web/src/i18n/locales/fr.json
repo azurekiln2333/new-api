@@ -9455,7 +9455,12 @@
     "Response code": "Code de réponse",
     "Response message": "Message de réponse",
     "Response status": "Statut de réponse",
-    "Upstream status codes": "Codes de statut amont"
+    "Upstream status codes": "Codes de statut amont",
+    "Concurrency readings are unavailable": "Lectures de concurrence indisponibles",
+    "Concurrency refreshed": "Concurrence actualisée",
+    "Failed to refresh concurrency": "Échec de l’actualisation de la concurrence",
+    "Refresh concurrency": "Actualiser la concurrence",
+    "Refreshing concurrency...": "Actualisation de la concurrence..."
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",

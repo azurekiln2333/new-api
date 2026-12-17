@@ -9455,7 +9455,12 @@
     "Response code": "Код ответа",
     "Response message": "Текст ответа",
     "Response status": "Статус ответа",
-    "Upstream status codes": "Коды статуса источника"
+    "Upstream status codes": "Коды статуса источника",
+    "Concurrency readings are unavailable": "Данные о параллельности недоступны",
+    "Concurrency refreshed": "Данные о параллельности обновлены",
+    "Failed to refresh concurrency": "Не удалось обновить данные о параллельности",
+    "Refresh concurrency": "Обновить данные о параллельности",
+    "Refreshing concurrency...": "Обновление данных о параллельности..."
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

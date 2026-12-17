@@ -9455,7 +9455,12 @@
     "Response code": "回傳錯誤碼",
     "Response message": "回傳訊息",
     "Response status": "回傳狀態碼",
-    "Upstream status codes": "上游狀態碼"
+    "Upstream status codes": "上游狀態碼",
+    "Concurrency readings are unavailable": "並行讀數暫不可用",
+    "Concurrency refreshed": "並行數已重新整理",
+    "Failed to refresh concurrency": "並行數重新整理失敗",
+    "Refresh concurrency": "重新整理並行數",
+    "Refreshing concurrency...": "正在重新整理並行數..."
   },
   "All audit outcomes": "全部審計結果",
   "AI review: allowed": "AI 審核：放行",
