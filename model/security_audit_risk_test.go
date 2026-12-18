@@ -71,6 +71,22 @@ func TestEvaluatePrehashAdmissionRefusesContextualAndShortMessages(t *testing.T)
 	assert.Equal(t, PrehashRejectTooShort, continueText.Reason)
 }
 
+func TestRootConfirmationAdmitsAnyMessage(t *testing.T) {
+	short := ParseRootPrehashAdmission("继续")
+	assert.True(t, short.Admitted, "root confirmation is the explicit exception to the automatic floor")
+	assert.Equal(t, PrehashAdmitRoot, short.Reason)
+	require.NotEmpty(t, short.Digest)
+
+	empty := ParseRootPrehashAdmission("   ")
+	assert.False(t, empty.Admitted)
+
+	setupAuditRiskDB(t)
+	require.NoError(t, AddPrehash(context.Background(), short, PrehashSourceRoot, "other", 1))
+	blocked, err := IsPrehashBlocked(context.Background(), "继续")
+	require.NoError(t, err)
+	assert.True(t, blocked, "a root-confirmed short message is on the list")
+}
+
 func TestPrehashBlockingIsSynchronousAndPersistent(t *testing.T) {
 	setupAuditRiskDB(t)
 	ctx := context.Background()

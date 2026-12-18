@@ -172,7 +172,7 @@ func AdmitSecurityAuditPrehash(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	admission := model.EvaluatePrehashAdmission(request.Text, true, 0)
+	admission := model.ParseRootPrehashAdmission(request.Text)
 	if admission.Digest == "" {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return

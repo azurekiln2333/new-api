@@ -192,7 +192,21 @@ const (
 	PrehashRejectTooShort         = "too_short"
 	PrehashRejectNotSelfContained = "not_self_contained"
 	PrehashAdmitAutomatic         = "self_contained"
+	PrehashAdmitRoot              = "root_confirmed"
 )
+
+// ParseRootPrehashAdmission evaluates operator-confirmed text. Root
+// confirmation is the explicit exception the guardrail allows, so it admits any
+// non-empty message regardless of the automatic minimum length; the rune count
+// is still recorded for the list row.
+func ParseRootPrehashAdmission(text string) PrehashAdmission {
+	digest, canonical := PrehashDigest(text)
+	if digest == "" {
+		return PrehashAdmission{Reason: PrehashRejectEmpty}
+	}
+	return PrehashAdmission{Digest: digest, RuneLen: utf8.RuneCountInString(canonical), Preview: prehashPreview(canonical),
+		Admitted: true, Reason: PrehashAdmitRoot}
+}
 
 // EvaluatePrehashAdmission decides whether a confirmed violation may enter the
 // global list automatically. The guardrail is explicit: only a self-contained
