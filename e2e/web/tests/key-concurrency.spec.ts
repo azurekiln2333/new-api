@@ -301,3 +301,63 @@ for (const type of [1, 57]) {
     }
   })
 }
+
+test('channel details lists every Key against its real pool on a shared-limited channel', async ({ page }) => {
+  await loginAsRoot(page)
+  const channelName = `e2e-key-pools-${Date.now()}`
+  const created = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
+    method: 'POST',
+    data: {
+      mode: 'multi_to_single',
+      multi_key_mode: 'random',
+      channel: {
+        name: channelName,
+        type: 1,
+        key: 'e2e-pool-inherited\ne2e-pool-zero\ne2e-pool-independent',
+        models: 'gpt-6-astra',
+        group: 'default',
+        status: 1,
+        setting: JSON.stringify({ max_concurrent_requests: 10 }),
+      },
+    },
+  })
+  const channelId = created.data?.ids[0]
+  if (!channelId) throw new Error('The key-pool channel was not created')
+  try {
+    const initial = await apiRequest<{ keys: KeyCapacity[] }>(page, '/api/channel/multi_key/manage', {
+      method: 'POST', data: { channel_id: channelId, action: 'get_key_status' },
+    })
+    const keys = [...(initial.data?.keys ?? [])].sort((a, b) => a.index - b.index)
+    if (keys.length !== 3) throw new Error('The fixture needs three stable Keys')
+    const [inherited, explicitZero, independent] = keys
+    for (const [key, limit] of [[explicitZero, 0], [independent, 1]] as const) {
+      const result = await apiRequest<{ success: boolean }>(page, '/api/channel/multi_key/manage', {
+        method: 'POST',
+        data: {
+          channel_id: channelId, action: 'set_key_concurrency',
+          key_entry_id: key.id, expected_rev: key.rev, max_concurrent_requests: limit,
+        },
+      })
+      expect(result).toMatchObject({ success: true })
+    }
+    await page.addInitScript(() => {
+      window.localStorage.setItem('channels:view-mode', 'card')
+      window.localStorage.setItem('channel-status-filter', 'all')
+    })
+    await page.goto(`/channels/?filter=${channelName}`)
+    const card = page.locator(`[data-sortable-id="channel:${channelId}"]`)
+    await card.getByRole('button', { name: channelName, exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: channelName, exact: true })
+    const summary = drawer.getByRole('region', { name: 'Concurrency', exact: true })
+    await expect(summary.locator('[data-concurrency-shared]')).toHaveText('0')
+    const list = drawer.locator('[data-key-concurrency-list]')
+    await expect(list.locator('[data-key-concurrency-row]')).toHaveCount(3)
+    await expect(list.locator(`[data-key-concurrency-row="${inherited.id}"]`)).toContainText('Shared pool')
+    await expect(list.locator(`[data-key-concurrency-row="${inherited.id}"] [data-key-concurrency-value]`)).toHaveText('0 / 10')
+    await expect(list.locator(`[data-key-concurrency-row="${explicitZero.id}"]`)).not.toContainText('Shared pool')
+    await expect(list.locator(`[data-key-concurrency-row="${explicitZero.id}"] [data-key-concurrency-value]`)).toHaveText('0 / ∞')
+    await expect(list.locator(`[data-key-concurrency-row="${independent.id}"] [data-key-concurrency-value]`)).toHaveText('0 / 1')
+  } finally {
+    await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+  }
+})

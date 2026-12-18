@@ -30,7 +30,10 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import type { ChannelConcurrencyEntry } from '../types'
+import type {
+  ChannelConcurrencyEntry,
+  ChannelConcurrencyKeyEntry,
+} from '../types'
 
 export type ChannelConcurrencyContextValue = {
   entriesById: Record<number, ChannelConcurrencyEntry>
@@ -79,6 +82,23 @@ export function useChannelConcurrencyReading(
     sampleTime: entry.sample_time,
     stale: context.stale,
     refreshFailed: context.refreshFailed,
+  }
+}
+
+/** Per-Key readings of one channel's shared sample, keyed by stable entry ID. */
+export function useChannelConcurrencyKeyReadings(channelId: number | null): {
+  shared: number | null | undefined
+  keys: Record<string, ChannelConcurrencyKeyEntry>
+  pending: boolean
+} {
+  const context = useContext(ChannelConcurrencyContext)
+  const entry = channelId === null ? undefined : context.entriesById[channelId]
+  const keys: Record<string, ChannelConcurrencyKeyEntry> = {}
+  for (const key of entry?.keys ?? []) keys[key.id] = key
+  return {
+    shared: entry ? (entry.shared ?? null) : undefined,
+    keys,
+    pending: !entry && context.isPending,
   }
 }
 

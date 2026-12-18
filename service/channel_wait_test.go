@@ -67,8 +67,13 @@ func channelWaitTestEntry(userID int, candidates ...ChannelWaitCandidate) *chann
 }
 
 func dispatchChannelWaitTest(c *channelWaitCoordinator) {
+	admitReady := true
+	if c.client == nil {
+		localChannelIdle.Lock()
+		defer localChannelIdle.Unlock()
+	}
 	c.mu.Lock()
-	diagnostics := c.dispatchLocked(time.Now())
+	diagnostics := c.dispatchLocked(time.Now(), admitReady)
 	c.mu.Unlock()
 	logChannelWaitDispatchFailures(diagnostics)
 }
@@ -393,6 +398,7 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 		result <- channelWaitResult{grant: grant, err: apiErr}
 	}()
 	<-c.wake
+	localChannelIdle.Lock()
 	c.mu.Lock()
 	require.Len(t, c.entries, 1)
 	entry := c.entries[0]
@@ -404,6 +410,7 @@ func TestChannelWaitCancellationAfterGrantReturnsSlot(t *testing.T) {
 	c.entries = nil
 	entry.result <- channelWaitResult{grant: grant}
 	c.mu.Unlock()
+	localChannelIdle.Unlock()
 	got := <-result
 	assert.Nil(t, got.grant)
 	require.NotNil(t, got.err)
@@ -980,7 +987,7 @@ func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
 			t.Cleanup(func() { fault.failCleanup.Store(false); fault.lostReply.Store(false) })
 
 			coordinator.mu.Lock()
-			diagnostics := coordinator.dispatchLocked(time.Now())
+			diagnostics := coordinator.dispatchLocked(time.Now(), true)
 			coordinator.mu.Unlock()
 			logChannelWaitDispatchFailures(diagnostics)
 
@@ -1027,7 +1034,7 @@ func TestChannelWaitPoolGrantLostReplyRetriesExactCleanup(t *testing.T) {
 		t.Cleanup(func() { fault.failCleanup.Store(false); fault.failBefore.Store(false) })
 
 		coordinator.mu.Lock()
-		diagnostics := coordinator.dispatchLocked(time.Now())
+		diagnostics := coordinator.dispatchLocked(time.Now(), true)
 		coordinator.mu.Unlock()
 		logChannelWaitDispatchFailures(diagnostics)
 
@@ -1150,7 +1157,7 @@ func TestChannelWaitPoolMoveConfirmedRedispatchesHead(t *testing.T) {
 	})
 
 	coordinator.mu.Lock()
-	diagnostics := coordinator.dispatchLocked(time.Now())
+	diagnostics := coordinator.dispatchLocked(time.Now(), true)
 	coordinator.mu.Unlock()
 	logChannelWaitDispatchFailures(diagnostics)
 
@@ -1250,7 +1257,7 @@ func TestChannelWaitOrdinaryGrantLostReplyRetriesExactCleanup(t *testing.T) {
 			t.Cleanup(func() { fault.failCleanup.Store(false); fault.failPipeline.Store(false); fault.lostReply.Store(false) })
 
 			coordinator.mu.Lock()
-			diagnostics := coordinator.dispatchLocked(time.Now())
+			diagnostics := coordinator.dispatchLocked(time.Now(), true)
 			coordinator.mu.Unlock()
 			logChannelWaitDispatchFailures(diagnostics)
 
@@ -1308,7 +1315,7 @@ func TestChannelWaitPoolWaiterIsolatedFromOrdinaryLocalDispatch(t *testing.T) {
 	coordinator.entries = []*channelWaitEntry{entry}
 
 	coordinator.mu.Lock()
-	coordinator.dispatchLocked(time.Now())
+	coordinator.dispatchLocked(time.Now(), true)
 	coordinator.mu.Unlock()
 
 	select {

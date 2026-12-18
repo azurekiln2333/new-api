@@ -13,6 +13,7 @@ import {
   type ProxyTestResult,
 } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
 import type { ProxyView } from '../types'
 
 type ProxyCheckKind = 'test' | 'quality'
@@ -100,7 +101,7 @@ export function ProxyCheckDialog(props: {
     >
       <div className='space-y-4'>
         <p className='text-muted-foreground text-sm break-all'>
-          {proxy.name} · {proxy.host}:{proxy.port}
+          {proxyDisplayTitle(proxy)} · {proxyEndpointLabel(proxy)}
         </p>
         {error && (
           <p role='alert' className='text-destructive text-sm'>

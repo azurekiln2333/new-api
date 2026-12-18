@@ -6,6 +6,10 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
+import {
+  isManagedEngineListener,
+  proxyEndpointLabel,
+} from '../lib/proxy-display'
 import type { ProxyView } from '../types'
 
 export function ProxyDetailsDialog(props: {
@@ -16,6 +20,10 @@ export function ProxyDetailsDialog(props: {
   const proxy = props.proxy
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const status = t(proxyAvailabilityLabel(proxy))
+  const managed = isManagedEngineListener(proxy)
+  const displayName = managed
+    ? t('Engine listener #{{id}}', { id: proxy.node_id ?? 0 })
+    : proxy.name
   return (
     <Dialog
       open
@@ -28,7 +36,7 @@ export function ProxyDetailsDialog(props: {
       <dl className='grid gap-4 sm:grid-cols-2'>
         <div>
           <dt className='text-muted-foreground text-xs'>{t('Name')}</dt>
-          <dd className='mt-1 font-medium'>{proxy.name}</dd>
+          <dd className='mt-1 font-medium'>{displayName}</dd>
         </div>
         <div>
           <dt className='text-muted-foreground text-xs'>{t('Status')}</dt>
@@ -37,11 +45,9 @@ export function ProxyDetailsDialog(props: {
         <div>
           <dt className='text-muted-foreground text-xs'>{t('Proxy')}</dt>
           <dd className='mt-1 flex items-center gap-1 font-mono text-sm break-all'>
-            <span>
-              {proxy.host}:{proxy.port}
-            </span>
+            <span>{proxyEndpointLabel(proxy)}</span>
             <CopyButton
-              value={`${proxy.host}:${proxy.port}`}
+              value={proxyEndpointLabel(proxy)}
               aria-label={t('Copy proxy address')}
             />
           </dd>
@@ -122,7 +128,11 @@ export function ProxyDetailsDialog(props: {
         </div>
       </dl>
       <p className='text-muted-foreground text-xs'>
-        {t('No credentials are returned by this page.')}
+        {managed
+          ? t(
+              'Generated from a node subscription and managed by the proxy engine.'
+            )
+          : t('No credentials are returned by this page.')}
       </p>
     </Dialog>
   )

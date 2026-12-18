@@ -811,6 +811,10 @@ func newResponsesEncryptedResumeFixture(t *testing.T, cached bool, retries int, 
 	db, logDB := model.DB, model.LOG_DB
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.Ability{}, &model.QuotaData{}))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}))
+	// The memory cache outlives one fixture database. Restore it after each
+	// test so a cached pass cannot leak into the next uncached fixture.
+	previousMemoryCache := common.MemoryCacheEnabled
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousMemoryCache })
 	// Exercise the real startup migration, not a test-only version of the new
 	// affinity schema. The baseline still compiles and fails on HTTP behavior.
 	common.IsMasterNode = true
@@ -2927,4 +2931,488 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 			assert.NotContains(t, fields, "upstream_error")
 		})
 	}
+}
+
+// TestModelKeyRouteUnlimitedHTTP pins the saved first Key across the ordinary,
+// pinned, strict and explicit-zero pool modes, both with and without the memory
+// cache. It verifies the credential actually sent upstream, the stable
+// allocation ID, that a saved order never advances the polling cursor, and the
+// ordinary failover from the saved A2 to the next planned channel C1.
+func TestModelKeyRouteUnlimitedHTTP(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		for _, mode := range []string{"ordinary", "pin", "strict", "explicit-zero"} {
+			t.Run(fmt.Sprintf("cache=%t/%s", cached, mode), func(t *testing.T) {
+				fixture := newResponsesEncryptedResumeFixture(t, cached, 0, false)
+				a := &fixture.channels[0]
+				a.SetSetting(kitdto.ChannelSettings{})
+				if mode == "explicit-zero" {
+					a.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+					require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("id = ?", a.KeyEntryIDs[1]).Update("max_concurrent_requests", 0).Error)
+				} else {
+					a.ChannelInfo.MultiKeyMode = ""
+				}
+				require.NoError(t, fixture.db.Model(a).Updates(map[string]any{"setting": a.Setting, "channel_info": a.ChannelInfo}).Error)
+				b := &fixture.channels[1]
+				require.NoError(t, fixture.db.Model(b).Update("priority", int64(100)).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", b.Id).Update("priority", int64(100)).Error)
+				if mode == "strict" {
+					operation_setting.GetChannelAffinitySetting().Rules[0].SessionMode = "strict"
+				}
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				first := channelCapacityAllocationForTest(t, a.Id, 1)
+				if mode == "explicit-zero" {
+					require.Equal(t, common.GetPointer(0), first.MaxConcurrentRequests)
+				} else {
+					require.Nil(t, first.MaxConcurrentRequests)
+				}
+				order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+				require.NoError(t, err)
+				second := fixture.channels[2].KeyEntryIDs[0]
+				ids := []int64{first.EntryID, second, a.KeyEntryIDs[0], b.KeyEntryIDs[0]}
+				saved, err := model.SaveModelKeyRouteOrder(order.Model, order.Group, order.Revision, ids)
+				require.NoError(t, err)
+				require.Equal(t, first.EntryID, saved.Items[0].EntryID)
+				var dispatchedID int64
+				engine := gin.New()
+				engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
+					if mode == "pin" || mode == "explicit-zero" {
+						service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: a.Id, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
+					}
+				}, middleware.Distribute(), func(c *gin.Context) {
+					Relay(c, types.RelayFormatOpenAIResponses)
+					dispatchedID = c.GetInt64("channel_key_entry_id")
+				})
+				body, err := common.Marshal(map[string]any{"model": order.Model, "input": "begin", "prompt_cache_key": fixture.session})
+				require.NoError(t, err)
+				failoverAttempts := 3
+				if mode != "ordinary" {
+					// A pinned or explicitly bound Key does not fail over: one
+					// attempt reaches the constrained channel's first serving Key.
+					failoverAttempts = 1
+				}
+				for attempt := range 4 {
+					if attempt >= failoverAttempts {
+						break
+					}
+					failover := attempt == 2
+					if failover {
+						fixture.failure = "ordinary"
+						common.RetryTimes = 1
+						require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400,500-599"))
+					}
+					request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+					request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+					request.Header.Set("Content-Type", "application/json")
+					response := httptest.NewRecorder()
+					engine.ServeHTTP(response, request)
+					require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+					if failover {
+						require.Len(t, fixture.calls, 2)
+						assert.Equal(t, "Bearer r46-A2", (<-fixture.calls).authorization)
+						assert.Equal(t, "Bearer r46-C1", (<-fixture.calls).authorization)
+						assert.Equal(t, second, dispatchedID)
+						continue
+					}
+					require.Len(t, fixture.calls, 1)
+					call := <-fixture.calls
+					assert.Equal(t, 0, call.channel)
+					switch mode {
+					case "pin", "explicit-zero":
+						assert.Equal(t, "Bearer r46-A1", call.authorization)
+						assert.Equal(t, a.KeyEntryIDs[0], dispatchedID)
+					default:
+						assert.Equal(t, first.EntryID, dispatchedID)
+						assert.Equal(t, "Bearer r46-A2", call.authorization)
+					}
+				}
+			})
+		}
+	}
+}
+
+// enableChannelBudgetLedger arms the budget ledger for a fixture and restores
+// its activation marker and ledger rows on cleanup.
+func enableChannelBudgetLedger(t *testing.T, fixture *responsesEncryptedResumeFixture) {
+	t.Helper()
+	require.NoError(t, model.MigrateChannelBudgets(fixture.db))
+	// An activated ledger is remembered per database handle; drop this handle's
+	// entry so the fixture can decide its own activation state.
+	model.ResetChannelBudgetActivationForTest(fixture.db)
+	var previousMarker model.Option
+	markerErr := fixture.db.Where(map[string]any{"key": "internal.channel_budget.active_v1"}).Take(&previousMarker).Error
+	markerExisted := markerErr == nil
+	require.True(t, markerExisted || errors.Is(markerErr, gorm.ErrRecordNotFound), "read the fixture's prior budget activation state")
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "true")
+	require.NoError(t, model.InitializeChannelBudgets())
+	t.Cleanup(func() {
+		var reservationIDs []int64
+		require.NoError(t, fixture.db.Model(&model.ChannelBudgetReservation{}).Where("user_id = ?", fixture.user.Id).Pluck("id", &reservationIDs).Error)
+		if len(reservationIDs) > 0 {
+			require.NoError(t, fixture.db.Where("reservation_id IN ?", reservationIDs).Delete(&model.ChannelBudgetReservationItem{}).Error)
+		}
+		require.NoError(t, fixture.db.Where("user_id = ?", fixture.user.Id).Delete(&model.ChannelBudgetReservation{}).Error)
+		for _, channel := range fixture.channels {
+			require.NoError(t, fixture.db.Where("scope_type = ? AND scope_id = ?", model.BudgetScopeChannel, channel.Id).Delete(&model.ChannelBudgetOperation{}).Error)
+			require.NoError(t, fixture.db.Where("channel_id = ?", channel.Id).Delete(&model.ChannelBudgetAccount{}).Error)
+		}
+		if markerExisted {
+			require.NoError(t, fixture.db.Model(&model.Option{}).Where("key = ?", previousMarker.Key).Update("value", previousMarker.Value).Error)
+		} else {
+			require.NoError(t, fixture.db.Where(map[string]any{"key": "internal.channel_budget.active_v1"}).Delete(&model.Option{}).Error)
+		}
+	})
+}
+
+// budgetReplacementFixture builds a three-Key fixed channel A whose plan order
+// is the supplied keys (2nd, 3rd, 1st) plus an ordinary sibling B at higher
+// priority. Channel A keeps per-Key concurrency overrides; B is the fallback
+// for unrestricted requests. The caller owns cleanup through t.
+func budgetReplacementFixture(t *testing.T, planKeys []string) (*responsesEncryptedResumeFixture, *model.Channel, *model.Channel, []model.ChannelAllocation) {
+	t.Helper()
+	fixture := newResponsesEncryptedResumeFixture(t, false, 0, false)
+	a := &model.Channel{Name: "budget-A", Type: constant.ChannelTypeOpenAI, Key: "r46-A2\nr46-A3\nr46-A1",
+		BaseURL: fixture.channels[0].BaseURL, Models: "gpt-r46-resume", Group: "default", Status: common.ChannelStatusEnabled,
+		Priority: common.GetPointer(int64(5)), AutoBan: common.GetPointer(0),
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeyMode: constant.MultiKeyModePolling}}
+	a.SetSetting(kitdto.ChannelSettings{})
+	require.NoError(t, a.Insert())
+	t.Cleanup(func() { assert.NoError(t, fixture.db.Delete(&model.Channel{}, a.Id).Error) })
+	// Insert migrates the three key lines into stable allocation rows.
+	a, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), a.Id)
+	require.NoError(t, err)
+	require.Len(t, a.KeyEntryIDs, 3, "insert migrated each key line")
+	require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Delete(&model.Ability{}).Error)
+	require.NoError(t, fixture.db.Model(&model.Channel{}).Where("id = ?", fixture.channels[0].Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[0].Id).Update("enabled", false).Error)
+	b := &fixture.channels[1]
+	require.NoError(t, fixture.db.Model(b).Update("priority", int64(100)).Error)
+	require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", b.Id).Update("priority", int64(100)).Error)
+	require.NoError(t, fixture.db.Model(&model.Channel{}).Where("id = ?", fixture.channels[2].Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", fixture.channels[2].Id).Update("enabled", false).Error)
+	enableChannelBudgetLedger(t, fixture)
+	fixture.calls = make(chan responsesEncryptedResumeCall, 8)
+	for index := range fixture.channels {
+		i := index
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			fixture.calls <- responsesEncryptedResumeCall{channel: i, authorization: r.Header.Get("Authorization")}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"budget-ok","object":"response","status":"completed","model":"gpt-r46-resume","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+		}))
+		t.Cleanup(upstream.Close)
+		require.NoError(t, fixture.db.Model(&model.Channel{}).Where("id = ?", fixture.channels[i].Id).Update("base_url", upstream.URL).Error)
+	}
+	upstreamA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		fixture.calls <- responsesEncryptedResumeCall{channel: 3, authorization: r.Header.Get("Authorization")}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"budget-A","object":"response","status":"completed","model":"gpt-r46-resume","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}))
+	t.Cleanup(upstreamA.Close)
+	require.NoError(t, fixture.db.Model(&model.Channel{}).Where("id = ?", a.Id).Update("base_url", upstreamA.URL).Error)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	snapshot, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), a.Id)
+	require.NoError(t, err)
+	a = snapshot
+	order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+	require.NoError(t, err)
+	byKey := make(map[string]int64, len(snapshot.KeyEntryIDs))
+	for position := range snapshot.KeyEntryIDs {
+		alloc, ok := snapshot.ChannelAllocationByPosition(position)
+		if ok {
+			byKey[alloc.Key] = alloc.EntryID
+		}
+	}
+	ids := make([]int64, 0, len(order.Items))
+	for _, key := range planKeys {
+		id, ok := byKey[key]
+		require.True(t, ok, "planned key %q is selectable: keys=%v", key, snapshot.GetKeys())
+		ids = append(ids, id)
+	}
+	for _, item := range order.Items {
+		if !slices.Contains(ids, item.EntryID) {
+			ids = append(ids, item.EntryID)
+		}
+	}
+	_, err = model.SaveModelKeyRouteOrder(order.Model, order.Group, order.Revision, ids)
+	require.NoError(t, err)
+	order, err = model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+	require.NoError(t, err)
+	_ = order
+	planned := make([]model.ChannelAllocation, 0, len(planKeys))
+	for _, id := range ids[:len(planKeys)] {
+		for position := range snapshot.KeyEntryIDs {
+			alloc, ok := snapshot.ChannelAllocationByPosition(position)
+			if ok && alloc.EntryID == id {
+				planned = append(planned, alloc)
+			}
+		}
+	}
+	require.Len(t, planned, len(planKeys))
+	for i, key := range planKeys {
+		require.Equal(t, key, planned[i].Key)
+	}
+	return fixture, a, b, planned
+}
+
+func sendBudgetRequest(t *testing.T, fixture *responsesEncryptedResumeFixture, pinChannelID int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	engine := gin.New()
+	engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
+		if pinChannelID > 0 {
+			service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: pinChannelID, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
+		}
+	}, middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAIResponses) })
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	return response
+}
+
+// TestBudgetReplacementAdmitsReplacementKeyOnFreshContext covers the two
+// replacement pools:
+//   - shared: A2 and A1 inherit the channel pool limit 1. A2's budget refusal
+//     releases its slot before A1 is admitted, so the replacement is not
+//     blocked by the old holder;
+//   - independent: A3 holds its own pool and a foreign lease occupies it; the
+//     budget refusal walks past the saturated replacement to A1.
+//
+// Both run pinned, with the budget refusal occurring at reservation time and
+// the replacement's reservation running on the new lease context.
+func TestBudgetReplacementAdmitsReplacementKeyOnFreshContext(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		plan    []string
+		shared  bool
+		wantKey string
+	}{
+		{name: "shared pool limit 1", plan: []string{"r46-A2", "r46-A1", "r46-A3"}, shared: true, wantKey: "r46-A3"},
+		{name: "independent pool", plan: []string{"r46-A2", "r46-A3", "r46-A1"}, shared: false, wantKey: "r46-A1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, a, _, planned := budgetReplacementFixture(t, tc.plan)
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000004}`))
+			require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("id = ?", planned[0].EntryID).Update("max_concurrent_requests", 1).Error)
+			require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("id = ?", planned[2].EntryID).Update("max_concurrent_requests", 1).Error)
+			if tc.shared {
+				a.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+				require.NoError(t, fixture.db.Model(&model.Channel{}).Where("id = ?", a.Id).Update("setting", a.Setting).Error)
+			} else {
+				require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("id = ?", planned[1].EntryID).Update("max_concurrent_requests", 1).Error)
+			}
+			require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", a.Id).Update("priority", 100).Error)
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			var foreignLease *service.ChannelCapacityLease
+			if !tc.shared {
+				// The middle planned Key's independent pool is held by another
+				// request while the failing request runs.
+				var leaseErr *types.NewAPIError
+				foreignLease, leaseErr = service.AcquireAllocationChannelCapacity(t.Context(), planned[1])
+				require.Nil(t, leaseErr)
+				require.NotNil(t, foreignLease)
+				defer foreignLease.Release()
+			}
+			// A2 can reserve one unit but the request needs two.
+			_, err := model.SetChannelBudgetLimit(t.Context(), model.BudgetScopeKey, planned[0].EntryID, 0, true, 1)
+			require.NoError(t, err)
+			response := sendBudgetRequest(t, fixture, a.Id, `{"model":"gpt-r46-resume","input":"begin"}`)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			require.Len(t, fixture.calls, 1)
+			call := <-fixture.calls
+			assert.Equal(t, "Bearer "+tc.wantKey, call.authorization)
+			// The accepted attempt is attributed to the replacement allocation.
+			var reservations []model.ChannelBudgetReservation
+			require.NoError(t, fixture.db.Where("user_id = ?", fixture.user.Id).Find(&reservations).Error)
+			require.Len(t, reservations, 1)
+			if tc.shared {
+				assert.Nil(t, foreignLease, "the shared pool holds no foreign lease")
+			} else {
+				require.NotNil(t, foreignLease, "the independent pool case holds a foreign lease")
+			}
+		})
+	}
+}
+
+// TestBudgetPinRefusalWithoutReplacementReturnsServiceUnavailable covers the
+// pin path on a single-Key channel whose only Key has a zero budget while the
+// channel itself still has balance: the request must fail with the budget
+// refusal's own status, refund funding and never dereference a released lease.
+func TestBudgetPinRefusalWithoutReplacementReturnsServiceUnavailable(t *testing.T) {
+	fixture, a, _, planned := budgetReplacementFixture(t, []string{"r46-A2", "r46-A3", "r46-A1"})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000004}`))
+	// Reduce A to a single Key whose budget holds zero of the estimated hold.
+	require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("channel_id = ? AND id <> ?", a.Id, planned[0].EntryID).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	_, err := model.SetChannelBudgetLimit(t.Context(), model.BudgetScopeKey, planned[0].EntryID, 0, true, 0)
+	require.NoError(t, err)
+	response := sendBudgetRequest(t, fixture, a.Id, `{"model":"gpt-r46-resume","input":"begin"}`)
+	require.NotEqual(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Empty(t, fixture.calls, "a refused budget never reaches upstream")
+	require.Eventually(t, func() bool {
+		var user model.User
+		require.NoError(t, fixture.db.First(&user, fixture.user.Id).Error)
+		return user.Quota == 1000
+	}, 3*time.Second, 10*time.Millisecond, "a refused attempt refunds the funding hold")
+}
+
+// TestModelKeyRouteUnlimitedFirstAttemptHTTP covers the first-attempt routing
+// path (no failover, no retry budget) for an unlimited allocation: the
+// selected Key's concurrency slot stays unlimited in every routing mode, so a
+// successful request is admitted and dispatched exactly once and never
+// inherits a channel-level limit.
+func TestModelKeyRouteUnlimitedFirstAttemptHTTP(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		for _, mode := range []string{"ordinary", "pin", "strict", "explicit-zero"} {
+			t.Run(fmt.Sprintf("cache=%t/%s", cached, mode), func(t *testing.T) {
+				fixture := newResponsesEncryptedResumeFixture(t, cached, 0, false)
+				require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-r46-resume":0.000004}`))
+				a := &fixture.channels[0]
+				a.SetSetting(kitdto.ChannelSettings{})
+				if mode == "explicit-zero" {
+					a.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+					require.NoError(t, fixture.db.Model(&model.ChannelKeyEntry{}).Where("id = ?", a.KeyEntryIDs[1]).Update("max_concurrent_requests", 0).Error)
+				} else {
+					a.ChannelInfo.MultiKeyMode = ""
+				}
+				require.NoError(t, fixture.db.Model(a).Updates(map[string]any{"setting": a.Setting, "channel_info": a.ChannelInfo}).Error)
+				b := &fixture.channels[1]
+				require.NoError(t, fixture.db.Model(b).Update("priority", int64(100)).Error)
+				require.NoError(t, fixture.db.Model(&model.Ability{}).Where("channel_id = ?", b.Id).Update("priority", int64(100)).Error)
+				if mode == "strict" {
+					operation_setting.GetChannelAffinitySetting().Rules[0].SessionMode = "strict"
+				}
+				require.NoError(t, model.ReloadChannelCache(t.Context()))
+				first := channelCapacityAllocationForTest(t, a.Id, 1)
+				if mode == "explicit-zero" {
+					require.Equal(t, common.GetPointer(0), first.MaxConcurrentRequests)
+				} else {
+					require.Nil(t, first.MaxConcurrentRequests)
+				}
+				order, err := model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+				require.NoError(t, err)
+				currentIDs := make([]int64, 0, len(order.Items))
+				for _, item := range order.Items {
+					currentIDs = append(currentIDs, item.EntryID)
+				}
+				for _, wanted := range []int64{first.EntryID, a.KeyEntryIDs[0], b.KeyEntryIDs[0]} {
+					if !slices.Contains(currentIDs, wanted) {
+						currentIDs = append(currentIDs, wanted)
+					}
+				}
+				// Put the unlimited first Key ahead of every other candidate so
+				// the ordinary path selects it ahead of the higher-priority B.
+				ordered := make([]int64, 0, len(currentIDs)+1)
+				ordered = append(ordered, first.EntryID)
+				for _, id := range currentIDs {
+					if id != first.EntryID {
+						ordered = append(ordered, id)
+					}
+				}
+				_, err = model.SaveModelKeyRouteOrder(order.Model, order.Group, order.Revision, ordered)
+				require.NoError(t, err)
+				var dispatchedID int64
+				engine := gin.New()
+				engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
+					if mode == "pin" || mode == "explicit-zero" {
+						service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: a.Id, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
+					}
+				}, middleware.Distribute(), func(c *gin.Context) {
+					Relay(c, types.RelayFormatOpenAIResponses)
+					dispatchedID = c.GetInt64("channel_key_entry_id")
+				})
+				body, err := common.Marshal(map[string]any{"model": order.Model, "input": "begin", "prompt_cache_key": fixture.session})
+				require.NoError(t, err)
+				request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+				request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, request)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Len(t, fixture.calls, 1)
+				call := <-fixture.calls
+				assert.Equal(t, 0, call.channel)
+				switch mode {
+				case "pin", "explicit-zero":
+					// RouteKeyOrder does not drive a pinned or explicitly bound Key:
+					// the constrained channel's own first serving Key is used.
+					assert.Equal(t, "Bearer r46-A1", call.authorization)
+					assert.Equal(t, a.KeyEntryIDs[0], dispatchedID)
+				default:
+					assert.Equal(t, "Bearer r46-A2", call.authorization)
+					assert.Equal(t, first.EntryID, dispatchedID)
+				}
+			})
+		}
+	}
+}
+
+// TestAutoPinWaitUsesRoutedGroup covers the concrete group an auto token
+// resolves to: a pinned request whose token asks for auto must park on the
+// channel wait queue under the group the channel is enabled for (vip), not the
+// literal auto token group, so the budget ledger records the vip group.
+func TestAutoPinWaitUsesRoutedGroup(t *testing.T) {
+	const modelName = "auto-pin-wait-test"
+	require.NoError(t, i18n.Init())
+	user, token := setupResponsesWSRequestTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
+	previousGroups := setting.UserUsableGroups2JSONString()
+	previousMaxGroups := setting.GetMaxTokenAutoGroups()
+	previousRetries, previousLogs := common.RetryTimes, common.LogConsumeEnabled
+	previousCount, previousBatch, previousTimeout := constant.CountToken, common.BatchUpdateEnabled, constant.StreamingTimeout
+	t.Cleanup(func() {
+		common.RetryTimes, common.LogConsumeEnabled = previousRetries, previousLogs
+		constant.CountToken, common.BatchUpdateEnabled, constant.StreamingTimeout = previousCount, previousBatch, previousTimeout
+		_ = setting.UpdateUserUsableGroupsByJSONString(previousGroups)
+		_ = setting.UpdateMaxTokenAutoGroups(fmt.Sprint(previousMaxGroups))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","auto":"Auto"}`))
+	require.NoError(t, setting.UpdateMaxTokenAutoGroups("2"))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(fmt.Sprintf(`{"%s":0.000002}`, modelName)))
+	t.Setenv("CHANNEL_WAIT_TIMEOUT_SECONDS", "2")
+	common.RetryTimes, common.LogConsumeEnabled = 0, false
+	constant.CountToken, common.BatchUpdateEnabled, constant.StreamingTimeout = false, false, 30
+	// The token asks for the auto group, so the concrete group is resolved by
+	// the request's usable auto groups.
+	require.NoError(t, db.Model(token).Updates(map[string]any{"group": "auto", "auto_groups": `["vip"]`}).Error)
+	require.NoError(t, db.Model(user).Update("setting", `{"billing_preference":"wallet_only","quota_warning_enabled":false}`).Error)
+	channel := model.Channel{Name: "auto-pin-wait", Type: constant.ChannelTypeOpenAI, Key: "test-only", Status: common.ChannelStatusEnabled,
+		Models: modelName, Group: "vip", Priority: common.GetPointer(int64(1))}
+	channel.SetSetting(kitdto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(1)})
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(db))
+	var seenGroup string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"auto-pin","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	require.NoError(t, db.Model(&channel).Update("base_url", upstream.URL).Error)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	held, leaseErr := service.AcquireAllocationChannelCapacity(t.Context(), channelCapacityAllocationForTest(t, channel.Id, 0))
+	require.Nil(t, leaseErr)
+	require.NotNil(t, held)
+	defer held.Release()
+	engine := gin.New()
+	engine.POST("/v1/chat/completions", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
+		service.GetChannelConstraints(c).AddPin(dto.ChannelPin{ChannelId: channel.Id, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
+	}, middleware.Distribute(), func(c *gin.Context) {
+		seenGroup = service.ResolvedRoutedGroup(c)
+		Relay(c, types.RelayFormatOpenAI)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`, modelName)))
+	request.Header.Set("Authorization", "Bearer sk-"+token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	go func() {
+		require.Eventually(t, func() bool { return service.ChannelWaitPendingForTest(channel.Id) }, 2*time.Second, 10*time.Millisecond, "the pinned request parks on the channel wait queue")
+		held.Release()
+	}()
+	engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "vip", seenGroup, "the auto token resolves the pinned channel's concrete group")
 }

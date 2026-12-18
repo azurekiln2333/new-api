@@ -290,6 +290,14 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return 1
 `)
 
+// Local accounting is published under two process locks: localChannelCapacity
+// is always taken first, then localChannelPools. localChannelIdle serializes
+// admission and queue registration/dispatch (localChannelIdle ->
+// localChannelCapacity -> localChannelPools); a waiter probe and a local
+// admission hold it, so no path takes localChannelIdle while holding a capacity
+// lock or localChannelWait.mu. Writers that publish a total, a pool count and a
+// Key attribution hold both capacity locks, so a local reader takes the same
+// two locks in the same order and observes every value of one instant.
 var localChannelCapacity = struct {
 	sync.Mutex
 	active        map[int]int
@@ -336,14 +344,31 @@ func hasLostChannelCapacityOwner(channelID int) bool {
 // plus a best-effort shared owner entry, and their telemetry loss is recorded
 // instead of canceling the traffic.
 type ChannelCapacityLease struct {
-	ctx                       context.Context
-	control                   context.Context
-	cancel                    context.CancelCauseFunc
-	once                      sync.Once
-	channelID                 int
-	entryID                   int64
-	pool                      *channelCapacityPool
-	poolKey                   string
+	ctx       context.Context
+	control   context.Context
+	cancel    context.CancelCauseFunc
+	once      sync.Once
+	channelID int
+	entryID   int64
+	pool      *channelCapacityPool
+	poolKey   string
+	// memoryAdmitted marks an attempt published in the local maps: its channel
+	// total, its pool counts and its Key attribution, dropped together by the
+	// final local cleanup.
+	memoryAdmitted bool
+	// localTotal, localDirect, localPool and localKey record exactly which
+	// local slots this lease published, so release returns only what it took:
+	// one channel total, one channel-path slot (directActive), its named pool
+	// slot (pool 0 for an inherited Key, the numbered pool for a positive
+	// Key) and one Key attribution.
+	localTotal  bool
+	localDirect bool
+	localPool   *channelCapacityPool
+	localKey    bool
+	// inheritedUnlimited marks an inherited Key admitted without a limit:
+	// it still spends the channel's shared pool (pool 0) like an inherited Key
+	// on a limited channel. An explicit-zero Key never sets it.
+	inheritedUnlimited        bool
 	poolGeneration            int64
 	policyRelease             func()
 	poolPolicy                *channelPoolPolicy
@@ -440,24 +465,51 @@ func WithChannelCapacityCancellation(ctx context.Context) (context.Context, cont
 	return bound, func() { stop(); cancel(context.Canceled) }
 }
 
-func (l *ChannelCapacityLease) Context() context.Context { return l.ctx }
+func (l *ChannelCapacityLease) Context() context.Context {
+	if l == nil {
+		return context.Background()
+	}
+	return l.ctx
+}
 
 // trackKey keeps only the stable allocation identity, never the credential or
 // Gin context. Redis leases also retain a local identity so a failed shared
 // read can report known live entries as unavailable instead of false zeros.
+// Callers that also publish a channel total, a pool count or the lease's
+// admitted state for local readers hold localChannelCapacity, then
+// localChannelPools, and call the Locked helpers on values no reader can
+// observe yet. No caller invokes this method while holding either lock.
 func (l *ChannelCapacityLease) trackKey(entryID int64) {
 	if entryID <= 0 || l.entryID > 0 {
 		return
 	}
 	l.entryID = entryID
 	localChannelCapacity.Lock()
-	entries := localChannelCapacity.activeEntries[l.channelID]
+	trackKeyLocked(l.channelID, entryID)
+	l.localKey = l.memoryAdmitted
+	localChannelCapacity.Unlock()
+}
+
+// trackKeyLocked adds one Key attribution. The caller holds
+// localChannelCapacity.
+func trackKeyLocked(channelID int, entryID int64) {
+	if entryID <= 0 {
+		return
+	}
+	entries := localChannelCapacity.activeEntries[channelID]
 	if entries == nil {
 		entries = make(map[int64]int)
-		localChannelCapacity.activeEntries[l.channelID] = entries
+		localChannelCapacity.activeEntries[channelID] = entries
 	}
 	entries[entryID]++
-	localChannelCapacity.Unlock()
+}
+
+// dropLocalTotalLocked removes one channel-total holder. The caller holds
+// localChannelCapacity.
+func dropLocalTotalLocked(channelID int) {
+	if localChannelCapacity.active[channelID]--; localChannelCapacity.active[channelID] == 0 {
+		delete(localChannelCapacity.active, channelID)
+	}
 }
 
 // AttributeSelectedKey binds a queued grant after successful channel setup.
@@ -515,10 +567,17 @@ func (l *ChannelCapacityLease) redisOwnerMembers() []any {
 // releaseKey follows the lease's single final cleanup, including an unlimited
 // attempt retained by detached work. Renewal never increments the count.
 func (l *ChannelCapacityLease) releaseKey() {
+	localChannelCapacity.Lock()
+	l.releaseLocalKeyLocked()
+	localChannelCapacity.Unlock()
+}
+
+// releaseLocalKeyLocked drops this lease's stable Key attribution. The caller
+// holds localChannelCapacity.
+func (l *ChannelCapacityLease) releaseLocalKeyLocked() {
 	if l.entryID <= 0 {
 		return
 	}
-	localChannelCapacity.Lock()
 	entries := localChannelCapacity.activeEntries[l.channelID]
 	if remaining := entries[l.entryID] - 1; remaining > 0 {
 		entries[l.entryID] = remaining
@@ -528,12 +587,14 @@ func (l *ChannelCapacityLease) releaseKey() {
 	if len(entries) == 0 {
 		delete(localChannelCapacity.activeEntries, l.channelID)
 	}
-	localChannelCapacity.Unlock()
 }
 
 // Err reports coordination loss separately from client cancellation and from
 // the transport error resulting from canceling an admitted attempt.
 func (l *ChannelCapacityLease) Err() *types.NewAPIError {
+	if l == nil {
+		return nil
+	}
 	var apiErr *types.NewAPIError
 	if l.control != nil && errors.As(context.Cause(l.control), &apiErr) && IsChannelCapacityError(apiErr) {
 		return apiErr
@@ -593,7 +654,6 @@ func (l *ChannelCapacityLease) Release() {
 		l.drained = true
 		l.handleMu.Unlock()
 		defer l.releaseWaitProbe()
-		defer l.releaseKey()
 		if l.policyRelease != nil {
 			defer l.policyRelease()
 		}
@@ -610,15 +670,13 @@ func (l *ChannelCapacityLease) Release() {
 				l.scheduleReleaseCleanup(false, false, channelCapacityRedisErrorClass(err))
 			}
 			_ = l.client.Publish(ctx, channelWaitNotifications, "release").Err()
+			l.releaseLocalMemory()
 			return
 		}
-		localChannelCapacity.Lock()
-		localChannelCapacity.active[l.channelID]--
-		if localChannelCapacity.active[l.channelID] == 0 {
-			delete(localChannelCapacity.active, l.channelID)
-		}
-		localChannelCapacity.Unlock()
-		l.releasePool()
+		// One critical section under the outer capacity lock returns exactly
+		// the local slots this lease published (numbered pool, unpooled
+		// channel-path slot, Key attribution and channel total).
+		l.releaseLocalMemory()
 		localChannelWait.notify()
 	})
 }
@@ -674,21 +732,36 @@ func acquireChannelCapacity(ctx context.Context, channelID int, settings dto.Cha
 		return acquireUnlimitedChannelCapacity(ctx, channelID, entryID), nil
 	}
 	if !common.RedisEnabled {
-		localChannelWait.mu.Lock()
-		defer localChannelWait.mu.Unlock()
+		localChannelIdle.Lock()
+		defer localChannelIdle.Unlock()
 		if localChannelHasWaiters(channelID) {
 			return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 		}
+		// One critical section under the outer capacity lock publishes exactly the
+		// slots this attempt takes: a pooled Key attempt takes its numbered pool
+		// and one channel total; a channel-path attempt takes one unpooled
+		// directActive slot (the channel shared pool) and one channel total, plus
+		// the Key attribution when it carries one.
 		localChannelCapacity.Lock()
-		if localChannelCapacity.active[channelID] >= limit {
+		localChannelPools.Lock()
+		if localChannelPools.poolLimitReachedLocked(channelID, nil, limit) {
+			localChannelPools.Unlock()
 			localChannelCapacity.Unlock()
 			return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 		}
+		try := newChannelCapacityLease(ctx, channelID)
+		try.entryID, try.memoryAdmitted = entryID, true
+		localChannelPools.admitLocked(channelID, nil, nil)
+		try.localDirect = true
 		localChannelCapacity.active[channelID]++
+		try.localTotal = true
+		if entryID > 0 {
+			trackKeyLocked(channelID, entryID)
+			try.localKey = true
+		}
+		localChannelPools.Unlock()
 		localChannelCapacity.Unlock()
-		lease := newChannelCapacityLease(ctx, channelID)
-		lease.trackKey(entryID)
-		return lease, nil
+		return try, nil
 	}
 	// A configured shared coordinator must never degrade into independent
 	// per-process admission, including during startup/reconnection failures.
@@ -721,11 +794,39 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	}
 	// The local owner lifecycle exists in both modes: it is the instance's
 	// sample in memory mode and the last-resort signal when the shared count is
-	// known to be missing this live attempt.
+	// known to be missing this live attempt. The channel total, the pool slot
+	// and the Key attribution are published in one critical section.
+	lease.entryID, lease.memoryAdmitted = entryID, true
 	localChannelCapacity.Lock()
+	localChannelPools.Lock()
+	switch {
+	case lease.pool != nil && lease.pool.entryID > 0:
+		// A positive Key owns its numbered pool.
+		localChannelPools.admitLocked(channelID, lease.pool, &lease.poolKey)
+		lease.localPool = lease.pool
+	case lease.pool == nil:
+		// A channel-path attempt holds one channel-path slot (the shared pool).
+		localChannelPools.admitLocked(channelID, nil, nil)
+		lease.localDirect = true
+	case lease.inheritedUnlimited:
+		// An inherited Key on an unlimited channel still spends the shared
+		// channel pool (pool 0).
+		pool0 := sharedPool(channelID)
+		localChannelPools.admitLocked(channelID, &pool0, &lease.poolKey)
+		lease.localPool = &pool0
+	}
+	wakeWaiters := localChannelCapacity.active[channelID] == 0
 	localChannelCapacity.active[channelID]++
+	lease.localTotal = true
+	if entryID > 0 {
+		trackKeyLocked(channelID, entryID)
+		lease.localKey = true
+	}
+	localChannelPools.Unlock()
 	localChannelCapacity.Unlock()
-	lease.trackKey(entryID)
+	if wakeWaiters && !common.RedisEnabled {
+		localChannelWait.notify()
+	}
 	if !common.RedisEnabled {
 		return lease
 	}
@@ -801,7 +902,6 @@ func (l *ChannelCapacityLease) publishTelemetryMarker() error {
 // write may have registered it even though this gateway never saw a success.
 // Losing telemetry never resurrects a drained owner.
 func (l *ChannelCapacityLease) releaseUnlimited() {
-	defer l.releaseKey()
 	defer l.releaseWaitProbe()
 	if l.policyRelease != nil {
 		defer l.policyRelease()
@@ -837,12 +937,38 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 	} else if lost {
 		removeLostChannelCapacityOwner(l.channelID)
 	}
-	localChannelCapacity.Lock()
-	if remaining := localChannelCapacity.active[l.channelID] - 1; remaining > 0 {
-		localChannelCapacity.active[l.channelID] = remaining
-	} else {
-		delete(localChannelCapacity.active, l.channelID)
+	// Every slot this lease took is returned by releaseLocalMemory: its
+	// numbered pool slot, its unpooled channel-path slot, its Key attribution
+	// and its channel total. In memory mode the caller is released and the
+	// queue woken; in Redis mode the shared owner entry is gone first and the
+	// local shadow slots follow.
+	l.releaseLocalMemory()
+	if !common.RedisEnabled {
+		localChannelWait.notify()
 	}
+}
+
+// releaseLocalMemory returns the local slots this lease published, in one
+// critical section under the outer capacity lock: its named pool slot, its
+// channel-path slot, its Key attribution and its channel total. Slots it
+// never took are not touched, so one holder's release never disturbs another
+// holder of the same Key or the channel.
+func (l *ChannelCapacityLease) releaseLocalMemory() {
+	localChannelCapacity.Lock()
+	localChannelPools.Lock()
+	if l.localPool != nil {
+		localChannelPools.releaseLocked(l.localPool, l.channelID)
+	}
+	if l.localDirect {
+		localChannelPools.releaseLocked(nil, l.channelID)
+	}
+	if l.localKey {
+		l.releaseLocalKeyLocked()
+	}
+	if l.localTotal {
+		dropLocalTotalLocked(l.channelID)
+	}
+	localChannelPools.Unlock()
 	localChannelCapacity.Unlock()
 }
 
@@ -1129,6 +1255,22 @@ func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Clie
 	}
 	lease := newChannelCapacityLease(ctx, channelID)
 	lease.trackKey(entryID)
+	// Shadow the admitted holder in one critical section so a local sample of
+	// this process still sees it when the shared read fails or is incomplete:
+	// one channel total, one Key attribution and one unpooled directActive
+	// slot (the legacy channel path always holds the shared channel pool).
+	localChannelCapacity.Lock()
+	localChannelPools.Lock()
+	localChannelCapacity.active[channelID]++
+	lease.localTotal = true
+	localChannelPools.admitLocked(channelID, nil, nil)
+	lease.localDirect = true
+	if entryID > 0 {
+		trackKeyLocked(channelID, entryID)
+		lease.localKey = true
+	}
+	localChannelPools.Unlock()
+	localChannelCapacity.Unlock()
 	lease.client, lease.key, lease.owner, lease.done = client, key, owner, make(chan struct{})
 	lease.leaseExpiry.Store(acquireStarted.Add(channelCapacityLeaseTTL).UnixNano())
 	go lease.maintain()

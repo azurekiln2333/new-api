@@ -148,7 +148,24 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+export interface AccountPoolBinding {
+  account_id: number
+  priority?: number
+  weight?: number
+  enabled?: boolean
+  models?: string[]
+}
+
+export interface AccountPoolConfig {
+  platform: 'anthropic' | 'openai'
+  account_ids?: number[]
+  bindings?: AccountPoolBinding[]
+  group_names?: string[]
+  sticky_seconds?: number
+}
+
 export interface ChannelSettings {
+  account_pool?: AccountPoolConfig | null
   base_urls?: string[]
   homepage_url?: string
   model_id_case_insensitive?: boolean | null
@@ -162,6 +179,9 @@ export interface ChannelSettings {
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string
+  /** Egress node policy (design-proxy-mihomo-egress.md §4). */
+  egress_node_mode?: 'direct' | 'include' | 'exclude'
+  egress_node_refs?: string[]
   pass_through_body_enabled?: boolean
   responses_websocket_enabled?: boolean
   /** Skips automatic/all-channel health tests; normal traffic is unchanged. */
@@ -813,4 +833,23 @@ export interface ChannelConcurrencyEntry {
   scope: ChannelConcurrencyScope
   /** Coordinator/server clock, Unix milliseconds. */
   sample_time: number
+  /** Shared-pool live count (inherited Keys); null when unavailable. */
+  shared?: number | null
+  /** Per-Key live samples when requested; omitted when not sampled. */
+  keys?: ChannelConcurrencyKeyEntry[]
+}
+
+/**
+ * One stable Key allocation's live reading. `current` is null when unavailable,
+ * never zero. `limit` is the cap of the pool that admits the Key: null for an
+ * unlimited pool (an explicit-zero Key, or a channel shared pool with no
+ * positive limit). `pool` is "key" for an independent pool (positive
+ * max_concurrent_requests), "unlimited" for an explicit-zero Key, and "shared"
+ * for an inherited Key that consumes the channel's shared pool.
+ */
+export interface ChannelConcurrencyKeyEntry {
+  id: string
+  current: number | null
+  limit: number | null
+  pool: 'key' | 'shared' | 'unlimited'
 }

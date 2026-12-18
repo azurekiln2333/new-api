@@ -194,7 +194,7 @@ func (l *ChannelCapacityLease) waitBusyRedisKey() string {
 // Pool candidates retain the exact stable allocation they reserved. The limit
 // is resolved by the same policy guard as immediate admission; the queue never
 // reserves a channel and redraws a different Key after granting it.
-func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*channelWaitEntry {
+func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time, admitReady bool) []*channelWaitEntry {
 	var pending, legacy []*channelWaitEntry
 	blocked := make(map[channelCapacityPool]bool)
 	attempts := make(map[*channelWaitEntry]*channelPoolWaitAttempt)
@@ -212,6 +212,12 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 	for _, entry := range c.entries {
 		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
+			continue
+		}
+		if c.client == nil && !admitReady {
+			// The dispatch loop could not take localChannelIdle; keep every
+			// candidate list untouched and retry on the next dispatch.
+			pending = append(pending, entry)
 			continue
 		}
 		if entry.ctx.Err() != nil {
@@ -260,7 +266,14 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				if gate != nil && (gate.probe != "" || now.Before(gate.until)) {
 					continue
 				}
-				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
+				if !admitReady {
+					// No localChannelIdle: do not touch candidates or admit.
+					apiErr = nil
+					break
+				}
+				// A probe here runs under c.mu; it may take localChannelIdle only
+				// when the queue loop already holds it for this dispatch.
+				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true, admitReady)
 				if err != nil {
 					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
 						apiErr = err
@@ -496,20 +509,39 @@ func (c *channelWaitCoordinator) finishRedisPoolWaitReschedule(entry *channelWai
 		lease.waitProbeOwner = owner
 		lease.probeExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())
 	}
-	lease.trackKey(reserved.allocation.EntryID)
+	lease.entryID = reserved.allocation.EntryID
+	// Local shadow slots are registered for both limited and unlimited queued
+	// Redis grants, exactly the ones releaseLocalMemory returns: a channel
+	// total, the Key attribution and the pool slot that holds this attempt:
+	// the numbered pool for a positive Key, pool 0 for an inherited Key
+	// (limited or unlimited channel), and none for an explicit-zero Key.
+	localChannelCapacity.Lock()
+	localChannelPools.Lock()
+	localChannelCapacity.active[lease.channelID]++
+	lease.localTotal = true
+	switch {
+	case reserved.limit > 0 && reserved.pool.entryID > 0:
+		localChannelPools.admitLocked(lease.channelID, lease.pool, &lease.poolKey)
+		lease.localPool = lease.pool
+	case reserved.limit > 0 || reserved.allocation.MaxConcurrentRequests == nil:
+		pool0 := sharedPool(lease.channelID)
+		localChannelPools.admitLocked(lease.channelID, &pool0, &lease.poolKey)
+		lease.localPool = &pool0
+	}
+	trackKeyLocked(lease.channelID, lease.entryID)
+	lease.localKey = true
+	localChannelPools.Unlock()
+	localChannelCapacity.Unlock()
 	if reserved.limit == 0 {
 		lease.unlimited, lease.handles = true, 1
 		lease.markerKey = channelCapacityMarkerKey(lease.channelID)
 		lease.telemetryRegistered = true
 		lease.ctx = context.WithValue(lease.ctx, channelCapacityContextKey{}, (*ChannelCapacityLease)(nil))
 		lease.ctx = context.WithValue(lease.ctx, channelCapacityUnlimitedKey{}, lease)
-		localChannelCapacity.Lock()
-		localChannelCapacity.active[lease.channelID]++
-		localChannelCapacity.Unlock()
 		go lease.maintainUnlimited()
-	} else {
-		go lease.maintain()
+		return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil
 	}
+	go lease.maintain()
 	return &ChannelWaitGrant{ChannelID: reserved.pool.channelID, Lease: lease, Allocation: reserved.allocation}, nil
 }
 

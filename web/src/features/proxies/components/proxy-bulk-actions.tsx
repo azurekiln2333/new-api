@@ -128,7 +128,7 @@ export function ProxyBulkActions(props: { table: Table<ProxyView> }) {
         )}
         {selected.some((proxy) => proxy.node_id !== null) && (
           <p className='text-muted-foreground text-sm'>
-            {t('mihomo listeners cannot be deleted from this list.')}
+            {t('Managed engine listeners cannot be deleted from this list.')}
           </p>
         )}
       </ConfirmDialog>

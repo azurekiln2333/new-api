@@ -48,6 +48,14 @@ import {
   isValidChannelHttpUrl,
   supportsChannelUpstreamPool,
 } from './channel-utils'
+import {
+  type EgressNodeMode,
+  type EgressPolicyIssue,
+  MAX_EGRESS_NODE_REFS,
+  buildEgressSettingJSONField,
+  egressPolicyIssue,
+  parseChannelSettingPolicy,
+} from './egress-node-policy'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -317,6 +325,13 @@ export const channelFormSchema = z
       .string()
       .optional()
       .refine(isOptionalProxyURL, ERROR_MESSAGES.INVALID_PROXY),
+    egress_node_mode: z.enum(['direct', 'include', 'exclude']).optional(),
+    egress_node_refs: z.array(z.string()).max(MAX_EGRESS_NODE_REFS).optional(),
+    egress_policy_touched: z.boolean().optional(),
+    // Raw stored policy (unmodified by form normalization) so an invalid
+    // legacy record is surfaced and never rewritten as direct merely by
+    // opening and saving the channel.
+    egress_policy_raw: z.string().optional(),
     http_protocol: z.enum(['auto', 'http1']).optional(),
     http2_connection_shards: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
@@ -595,6 +610,31 @@ export const channelFormSchema = z
       )
     }
 
+    const egressTouched = data.egress_policy_touched === true
+    // One touched rule drives both the form error display and this submit
+    // check: a touched form is validated from the visible selection in every
+    // mode (direct with refs included); an untouched legacy record is validated
+    // from its raw stored policy when that policy is present (invalid legacy
+    // records are never rewritten as direct), while a setting without either
+    // egress field is a valid unconfigured direct channel.
+    let egressIssue: EgressPolicyIssue | null = null
+    if (egressTouched) {
+      egressIssue = egressPolicyIssue({
+        mode: data.egress_node_mode as EgressNodeMode,
+        refs: data.egress_node_refs ?? [],
+      })
+    } else if (data.egress_policy_raw) {
+      egressIssue = parseChannelSettingPolicy(data.egress_policy_raw).issue
+    }
+    if (egressIssue) {
+      const detail = egressIssue.detail ?? egressIssue.value
+      ctx.addIssue({
+        code: 'custom',
+        path: ['egress_node_refs'],
+        message: detail ? `${egressIssue.key}: ${detail}` : egressIssue.key,
+      })
+    }
+
     const protocol = normalizeHttpProtocol(data.http_protocol)
     const shards = data.http2_connection_shards ?? 1
     if (shards < 1 || shards > MAX_HTTP2_CONNECTION_SHARDS) {
@@ -613,7 +653,19 @@ export const channelFormSchema = z
     }
   })
 
+export class EgressPolicyValidationError extends Error {
+  issue: EgressPolicyIssue
+  constructor(issue: EgressPolicyIssue) {
+    super(issue.key)
+    this.name = 'EgressPolicyValidationError'
+    this.issue = issue
+  }
+}
+
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
+/** The three modes the form can hold; legacy/unknown stored values stay only
+ * in `egress_policy_raw` until the admin corrects or the save is rejected. */
+export type ChannelFormEgressMode = 'direct' | 'include' | 'exclude'
 
 // ============================================================================
 // Default Form Values
@@ -660,6 +712,10 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   force_format: false,
   thinking_to_content: false,
   proxy: '',
+  egress_node_mode: 'direct',
+  egress_node_refs: [],
+  egress_policy_touched: false,
+  egress_policy_raw: undefined,
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
   tls_insecure_skip_verify: false,
@@ -710,7 +766,37 @@ export function transformChannelToFormDefaults(
   channel: Channel
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
-  let extraSettings = {
+  let extraSettings: {
+    base_urls: string
+    homepage_url: string
+    max_concurrent_requests: number
+    upstream_first_byte_timeout_mode: 'inherit' | 'custom'
+    upstream_first_byte_timeout_seconds: number
+    supported_endpoints: NonNullable<ChannelSettings['supported_endpoints']>
+    task_plugin_key: string
+    task_extend_plugin_keys: string[]
+    request_plugins: string[]
+    force_format: boolean
+    thinking_to_content: boolean
+    proxy: string
+    egress_node_mode: ChannelFormEgressMode
+    egress_node_refs: string[]
+    egress_policy_touched: boolean
+    egress_policy_raw: string | undefined
+    http_protocol: 'auto' | 'http1'
+    http2_connection_shards: number
+    tls_insecure_skip_verify: boolean
+    pass_through_body_enabled: boolean
+    responses_websocket_enabled: boolean
+    model_id_case_insensitive: 'inherit' | 'enabled' | 'disabled'
+    no_health_probes: boolean
+    deny_goal: boolean
+    avoid_after_429_enabled: boolean
+    avoid_after_429_threshold: number
+    avoid_after_429_cooldown_seconds: number
+    system_prompt: string
+    system_prompt_override: boolean
+  } = {
     base_urls: '',
     homepage_url: '',
     max_concurrent_requests: 0,
@@ -725,6 +811,10 @@ export function transformChannelToFormDefaults(
     force_format: false,
     thinking_to_content: false,
     proxy: '',
+    egress_node_mode: 'direct',
+    egress_node_refs: [],
+    egress_policy_touched: false,
+    egress_policy_raw: undefined,
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
     tls_insecure_skip_verify: false,
@@ -740,6 +830,7 @@ export function transformChannelToFormDefaults(
     system_prompt_override: false,
   }
 
+  const parsedPolicy = parseChannelSettingPolicy(channel.setting)
   if (channel.setting) {
     try {
       const parsed = JSON.parse(channel.setting)
@@ -771,6 +862,21 @@ export function transformChannelToFormDefaults(
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
+        // A setting without either egress field is a direct channel that was
+        // never configured: show direct, untouched, and omit both fields on
+        // save. Explicit null / non-string modes and non-array or mixed-type
+        // refs stay visible and are rejected until corrected. The form value
+        // is narrowed to the known modes; the untouched raw setting keeps the
+        // original stored value for review and rejection.
+        egress_node_mode:
+          parsedPolicy.mode === 'include' ||
+          parsedPolicy.mode === 'exclude' ||
+          parsedPolicy.mode === 'direct'
+            ? parsedPolicy.mode
+            : 'direct',
+        egress_node_refs: parsedPolicy.refs,
+        egress_policy_touched: false,
+        egress_policy_raw: channel.setting,
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
@@ -882,7 +988,7 @@ export function transformChannelToFormDefaults(
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
     remark: channel.remark || '',
-    setting: channel.setting || '',
+    setting: channel.setting ?? '',
     param_override: channel.param_override || '',
     header_override: channel.header_override || '',
     settings: channel.settings || '{}',
@@ -944,6 +1050,19 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       // legacy document must not block editing these structured fields.
     }
   }
+  // A legacy channel whose saved policy was never loaded into the form keeps
+  // its stored egress fields omitted so the server preserves them; an explicit
+  // direct from the form is written as direct + []. An invalid selection is
+  // rejected on save and is never rewritten as direct.
+  const egressPolicy = buildEgressSettingJSONField(
+    formData.egress_node_mode ?? 'direct',
+    formData.egress_node_refs ?? [],
+    formData.egress_policy_raw ?? formData.setting ?? undefined,
+    formData.egress_policy_touched === true
+  )
+  if (!egressPolicy.ok) {
+    throw new EgressPolicyValidationError(egressPolicy.issue)
+  }
   const settingObj: Record<string, unknown> = {
     model_id_case_insensitive: modelCasePolicy,
     max_concurrent_requests: formData.max_concurrent_requests || undefined,
@@ -969,6 +1088,7 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
+    ...egressPolicy.settings,
     pass_through_body_enabled: formData.pass_through_body_enabled === true,
     no_health_probes: formData.no_health_probes === true,
     deny_goal: formData.deny_goal === true,

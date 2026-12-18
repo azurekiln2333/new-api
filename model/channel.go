@@ -95,6 +95,8 @@ type Channel struct {
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
+
+	validateAccountPool bool `json:"-" gorm:"-"`
 }
 
 // Visibility filters are separate from persisted channel status values.
@@ -103,7 +105,12 @@ const (
 	ChannelListFilterNotHidden = -3
 )
 
-const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
+const (
+	ChannelStatusReasonAllKeysDisabled = "All keys are disabled"
+	MaxChannelSettingBytes             = 65535
+)
+
+var ErrChannelAccountPoolInvalid = errors.New("Invalid channel account pool")
 
 type ChannelInfo struct {
 	IsMultiKey             bool                  `json:"is_multi_key"`                        // 是否多Key模式
@@ -358,6 +365,12 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 // cannot serve the request only public keys are eligible. userId <= 0 is an
 // administrative caller (channel test), where every key stays eligible.
 func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, excludedEntryIDs ...int64) (string, int, *types.NewAPIError) {
+	return channel.GetRoutedKeyFor(modelName, userId, 0, nil, excludedEntryIDs...)
+}
+
+// GetRoutedKeyFor rechecks an exact allocation or applies the saved order
+// within a constrained channel. Neither path advances the polling cursor.
+func (channel *Channel) GetRoutedKeyFor(modelName string, userId int, entryID int64, order []KeyRouteRef, excludedEntryIDs ...int64) (string, int, *types.NewAPIError) {
 	var budgetAllowed map[int64]bool
 	if ChannelBudgetsEnabled() && userId > 0 {
 		var err error
@@ -368,7 +381,7 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 	}
 	entryEligible := func(index int) bool {
 		id := channel.ChannelKeyEntryID(index)
-		if slices.Contains(excludedEntryIDs, id) {
+		if entryID > 0 && id != entryID || slices.Contains(excludedEntryIDs, id) {
 			return false
 		}
 		return budgetAllowed == nil || id > 0 && budgetAllowed[id]
@@ -461,6 +474,21 @@ func (channel *Channel) GetNextEnabledKeyFor(modelName string, userId int, exclu
 		candidates = boundIdx
 	}
 
+	if entryID > 0 {
+		idx := candidates[0]
+		return keys[idx], idx, nil
+	}
+	if len(order) > 0 {
+		eligible := make(map[int64]int, len(candidates))
+		for _, idx := range candidates {
+			eligible[channel.ChannelKeyEntryID(idx)] = idx
+		}
+		for _, ref := range order {
+			if idx, ok := eligible[ref.EntryID]; ok && ref.ChannelID == channel.Id {
+				return keys[idx], idx, nil
+			}
+		}
+	}
 	switch channel.ChannelInfo.MultiKeyMode {
 	case constant.MultiKeyModeRandom:
 		// Randomly pick one eligible key
@@ -1589,7 +1617,7 @@ func (channel *Channel) PreserveUpstreamSettings(previous *Channel) error {
 		}
 	}
 	changed := false
-	for _, field := range []string{"base_urls", "homepage_url"} {
+	for _, field := range []string{"account_pool", "base_urls", "homepage_url"} {
 		if _, present := submitted[field]; present {
 			continue
 		}
@@ -1624,6 +1652,83 @@ func (channel *Channel) GetStatusCodeMapping() string {
 		return ""
 	}
 	return *channel.StatusCodeMapping
+}
+
+func (channel *Channel) BeforeSave(_ *gorm.DB) error {
+	if channel.Setting != nil && len(*channel.Setting) > MaxChannelSettingBytes {
+		return fmt.Errorf("channel setting exceeds %d bytes", MaxChannelSettingBytes)
+	}
+	return nil
+}
+
+func (channel *Channel) BeforeCreate(tx *gorm.DB) error {
+	if err := channel.BeforeSave(tx); err != nil {
+		return err
+	}
+	return ValidateChannelAccountPool(tx, channel)
+}
+
+// RequireAccountPoolValidation marks a locked channel edit that changed the
+// effective account pool. The save hook then validates references on the same
+// transaction and account rows are never touched by request admission.
+func (channel *Channel) RequireAccountPoolValidation() {
+	channel.validateAccountPool = true
+}
+
+// ValidateChannelAccountPool validates explicit account references against the
+// transaction's current account rows. This is a control-plane save check only;
+// request admission never locks or queries account rows through this function.
+func ValidateChannelAccountPool(tx *gorm.DB, channel *Channel) error {
+	if tx == nil || channel == nil {
+		return ErrChannelAccountPoolInvalid
+	}
+	var settings dto.ChannelSettings
+	if channel.Setting != nil && *channel.Setting != "" {
+		// The hook validates pool references, not settings format. A row whose
+		// settings cannot be read keeps no readable pool key, so an unrelated
+		// malformed value stays with the format checks on the write path.
+		var fields map[string]json.RawMessage
+		if common.UnmarshalJsonStr(*channel.Setting, &fields) != nil {
+			return nil
+		}
+		if _, exists := fields["account_pool"]; !exists {
+			return nil
+		}
+		if err := common.UnmarshalJsonStr(*channel.Setting, &settings); err != nil {
+			return ErrChannelAccountPoolInvalid
+		}
+	}
+	config := settings.AccountPool
+	if config == nil {
+		return nil
+	}
+	if err := config.Validate(); err != nil {
+		return ErrChannelAccountPoolInvalid
+	}
+	bindings := config.EffectiveBindings()
+	if len(bindings) == 0 {
+		return nil
+	}
+	accountIDs := make([]int, 0, len(bindings))
+	for _, binding := range bindings {
+		accountIDs = append(accountIDs, binding.AccountID)
+	}
+	slices.Sort(accountIDs)
+	accounts := make([]Account, 0, len(accountIDs))
+	query := lockForUpdate(tx.Session(&gorm.Session{Logger: gormlogger.Discard, NewDB: true}).Where("id IN ?", accountIDs)).Order("id")
+	if err := query.Find(&accounts).Error; err != nil || len(accounts) != len(accountIDs) {
+		return ErrChannelAccountPoolInvalid
+	}
+	now := time.Now().Unix()
+	for _, account := range accounts {
+		compatibleType := config.Platform == "anthropic" && (account.Type == "oauth" || account.Type == "setup-token") ||
+			config.Platform == "openai" && account.Type == "oauth"
+		if account.Platform != config.Platform || !compatibleType || account.Status != "active" || !account.Schedulable ||
+			account.QuotaPaused || account.Credentials == "" || account.ExpiresAt > 0 && account.ExpiresAt <= now {
+			return ErrChannelAccountPoolInvalid
+		}
+	}
+	return nil
 }
 
 func (channel *Channel) Insert() error {
@@ -2486,6 +2591,9 @@ func searchTags(ctx context.Context, keyword string, group string, model string,
 // NormalizeUpstreamSettings validates and normalizes only additive upstream
 // properties, preserving absent/null fields and unrelated raw JSON members.
 func (channel *Channel) NormalizeUpstreamSettings() error {
+	if channel.Setting != nil && len(*channel.Setting) > MaxChannelSettingBytes {
+		return fmt.Errorf("channel setting exceeds %d bytes", MaxChannelSettingBytes)
+	}
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
 		if err := common.UnmarshalJsonStr(*channel.Setting, channelParams); err != nil {
@@ -2526,11 +2634,17 @@ func (channel *Channel) NormalizeUpstreamSettings() error {
 	if err != nil {
 		return err
 	}
+	if len(encoded) > MaxChannelSettingBytes {
+		return fmt.Errorf("channel setting exceeds %d bytes", MaxChannelSettingBytes)
+	}
 	channel.Setting = common.GetPointer(string(encoded))
 	return nil
 }
 
 func (channel *Channel) ValidateSettings() error {
+	if channel.Setting != nil && len(*channel.Setting) > MaxChannelSettingBytes {
+		return fmt.Errorf("channel setting exceeds %d bytes", MaxChannelSettingBytes)
+	}
 	if err := channel.NormalizeUpstreamSettings(); err != nil {
 		return err
 	}
@@ -2619,9 +2733,9 @@ func (channel *Channel) AdmitsModelIdentity(requested, canonical string, catalog
 		FoldModelIDASCII(requested) == FoldModelIDASCII(canonical) && channel.ModelIDCaseInsensitive()
 }
 
-// MergeSettingPatch preserves the model-case override for older clients that
-// replace settings without knowing this field. Every other setting keeps the
-// existing replacement semantics; explicit null restores policy inheritance.
+// MergeSettingPatch preserves account-pool and model-case settings for older
+// clients that replace settings without knowing these fields. Other setting
+// replacement semantics remain unchanged; explicit null restores inheritance.
 func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if patch == nil {
 		return nil
@@ -2632,7 +2746,7 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 			return err
 		}
 	}
-	if _, supplied := updates["model_id_case_insensitive"]; supplied || channel.Setting == nil || *channel.Setting == "" {
+	if channel.Setting == nil || *channel.Setting == "" {
 		channel.Setting = patch
 		return nil
 	}
@@ -2640,15 +2754,26 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if err := common.UnmarshalJsonStr(*channel.Setting, &stored); err != nil {
 		return err
 	}
-	value, exists := stored["model_id_case_insensitive"]
-	if !exists {
+	if stored == nil {
+		stored = make(map[string]json.RawMessage)
+	}
+	changed := false
+	for _, field := range []string{"account_pool", "model_id_case_insensitive"} {
+		if _, supplied := updates[field]; supplied {
+			continue
+		}
+		if value, exists := stored[field]; exists {
+			if updates == nil {
+				updates = make(map[string]json.RawMessage)
+			}
+			updates[field] = value
+			changed = true
+		}
+	}
+	if !changed {
 		channel.Setting = patch
 		return nil
 	}
-	if updates == nil {
-		updates = make(map[string]json.RawMessage)
-	}
-	updates["model_id_case_insensitive"] = value
 	encoded, err := common.Marshal(updates)
 	if err != nil {
 		return err

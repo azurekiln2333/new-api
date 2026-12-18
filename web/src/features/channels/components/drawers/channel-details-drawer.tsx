@@ -56,6 +56,7 @@ import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelGroupModels } from './channel-group-models'
+import { ChannelKeyConcurrencyList } from './channel-key-concurrency-list'
 import { ChannelModelAvailability } from './channel-model-availability'
 import { ChannelUsageSummary } from './channel-usage-summary'
 
@@ -195,6 +196,9 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
           {props.channel ? (
             <div className='space-y-6'>
               <ChannelConcurrencySummary channelId={props.channel.id} />
+              {props.open ? (
+                <ChannelKeyConcurrencyList channelId={props.channel.id} />
+              ) : null}
               <div className='space-y-3'>
                 <ChannelGroupWarning
                   group={props.channel.group}

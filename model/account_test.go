@@ -5,15 +5,32 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+type accountQuotaMigrationLegacy struct {
+	Id             int    `gorm:"primaryKey"`
+	Name           string `gorm:"type:varchar(100);not null"`
+	Platform       string `gorm:"type:varchar(50);not null"`
+	Type           string `gorm:"type:varchar(20);not null"`
+	Credentials    string `gorm:"type:text"`
+	Extra          string `gorm:"type:text"`
+	Status         string `gorm:"type:varchar(20)"`
+	Schedulable    bool
+	UsageSnapshot  string `gorm:"type:text"`
+	UsageFetchedAt int64
+}
+
+func (accountQuotaMigrationLegacy) TableName() string { return "accounts" }
 
 func TestAccountStoreDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
@@ -52,12 +69,66 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("account store engine=%s version=%s", dialect, version)
+			freshRecorder := &migrationSQLRecorder{}
+			freshDB := db.Session(&gorm.Session{Logger: freshRecorder})
+			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.True(t, freshDB.Migrator().HasColumn(&Account{}, "quota_paused"))
+			require.True(t, freshDB.Migrator().HasColumn(&Account{}, "quota_policy_revision"))
+			require.True(t, freshDB.Migrator().HasIndex(&Account{}, "idx_accounts_quota_paused"))
+			freshRecorder.reset()
+			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			assert.Empty(t, freshRecorder.schemaMutations(), "fresh quota-state migration is idempotent")
+			require.NoError(t, freshDB.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&accountQuotaMigrationLegacy{}))
+			legacyFetchedAt := time.Now().Unix() - 60
+			// A legacy account row keeps the pre-quota schema so the migration
+			// path from released versions stays covered.
+			legacy := accountQuotaMigrationLegacy{
+				Id: 1, Name: "legacy quota migration", Platform: "anthropic", Type: "oauth",
+				Credentials: "synthetic-legacy-account-envelope",
+				Extra:       `{"quota_protection":{"bucket_id":"five-hour","unit":"percent","pause_below":20,"resume_above":30}}`,
+				Status:      "active", Schedulable: true,
+				UsageSnapshot:  `{"five_hour":{"utilization":90},"fetched_at":` + strconv.FormatInt(legacyFetchedAt, 10) + `}`,
+				UsageFetchedAt: legacyFetchedAt,
+			}
+			require.NoError(t, db.Create(&legacy).Error)
+			require.False(t, db.Migrator().HasColumn(&accountQuotaMigrationLegacy{}, "quota_paused"))
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
 			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.True(t, db.Migrator().HasColumn(&Account{}, "quota_paused"))
+			require.True(t, db.Migrator().HasColumn(&Account{}, "quota_policy_revision"))
+			assert.True(t, db.Migrator().HasIndex(&Account{}, "idx_accounts_quota_paused"))
+			var migrated Account
+			require.NoError(t, DB.First(&migrated, legacy.Id).Error)
+			assert.False(t, migrated.QuotaPaused, "released rows acquire the zero quota-pause default")
+			assert.Zero(t, migrated.QuotaPolicyRevision)
+			assert.Equal(t, legacy.UsageSnapshot, migrated.UsageSnapshot)
+			assert.Equal(t, legacy.UsageFetchedAt, migrated.UsageFetchedAt)
+			assert.Equal(t, legacy.Extra, migrated.Extra)
+			quotaSample := func(account *Account, utilization float64, fetchedAt int64) AccountQuotaSample {
+				return AccountQuotaSample{
+					FetchedAt: fetchedAt, PolicyFingerprint: AccountQuotaPolicyFingerprint(account),
+					Buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &utilization}},
+				}
+			}
+			pauseAt := time.Now().Unix()
+			require.NoError(t, StoreAccountUsage(t.Context(), &migrated, `{"fetched_at":`+strconv.FormatInt(pauseAt, 10)+`}`, pauseAt, quotaSample(&migrated, 90, pauseAt)))
+			require.NoError(t, DB.First(&migrated, legacy.Id).Error)
+			assert.True(t, migrated.QuotaPaused, "fresh low usage transitions a migrated account into quota pause")
+			resumeAt := time.Now().Unix()
+			require.NoError(t, StoreAccountUsage(t.Context(), &migrated, `{"fetched_at":`+strconv.FormatInt(resumeAt, 10)+`}`, resumeAt, quotaSample(&migrated, 60, resumeAt)))
+			require.NoError(t, DB.First(&migrated, legacy.Id).Error)
+			assert.False(t, migrated.QuotaPaused, "a fresh recovered balance clears only the quota pause")
+			assert.EqualValues(t, resumeAt, migrated.UsageFetchedAt)
+			// Hard delete: a soft-deleted row keeps id 1 occupied while PostgreSQL's
+			// sequence still returns 1 for the next insert, so the account created
+			// below would collide on the primary key.
+			require.NoError(t, DB.Unscoped().Delete(&migrated).Error)
 			recorder.reset()
 			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
-			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			assert.Empty(t, recorder.schemaMutations(), "repeat migration of an upgraded account schema performs no DDL")
 
 			credentials := map[string]common.RawMessage{
 				"access_token": common.RawMessage(`"synthetic-model-access"`),
@@ -370,4 +441,203 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.Error(t, err, "cancelled reads are not successful empty lists")
 		})
 	}
+}
+
+func TestAccountQuotaProtectionPauseAndResumeBoundaries(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	percent := func(value float64) *float64 { return &value }
+	policy := func(account *Account, value string) *Account {
+		account.Extra = `{"quota_protection":` + value + `}`
+		return account
+	}
+	for _, tc := range []struct {
+		name       string
+		extra      string
+		paused     bool
+		update     func(*Account)
+		buckets    []AccountQuotaBucket
+		fetchedAge int64
+		want       AccountQuotaAction
+	}{
+		{name: "below threshold pauses", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(81)}}, want: AccountQuotaPause},
+		{name: "exactly at threshold does not pause", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(80)}}, want: AccountQuotaNoChange},
+		{name: "known zero pauses", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(100)}}, want: AccountQuotaPause},
+		{name: "failed sample is not zero", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Unit: "percent", State: "failed", Utilization: percent(100)}}, want: AccountQuotaNoChange},
+		{name: "unknown sample is not zero", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Unit: "percent", State: "unknown"}}, want: AccountQuotaNoChange},
+		{name: "missing bucket is not zero", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, want: AccountQuotaNoChange},
+		{name: "unit mismatch is not zero", extra: `{"bucket_id":"five-hour","unit":"credits","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(100)}}, want: AccountQuotaNoChange},
+		{name: "stale snapshot is ignored", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(100)}}, fetchedAge: 301, want: AccountQuotaNoChange},
+		{name: "5h low and 7d high pauses on any low", extra: `[{"bucket_id":"five-hour","unit":"percent","pause_below":20},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]`, buckets: []AccountQuotaBucket{{ID: "seven-day", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(10)}, {ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(90)}}, want: AccountQuotaPause},
+		{name: "native points pause below threshold", extra: `{"bucket_id":"credits","unit":"points","pause_below":100}`, buckets: []AccountQuotaBucket{{ID: "credits", Unit: "points", State: "known", Remaining: percent(99)}}, want: AccountQuotaPause},
+		{name: "native points within hysteresis neither resumes nor re-pauses", extra: `{"bucket_id":"credits","unit":"points","pause_below":100,"resume_above":150}`, paused: true, buckets: []AccountQuotaBucket{{ID: "credits", Unit: "points", State: "known", Remaining: percent(120)}}, want: AccountQuotaNoChange},
+		{name: "paused account recovers once every bucket reaches resume threshold", extra: `[{"bucket_id":"five-hour","unit":"percent","pause_below":20,"resume_above":30},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]`, paused: true, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(60)}, {ID: "seven-day", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(70)}}, want: AccountQuotaResume},
+		{name: "paused account does not resume while another bucket is unknown", extra: `[{"bucket_id":"five-hour","unit":"percent","pause_below":20},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]`, paused: true, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(10)}}, want: AccountQuotaNoChange},
+		{name: "crossed reset without previous sample evidence does not resume", extra: `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`, paused: true, buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: percent(99), ResetAt: now.Unix() - 600, ExpiresAt: now.Unix() + 600}}, fetchedAge: 10},
+		{name: "clearing protection resumes only its own marker", extra: ``, paused: true, want: AccountQuotaResume},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := policy(&Account{QuotaPaused: tc.paused}, tc.extra)
+			sample := AccountQuotaSample{FetchedAt: now.Unix() - tc.fetchedAge, PolicyFingerprint: AccountQuotaPolicyFingerprint(account), Buckets: tc.buckets}
+			if tc.name == "failed sample is not zero" {
+				sample.ErrorClass = "network"
+			}
+			if tc.name == "clearing protection resumes only its own marker" {
+				account.Extra = `{}`
+				sample = AccountQuotaSample{FetchedAt: now.Unix(), PolicyFingerprint: ""}
+			}
+			action, err := EvaluateAccountQuotaProtection(account, sample, now)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, action)
+		})
+	}
+	t.Run("failed observation never fabricates zero", func(t *testing.T) {
+		account := policy(&Account{}, `{"bucket_id":"five-hour","unit":"percent","pause_below":20}`)
+		sample := AccountQuotaSample{FetchedAt: now.Unix(), PolicyFingerprint: AccountQuotaPolicyFingerprint(account), ErrorClass: "network"}
+		action, err := EvaluateAccountQuotaProtection(account, sample, now)
+		require.NoError(t, err)
+		assert.Equal(t, AccountQuotaNoChange, action)
+	})
+	t.Run("policy fingerprint changes with revision and canonical JSON", func(t *testing.T) {
+		account := policy(&Account{QuotaPolicyRevision: 3}, `[{"bucket_id":"b","unit":"percent","pause_below":10},{"bucket_id":"a","unit":"percent","pause_below":20}]`)
+		first := AccountQuotaPolicyFingerprint(account)
+		require.NotEmpty(t, first)
+		policy(account, ` [ { "pause_below" : 20 , "unit" : "percent" , "bucket_id" : "a" } , { "bucket_id" : "b" , "unit" : "percent" , "pause_below" : 10 } ] `)
+		assert.Equal(t, first, AccountQuotaPolicyFingerprint(account), "whitespace and order are not a policy change")
+		account.QuotaPolicyRevision++
+		assert.NotEqual(t, first, AccountQuotaPolicyFingerprint(account), "A to B to A is fenced by the revision")
+		policy(account, `{}`)
+		assert.Empty(t, AccountQuotaPolicyFingerprint(account))
+	})
+	for _, invalid := range []string{`{"bucket_id":"","unit":"percent","pause_below":1}`, `{"bucket_id":"x","unit":"percent","pause_below":null}`, `{"bucket_id":"x","unit":"percent","pause_below":1,"resume_above":0}`, `{"bucket_id":"x","unit":"percent","pause_below":101}`, `{"bucket_id":"x","unit":"percent","pause_below":1,"resume_above":101}`, `[{"bucket_id":"x","unit":"percent","pause_below":1},{"bucket_id":"x","unit":"percent","pause_below":2}]`, `{"bucket_id":"x","unit":"percent","pause_below":1,"unknown":true}`} {
+		_, err := AccountQuotaProtectionsFor(policy(&Account{}, invalid))
+		assert.ErrorIs(t, err, ErrAccountQuotaProtection, invalid)
+		assert.ErrorIs(t, err, ErrAccountInvalid, "quota policy failures map to invalid account input")
+	}
+}
+
+func TestAccountQuotaStateCommitsWithUsageAndGuardsConcurrentState(t *testing.T) {
+	previousPath := common.SQLitePath
+	common.SQLitePath = filepath.Join(t.TempDir(), "accounts-quota.db") + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
+	previousDB, previousType := DB, common.MainDatabaseType()
+	t.Cleanup(func() {
+		common.SQLitePath, DB = previousPath, previousDB
+		common.SetMainDatabaseType(previousType)
+	})
+	t.Setenv("ACCOUNT_QUOTA_TEST", "local")
+
+	t.Setenv("CRYPTO_SECRET", "synthetic-account-quota-encryption-key")
+	db, dbType, err := chooseDB("ACCOUNT_QUOTA_TEST", false)
+	require.NoError(t, err)
+	DB = db
+	common.SetMainDatabaseType(dbType)
+	require.NoError(t, db.AutoMigrate(&Account{}))
+	now := time.Now().Unix()
+	account, err := CreateAccount(t.Context(), AccountInput{
+		Name: common.GetPointer("quota decision"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-quota-access"`)},
+		Extra:       map[string]common.RawMessage{"quota_protection": common.RawMessage(`{"bucket_id":"five-hour","unit":"percent","pause_below":20,"resume_above":30}`)},
+	})
+	require.NoError(t, err)
+	sample := func(account *Account, utilization float64, fetchedAt int64) AccountQuotaSample {
+		return AccountQuotaSample{FetchedAt: fetchedAt, PolicyFingerprint: AccountQuotaPolicyFingerprint(account), Buckets: []AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &utilization}}}
+	}
+	require.NoError(t, StoreAccountUsage(t.Context(), account, `{"usage":1}`, now, sample(account, 90, now)))
+	stored, err := GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.True(t, stored.QuotaPaused)
+	assert.EqualValues(t, now, stored.UsageFetchedAt)
+	// A delayed transport snapshot (old account state) cannot overwrite the
+	// committed same-second cache.
+	staleTransport := *account
+	staleTransport.UsageSnapshot = `{"usage":0}`
+	assert.ErrorIs(t, StoreAccountUsage(t.Context(), &staleTransport, `{"usage":0}`, now, sample(&staleTransport, 95, now)), ErrAccountConflict)
+	stored, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.True(t, stored.QuotaPaused)
+	// Exactly 30 percent remaining is still inside the strict resume threshold.
+	require.NoError(t, StoreAccountUsage(t.Context(), stored, `{"usage":2}`, now, sample(stored, 70, now)))
+	stored, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.True(t, stored.QuotaPaused)
+	// 31 percent remaining exceeds resume_above and clears only the quota pause.
+	require.NoError(t, StoreAccountUsage(t.Context(), stored, `{"usage":3}`, now, sample(stored, 69, now)))
+	stored, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.False(t, stored.QuotaPaused)
+	assert.Equal(t, "active", stored.Status)
+	assert.EqualValues(t, now, stored.UsageFetchedAt)
+	assert.JSONEq(t, `{"usage":3}`, stored.UsageSnapshot)
+	// A fresh low sample pauses again. Manual disable and schedulable=false are
+	// independent state and are never undone by a recovered quota response.
+	require.NoError(t, StoreAccountUsage(t.Context(), stored, `{"usage":4}`, now, sample(stored, 90, now)))
+	stored, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	require.True(t, stored.QuotaPaused)
+	disabled, err := UpdateAccount(t.Context(), account.Id, AccountInput{Status: common.GetPointer("disabled")})
+	require.NoError(t, err)
+	require.NoError(t, StoreAccountUsage(t.Context(), disabled, `{"usage":5}`, now, sample(disabled, 0, now)))
+	disabled, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", disabled.Status)
+	assert.True(t, disabled.QuotaPaused)
+	unschedulable, err := UpdateAccount(t.Context(), account.Id, AccountInput{Status: common.GetPointer("active"), Schedulable: common.GetPointer(false)})
+	require.NoError(t, err)
+	require.NoError(t, StoreAccountUsage(t.Context(), unschedulable, `{"usage":6}`, now, sample(unschedulable, 0, now)))
+	unschedulable, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "active", unschedulable.Status)
+	assert.False(t, unschedulable.Schedulable)
+	assert.True(t, unschedulable.QuotaPaused)
+	// Changing the policy fences old cached observations and resets only the
+	// quota marker owned by the policy.
+	clearedPolicy, err := UpdateAccount(t.Context(), account.Id, AccountInput{ExtraJSON: common.GetPointer(`{}`)})
+	require.NoError(t, err)
+	assert.False(t, clearedPolicy.QuotaPaused)
+	assert.Equal(t, "active", clearedPolicy.Status)
+	assert.False(t, clearedPolicy.Schedulable)
+	schedulable := true
+	stored, err = UpdateAccount(t.Context(), account.Id, AccountInput{Schedulable: &schedulable, Extra: map[string]common.RawMessage{"quota_protection": common.RawMessage(`{"bucket_id":"five-hour","unit":"percent","pause_below":20,"resume_above":30}`)}})
+	require.NoError(t, err)
+	stalePolicySnapshot := *stored
+	require.NoError(t, StoreAccountUsage(t.Context(), stored, `{"usage":7}`, now, sample(stored, 90, now)))
+	stored, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	require.True(t, stored.QuotaPaused)
+	// Applying an unrelated edit does not invalidate the policy or cache.
+	notes := stored.Notes
+	notes = "unrelated note edit"
+	unchanged, err := UpdateAccount(t.Context(), account.Id, AccountInput{Notes: &notes})
+	require.NoError(t, err)
+	assert.Equal(t, stored.QuotaPolicyRevision, unchanged.QuotaPolicyRevision, "notes-only edits never bump or clear quota state")
+	assert.True(t, unchanged.QuotaPaused)
+	assert.Equal(t, stored.UsageSnapshot, unchanged.UsageSnapshot)
+	baselineRevision := unchanged.QuotaPolicyRevision
+	changed, err := UpdateAccount(t.Context(), account.Id, AccountInput{Extra: map[string]common.RawMessage{"quota_protection": common.RawMessage(`[{"bucket_id":"five-hour","unit":"percent","pause_below":25}]`)}})
+	require.NoError(t, err)
+	assert.Greater(t, changed.QuotaPolicyRevision, baselineRevision)
+	assert.True(t, changed.QuotaPaused, "a policy change preserves its own pause marker; the marker is owned by the new policy and re-evaluated on the next sample")
+	assert.Empty(t, changed.UsageSnapshot)
+	assert.Zero(t, changed.UsageFetchedAt)
+	// The delayed request body from the previous policy is rejected, even if
+	// its cache snapshot was captured before the policy changed.
+	assert.ErrorIs(t, StoreAccountUsage(t.Context(), &stalePolicySnapshot, `{"usage":8}`, now, sample(&stalePolicySnapshot, 90, now)), ErrAccountConflict)
+	changed, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.True(t, changed.QuotaPaused, "a stale sample cannot change scheduling state under the new policy")
+	assert.Empty(t, changed.UsageSnapshot)
+	// Clearing protection clears only its own pause marker.
+	off, err := UpdateAccount(t.Context(), changed.Id, AccountInput{ExtraJSON: common.GetPointer(`{}`)})
+	require.NoError(t, err)
+	assert.Empty(t, AccountQuotaPolicyFingerprint(off))
+	assert.False(t, off.QuotaPaused)
+	assert.Equal(t, "active", off.Status)
+	// A positive sample carrying a 0.0% utilization (100 remaining) under no
+	// policy stays a plain cache value and never touches scheduling state.
+	clearSample := sample(off, 0, now+5)
+	clearSample.Buckets = append(clearSample.Buckets, AccountQuotaBucket{ID: "credits", Unit: "points", State: "known"})
+	require.NoError(t, StoreAccountUsage(t.Context(), off, `{"usage":6}`, now+5, clearSample))
+	off, err = GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.False(t, off.QuotaPaused)
+	assert.EqualValues(t, now+5, off.UsageFetchedAt)
 }
