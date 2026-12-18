@@ -917,7 +917,13 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 		// can be retried. Terminal failures also retain queue-ticket cleanup.
 		failure.receiptOnly = grant != nil
 		if err != nil && owners[i] != "" {
-			failure.cleanup = &poolWaitOwnerCleanup{owner: owners[i]}
+			// The admission reply was lost, so the receipt key the grant
+			// script would have set is also unconfirmed; the retry must
+			// delete it explicitly like every other identity.
+			failure.cleanup = &poolWaitOwnerCleanup{
+				owner:       owners[i],
+				receiptKeys: []string{channelWaitGrantKey(owners[i])},
+			}
 			for _, candidate := range entry.candidates {
 				// The ordinary channel script writes owner (no entry suffix)
 				// to the channel total key and uses the channel busy key. The
@@ -957,7 +963,7 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 				failure.cleanup = nil
 			} else {
 				if failure.cleanup == nil {
-					failure.cleanup = &poolWaitOwnerCleanup{owner: failure.owner}
+					failure.cleanup = &poolWaitOwnerCleanup{owner: failure.owner, receiptKeys: []string{channelWaitGrantKey(failure.owner)}}
 				}
 				failure.ticketKeys = failureTicketKeys(failure)
 				failure.ticketID = failure.entry.id

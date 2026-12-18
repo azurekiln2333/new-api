@@ -1032,6 +1032,9 @@ for (const mobile of [false, true]) {
       await page.getByRole('option', { name: 'default', exact: true }).click()
       for (const width of [1440, 375]) {
         await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
+        // Each width writes a distinct value so the second pass is a real edit,
+        // not an unchanged form whose Save button stays disabled.
+        const keyPriority = width === 1440 ? '-5' : '-6'
         const firstRouteID = (await apiRequest<{
           items: Array<{ entry_id: string; channel_id: number }>
         }>(page, '/api/channel/model_key_route/order', {
@@ -1047,16 +1050,23 @@ for (const mobile of [false, true]) {
         }
         const routeRows = routeCard.getByRole('list', { name: `Keys for ${model}`, exact: true })
         const firstRoute = routeRows.locator(`[data-route-entry-id="${firstRouteID}"]`)
-        await firstRoute.getByRole('button', { name: /Edit Channel:/ }).click()
-        const channelEditor = page.getByRole('dialog', { name: 'Edit Channel', exact: true })
-        await expect(channelEditor.getByRole('button', { name: 'Manage Keys', exact: true })).toBeVisible()
-        await channelEditor.getByRole('button', { name: 'Manage Keys', exact: true }).click()
+        await expect(firstRoute).toBeVisible()
+        // The per-Key routing editor opens from the channels page key manager;
+        // the channel drawer exposes Manage Keys only for plugin credentials.
+        await page.evaluate(() => localStorage.setItem('channels:view-mode', 'table'))
+        await page.setViewportSize({ width: 1440, height: 1000 })
+        await page.goto('/channels')
+        await page.getByPlaceholder('Filter by name, ID, or key...').fill(channelNames[0])
+        const channelRow = page.getByRole('row').filter({ hasText: channelNames[0] })
+        await expect(channelRow).toHaveCount(1)
+        await channelRow.getByRole('button', { name: 'Open menu', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'Manage Keys', exact: true }).click()
         const keyManager = page.getByRole('dialog', { name: /Multi-Key Management/ })
         const firstKeyRow = keyManager.getByRole('row').filter({ hasText: firstRouteID })
         await firstKeyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
         await page.getByRole('menuitem', { name: 'Edit Key routing', exact: true }).click()
         let defaultEditor = page.getByRole('dialog', { name: 'Edit Key routing', exact: true })
-        await defaultEditor.getByRole('textbox', { name: 'Priority', exact: true }).fill('-5')
+        await defaultEditor.getByRole('textbox', { name: 'Priority', exact: true }).fill(keyPriority)
         await defaultEditor.getByRole('textbox', { name: 'Weight', exact: true }).fill('0')
         const defaultSaved = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/channel/multi_key/manage' &&
@@ -1069,14 +1079,12 @@ for (const mobile of [false, true]) {
           channel_id: ids[0],
           action: 'set_key_routing',
           key_entry_id: firstRouteID,
-          priority: -5,
+          priority: Number(keyPriority),
           weight: 0,
         })
         await expect(defaultEditor).toHaveCount(0)
         await page.keyboard.press('Escape')
         await expect(keyManager).toHaveCount(0)
-        await page.keyboard.press('Escape')
-        await expect(channelEditor).toHaveCount(0)
         const defaultStatus = await apiRequest<{
           keys: Array<{ id: string; priority: number | null; weight: number | null }>
         }>(page, '/api/channel/multi_key/manage', {
@@ -1084,10 +1092,11 @@ for (const mobile of [false, true]) {
           data: { channel_id: ids[0], action: 'get_key_status' },
         })
         expect(defaultStatus.data?.keys.find((entry) => entry.id === firstRouteID)).toMatchObject({
-          priority: -5,
+          priority: Number(keyPriority),
           weight: 0,
         })
-        await page.reload()
+        await page.goto('/models')
+        await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
         await page.getByRole('searchbox', { name: 'Search models...', exact: true }).fill(model)
         await group.click()
         await page.getByRole('option', { name: 'All Groups', exact: true }).click()
@@ -1095,7 +1104,7 @@ for (const mobile of [false, true]) {
         await defaultReloadCard.getByRole('button', { name: `Expand Keys for ${model}`, exact: true }).click()
         const defaultReloadRow = defaultReloadCard.getByRole('list', { name: `Keys for ${model}`, exact: true })
           .locator(`[data-route-entry-id="${firstRouteID}"]`)
-        await expect(defaultReloadRow.getByText('Key priority: -5', { exact: true })).toBeVisible()
+        await expect(defaultReloadRow.getByText(`Key priority: ${keyPriority}`, { exact: true })).toBeVisible()
         await expect(defaultReloadRow.getByText('Key weight: 0', { exact: true })).toBeVisible()
         await defaultReloadRow.getByRole('button', { name: 'Edit routing for Key', exact: false }).click()
         let modelEditor = page.getByRole('dialog', { name: 'Edit Model Key routing', exact: true })
