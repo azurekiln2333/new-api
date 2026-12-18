@@ -154,6 +154,18 @@ for (const mobile of [false, true]) {
         )
       })
       await checkin.getByRole('button', { name: 'Bind account and continue', exact: true }).click()
+      // Binding is a sensitive change: the panel asks for step-up proof for the
+      // exact account before it sends the status request.
+      const verification = page.getByRole('dialog', {
+        name: 'Verify to bind the site account',
+        exact: true,
+      })
+      await expect(verification).toBeVisible()
+      await expect(trigger).toHaveCount(1)
+      await verification
+        .locator('input[type="password"]')
+        .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
       await bound
       // Once the binding POST returns a summary the binder is replaced by the
       // summary panel; the action buttons stay locked while queued.

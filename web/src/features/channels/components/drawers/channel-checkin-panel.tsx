@@ -33,6 +33,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
@@ -41,7 +45,9 @@ import {
 } from '@/lib/admin-permissions'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { AuthOperationError } from '@/lib/secure-verification'
 import {
   getServerErrorMessage,
   getServerErrorStatus,
@@ -426,6 +432,9 @@ function ChannelCheckinContent(props: {
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
+  const verification = useSecureVerification()
+  const cancelVerification = verification.cancel
+  const requestVerification = verification.requestVerification
   const alive = useRef(true)
   const operation = useRef<AbortController | null>(null)
   // Set when a submit (or a status POST that may have dispatched a submit)
@@ -433,6 +442,9 @@ function ChannelCheckinContent(props: {
   const [needsStatusCheck, setNeedsStatusCheck] = useState(false)
   // Rerender after an operation settles so button availability re-evaluates.
   const [, setOperationSettled] = useState(0)
+  // Mirrors `operation.current` for rendering: refs must not be read during
+  // render, and the binder must not accept a second account mid-flight.
+  const [operating, setOperating] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState('')
   const { channelId, scope } = props
   const queryKey = useMemo(
@@ -445,8 +457,9 @@ function ChannelCheckinContent(props: {
       alive.current = false
       operation.current?.abort()
       operation.current = null
+      cancelVerification()
     }
-  }, [])
+  }, [cancelVerification])
 
   const summaryQuery = useQuery({
     queryKey,
@@ -477,10 +490,12 @@ function ChannelCheckinContent(props: {
       action: CheckinAction
       controller: AbortController
       accountId?: number
+      proof?: string
     }) =>
       requestChannelCheckin(props.channelId, input.action, {
         signal: input.controller.signal,
         accountId: input.accountId,
+        proof: input.proof,
       }),
     retry: false,
     meta: { errorToast: false },
@@ -561,6 +576,7 @@ function ChannelCheckinContent(props: {
     onSettled: (_data, _error, input) => {
       if (operation.current !== input.controller) return
       operation.current = null
+      setOperating(false)
       if (!alive.current) return
       setOperationSettled((value) => value + 1)
     },
@@ -608,7 +624,11 @@ function ChannelCheckinContent(props: {
     summaryQuery.isError,
   ])
 
-  function start(action: CheckinAction, accountId?: number): void {
+  function start(
+    action: CheckinAction,
+    accountId?: number,
+    proof?: string
+  ): void {
     if (
       !props.canOperate ||
       operation.current ||
@@ -620,7 +640,31 @@ function ChannelCheckinContent(props: {
     }
     const controller = new AbortController()
     operation.current = controller
-    request.mutate({ action, controller, accountId })
+    setOperating(true)
+    request.mutate({ action, controller, accountId, proof })
+  }
+
+  // Binding an account to a channel is a sensitive channel change: the
+  // server requires a fresh step-up proof for the exact account. Ask for it
+  // before the status request, and only send the request once it is issued.
+  async function bindAccount(accountId: number): Promise<void> {
+    if (!props.canOperate || operation.current || request.isPending || pending) {
+      return
+    }
+    try {
+      const proof = await requestVerification({
+        scope: 'admin.account.manage',
+        context: { action: 'update', ids: [accountId] },
+        title: t('Verify to bind the site account'),
+        description: t(
+          'Use Passkey or 2FA to confirm your identity before binding this account to the channel.'
+        ),
+      })
+      if (!proof || !alive.current || operation.current) return
+      start('status', accountId, proof.proof_token)
+    } catch (error) {
+      handleServerError(AuthOperationError.from(error))
+    }
   }
 
   let body = null
@@ -648,12 +692,10 @@ function ChannelCheckinContent(props: {
             siteType={props.siteType}
             selected={selectedAccount}
             onSelect={setSelectedAccount}
-            disabled={
-              request.isPending || pending || operation.current !== null
-            }
+            disabled={request.isPending || pending || operating || verification.isActive}
             onBind={(accountId) => {
               setSelectedAccount('')
-              start('status', accountId)
+              void bindAccount(accountId)
             }}
             bindLabel={
               request.isPending && request.variables?.action === 'status'
@@ -731,6 +773,7 @@ function ChannelCheckinContent(props: {
           {errorMessage}
         </p>
       ) : null}
+      <SecureVerificationDialog {...verification.dialogProps} />
     </section>
   )
 }
