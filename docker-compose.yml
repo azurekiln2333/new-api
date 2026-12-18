@@ -20,7 +20,7 @@ x-logging: &default-logging  # 容器日志轮转：单个文件最大 10MB，�
 
 services:
   new-api:
-    image: calciumion/new-api:latest
+    image: ${NEW_API_IMAGE:-ghcr.io/azurekiln2333/new-api:latest}
     container_name: new-api
     restart: always
     # 2C2G 主机建议：同时取消下面两行注释，限制容器内存并保留少量 swap 余量，避免占满宿主机。
@@ -29,6 +29,8 @@ services:
 #   memswap_limit: 1280m
     logging: *default-logging
     command: ["--log-dir", "${LOG_DIR-/app/logs}"]
+    mem_limit: ${NEW_API_MEM_LIMIT:-1024m}        # 硬内存上限（默认 1GB，可在 .env 覆盖）
+    memswap_limit: ${NEW_API_MEMSWAP_LIMIT:-1280m} # 内存+Swap 总上限（默认最多再借 256MB Swap）
     ports:
       - "${HOST_PORT:-3000}:3000"
     volumes:
@@ -40,8 +42,8 @@ services:
     # Fallback defaults when .env is absent; any key set in .env automatically overrides these
     # and all other new-api variables (SESSION_SECRET, CRYPTO_SECRET, LOG_SQL_DSN, GOMEMLIMIT, etc.) are loaded via env_file.
     environment:
-      - SQL_DSN=${SQL_DSN:-postgresql://root:123456@postgres:5432/new-api}
-      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:123456@redis:6379}
+      - SQL_DSN=${SQL_DSN:-postgresql://${POSTGRES_USER:-root}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-new-api}}
+      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:${REDIS_PASSWORD:-123456}@redis:6379}
       - TZ=${TZ:-Asia/Shanghai}
       - ERROR_LOG_ENABLED=${ERROR_LOG_ENABLED:-true}
       - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-true}
@@ -63,6 +65,10 @@ services:
     logging: *default-logging
     profiles:
       - local-db
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    memswap_limit: ${REDIS_MEMSWAP_LIMIT:-512m}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-123456}"]  # ⚠️ IMPORTANT: Change in .env for production!
     networks:
       - new-api-network
@@ -74,6 +80,10 @@ services:
     logging: *default-logging
     profiles:
       - local-db
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    memswap_limit: ${POSTGRES_MEMSWAP_LIMIT:-768m}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-root}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
@@ -82,8 +92,6 @@ services:
       - pg_data:/var/lib/postgresql/data
     networks:
       - new-api-network
-#    ports:
-#      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
 
 #  mysql:
 #    image: mysql:8.2
@@ -100,7 +108,7 @@ services:
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
+#      - "${MYSQL_PORT:-3306}:3306"
 
 #  clickhouse:
 #    image: clickhouse/clickhouse-server:24.8
@@ -119,8 +127,8 @@ services:
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "8123:8123"  # HTTP interface, uncomment if you need external access
-#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
+#      - "8123:8123"
+#      - "9000:9000"
 
 volumes:
   pg_data:
