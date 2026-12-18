@@ -25,6 +25,8 @@ services:
     restart: always
     logging: *default-logging
     command: ["--log-dir", "${LOG_DIR-/app/logs}"]
+    mem_limit: ${NEW_API_MEM_LIMIT:-1024m}        # 硬内存上限（默认 1GB，可在 .env 覆盖）
+    memswap_limit: ${NEW_API_MEMSWAP_LIMIT:-1280m} # 内存+Swap 总上限（默认最多再借 256MB Swap）
     ports:
       - "${HOST_PORT:-3000}:3000"
     volumes:
@@ -57,6 +59,10 @@ services:
     logging: *default-logging
     profiles:
       - local-db
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    memswap_limit: ${REDIS_MEMSWAP_LIMIT:-512m}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-123456}"]  # ⚠️ IMPORTANT: Change in .env for production!
     networks:
       - new-api-network
@@ -68,6 +74,10 @@ services:
     logging: *default-logging
     profiles:
       - local-db
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    memswap_limit: ${POSTGRES_MEMSWAP_LIMIT:-768m}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-root}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
@@ -76,8 +86,6 @@ services:
       - pg_data:/var/lib/postgresql/data
     networks:
       - new-api-network
-#    ports:
-#      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
 
 #  mysql:
 #    image: mysql:8.2
@@ -94,7 +102,7 @@ services:
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
+#      - "${MYSQL_PORT:-3306}:3306"
 
 #  clickhouse:
 #    image: clickhouse/clickhouse-server:24.8
@@ -113,8 +121,8 @@ services:
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "8123:8123"  # HTTP interface, uncomment if you need external access
-#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
+#      - "8123:8123"
+#      - "9000:9000"
 
 volumes:
   pg_data:
