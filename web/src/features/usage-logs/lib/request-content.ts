@@ -77,13 +77,15 @@ export function getReviewVerdictState(
   verdict: string | undefined
 ): ReviewVerdictState {
   const normalized = (verdict ?? '').trim().toLowerCase()
-  if (['violates', 'violation', 'violated'].includes(normalized))
+  if (['violates', 'violation', 'violated'].includes(normalized)) {
     return 'violates'
+  }
   if (['allowed', 'allow', 'pass', 'passed', 'safe'].includes(normalized)) {
     return 'allowed'
   }
-  if (['uncertain', 'review', 'suspected'].includes(normalized))
+  if (['uncertain', 'review', 'suspected'].includes(normalized)) {
     return 'suspected'
+  }
   return 'unknown'
 }
 

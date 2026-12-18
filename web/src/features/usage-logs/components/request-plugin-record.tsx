@@ -609,8 +609,9 @@ function reviewOutcome(
   if (verdict === 'failed') {
     return { label: 'AI: Review failed', variant: 'warning' }
   }
-  if (verdict === 'rejected')
+  if (verdict === 'rejected') {
     return { label: 'AI: Violates', variant: 'danger' }
+  }
   if (verdict === 'allowed') return { label: 'AI: Allowed', variant: 'success' }
   if (verdict === 'uncertain') {
     return { label: 'AI: Suspected', variant: 'warning' }
@@ -876,103 +877,113 @@ export function RequestPluginLogMarker(props: {
   // record names a plugin but whose administrator record carries no review.
   const processed =
     summary?.state === 'processed' ||
-    (!summary && names.size > 0 && !reviewOutcomeBadge) ? (
+    (!summary && names.size > 0 && !reviewOutcomeBadge)
+  let hitBadge: ReactNode = null
+  if (summary?.state === 'blocked') {
+    hitBadge = (
       <TooltipProvider delay={300}>
         <Tooltip>
           <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
             <StatusBadge
-              label={t('Processed')}
-              variant='info'
+              label={t('Blocked')}
+              variant='danger'
               size='sm'
               copyable={false}
             />
           </TooltipTrigger>
           <TooltipContent side='top' className='max-w-xs break-words'>
-            {t('Request processing: {{names}}', {
-              names:
-                [...names].join(', ') ||
-                [
-                  ...new Set(
-                    adminSteps.map((step) => step.name || step.plugin)
-                  ),
-                ].join(', '),
-            })}
+            {t('A request processing rule blocked this request.')}
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
-    ) : null
-  const hitBadge = !summary ? null : summary.state === 'blocked' ? (
-    <TooltipProvider delay={300}>
-      <Tooltip>
-        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-          <StatusBadge
-            label={t('Blocked')}
-            variant='danger'
-            size='sm'
-            copyable={false}
-          />
-        </TooltipTrigger>
-        <TooltipContent side='top' className='max-w-xs break-words'>
-          {t('A request processing rule blocked this request.')}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  ) : summary.state === 'review_failed' ? (
-    <TooltipProvider delay={300}>
-      <Tooltip>
-        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-          <StatusBadge
-            label={t('Review failed')}
-            variant='warning'
-            size='sm'
-            copyable={false}
-          />
-        </TooltipTrigger>
-        <TooltipContent side='top' className='max-w-xs break-words'>
-          {nameOutcomeTooltip}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  ) : suspicious ? (
-    <TooltipProvider delay={300}>
-      <Tooltip>
-        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-          <StatusBadge
-            label={t('Suspect hit')}
-            variant='warning'
-            size='sm'
-            copyable={false}
-          />
-        </TooltipTrigger>
-        <TooltipContent side='top' className='max-w-xs break-words'>
-          {suspiciousTooltip}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  ) : null
-  const aiBadge = reviewOutcomeBadge ? (
-    <TooltipProvider delay={300}>
-      <Tooltip>
-        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-          <StatusBadge
-            label={aiBadgeLabel}
-            variant={reviewOutcomeBadge.variant}
-            size='sm'
-            copyable={false}
-          />
-        </TooltipTrigger>
-        <TooltipContent side='top' className='max-w-xs break-words'>
-          {reviewContext || t('In-site AI model review')}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  ) : null
+    )
+  } else if (summary?.state === 'review_failed') {
+    hitBadge = (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Review failed')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {nameOutcomeTooltip}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+  } else if (suspicious) {
+    hitBadge = (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={t('Suspect hit')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {suspiciousTooltip}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+  }
+  let aiBadge: ReactNode = null
+  if (reviewOutcomeBadge) {
+    aiBadge = (
+      <TooltipProvider delay={300}>
+        <Tooltip>
+          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+            <StatusBadge
+              label={aiBadgeLabel}
+              variant={reviewOutcomeBadge.variant}
+              size='sm'
+              copyable={false}
+            />
+          </TooltipTrigger>
+          <TooltipContent side='top' className='max-w-xs break-words'>
+            {reviewContext || t('In-site AI model review')}
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+  }
   if (!hitBadge && !aiBadge && !processed) return null
   return (
     <span className='flex w-fit max-w-full min-w-0 flex-wrap items-center gap-1'>
       {hitBadge}
       {aiBadge}
-      {processed}
+      {processed ? (
+        <TooltipProvider delay={300}>
+          <Tooltip>
+            <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+              <StatusBadge
+                label={t('Processed')}
+                variant='info'
+                size='sm'
+                copyable={false}
+              />
+            </TooltipTrigger>
+            <TooltipContent side='top' className='max-w-xs break-words'>
+              {t('Request processing: {{names}}', {
+                names:
+                  [...names].join(', ') ||
+                  [
+                    ...new Set(
+                      adminSteps.map((step) => step.name || step.plugin)
+                    ),
+                  ].join(', '),
+              })}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : null}
     </span>
   )
 }
