@@ -1145,6 +1145,11 @@ func persistChannelUpstreamModelUpdate(ctx context.Context, source *model.Channe
 		current.SetOtherSettings(currentSettings)
 		updates := map[string]any{"settings": current.OtherSettings}
 		if updateModels && models != current.Models {
+			// The epoch reconciler compares the locked object, not the pending
+			// update map. Apply the catalog change to the object so a real
+			// authorization change advances the epoch; metadata-only discovery
+			// (equal models) still does not.
+			current.Models = models
 			updates["models"] = models
 			changed = true
 		}

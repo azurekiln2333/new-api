@@ -136,7 +136,7 @@ it('keeps a handled query failure on its page when its meta opts out of the 500 
         queryKey: ['handled-500'],
         queryFn: () => api.get('/api/handled'),
         retry: false,
-        meta: { errorToast: false, errorPage: false },
+        meta: { errorToast: false, handleInternalServerError: true },
       })
       .catch((error: unknown) => error)
     expect(failure).toMatchObject({ response: { status: 500 } })

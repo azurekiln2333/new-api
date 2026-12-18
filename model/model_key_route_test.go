@@ -351,6 +351,127 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				}
 			})
 
+			t.Run("model key route settings resolve overrides independently and survive reorder and reset", func(t *testing.T) {
+				const modelName = "settings-route-model"
+				a := newModelKeyRouteTestChannel(t, "settings-a", modelName, "default", 10, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "settings-b", modelName, "default", 10, 1, 2)
+				defer func() { common.MemoryCacheEnabled = false }()
+				common.MemoryCacheEnabled = true
+				require.NoError(t, ReloadChannelCache(t.Context()))
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", a.KeyEntryIDs[0]).Updates(map[string]any{"priority": int64(5), "weight": uint(2)}).Error)
+				require.NoError(t, db.Model(&ChannelKeyEntry{}).Where("id = ?", a.KeyEntryIDs[1]).Updates(map[string]any{"priority": int64(0), "weight": uint(0)}).Error)
+				initial, err = GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				relayouted, err := SaveModelKeyRouteOrder(modelName, "default", initial.Revision, []int64{b.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[1], a.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				// Effective priority sorts the custom plan: a[0] (Key default 5) first,
+				// then equal-priority zero entries keep saved position: b[0], a[1], b[1].
+				assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[1]}, modelKeyRouteTestEntryIDs(relayouted))
+				for _, memory := range []bool{false, true} {
+					common.MemoryCacheEnabled = memory
+					if memory {
+						require.NoError(t, ReloadChannelCache(t.Context()))
+					}
+					order, err := GetModelKeyRouteOrder(modelName, "default")
+					require.NoError(t, err)
+					byID := map[int64]ModelKeyRouteItem{}
+					for _, item := range order.Items {
+						byID[item.EntryID] = item
+					}
+					first := byID[a.KeyEntryIDs[0]]
+					assert.Nil(t, first.PriorityOverride)
+					assert.Nil(t, first.WeightOverride)
+					assert.Equal(t, int64(5), first.EffectivePriority)
+					assert.Equal(t, uint(2), first.EffectiveWeight)
+					require.NotNil(t, byID[a.KeyEntryIDs[0]].EntryPriority)
+					require.NotNil(t, byID[a.KeyEntryIDs[0]].EntryWeight)
+					require.NotNil(t, byID[a.KeyEntryIDs[1]].EntryPriority)
+					assert.Equal(t, int64(0), *byID[a.KeyEntryIDs[1]].EntryPriority, "an explicit zero Key default is not null")
+					assert.Equal(t, uint(0), *byID[a.KeyEntryIDs[1]].EntryWeight)
+					assert.Equal(t, int64(0), byID[a.KeyEntryIDs[1]].EffectivePriority)
+					assert.Equal(t, uint(0), byID[a.KeyEntryIDs[1]].EffectiveWeight)
+					assert.Equal(t, int64(0), byID[b.KeyEntryIDs[0]].EffectivePriority)
+					assert.Equal(t, uint(1), byID[b.KeyEntryIDs[0]].EffectiveWeight)
+					assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[1]}, modelKeyRouteTestEntryIDs(order), "custom plans sort by effective priority, ties keep saved position")
+				}
+				// Explicit zero priority override on b's first Key replaces its inheriting default.
+				priority := int64(0)
+				weight := uint(7)
+				saved, err := SaveModelKeyRouteSettings(modelName, "default", relayouted.Revision, b.KeyEntryIDs[0], &priority, &weight)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[1]}, modelKeyRouteTestEntryIDs(saved), "settings keep saved position")
+				var target ModelKeyRouteItem
+				for _, item := range saved.Items {
+					if item.EntryID == b.KeyEntryIDs[0] {
+						target = item
+					}
+				}
+				require.NotNil(t, target.PriorityOverride)
+				assert.Equal(t, int64(0), *target.PriorityOverride)
+				require.NotNil(t, target.WeightOverride)
+				assert.Equal(t, uint(7), *target.WeightOverride)
+				assert.Equal(t, int64(0), target.EffectivePriority, "explicit zero override replaces a Key default")
+				assert.Equal(t, uint(7), target.EffectiveWeight)
+				// A field left nil inherits; explicit zero is preserved as zero override.
+				cleared, err := SaveModelKeyRouteSettings(modelName, "default", saved.Revision, b.KeyEntryIDs[0], nil, &weight)
+				require.NoError(t, err)
+				for _, item := range cleared.Items {
+					if item.EntryID == b.KeyEntryIDs[0] {
+						assert.Nil(t, item.PriorityOverride)
+						assert.Equal(t, uint(7), item.EffectiveWeight)
+					}
+				}
+				saved = cleared
+				_, err = SaveModelKeyRouteSettings(modelName, "default", relayouted.Revision, b.KeyEntryIDs[0], &priority, nil)
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict, "a stale revision is rejected")
+				for _, invalid := range []*int64{common.GetPointer(int64(MaxKeyRoutingPriority + 1)), common.GetPointer(int64(-MaxKeyRoutingPriority - 1))} {
+					_, err = SaveModelKeyRouteSettings(modelName, "default", saved.Revision, b.KeyEntryIDs[0], invalid, nil)
+					assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				}
+				for _, invalid := range []*uint{common.GetPointer(uint(MaxKeyRoutingWeight + 1))} {
+					_, err = SaveModelKeyRouteSettings(modelName, "default", saved.Revision, b.KeyEntryIDs[0], nil, invalid)
+					assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				}
+				_, err = SaveModelKeyRouteSettings(modelName, "default", saved.Revision, 999999, &priority, nil)
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				// Reordering keeps overrides with their allocation.
+				reordered, err := SaveModelKeyRouteOrder(modelName, "default", saved.Revision, []int64{b.KeyEntryIDs[0], b.KeyEntryIDs[1], a.KeyEntryIDs[1], a.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				for _, item := range reordered.Items {
+					if item.EntryID == b.KeyEntryIDs[0] {
+						assert.Nil(t, item.PriorityOverride, "the cleared priority stays cleared")
+						require.NotNil(t, item.WeightOverride, "the weight override follows the allocation")
+						assert.Equal(t, uint(7), *item.WeightOverride)
+					}
+					if item.EntryID == a.KeyEntryIDs[0] {
+						assert.Nil(t, item.PriorityOverride)
+						assert.Equal(t, int64(5), item.EffectivePriority)
+					}
+				}
+				// Restore an explicit zero priority override and prove it survives reorder.
+				saved, err = SaveModelKeyRouteSettings(modelName, "default", reordered.Revision, b.KeyEntryIDs[0], &priority, &weight)
+				require.NoError(t, err)
+				reordered, err = SaveModelKeyRouteOrder(modelName, "default", saved.Revision, []int64{b.KeyEntryIDs[0], b.KeyEntryIDs[1], a.KeyEntryIDs[1], a.KeyEntryIDs[0]})
+				require.NoError(t, err)
+				assert.Equal(t, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[0], b.KeyEntryIDs[1], a.KeyEntryIDs[1]}, modelKeyRouteTestEntryIDs(reordered), "effective priority sorts the saved plan, ties keep saved position")
+				// Resetting the saved plan clears its model/group overrides and Key
+				// defaults remain intact.
+				reset, err := ResetModelKeyRouteOrder(modelName, "default", reordered.Revision)
+				require.NoError(t, err)
+				for _, item := range reset.Items {
+					if item.EntryID == b.KeyEntryIDs[0] {
+						assert.Nil(t, item.PriorityOverride, "reset clears saved model overrides")
+						assert.Nil(t, item.WeightOverride)
+					}
+					if item.EntryID == a.KeyEntryIDs[0] {
+						assert.Equal(t, int64(5), item.EffectivePriority, "Key defaults are untouched by reset")
+						assert.Equal(t, uint(2), item.EffectiveWeight)
+					}
+				}
+			})
+
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
 				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
 				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")

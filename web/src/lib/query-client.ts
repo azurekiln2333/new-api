@@ -24,8 +24,11 @@ import { getServerErrorStatus } from './server-error-message'
 interface ErrorNotificationMeta extends Record<string, unknown> {
   /** Disable automatic notifications when a caller presents the failure itself. */
   errorToast?: boolean
-  /** Keep a handled failure on its page instead of navigating to the 500 page. */
-  errorPage?: boolean
+  /**
+   * Keep this query's terminal HTTP 500 on the page that renders it, as a
+   * retryable inline failure, instead of leaving the current route.
+   */
+  handleInternalServerError?: boolean
 }
 
 declare module '@tanstack/react-query' {
@@ -65,8 +68,8 @@ export function createAppQueryClient(
       onError: (error, query) => {
         if (query.meta?.errorToast !== false) handleServerError(error)
         if (
-          query.meta?.errorPage !== false &&
-          getServerErrorStatus(error) === 500
+          getServerErrorStatus(error) === 500 &&
+          query.meta?.handleInternalServerError !== true
         ) {
           onInternalServerError?.()
         }

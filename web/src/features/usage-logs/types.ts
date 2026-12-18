@@ -223,22 +223,43 @@ export type RequestPluginRecordItem =
 
 /** One request processing run as administrators see it. */
 export type RequestPluginAdminStep = {
+  /**
+   * What the step itself did: `reject` stopped the request, `continue` let it
+   * through, `stop` ended a reply check, `fail` / `unchecked` did nothing.
+   * Written only under admin_info.
+   */
+  action?: 'reject' | 'continue' | 'stop' | 'fail' | 'unchecked' | string
   instance: string
   name?: string
   plugin: string
   version?: string
   stage: string
-  action?: string
   /**
    * Set only when a rule actually matched: `reject` for a block and `observe`
    * for a hit the rule let through. Absent on every step that did not match.
    * Written by the relay only, under admin_info, never in the public record.
    */
   hit_action?: 'reject' | 'observe' | string
+  /**
+   * How the site model review settled a step: `confirmed` when the model
+   * judged the text violating, `review_passed` when it allowed it,
+   * `review_failed` / `invalid_verdict` when the verdict could not be used.
+   * Written only under admin_info.
+   */
+  judgment?:
+    | 'invalid_verdict'
+    | 'review_failed'
+    | 'confirmed'
+    | 'review_passed'
+    | string
+  /** Set when the relay released the request although a rule matched it. */
+  released?: boolean
+  effects?: number
   duration_ms?: number
   error?: string
   error_class?: string
   rule?: string
+  rule_id?: string
   findings?: { rule: string; category?: string; count: number }[] | null
   /** Fixed server-owned review data, present only in administrator steps. */
   review?: {
@@ -246,6 +267,12 @@ export type RequestPluginAdminStep = {
     verdict?: string
     category?: string
     failure?: string
+    /** The actual handling chosen by the host: reject or allow. */
+    policy?: 'reject' | 'allow' | string
+    /** True when the text sent to the review model was cut to fit. */
+    truncated?: boolean
+    /** True when the verdict came from a cached review of the same text. */
+    reused?: boolean
   }
 }
 

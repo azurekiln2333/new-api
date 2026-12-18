@@ -52,6 +52,7 @@ type MultiKeyTableRowActionsProps = {
   onEditKey?: (keyStatus: KeyStatus) => void
   onEditMapping?: (keyStatus: KeyStatus) => void
   onEditConcurrency?: (keyStatus: KeyStatus) => void
+  onEditRouting?: (keyStatus: KeyStatus) => void
   onEditName?: (keyStatus: KeyStatus) => void
   onEditRemark?: (keyStatus: KeyStatus) => void
   onEditUser: (keyStatus: KeyStatus) => void
@@ -187,6 +188,30 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
               }}
             >
               {t('Model Mapping')}
+            </DropdownMenuItem>
+          )}
+          {props.onEditRouting && (
+            <DropdownMenuItem
+              disabled={
+                !props.canManage ||
+                !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+                !Number.isSafeInteger(keyStatus.rev) ||
+                (keyStatus.rev ?? 0) < 1
+              }
+              title={noPermissionTitle}
+              onClick={() => {
+                if (
+                  !props.canManage ||
+                  !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+                  !Number.isSafeInteger(keyStatus.rev) ||
+                  (keyStatus.rev ?? 0) < 1
+                ) {
+                  return
+                }
+                props.onEditRouting?.(keyStatus)
+              }}
+            >
+              {t('Edit Key routing')}
             </DropdownMenuItem>
           )}
           {!props.onEditKey && props.onEditConcurrency && (

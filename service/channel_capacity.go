@@ -856,7 +856,8 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOw
 	if l.client == nil || !l.releaseRetryStarted.CompareAndSwap(false, true) {
 		return false
 	}
-	client, key, owner, markerKey, channelID := l.client, l.key, l.owner, l.markerKey, l.channelID
+	client, key, poolKey, markerKey, channelID := l.client, l.key, l.poolKey, l.markerKey, l.channelID
+	includePool := poolKey != "" && !l.unlimited
 	owners := l.redisOwnerMembers()
 	diagnosticCtx := channelCapacityDiagnosticContext(l.control)
 	deadline := time.Now().Add(channelCapacityLeaseTTL)
@@ -884,14 +885,66 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOw
 			}
 			commandTimeout := min(channelCapacityRedisTimeout, remaining)
 			ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-			ownerErr := client.ZRem(ctx, key, owners...).Err()
+			var ownerErr error
+			if includePool {
+				_, ownerErr = channelPoolReleaseScript.Run(ctx, client, []string{key, poolKey}, owners...).Result()
+			} else {
+				ownerErr = client.ZRem(ctx, key, owners...).Err()
+			}
 			var markerErr error
 			if includeMarker && markerKey != "" {
-				markerErr = client.ZRem(ctx, markerKey, owner).Err()
+				markerErr = client.ZRem(ctx, markerKey, owners...).Err()
 			}
 			cancel()
 			if ownerErr == nil && markerErr == nil {
 				notifyCtx, notifyCancel := context.WithTimeout(context.Background(), min(channelCapacityTelemetryTimeout, remaining))
+				_ = client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
+				notifyCancel()
+				return
+			}
+			remaining = time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			timer := time.NewTimer(min(channelCapacityReleaseRetryInterval, remaining))
+			<-timer.C
+		}
+	}()
+	return true
+}
+
+// scheduleImmediateOwnerCleanup retries removing a standalone owner whose
+// admission reply was ambiguous and whose first removal failed. The original
+// owner is the only member touched; admission is never replayed.
+func (l *ChannelCapacityLease) scheduleImmediateOwnerCleanup(errorClass string) bool {
+	if l.client == nil {
+		return false
+	}
+	if !l.releaseRetryStarted.CompareAndSwap(false, true) {
+		return false
+	}
+	client, key, owner, channelID := l.client, l.key, l.owner, l.channelID
+	deadline := time.Now().Add(channelCapacityLeaseTTL)
+	if expiry := l.leaseExpiry.Load(); expiry > 0 {
+		if confirmedExpiry := time.Unix(0, expiry); confirmedExpiry.After(deadline) {
+			deadline = confirmedExpiry
+		}
+	}
+	if !deadline.After(time.Now()) {
+		return false
+	}
+	logChannelCapacityRedisError(l.control, channelID, channelCapacityReleasePhase, errorClass)
+	go func() {
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), min(channelCapacityRedisTimeout, remaining))
+			ownerErr := client.ZRem(ctx, key, owner).Err()
+			cancel()
+			if ownerErr == nil {
+				notifyCtx, notifyCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
 				_ = client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
 				notifyCancel()
 				return
@@ -1060,9 +1113,15 @@ func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Clie
 		}
 		// The result of a timed-out write is ambiguous. Remove this token
 		// only; expiration also bounds cleanup if Redis is still unavailable.
+		// A failed removal is retried under the original owner, never replayed.
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionCleanupTimeout)
-		_ = client.ZRem(cleanupCtx, key, owner).Err()
+		cleanupErr := client.ZRem(cleanupCtx, key, owner).Err()
 		cleanupCancel()
+		if cleanupErr != nil {
+			retry := &ChannelCapacityLease{client: client, key: key, channelID: channelID, owner: owner}
+			retry.leaseExpiry.Store(acquireStarted.Add(channelCapacityLeaseTTL).UnixNano())
+			retry.scheduleImmediateOwnerCleanup(channelCapacityRedisErrorClass(err))
+		}
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	if admitted == 0 {

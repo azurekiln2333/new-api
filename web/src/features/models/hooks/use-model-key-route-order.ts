@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
+import {
+  isKeyRoutingPriority,
+  isKeyRoutingWeight,
+} from '@/features/channels/lib/key-routing-policy'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
@@ -30,17 +34,20 @@ import {
   getModelKeyRouteOrder,
   resetModelKeyRouteOrder,
   saveModelKeyRouteOrder,
+  saveModelKeyRouteSettings,
 } from '../model-key-route-api'
 import type {
   ModelChannelPriorityQueryIdentity,
   ModelKeyRouteOrder,
   ModelKeyRouteReset,
   ModelKeyRouteSave,
+  ModelKeyRouteSettings,
 } from '../types'
 
 type RouteWrite =
   | { kind: 'save'; request: ModelKeyRouteSave }
   | { kind: 'reset'; request: ModelKeyRouteReset }
+  | { kind: 'settings'; request: ModelKeyRouteSettings }
 
 // Share read capacity across rendered cards; TanStack Query owns caching,
 // deduplication, retries and cancellation for each exact query identity.
@@ -94,6 +101,7 @@ export function useModelKeyRouteOrder(props: {
   visible: boolean
   refreshInterval: number
   available: boolean
+  editing?: boolean
 }) {
   const client = useQueryClient()
   const mounted = useRef(true)
@@ -125,7 +133,8 @@ export function useModelKeyRouteOrder(props: {
       props.expanded &&
       props.visible &&
       !saving &&
-      !dragging,
+      !dragging &&
+      !props.editing,
     staleTime: props.refreshInterval,
     refetchInterval:
       props.expanded && props.visible ? props.refreshInterval : false,
@@ -142,6 +151,9 @@ export function useModelKeyRouteOrder(props: {
     mutationFn: (operation: RouteWrite & { signal: AbortSignal }) => {
       if (operation.kind === 'reset') {
         return resetModelKeyRouteOrder(operation.request, operation.signal)
+      }
+      if (operation.kind === 'settings') {
+        return saveModelKeyRouteSettings(operation.request, operation.signal)
       }
       return saveModelKeyRouteOrder(operation.request, operation.signal)
     },
@@ -202,6 +214,18 @@ export function useModelKeyRouteOrder(props: {
       ) {
         return false
       }
+      if (operation.kind === 'settings') {
+        const saved = result.items.find(
+          (item) => item.entry_id === operation.request.entry_id
+        )
+        if (
+          !saved ||
+          saved.priority_override !== operation.request.priority ||
+          saved.weight_override !== operation.request.weight
+        ) {
+          throw new Error('Key route changed. Refresh and try again.')
+        }
+      }
       await client.cancelQueries({ queryKey, exact: true })
       if (!isCurrent() || writeController.signal.aborted) return false
       client.setQueryData(queryKey, result)
@@ -210,7 +234,17 @@ export function useModelKeyRouteOrder(props: {
       if (isCurrent() && !isServerErrorCancelled(error)) {
         setOptimisticOrder(null)
         handleServerError(error)
-        if (expanded.current) {
+        if (operation.kind === 'settings' && expanded.current) {
+          // Refresh the CAS revision without unmounting the open draft editor.
+          const refreshed = await query.refetch()
+          if (refreshed.isError) {
+            await client.invalidateQueries({
+              queryKey,
+              exact: true,
+              refetchType: 'none',
+            })
+          }
+        } else if (expanded.current) {
           await query.refetch()
         } else {
           // Mark the collapsed snapshot stale without an immediate refetch.
@@ -244,6 +278,33 @@ export function useModelKeyRouteOrder(props: {
     })
   }
 
+  function settings(
+    entryId: string,
+    revision: string,
+    priority: number | null,
+    weight: number | null
+  ): Promise<boolean> {
+    if (
+      !/^[1-9]\d*$/.test(entryId) ||
+      !snapshot?.items.some((item) => item.entry_id === entryId) ||
+      !isKeyRoutingPriority(priority) ||
+      !isKeyRoutingWeight(weight)
+    ) {
+      return Promise.resolve(false)
+    }
+    return persist({
+      kind: 'settings',
+      request: {
+        model: props.model,
+        group: props.group,
+        revision,
+        entry_id: entryId,
+        priority,
+        weight,
+      },
+    })
+  }
+
   function reset(revision: string): Promise<boolean> {
     return persist({
       kind: 'reset',
@@ -266,5 +327,14 @@ export function useModelKeyRouteOrder(props: {
     }
   }, [])
 
-  return { query, snapshot, saving, dragging, setDragging, save, reset }
+  return {
+    query,
+    snapshot,
+    saving,
+    dragging,
+    setDragging,
+    save,
+    reset,
+    settings,
+  }
 }

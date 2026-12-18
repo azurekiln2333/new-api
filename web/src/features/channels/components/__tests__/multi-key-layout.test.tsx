@@ -203,6 +203,8 @@ test('R35 displays Key ID, Name and Key first, preserves the other columns and k
     'Key',
     'Allowed Models',
     'Remark',
+    'Priority',
+    'Weight',
     'Quota',
     'Bound User',
     'Disabled Reason',
