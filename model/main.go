@@ -469,6 +469,9 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&EdgeNodeSyncState{},
+		&EdgeNodeSyncItem{},
+		&EdgeNodeIngestRecord{},
 		&InstanceDNSSettings{},
 		&InstanceDNSState{},
 		&SessionSigningKeyEpoch{},
@@ -498,6 +501,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
+		return err
+	}
+	if err := MigrateOpsMonitor(DB); err != nil {
 		return err
 	}
 	if err := MigrateUsageStatistics(DB); err != nil {

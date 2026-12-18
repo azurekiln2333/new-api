@@ -49,6 +49,45 @@ func accountStoreFixture(t *testing.T) *gorm.DB {
 	return db
 }
 
+func TestAccountQuotaBucketsPreserveExplicitZeroAndUnknownStates(t *testing.T) {
+	zero, credits, used, remaining, resetAt := 0.0, 12.5, 3.5, 9.0, int64(1900000000)
+	snapshot := AccountUsageSnapshot{
+		FetchedAt: 100,
+		QuotaBuckets: []AccountQuotaBucket{
+			{ID: "cnb.credits", Kind: "credits", Label: "CNB credits", Unit: "credits", State: "known", Total: &credits, Used: &zero, Remaining: &credits, Frozen: &zero, Utilization: &zero, ResetAt: &resetAt},
+			{ID: "cnb.dev-core-hours", Kind: "core_hours", Label: "Development core hours", Unit: "core_hours", State: "partial", Used: &used, Remaining: &remaining},
+			{ID: "cnb.ci-core-hours", Kind: "core_hours", Label: "CI core hours", Unit: "core_hours", State: "unknown"},
+			{ID: "codebuddy.enterprise-credits", Kind: "credits", Label: "Enterprise credit balance", Unit: "credits", State: "unlimited"},
+		},
+	}
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), `"used":0`)
+	assert.Contains(t, string(encoded), `"frozen":0`)
+	assert.Contains(t, string(encoded), `"reset_at":1900000000`)
+	assert.Contains(t, string(encoded), `"state":"partial"`)
+	assert.Contains(t, string(encoded), `"state":"unknown"`)
+	assert.Contains(t, string(encoded), `"state":"unlimited"`)
+	var decoded AccountUsageSnapshot
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	require.Len(t, decoded.QuotaBuckets, 4)
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Used, "known zero differs from omitted usage")
+	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Frozen)
+	assert.Nil(t, decoded.QuotaBuckets[2].Total)
+	assert.Nil(t, decoded.QuotaBuckets[3].Remaining)
+	assert.Equal(t, resetAt, *decoded.QuotaBuckets[0].ResetAt)
+}
+
+func TestAccountUsageUnsupportedSnapshotOmitsQuotaBuckets(t *testing.T) {
+	snapshot := AccountUsageSnapshot{ErrorClass: "unsupported", Message: "Plan usage is not supported for this account", FetchedAt: 100}
+	encoded, err := common.Marshal(snapshot)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "quota_buckets")
+	var decoded AccountUsageSnapshot
+	require.NoError(t, common.Unmarshal(encoded, &decoded))
+	assert.Equal(t, "unsupported", decoded.ErrorClass)
+	assert.Empty(t, decoded.QuotaBuckets)
+}
 func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 	accountStoreFixture(t)
 	for _, scenario := range []struct {

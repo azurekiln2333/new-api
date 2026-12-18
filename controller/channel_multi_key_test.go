@@ -4243,10 +4243,11 @@ func TestDistributeRoutesBoundKeyAndFallsBackWhenNoKeyServes(t *testing.T) {
 	assert.Equal(t, "sk-bound", common.GetContextKeyString(boundRequest, constant.ContextKeyChannelKey))
 	assert.True(t, service.UserBoundChannelRouted(boundRequest))
 
-	// AC1: another user never reaches the bound key; no channel serves the model
-	// publicly, so the request is rejected instead of being forwarded.
+	// AC1: another user never reaches the bound key; the model is configured for
+	// no group available to this request, so the request is rejected instead of
+	// being forwarded.
 	otherRequest := distribute(otherUserId, "bound-model")
-	require.Equal(t, http.StatusServiceUnavailable, otherRequest.Writer.Status())
+	require.Equal(t, http.StatusNotFound, otherRequest.Writer.Status())
 	assert.True(t, otherRequest.IsAborted())
 	assert.Empty(t, common.GetContextKeyString(otherRequest, constant.ContextKeyChannelKey))
 

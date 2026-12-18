@@ -222,9 +222,19 @@ func notifySystemTaskRunner() {
 	}
 }
 
+// StartSystemTaskRunner starts the periodic system task loop. Callers on a
+// slave node get the cheap ring-purge loop only, so per-process system logs
+// still expire by retention even without master-only tasks.
 func StartSystemTaskRunner() {
 	systemTaskRunnerOnce.Do(func() {
 		if !common.IsMasterNode {
+			gopool.Go(func() {
+				ticker := time.NewTicker(10 * time.Minute)
+				defer ticker.Stop()
+				for range ticker.C {
+					runBackgroundRingPurge()
+				}
+			})
 			return
 		}
 
@@ -253,6 +263,7 @@ func StartSystemTaskRunner() {
 					runSystemTaskScheduler()
 				}
 				runSystemTaskClaimPass(runnerID)
+				runPeriodicSystemTaskCallbacks()
 				finishAppliedSyncTasks()
 			}
 
@@ -403,6 +414,100 @@ func runSystemTaskScheduler() {
 			continue
 		}
 	}
+}
+
+// PeriodicSystemTaskCallback is a lightweight master-node pass that shares the
+// system task runner loop instead of creating a task row per run. Ops alert
+// evaluation and notification dispatch use it so they fire every scheduler
+// tick without touching the relay request path or piling up task history.
+type PeriodicSystemTaskCallback struct {
+	Name     string
+	Enabled  func() bool
+	Interval time.Duration
+	Run      func(ctx context.Context)
+}
+
+var (
+	periodicSystemTaskCallbacksMu sync.Mutex
+	periodicSystemTaskCallbacks   []PeriodicSystemTaskCallback
+	periodicSystemTaskLastRun     = map[string]time.Time{}
+	// periodicSystemTaskInFlight tracks callbacks currently running in their
+	// own goroutine so at most one instance per callback name is in flight.
+	periodicSystemTaskInFlight = map[string]bool{}
+)
+
+// periodicSystemTaskMaxInFlight bounds concurrent periodic callbacks across
+// all names so a stuck callback set cannot grow without limit.
+const periodicSystemTaskMaxInFlight = 8
+
+// RegisterPeriodicSystemTaskCallback registers one master-node periodic pass.
+func RegisterPeriodicSystemTaskCallback(callback PeriodicSystemTaskCallback) {
+	if callback.Name == "" || callback.Run == nil || callback.Interval <= 0 {
+		return
+	}
+	periodicSystemTaskCallbacksMu.Lock()
+	defer periodicSystemTaskCallbacksMu.Unlock()
+	periodicSystemTaskCallbacks = append(periodicSystemTaskCallbacks, callback)
+}
+
+func runPeriodicSystemTaskCallbacks() {
+	if !common.IsMasterNode {
+		return
+	}
+	periodicSystemTaskCallbacksMu.Lock()
+	callbacks := append([]PeriodicSystemTaskCallback(nil), periodicSystemTaskCallbacks...)
+	periodicSystemTaskCallbacksMu.Unlock()
+	now := time.Now()
+	for _, callback := range callbacks {
+		if callback.Enabled != nil && !callback.Enabled() {
+			continue
+		}
+		periodicSystemTaskCallbacksMu.Lock()
+		if periodicSystemTaskInFlight[callback.Name] {
+			periodicSystemTaskCallbacksMu.Unlock()
+			continue
+		}
+		inflight := 0
+		for _, running := range periodicSystemTaskInFlight {
+			if running {
+				inflight++
+			}
+		}
+		if inflight >= periodicSystemTaskMaxInFlight {
+			periodicSystemTaskCallbacksMu.Unlock()
+			continue
+		}
+		last := periodicSystemTaskLastRun[callback.Name]
+		if !last.IsZero() && now.Sub(last) < callback.Interval {
+			periodicSystemTaskCallbacksMu.Unlock()
+			continue
+		}
+		periodicSystemTaskLastRun[callback.Name] = now
+		periodicSystemTaskInFlight[callback.Name] = true
+		periodicSystemTaskCallbacksMu.Unlock()
+		go func(callback PeriodicSystemTaskCallback) {
+			defer func() {
+				periodicSystemTaskCallbacksMu.Lock()
+				delete(periodicSystemTaskInFlight, callback.Name)
+				periodicSystemTaskCallbacksMu.Unlock()
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			callback.Run(ctx)
+		}(callback)
+	}
+}
+
+// runBackgroundRingPurge trims the per-process system log ring even on nodes
+// that do not run the master-only system task loop, so a low-traffic slave
+// does not retain logs past their configured retention.
+func runBackgroundRingPurge() {
+	days := operation_setting.GetOpsSetting().SystemLogRetentionDays
+	if days <= 0 || !common.SystemLogEnabled() {
+		return
+	}
+	now := time.Now().Unix()
+	common.PurgeSystemLogsBefore(now - int64(days)*86400)
 }
 
 // runWithLeaseHeartbeat renews the per-type lock on a background ticker while
