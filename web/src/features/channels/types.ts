@@ -455,6 +455,9 @@ export interface KeyStatus {
   effective_model_mapping?: string
   /** Null inherits the channel pool; zero is unlimited; positive is independent. */
   max_concurrent_requests?: number | null
+  /** Within-channel routing defaults; null uses priority 0 and weight 1. */
+  priority?: number | null
+  weight?: number | null
   /** Stable display name for this allocation; independent from the remark. */
   name?: string
   /** Stable operator note for this allocation; an empty string clears it. */
@@ -637,6 +640,7 @@ export type MultiKeyManageAction =
   | 'set_key_remark'
   | 'set_key_protocol'
   | 'set_key_concurrency'
+  | 'set_key_routing'
   | 'set_key_user'
   | 'set_key_quota'
   | 'reset_key_quota'
@@ -672,6 +676,9 @@ export interface MultiKeyManageParams {
   remark?: string // set_key_remark: empty clears the note
   reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  // set_key_routing: both fields are always present; null restores the default.
+  priority?: number | null
+  weight?: number | null
   name?: string // set_key_name: empty clears the name; the remark is untouched
   expected_config_version?: number
   enabled?: boolean

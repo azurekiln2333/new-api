@@ -47,7 +47,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	t.Setenv("SQL_DSN", os.Getenv("TEST_CHANNEL_SQL_DSN"))
 	t.Setenv("LOG_SQL_DSN", "")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
-	common.SQLitePath = filepath.Join(t.TempDir(), "channel.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "channel.db"))
 	// A follower requires the activation marker table to exist, even when
 	// enforcement is disabled. Initialize that production startup prerequisite.
 	var seed *gorm.DB
@@ -763,7 +763,13 @@ func TestChannelUpdateOptionalModelsPersistsAndPublishesRouting(t *testing.T) {
 			assert.Equal(t, initial.Group, stored.Group)
 			assert.Equal(t, initial.ModelMapping, stored.ModelMapping)
 			assert.Equal(t, initial.OtherSettings, stored.OtherSettings)
-			assert.Equal(t, initial.ChannelInfo, stored.ChannelInfo, "clearing the catalog preserves Key scopes, bindings and mapping")
+			expectedInfo := initial.ChannelInfo
+			if tc.changed || tc.concurrent {
+				// A real catalog change advances the channel authorization epoch so
+				// an old model failure or WebSocket pin cannot survive the edit.
+				expectedInfo.AuthorizationEpoch++
+			}
+			assert.Equal(t, expectedInfo, stored.ChannelInfo, "catalog changes invalidate pins but preserve Key scopes, bindings and mapping")
 			var entriesAfter []model.ChannelKeyEntry
 			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesAfter).Error)
 			assert.Equal(t, entriesBefore, entriesAfter)

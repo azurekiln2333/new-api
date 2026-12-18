@@ -160,13 +160,19 @@ async function syncCells() {
   const column = headers.findIndex(
     (header) => header.textContent === 'Sync status'
   )
+  const identityColumn = headers.findIndex(
+    (header) => header.textContent === 'Instances'
+  )
   return Object.fromEntries(
     screen
       .getAllByRole('row')
       .slice(1)
       .map((row) => {
         const cells = within(row).getAllByRole('cell')
-        return [cells[0].textContent?.match(/node-\w/)?.[0], cells[column]]
+        return [
+          cells[identityColumn].textContent?.match(/node-\w/)?.[0],
+          cells[column],
+        ]
       })
   )
 }
@@ -197,7 +203,7 @@ test('instance and sync reads stop while their section is off-screen or the tab 
   })
   expect(api.get).not.toHaveBeenCalled()
   intersect(true)
-  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
   await waitFor(() => expect(client.isFetching()).toBe(0))
   const beforePause = vi.mocked(api.get).mock.calls.length
   intersect(false)
@@ -226,7 +232,9 @@ test('the sync column shows each online node as synced, updating or failed', asy
 })
 
 test('an offline node or one that reports no sync shows a dash', async () => {
+  const user = userEvent.setup()
   renderPanel()
+  await user.click(await screen.findByRole('button', { name: /^All/ }))
   const cells = await syncCells()
 
   expect(cells['node-d']).toHaveTextContent(/^-$/)
@@ -351,7 +359,9 @@ test('mobile cards keep instance actions and show the probe reason', async () =>
       data: url === '/api/system-info/instances' ? [worker] : sync,
     },
   }))
+  const user = userEvent.setup()
   renderPanel()
+  await user.click(await screen.findByRole('button', { name: /^All/ }))
   const card = await screen.findByRole('article')
   expect(card).toHaveTextContent('8.8.8.8')
   expect(card).toHaveTextContent('tls_failed')
@@ -364,4 +374,127 @@ test('mobile cards keep instance actions and show the probe reason', async () =>
   expect(
     within(card).getByRole('button', { name: 'Restore DNS rotation' })
   ).toBeDisabled()
+})
+
+function columnIndex(label: string) {
+  const headers = screen.getAllByRole('columnheader')
+  return headers.findIndex((header) => header.textContent === label)
+}
+
+test('desktop columns list role, instances, resources and version before the remaining columns', async () => {
+  renderPanel()
+  await screen.findByRole('row', { name: /node-a/ })
+
+  expect(
+    screen.getAllByRole('columnheader').map((header) => header.textContent)
+  ).toEqual([
+    'Role',
+    'Instances',
+    'CPU',
+    'Memory',
+    'Storage',
+    'Version',
+    'Status',
+    'Manual update',
+    'Sync status',
+    'Public IPv4',
+    'DNS rotation',
+    'Queue',
+    'Runtime',
+    'Started',
+    'Last Seen',
+    'Actions',
+  ])
+})
+
+test('stale instances are hidden by default and shown after switching to all', async () => {
+  const user = userEvent.setup()
+  renderPanel()
+
+  expect(await screen.findByRole('row', { name: /node-a/ })).toBeInTheDocument()
+  expect(screen.queryByRole('row', { name: /node-d/ })).toBeNull()
+  expect(screen.getByRole('button', { name: /^Online/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
+    'aria-pressed',
+    'false'
+  )
+
+  await user.click(screen.getByRole('button', { name: /^All/ }))
+
+  expect(await screen.findByRole('row', { name: /node-d/ })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(screen.queryByRole('row', { name: /node-a/ })).toBeInTheDocument()
+})
+
+test('a list with only stale instances shows the filter empty state and a way to show all', async () => {
+  const user = userEvent.setup()
+  const staleOnly = [instance('node-stale', 'stale')]
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-info/instances' ? staleOnly : sync,
+    },
+  }))
+  renderPanel()
+
+  expect(
+    await screen.findByText('All instances are stale.')
+  ).toBeInTheDocument()
+  expect(screen.queryByText('No instances have reported yet.')).toBeNull()
+  expect(screen.queryByRole('row', { name: /node-stale/ })).toBeNull()
+
+  await user.click(screen.getByRole('button', { name: 'Show all instances' }))
+
+  expect(
+    await screen.findByRole('row', { name: /node-stale/ })
+  ).toBeInTheDocument()
+})
+
+test('a disabled DNS rotation renders only a dash, not the probe and check rows', async () => {
+  const rotation = {
+    node_name: 'node-a',
+    health: 'unknown' as const,
+    dns: 'disabled' as const,
+    enabled: false,
+    probe_mode: 'origin_ca' as const,
+    port: 443,
+    version: 1,
+    revision: 'rev',
+    last_check: 0,
+    managed_ip: '203.0.113.19',
+    manual_out: false,
+  }
+  const rows = [
+    { ...instance('node-a', 'online'), rotation },
+    {
+      ...instance('node-b', 'online'),
+      rotation: { ...rotation, node_name: 'node-b', enabled: true },
+    },
+  ]
+  vi.mocked(api.get).mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url === '/api/system-info/instances' ? rows : sync,
+    },
+  }))
+  renderPanel()
+  await screen.findByRole('row', { name: /node-a/ })
+  const rotationColumn = columnIndex('DNS rotation')
+
+  for (const name of ['node-a', 'node-b']) {
+    const row = screen.getByRole('row', { name: new RegExp(name) })
+    const rotationCell = within(row).getAllByRole('cell')[rotationColumn]
+    const dash = rotationCell.querySelector('[aria-label="disabled"]')
+    expect(dash).toHaveAttribute('title', 'disabled')
+    expect(rotationCell.textContent?.trim()).toBe('-')
+    expect(row).not.toHaveTextContent('unknown')
+    expect(row).not.toHaveTextContent('Probe:')
+    expect(row).not.toHaveTextContent('Not checked yet')
+  }
 })

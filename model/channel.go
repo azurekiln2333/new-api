@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"math/rand"
 	"net/http"
 	"reflect"
@@ -89,6 +90,8 @@ type Channel struct {
 	// positional configuration input or part of the public channel response.
 	KeyEntryRemarks            map[int64]string `json:"-" gorm:"-"`
 	KeyEntryConcurrentRequests map[int64]*int   `json:"-" gorm:"-"`
+	KeyEntryPriorities         map[int64]*int64 `json:"-" gorm:"-"`
+	KeyEntryWeights            map[int64]*uint  `json:"-" gorm:"-"`
 	// BalanceDetail is the last balance query in channel responses; see
 	// GetBalanceDetail.
 	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
@@ -133,6 +136,9 @@ type ChannelInfo struct {
 	// removed, reordered, replaced or rebind, so a client or an internal task
 	// holding an older snapshot can detect that its allocation IDs are stale.
 	KeyEntryRevision int64 `json:"key_entry_revision,omitempty"`
+	// AuthorizationEpoch fences channel-level authorization/transport ABA.
+	// It never partitions occupancy or invalidates an admitted Redis owner.
+	AuthorizationEpoch int64 `json:"authorization_epoch,string,omitempty"`
 }
 
 // ChannelModelUnavailability is one observation that a credential of the
@@ -258,7 +264,70 @@ func (c ChannelInfo) Value() (driver.Value, error) {
 
 // Scan implements sql.Scanner interface
 func (c *ChannelInfo) Scan(value any) error {
+	// A reused destination must not retain an epoch omitted from the stored row.
+	c.AuthorizationEpoch = 0
 	return common.Unmarshal(jsonScanBytes(value), c)
+}
+
+// ReconcileAuthorizationEpoch runs on the freshly locked channel snapshot.
+// Only channel-wide eligibility/transport changes advance it; allocation-level
+// edits retain their existing strict ConfigRevision. Capacity and presentation
+// fields do not invalidate an otherwise identical upstream credential pin.
+func (channel *Channel) ReconcileAuthorizationEpoch(previous *Channel) error {
+	if previous == nil || previous.ChannelInfo.AuthorizationEpoch < 0 {
+		return ErrChannelKeyEntryRevisionStale
+	}
+	channel.ChannelInfo.AuthorizationEpoch = previous.ChannelInfo.AuthorizationEpoch
+	changed := channel.Type != previous.Type || channel.Status != previous.Status || channel.Models != previous.Models || channel.Group != previous.Group ||
+		!reflect.DeepEqual(channel.BaseURL, previous.BaseURL) || !reflect.DeepEqual(channel.ModelMapping, previous.ModelMapping) ||
+		!reflect.DeepEqual(channel.ParamOverride, previous.ParamOverride) || !reflect.DeepEqual(channel.HeaderOverride, previous.HeaderOverride) ||
+		!reflect.DeepEqual(channel.OpenAIOrganization, previous.OpenAIOrganization) || channel.Other != previous.Other
+	for index, documents := range [][2]*string{{previous.Setting, channel.Setting}, {&previous.OtherSettings, &channel.OtherSettings}} {
+		values := [2]map[string]common.RawMessage{}
+		for side, document := range documents {
+			raw := ""
+			if document != nil {
+				raw = *document
+			}
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if common.UnmarshalJsonStr(raw, &values[side]) != nil || values[side] == nil {
+				if !reflect.DeepEqual(documents[0], documents[1]) {
+					changed = true
+				}
+				continue
+			}
+			if index == 0 {
+				delete(values[side], "max_concurrent_requests")
+				delete(values[side], "homepage_url")
+			} else {
+				for key := range values[side] {
+					if strings.HasPrefix(key, "upstream_model_update_") {
+						delete(values[side], key)
+					}
+				}
+			}
+			// SetSetting always emits an empty proxy; omitted and empty both
+			// select the direct transport. Preserve false/zero/unknown values:
+			// pointer-valued policy fields distinguish them from inheritance.
+			if index == 0 && string(values[side]["proxy"]) == `""` {
+				delete(values[side], "proxy")
+			}
+			if len(values[side]) == 0 {
+				values[side] = nil
+			}
+		}
+		changed = changed || !reflect.DeepEqual(values[0], values[1])
+	}
+	if !changed {
+		return nil
+	}
+	if previous.ChannelInfo.AuthorizationEpoch == math.MaxInt64 {
+		return ErrChannelKeyEntryRevisionStale
+	}
+	channel.ChannelInfo.AuthorizationEpoch++
+	return nil
 }
 
 func (channel *Channel) GetKeys() []string {
@@ -732,6 +801,16 @@ func RecordChannelModelUnavailability(channelID int, originModel, key, attemptMa
 				channel.KeyEntryRevisions[index] != allocation.Revision || ChannelKeyFingerprint(keys[index]) != fingerprint {
 				return nil
 			}
+			// A channel-wide transport/eligibility change (for example a BaseURL
+			// edit) advances the epoch but leaves the entry revision intact. A late
+			// observation from the old transport must not be attributed to the new
+			// one, so the caller's epoch has to still be the current epoch. Compare
+			// strictly: newly inserted channels (and rows predating the field) start
+			// at 0, so the first edit moves 0 to 1 and must still reject the old
+			// attempt. Negative values are not a valid recorded epoch.
+			if allocation.AuthorizationEpoch < 0 || channel.ChannelInfo.AuthorizationEpoch != allocation.AuthorizationEpoch {
+				return nil
+			}
 		} else {
 			for i, candidate := range keys {
 				if ChannelKeyFingerprint(candidate) != fingerprint {
@@ -1078,6 +1157,7 @@ func UpdateChannelOtherInfoLocked(ctx context.Context, channelID int, update fun
 		if err := lockForUpdate(tx).First(&channel, "id = ?", channelID).Error; err != nil {
 			return err
 		}
+		previous := channel
 		beforeInfo, err := common.Marshal(channel.ChannelInfo)
 		if err != nil {
 			return err
@@ -1086,7 +1166,13 @@ func UpdateChannelOtherInfoLocked(ctx context.Context, channelID int, update fun
 		if err != nil || updates == nil {
 			return err
 		}
-		if channel.ChannelInfo.KeyEntryRevision > 0 && channelInfoChanged(beforeInfo, channel.ChannelInfo) {
+		if err := channel.ReconcileAuthorizationEpoch(&previous); err != nil {
+			return err
+		}
+		if channel.ChannelInfo.AuthorizationEpoch != previous.ChannelInfo.AuthorizationEpoch {
+			updates["channel_info"] = channel.ChannelInfo
+		}
+		if channel.ChannelInfo.KeyEntryRevision > 0 && channelKeyProjectionChanged(beforeInfo, channel.ChannelInfo) {
 			entries, err := loadActiveChannelKeyEntries(tx, channelID)
 			if err != nil {
 				return err
@@ -1648,6 +1734,7 @@ func ValidateChannelAccountPool(tx *gorm.DB, channel *Channel) error {
 func (channel *Channel) Insert() error {
 	err := DB.Session(&gorm.Session{Logger: gormlogger.Discard}).Transaction(func(tx *gorm.DB) error {
 		channel.ChannelInfo.KeyEntryRevision = 0
+		channel.ChannelInfo.AuthorizationEpoch = 0
 		if err := tx.Create(channel).Error; err != nil {
 			return err
 		}
@@ -1766,6 +1853,14 @@ func (channel *Channel) saveConfiguration(omit ...string) error {
 		var updated Channel
 		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
 			return err
+		}
+		if err := updated.ReconcileAuthorizationEpoch(&current); err != nil {
+			return err
+		}
+		if updated.ChannelInfo.AuthorizationEpoch != current.ChannelInfo.AuthorizationEpoch {
+			if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).UpdateColumn("channel_info", updated.ChannelInfo).Error; err != nil {
+				return err
+			}
 		}
 		return markChannelCapacityPolicyPendingTx(tx, &updated)
 	}); err != nil {
@@ -2172,7 +2267,7 @@ func publishChannelStatus(source, committed *Channel) {
 	cached, ok := channelsIDM[committed.Id]
 	if !ok || cached.Type != source.Type || cached.Key != source.Key || cached.Status != source.Status ||
 		cached.ChannelInfo.IsMultiKey != source.ChannelInfo.IsMultiKey || cached.GetBaseURL() != source.GetBaseURL() ||
-		cached.ChannelInfo.KeyEntryRevision != source.ChannelInfo.KeyEntryRevision ||
+		cached.ChannelInfo.KeyEntryRevision != source.ChannelInfo.KeyEntryRevision || cached.ChannelInfo.AuthorizationEpoch != source.ChannelInfo.AuthorizationEpoch ||
 		!slices.Equal(cached.KeyEntryIDs, source.KeyEntryIDs) || !slices.Equal(cached.KeyEntryRevisions, source.KeyEntryRevisions) ||
 		!reflect.DeepEqual(cached.ChannelInfo.MultiKeyModels, source.ChannelInfo.MultiKeyModels) ||
 		!maps.Equal(cached.ChannelInfo.MultiKeyScopeModes, source.ChannelInfo.MultiKeyScopeModes) ||
@@ -2212,6 +2307,7 @@ func publishChannelStatus(source, committed *Channel) {
 	updated.ChannelInfo.MultiKeyDisabledReason = committed.ChannelInfo.MultiKeyDisabledReason
 	updated.ChannelInfo.MultiKeyDisabledTime = committed.ChannelInfo.MultiKeyDisabledTime
 	updated.ChannelInfo.KeyEntryRevision = committed.ChannelInfo.KeyEntryRevision
+	updated.ChannelInfo.AuthorizationEpoch = committed.ChannelInfo.AuthorizationEpoch
 	updated.KeyEntryRevisions = committed.KeyEntryRevisions
 	other, committedOther := updated.GetOtherInfo(), committed.GetOtherInfo()
 	for _, key := range []string{"status_reason", "status_time"} {
@@ -2256,89 +2352,77 @@ func channelPluginHasHook(ch *Channel, hook string) bool {
 }
 
 func EnableChannelByTag(tag string) error {
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusEnabled).Error
-	if err != nil {
+	defer BumpSyncTopic(SyncTopicChannels)
+	// Resolve the rows first and apply the same atomic, epoch-advancing status
+	// write as a per-channel disable so a tag enable cannot revive an old HTTP
+	// result that finished while the channel was disabled.
+	var ids []int
+	if err := DB.Model(&Channel{}).Where("tag = ?", tag).Pluck("id", &ids).Error; err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = UpdateAbilityStatusByTag(tag, true)
-	return err
+	for _, id := range ids {
+		if _, err := updateChannelStatusAtomic(id, common.ChannelStatusEnabled, "manual tag operation", &tag); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func DisableChannelByTag(tag string) error {
+	defer BumpSyncTopic(SyncTopicChannels)
 	// Explicit tag-level disable also cancels automatic restoration for
 	// channels that were already disabled because all keys were unavailable.
-	var channels []Channel
-	if err := DB.Where("tag = ?", tag).Find(&channels).Error; err != nil {
+	var ids []int
+	if err := DB.Model(&Channel{}).Where("tag = ?", tag).Pluck("id", &ids).Error; err != nil {
 		return err
 	}
-	for _, channel := range channels {
-		if channel.ChannelInfo.IsMultiKey && channel.GetOtherInfo()["status_reason"] == ChannelStatusReasonAllKeysDisabled {
-			if !UpdateChannelStatus(channel.Id, "", common.ChannelStatusManuallyDisabled, "manual tag operation") {
-				return fmt.Errorf("failed to disable channel #%d by tag", channel.Id)
-			}
+	for _, id := range ids {
+		// The tag is re-checked under the row lock: a channel another writer
+		// moved to a different tag after this list was read is skipped.
+		if _, err := updateChannelStatusAtomic(id, common.ChannelStatusManuallyDisabled, "manual tag operation", &tag); err != nil {
+			return err
 		}
 	}
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusManuallyDisabled).Error
-	if err != nil {
-		return err
-	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = UpdateAbilityStatusByTag(tag, false)
-	return err
+	return nil
 }
 
 func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
-	updateData := Channel{}
-	shouldReCreateAbilities := false
-	updatedTag := tag
-	// 如果 newTag 不为空且不等于 tag，则更新 tag
-	if newTag != nil && *newTag != tag {
-		updateData.Tag = newTag
-		updatedTag = *newTag
-	}
-	if modelMapping != nil {
-		updateData.ModelMapping = modelMapping
-	}
-	if models != nil && *models != "" {
-		shouldReCreateAbilities = true
-		updateData.Models = *models
-	}
-	if group != nil && *group != "" {
-		shouldReCreateAbilities = true
-		updateData.Group = *group
-	}
-	if priority != nil {
-		updateData.Priority = priority
-	}
-	if weight != nil {
-		updateData.Weight = weight
-	}
-	if paramOverride != nil {
-		updateData.ParamOverride = paramOverride
-	}
-	if headerOverride != nil {
-		updateData.HeaderOverride = headerOverride
-	}
-
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
-	if err != nil {
+	defer BumpSyncTopic(SyncTopicChannels)
+	// Every row is edited under the same locked configuration transaction as a
+	// single-channel save: transport, catalog, group and override edits advance
+	// its authorization epoch, while priority and weight do not.
+	var ids []int
+	if err := DB.Model(&Channel{}).Where("tag = ?", tag).Pluck("id", &ids).Error; err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	if shouldReCreateAbilities {
-		channels, err := GetChannelsByTag(updatedTag, false, false)
-		if err == nil {
-			for _, channel := range channels {
-				err = channel.UpdateAbilities(nil)
-				if err != nil {
-					common.SysLog(common.LogText("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
-				}
+	for _, id := range ids {
+		if _, err := updateChannelConfigAtomic(id, ChannelConfigEdit{Apply: func(_ *Channel, stored *Channel) error {
+			if newTag != nil && *newTag != tag {
+				stored.Tag = newTag
 			}
-		}
-	} else {
-		err := UpdateAbilityByTag(tag, newTag, priority, weight)
-		if err != nil {
+			if modelMapping != nil {
+				stored.ModelMapping = modelMapping
+			}
+			if models != nil && *models != "" {
+				stored.Models = *models
+			}
+			if group != nil && *group != "" {
+				stored.Group = *group
+			}
+			if priority != nil {
+				stored.Priority = priority
+			}
+			if weight != nil {
+				stored.Weight = weight
+			}
+			if paramOverride != nil {
+				stored.ParamOverride = paramOverride
+			}
+			if headerOverride != nil {
+				stored.HeaderOverride = headerOverride
+			}
+			return nil
+		}}, &tag); err != nil {
 			return err
 		}
 	}

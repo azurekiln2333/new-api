@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 func (c ChannelWaitCandidate) poolIdentity() channelCapacityPool {
@@ -49,6 +51,137 @@ type channelPoolWaitAttempt struct {
 	owner        string
 	started      time.Time
 	command      *redis.Cmd
+	move         *redis.Cmd
+	queues       []string
+	apiErr       *types.NewAPIError
+	// Captured before the admission script is sent: the exact member, pool
+	// key and busy key each candidate was written under. Cleanup uses these
+	// originals and never reconstructs them from the effective pool.
+	cleanup poolWaitOwnerCleanup
+	// Set when a confirmed queue move should immediately re-dispatch the head.
+	reschedule bool
+}
+
+type poolWaitOwnerMember struct {
+	channelID int
+	entryID   int64
+	poolKey   string
+	busyKey   string
+}
+
+// poolWaitOwnerCleanup remembers the exact identities written into a pool
+// admission batch. A grant whose reply was lost may have committed the pool,
+// total, probe and receipt, so removal is retried under its original names
+// without ever replaying admission.
+type poolWaitOwnerCleanup struct {
+	owner       string
+	receiptKeys []string
+	members     []poolWaitOwnerMember
+}
+
+// capturePoolWaitOwner records what the admission script actually writes for a
+// candidate: the total key carries owner|entryID, the pool key carries that
+// member only when the limit is positive, and the probe key is the candidate's
+// own busy key. Shared-pool members keep their real entryID even when the
+// effective pool is 0; the pool key is the one actually used at grant time.
+func capturePoolWaitOwner(owner string, allocation model.ChannelAllocation, pool channelCapacityPool, limit int) poolWaitOwnerMember {
+	candidate := ChannelWaitCandidate{ChannelID: allocation.ChannelID, Allocation: allocation}
+	captured := poolWaitOwnerMember{
+		channelID: allocation.ChannelID,
+		entryID:   allocation.EntryID,
+		poolKey:   channelCapacityPoolKey(pool.channelID, pool.entryID),
+		busyKey:   candidate.busyKey(),
+	}
+	if limit <= 0 {
+		captured.poolKey = ""
+	}
+	return captured
+}
+func (cleanup poolWaitOwnerCleanup) memberID(entryID int64) string {
+	if entryID > 0 {
+		return fmt.Sprintf("%s|%d", cleanup.owner, entryID)
+	}
+	return cleanup.owner
+}
+
+// schedulePoolWaitCleanup retries removal of this pool batch's exact owner,
+// pool, total, probe and receipt identities, plus the original waiting ticket
+// (when the admission never confirmed its removal). A lost reply can have
+// committed all of them, so the cleanup must not be dropped and admission must
+// never be replayed. The bounded worker stops at the lease's confirmed expiry.
+func (c *channelWaitCoordinator) schedulePoolWaitCleanup(entry *channelWaitEntry, cleanup poolWaitOwnerCleanup, started time.Time) bool {
+	if c.client == nil || cleanup.owner == "" {
+		return false
+	}
+	cleanup.receiptKeys = []string{channelWaitGrantKey(cleanup.owner)}
+	deadline := started.Add(channelCapacityLeaseTTL)
+	if deadline.Before(time.Now()) {
+		return false
+	}
+	failure := channelWaitDispatchFailure{cleanup: &cleanup, deadline: deadline}
+	if entry != nil {
+		failure.ticketKeys = channelWaitEntryKeys(entry)
+		failure.ticketID = entry.id
+	}
+	return c.scheduleDispatchCleanup(failure)
+}
+
+func (cleanup *poolWaitOwnerCleanup) clear(ctx context.Context, client *redis.Client) error {
+	return cleanup.clearWithTicket(ctx, client, nil, "")
+}
+
+// clearWithTicket retries removal of this batch's exact owner, pool, total,
+// probe and receipt identities, plus the original queue-ticket keys when the
+// admission did not confirm the ticket was consumed. Admission is never
+// replayed; a failed removal keeps every identity for the next bounded attempt.
+func (cleanup *poolWaitOwnerCleanup) clearWithTicket(ctx context.Context, client *redis.Client, ticketKeys []string, ticketID string) error {
+	var firstErr error
+	// The receipt is a HASH, never a ZSET: delete it directly instead of
+	// handing it to a ZREM script, which would fail with WRONGTYPE and leave
+	// the receipt alive.
+	for _, key := range cleanup.receiptKeys {
+		if err := client.Del(ctx, key).Err(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, captured := range cleanup.members {
+		if captured.channelID <= 0 {
+			continue
+		}
+		member := cleanup.memberID(captured.entryID)
+		var err error
+		if captured.poolKey != "" {
+			// Use the exact pool key the admission script wrote (shared pool 0
+			// included), never a key rebuilt from allocation.EntryID.
+			_, err = channelPoolReleaseScript.Run(ctx, client, []string{channelCapacityKey(captured.channelID), captured.poolKey}, member).Result()
+		} else {
+			// Limit 0 only writes the channel total member; a one-key release
+			// must never touch a second key.
+			_, err = channelCapacityPoolReleaseOneKeyScript.Run(ctx, client, []string{channelCapacityKey(captured.channelID)}, member).Result()
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		busyKeys := []string{captured.busyKey}
+		if captured.entryID > 0 {
+			busyKeys = append(busyKeys, fmt.Sprintf("new-api:channel-wait:pool-busy:%d:%d", captured.channelID, captured.entryID))
+		}
+		busyKeys = append(busyKeys, channelWaitBusyKey(captured.channelID))
+		for _, busyKey := range busyKeys {
+			if busyKey == "" {
+				continue
+			}
+			if _, err := channelWaitProbeScript.Run(ctx, client, []string{busyKey}, member, "release", channelWaitNotifications).Result(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if ticketID != "" && len(ticketKeys) > 0 {
+		if _, err := channelWaitRemoveScript.Run(ctx, client, ticketKeys, ticketID, channelWaitNotifications).Result(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (l *ChannelCapacityLease) waitBusyRedisKey() string {
@@ -179,24 +312,30 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 	entry.candidateOffset = end % len(entry.candidates)
 	reservations := make([]channelPoolWaitReservation, 0, end-start)
-	oldQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] {
-		oldQueues = append(oldQueues, candidate.queueKey())
-	}
+	entry.queueMu.Lock()
+	queuesByCandidate := slices.Clone(entry.candidateQueues)
+	entry.queueMu.Unlock()
 	seen := make(map[channelCapacityPool]bool)
 	for index := start; index < end; index++ {
 		candidate := entry.candidates[index]
+		queuesByCandidate[index] = ""
 		policy, release, apiErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 		if apiErr != nil {
+			queuesByCandidate[index] = candidate.queueKey()
 			continue
 		}
 		target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation, true)
 		if apiErr != nil {
 			release()
+			// A storage error is not evidence that this candidate disappeared.
+			if !errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) && !errors.Is(apiErr, gorm.ErrRecordNotFound) {
+				queuesByCandidate[index] = candidate.queueKey()
+			}
 			continue
 		}
 		candidate.Allocation = target.allocation
 		entry.candidates[index] = candidate
+		queuesByCandidate[index] = candidate.queueKey()
 		if seen[candidate.poolIdentity()] {
 			release()
 			continue
@@ -208,34 +347,109 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		resolved := ChannelWaitCandidate{ChannelID: target.allocation.ChannelID, Allocation: target.allocation}
 		reservations = append(reservations, channelPoolWaitReservation{allocation: target.allocation, pool: resolved.poolIdentity(), limit: target.limit, policy: policy, release: release})
 	}
-	if len(reservations) == 0 {
-		return nil
+	newQueues := make([]string, 0, len(queuesByCandidate))
+	for _, key := range queuesByCandidate {
+		if key != "" && !slices.Contains(newQueues, key) {
+			newQueues = append(newQueues, key)
+		}
 	}
-	newQueues := make([]string, 0, end-start)
-	for _, candidate := range entry.candidates[start:end] {
-		newQueues = append(newQueues, candidate.queueKey())
+	attempt := &channelPoolWaitAttempt{reservations: reservations, queues: newQueues}
+	entry.queueMu.Lock()
+	entry.candidateQueues = queuesByCandidate
+	entry.queueMu.Unlock()
+	attempt.move = entry.prepareRedisQueueMove(ctx, pipe, newQueues)
+	if len(reservations) == 0 && len(newQueues) == 0 {
+		attempt.apiErr = types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
-	if !slices.Equal(oldQueues, newQueues) {
-		keys := append([]string{channelWaitGlobalKey}, oldQueues...)
-		keys = append(keys, newQueues...)
-		pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(oldQueues))
+	if attempt.move != nil || len(reservations) == 0 {
+		return attempt
 	}
 	owner := uuid.NewString()
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owner)}
 	args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, channelPoolPolicies.bootID}
+	cleanup := poolWaitOwnerCleanup{owner: owner, receiptKeys: []string{channelWaitGrantKey(owner)}}
 	for _, reserved := range reservations {
 		candidate := ChannelWaitCandidate{ChannelID: reserved.allocation.ChannelID, Allocation: reserved.allocation}
 		keys = append(keys, candidate.queueKey(), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID), channelCapacityKey(reserved.pool.channelID), candidate.busyKey())
 		args = append(args, reserved.limit, reserved.allocation.EntryID)
+		cleanup.members = append(cleanup.members, capturePoolWaitOwner(owner, reserved.allocation, reserved.pool, reserved.limit))
 	}
-	return &channelPoolWaitAttempt{reservations: reservations, owner: owner, started: time.Now(), command: pipe.Eval(ctx, channelPoolWaitAcquireLua, keys, args...)}
+	attempt.owner, attempt.started = owner, time.Now()
+	attempt.cleanup = cleanup
+	attempt.command = pipe.Eval(ctx, channelPoolWaitAcquireLua, keys, args...)
+	return attempt
+}
+
+// prepareRedisQueueMove retains the acknowledged and possible memberships until
+// Redis confirms the desired set. Pending work is independent of set equality:
+// a failed expansion can already make the retained union equal the desired set.
+func (entry *channelWaitEntry) prepareRedisQueueMove(ctx context.Context, pipe redis.Pipeliner, queues []string) *redis.Cmd {
+	entry.queueMu.Lock()
+	defer entry.queueMu.Unlock()
+	if !entry.movePending && slices.Equal(entry.redisQueues, queues) {
+		return nil
+	}
+	entry.movePending = true
+	oldQueues := slices.Clone(entry.redisQueues)
+	keys := append([]string{channelWaitGlobalKey}, oldQueues...)
+	keys = append(keys, queues...)
+	for _, key := range queues {
+		if !slices.Contains(entry.redisQueues, key) {
+			entry.redisQueues = append(entry.redisQueues, key)
+		}
+	}
+	return pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(oldQueues))
 }
 
 func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
+	return c.finishRedisPoolWaitReschedule(entry, attempt, true)
+}
+
+// finishRedisPoolWaitReschedule confirms a queue migration and wakes the
+// coordinator so the just-confirmed queue head is attempted in the same
+// scheduling cycle. A failed or ambiguous move retains the queue union and the
+// ordinary recovery interval drives the retry.
+func (c *channelWaitCoordinator) finishRedisPoolWaitReschedule(entry *channelWaitEntry, attempt *channelPoolWaitAttempt, reschedule bool) (*ChannelWaitGrant, *types.NewAPIError) {
 	if attempt == nil {
 		return nil, nil
 	}
+	if attempt.move != nil {
+		for _, reserved := range attempt.reservations {
+			reserved.release()
+		}
+		moved, moveErr := attempt.move.Int()
+		if moveErr != nil {
+			return nil, nil
+		}
+		entry.queueMu.Lock()
+		entry.redisQueues = append([]string{}, attempt.queues...)
+		entry.movePending = false
+		entry.queueMu.Unlock()
+		if moved != 1 {
+			return nil, channelCapacityError(types.ErrorCodeChannelCapacityWaitTimeout)
+		}
+		if reschedule && attempt.apiErr == nil {
+			// The migration was confirmed. Signal the caller to run one more
+			// pool dispatch pass now, not after the 1s recovery tick, so a
+			// waiter with less remaining budget than the tick can still gain
+			// the pool. Only the entries whose move was acknowledged take part
+			// in that immediate re-dispatch.
+			c.poolMoveConfirmed = true
+			c.poolMoveEntries = append(c.poolMoveEntries, entry)
+		}
+		return nil, attempt.apiErr
+	}
+	if attempt.command == nil {
+		return nil, attempt.apiErr
+	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
+	cleanup := attempt.cleanup
+	if cleanup.owner == "" {
+		cleanup = poolWaitOwnerCleanup{owner: owner, receiptKeys: []string{channelWaitGrantKey(owner)}}
+		for _, reserved := range reservations {
+			cleanup.members = append(cleanup.members, capturePoolWaitOwner(owner, reserved.allocation, reserved.pool, reserved.limit))
+		}
+	}
 	result, err := attempt.command.Int64Slice()
 	selected := -1
 	if err == nil && len(result) == 2 && result[0] > 0 && result[0] <= int64(len(reservations)) {
@@ -245,16 +459,26 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 		if index == selected {
 			continue
 		}
-		if err != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionCleanupTimeout)
-			member := fmt.Sprintf("%s|%d", owner, reserved.allocation.EntryID)
-			_, _ = channelPoolReleaseScript.Run(cleanupCtx, c.client, []string{channelCapacityKey(reserved.pool.channelID), channelCapacityPoolKey(reserved.pool.channelID, reserved.pool.entryID)}, member).Result()
-			_, _ = channelWaitProbeScript.Run(cleanupCtx, c.client, []string{ChannelWaitCandidate{ChannelID: reserved.pool.channelID, Allocation: reserved.allocation}.busyKey()}, member, "release", channelWaitNotifications).Result()
-			cleanupCancel()
-		}
 		reserved.release()
 	}
+	// The admission batch is a single atomic script; an ambiguous reply may
+	// have committed any one candidate, so the batch cleanup (captured before
+	// the script was sent) retries every member under its original identity.
+	// Remove nothing synchronously while the coordinator lock is held: the
+	// bounded cleanup worker runs it off-lock within the lease deadline, so
+	// ticket renewal keeps its 10s budget even for a 48-candidate failure.
 	if err != nil || len(result) != 2 || result[0] < -1 {
+		if !c.schedulePoolWaitCleanup(entry, cleanup, started) {
+			// No worker slot was free. The request gave up its exact
+			// identities when it returned, so retain the bounded retry
+			// request in coordinator state instead of dropping the cleanup.
+			failure := channelWaitDispatchFailure{cleanup: &cleanup, deadline: started.Add(channelCapacityLeaseTTL)}
+			if entry != nil {
+				failure.ticketKeys = channelWaitEntryKeys(entry)
+				failure.ticketID = entry.id
+			}
+			c.retainDispatchCleanup(failure)
+		}
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	if result[0] == -1 {
@@ -273,7 +497,14 @@ func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, at
 	reserved.policy.attachLease(lease, reserved.release)
 	lease.leaseExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())
 	lease.waitCoordinator = c
-	lease.waitBusyKey = ChannelWaitCandidate{ChannelID: reserved.pool.channelID, Allocation: reserved.allocation}.busyKey()
+	// Use the exact busy key captured when the admission script was sent: the
+	// grant names a real entryID, and the effective pool 0 must not turn the
+	// probe handle into the legacy channel busy key.
+	if selected < len(cleanup.members) && cleanup.members[selected].busyKey != "" {
+		lease.waitBusyKey = cleanup.members[selected].busyKey
+	} else {
+		lease.waitBusyKey = ChannelWaitCandidate{ChannelID: reserved.pool.channelID, Allocation: reserved.allocation}.busyKey()
+	}
 	if result[1] == 1 {
 		lease.waitProbeOwner = owner
 		lease.probeExpiry.Store(started.Add(channelCapacityLeaseTTL).UnixNano())

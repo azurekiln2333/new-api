@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -62,6 +64,95 @@ func SaveModelKeyRouteOrder(c *gin.Context) {
 		entryIDs = append(entryIDs, entryID)
 	}
 	order, err := model.SaveModelKeyRouteOrder(request.Model, request.Group, request.Revision, entryIDs)
+	if err != nil {
+		writeModelKeyRouteError(c, err)
+		return
+	}
+	writeModelKeyRouteOrder(c, order)
+}
+
+type modelKeyRouteSettingsRequest struct {
+	Model    string          `json:"model"`
+	Group    string          `json:"group"`
+	Revision string          `json:"revision"`
+	EntryID  string          `json:"entry_id"`
+	Priority json.RawMessage `json:"priority"`
+	Weight   json.RawMessage `json:"weight"`
+}
+
+// decodeModelKeyRouteSetting accepts an absent or null field as inherit and any
+// exact integral number as a saved value.
+func decodeModelKeyRouteSetting(raw json.RawMessage) (any, bool) {
+	if strings.TrimSpace(string(raw)) == "null" {
+		return nil, true
+	}
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, false
+	}
+	switch value.(type) {
+	case json.Number:
+		return value, true
+	default:
+		return nil, false
+	}
+}
+
+func SaveModelKeyRouteSettings(c *gin.Context) {
+	var request modelKeyRouteSettingsRequest
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	var payload struct {
+		Model    string          `json:"model"`
+		Group    string          `json:"group"`
+		Revision string          `json:"revision"`
+		EntryID  string          `json:"entry_id"`
+		Priority json.RawMessage `json:"priority"`
+		Weight   json.RawMessage `json:"weight"`
+	}
+	if err := decoder.Decode(&payload); err != nil {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	request.Model, request.Group, request.Revision, request.EntryID = payload.Model, payload.Group, payload.Revision, payload.EntryID
+	request.Priority, request.Weight = payload.Priority, payload.Weight
+	entryID, err := strconv.ParseInt(request.EntryID, 10, 64)
+	if err != nil || entryID <= 0 || strconv.FormatInt(entryID, 10) != request.EntryID {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	if len(request.Priority) == 0 || len(request.Weight) == 0 {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	priorityRaw, priorityOK := decodeModelKeyRouteSetting(request.Priority)
+	weightRaw, weightOK := decodeModelKeyRouteSetting(request.Weight)
+	if !priorityOK || !weightOK {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	var priority *int64
+	if priorityRaw != nil {
+		value, ok := decodeKeyRoutingInt(priorityRaw)
+		if !ok || value < -model.MaxKeyRoutingPriority || value > model.MaxKeyRoutingPriority {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		priority = &value
+	}
+	var weight *uint
+	if weightRaw != nil {
+		value, ok := decodeKeyRoutingInt(weightRaw)
+		if !ok || value < 0 || value > model.MaxKeyRoutingWeight {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		converted := uint(value)
+		weight = &converted
+	}
+	order, err := model.SaveModelKeyRouteSettings(request.Model, request.Group, request.Revision, entryID, priority, weight)
 	if err != nil {
 		writeModelKeyRouteError(c, err)
 		return

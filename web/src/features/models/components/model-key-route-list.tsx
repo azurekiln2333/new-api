@@ -48,6 +48,7 @@ export function ModelKeyRouteList(props: {
   onDraggingChange: (dragging: boolean) => void
   /** Set when the channel editor is open for a Key card, either mode. */
   onOpenChannel?: (channelId: number) => void
+  onEditRouting?: (entryId: string) => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -109,6 +110,14 @@ export function ModelKeyRouteList(props: {
         }
         const targeted = drag.drop?.targetId === item.entry_id
         const opensChannel = Boolean(props.onOpenChannel)
+        const keyPriority = item.entry_priority
+        const keyWeight = item.entry_weight
+        const modelPriority = item.priority_override
+        const modelWeight = item.weight_override
+        const effectivePriority =
+          item.effective_priority ?? modelPriority ?? keyPriority ?? 0
+        const effectiveWeight =
+          item.effective_weight ?? modelWeight ?? keyWeight ?? 1
 
         return (
           <li
@@ -186,6 +195,40 @@ export function ModelKeyRouteList(props: {
                 <StatusBadge label={t('New')} variant='info' copyable={false} />
               )}
             </div>
+            <div
+              className={cn(
+                'flex flex-wrap items-center gap-x-3 text-xs',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
+              <span>{`${t('Key priority')}: ${formatNumber(keyPriority ?? 0, locale)}${keyPriority == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Key weight')}: ${formatNumber(keyWeight ?? 1, locale)}${keyWeight == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Model priority')}: ${modelPriority == null ? t('Default') : formatNumber(modelPriority, locale)}`}</span>
+              <span>{`${t('Model weight')}: ${modelWeight == null ? t('Default') : formatNumber(modelWeight, locale)}`}</span>
+              <span>{`${t('Effective priority')}: ${formatNumber(effectivePriority, locale)}`}</span>
+              <span>{`${t('Effective weight')}: ${formatNumber(effectiveWeight, locale)}`}</span>
+              <span className='text-muted-foreground'>{`${t('Channel priority')}: ${formatNumber(item.channel_priority, locale)}`}</span>
+              <span className='text-muted-foreground'>
+                {modelPriority != null || modelWeight != null
+                  ? t('Model override')
+                  : t('Inherited defaults')}
+              </span>
+            </div>
+            {props.onEditRouting && (
+              <Button
+                type='button'
+                size='xs'
+                variant='outline'
+                className='relative z-10 mt-1 self-start'
+                aria-label={t('Edit routing for Key {{name}}', {
+                  name: keyName,
+                })}
+                disabled={!props.enabled || drag.sourceId !== null}
+                onClick={() => props.onEditRouting?.(item.entry_id)}
+              >
+                {t('Edit routing')}
+              </Button>
+            )}
             {item.channel_status !== 1 && (
               <div
                 className={cn(
