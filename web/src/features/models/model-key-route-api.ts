@@ -23,6 +23,7 @@ import type {
   ModelKeyRouteOrder,
   ModelKeyRouteReset,
   ModelKeyRouteSave,
+  ModelKeyRouteSettings,
 } from './types'
 
 type ModelKeyRouteResponse = {
@@ -49,6 +50,18 @@ export async function saveModelKeyRouteOrder(
 ): Promise<ModelKeyRouteOrder> {
   const response = await api.post<ModelKeyRouteResponse>(
     '/api/channel/model_key_route/order',
+    request,
+    { signal }
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function saveModelKeyRouteSettings(
+  request: ModelKeyRouteSettings,
+  signal?: AbortSignal
+): Promise<ModelKeyRouteOrder> {
+  const response = await api.post<ModelKeyRouteResponse>(
+    '/api/channel/model_key_route/settings',
     request,
     { signal }
   )

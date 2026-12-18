@@ -165,6 +165,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		service.DeferRelayErrorLog(c, 0, newAPIError, ingress)
 		return
 	}
+	if len(ingressSteps) > 0 {
+		// An ingress outcome without a rejection may still carry a hit
+		// decision (for example an observation). Keep it on the request so
+		// a later validation failure or missing log still retains it.
+		service.SetIngressPluginSteps(c, ingressSteps, ingressRecord)
+	}
 
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
@@ -615,12 +621,26 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					rememberChannelWaitCandidate(c, channel.Id, info.UsingGroup)
-					if c.GetBool("channel_capacity_fixed_key") {
+					routeSelected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					selectedEntryID := routeSelected.EntryID
+					if c.GetBool("channel_capacity_fixed_key") && selectedEntryID <= 0 {
 						break
 					}
-					selected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
-					if selected.EntryID <= 0 {
+					// The saved model route is the priority order: its next entry is the
+					// first allocation this request tries next. Any other sibling is
+					// admitted only after every earlier route entry is saturated or
+					// ineligible. A pinned/strict or encrypted-producer choice that is
+					// not a saved route entry stays fixed to its own allocation.
+					// When no saved route names the next entry, the saturated entry is
+					// already excluded, so the normal Key selection below binds the next
+					// eligible sibling on this channel instead of abandoning it.
+					nextEntryID, hasNext := middleware.NextModelKeyRouteEntryID(c, channel, info.OriginModelName, info.UsingGroup, excluded)
+					if hasNext {
+						selectedEntryID = nextEntryID
+					} else if c.GetBool("channel_capacity_fixed_key") {
 						break
+					} else {
+						selectedEntryID = 0
 					}
 					snapshot, snapshotErr := channelCapacitySnapshot(c, channel)
 					if snapshotErr != nil {
@@ -628,14 +648,34 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					channel = snapshot
-					for _, id := range channel.KeyEntryIDs {
-						if id == selected.EntryID || selected.MaxConcurrentRequests == nil && channel.KeyEntryConcurrentRequests[id] == nil {
-							if !slices.Contains(excluded, id) {
-								excluded = append(excluded, id)
+					if selectedEntryID > 0 {
+						index := slices.Index(snapshot.KeyEntryIDs, selectedEntryID)
+						selected, ok := snapshot.ChannelAllocationByPosition(index)
+						if !ok {
+							if !slices.Contains(excluded, selectedEntryID) {
+								excluded = append(excluded, selectedEntryID)
 							}
+							continue
+						}
+						// Capacity admission only moves within one channel. Bind the
+						// selected allocation's own Revision, credential and pool to the
+						// request context before the next admission check.
+						if !slices.Contains(excluded, selected.EntryID) {
+							excluded = append(excluded, selected.EntryID)
 						}
 					}
-					if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, channel, info.OriginModelName, excluded); setupErr != nil {
+					if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, snapshot, info.OriginModelName, excluded); setupErr != nil {
+						break
+					}
+					channel = snapshot
+					bound, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					if bound.EntryID == routeSelected.EntryID {
+						// The same allocation is bound again, so no sibling was
+						// excluded: the channel itself is saturated and channel
+						// failover is the only remaining move.
+						break
+					}
+					if routeSelected.EntryID > 0 && selectedEntryID == routeSelected.EntryID {
 						break
 					}
 				}

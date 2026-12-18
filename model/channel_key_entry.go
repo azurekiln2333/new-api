@@ -98,6 +98,8 @@ type ChannelKeyEntry struct {
 	Name                  string `json:"name" gorm:"type:text"`
 	Remark                string `json:"remark" gorm:"type:text"`
 	MaxConcurrentRequests *int   `json:"max_concurrent_requests"`
+	Priority              *int64 `json:"priority" gorm:"type:bigint"`
+	Weight                *uint  `json:"weight" gorm:"type:bigint"`
 	Status                int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason        string `json:"disabled_reason,omitempty" gorm:"type:text"`
 	DisabledTime          int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
@@ -331,6 +333,28 @@ func channelInfoChanged(before []byte, after ChannelInfo) bool {
 	next, err := common.Marshal(after)
 	return err != nil || string(next) != string(before)
 }
+
+// channelKeyProjectionChanged reports whether a ChannelInfo edit can change
+// what the allocation rows project. The authorization epoch is channel-level
+// and never changes a row, so a status or transport edit that only advances it
+// must not rewrite every Key or bump KeyEntryRevision.
+func channelKeyProjectionChanged(before []byte, after ChannelInfo) bool {
+	if !channelInfoChanged(before, after) {
+		return false
+	}
+	var previous ChannelInfo
+	if err := common.Unmarshal(before, &previous); err != nil {
+		return true
+	}
+	projection := func(info ChannelInfo) (string, bool) {
+		info.AuthorizationEpoch = 0
+		encoded, err := common.Marshal(info)
+		return string(encoded), err == nil
+	}
+	previousProjection, previousOK := projection(previous)
+	afterProjection, afterOK := projection(after)
+	return !previousOK || !afterOK || previousProjection != afterProjection
+}
 func nextKeyEntryRevision(revision int64) int64 { return revision + 1 }
 func formatKeyEntryID(id int64) string          { return strconv.FormatInt(id, 10) }
 func (channel *Channel) ChannelKeyEntryIDsAsStrings() []string {
@@ -394,6 +418,8 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 	channel.KeyEntryNames = make(map[int64]string, len(entries))
 	channel.KeyEntryRemarks = make(map[int64]string, len(entries))
 	channel.KeyEntryConcurrentRequests = make(map[int64]*int, len(entries))
+	channel.KeyEntryPriorities = make(map[int64]*int64, len(entries))
+	channel.KeyEntryWeights = make(map[int64]*uint, len(entries))
 	info := &channel.ChannelInfo
 	info.MultiKeyModels = nil
 	info.MultiKeyModelMappings = nil
@@ -412,6 +438,14 @@ func (channel *Channel) applyKeyEntryProjection(entries []ChannelKeyEntry) error
 			if entry.MaxConcurrentRequests != nil {
 				limit := *entry.MaxConcurrentRequests
 				channel.KeyEntryConcurrentRequests[entry.Id] = &limit
+			}
+			if entry.Priority != nil {
+				priority := *entry.Priority
+				channel.KeyEntryPriorities[entry.Id] = &priority
+			}
+			if entry.Weight != nil {
+				weight := *entry.Weight
+				channel.KeyEntryWeights[entry.Id] = &weight
 			}
 		}
 		protocol, err := dto.NormalizeChannelUpstreamProtocol(entry.UpstreamProtocol)
@@ -607,6 +641,12 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 		if entry.MaxConcurrentRequests != nil && (*entry.MaxConcurrentRequests < 0 || *entry.MaxConcurrentRequests > dto.MaxChannelConcurrentRequests) {
 			return common.NewMessage("Invalid parameters")
 		}
+		if entry.Priority != nil && (*entry.Priority < -maxSortablePriority || *entry.Priority > maxSortablePriority) {
+			return common.NewMessage("Invalid parameters")
+		}
+		if entry.Weight != nil && *entry.Weight > MaxKeyRoutingWeight {
+			return common.NewMessage("Invalid parameters")
+		}
 		entry.CredentialRef = credentialRefFor(entry.Key)
 		if entry.CredentialRef != "" {
 			if managed[entry.CredentialRef] {
@@ -624,7 +664,7 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 				return err
 			}
 		} else {
-			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
+			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Select("position", "key", "credential_ref", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "priority", "weight", "status", "disabled_reason", "disabled_time", "config_revision", "updated_time").Updates(entry).Error; err != nil {
 				return err
 			}
 		}
@@ -910,8 +950,11 @@ type ChannelAllocation struct {
 	Remark                string
 	UserID                int
 	Revision              int64
+	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
+	Priority              *int64
+	Weight                *uint
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -939,13 +982,17 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Remark:                channel.KeyEntryRemarks[entryID],
 		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
 		Revision:              channel.KeyEntryRevisions[position],
+		AuthorizationEpoch:    channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
+		Priority:              channel.KeyEntryPriorities[entryID],
+		Weight:                channel.KeyEntryWeights[entryID],
 	}, true
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the
-// exact selected allocation and revision. Reordering does not change identity.
+// exact selected allocation, row revision and channel authorization epoch.
+// Reordering does not change identity; revoke/restore ABA invalidates evidence.
 func UpdateChannelAllocationStatus(ctx context.Context, selected ChannelAllocation, status int, reason string) bool {
 	return UpdateChannelAllocationStatusChecked(ctx, selected, status, reason, nil)
 }
@@ -954,7 +1001,7 @@ func UpdateChannelAllocationStatusChecked(ctx context.Context, selected ChannelA
 	var source Channel
 	committed, _, err := mutateChannelKeyEntries(ctx, selected.ChannelID, 0, func(_ *gorm.DB, current *Channel, entries []ChannelKeyEntry) ([]ChannelKeyEntry, []ChannelKeyEntry, error) {
 		source = *current
-		if check != nil && !check(current) {
+		if current.ChannelInfo.AuthorizationEpoch != selected.AuthorizationEpoch || check != nil && !check(current) {
 			return nil, nil, nil
 		}
 		for i := range entries {
@@ -1204,8 +1251,12 @@ func mutateChannelKeyEntries(ctx context.Context, channelID int, revision int64,
 			}
 			return 0
 		})
+		previous := updated
 		next, retired, err := mutate(tx, &updated, entries)
 		if err != nil {
+			return err
+		}
+		if err := updated.ReconcileAuthorizationEpoch(&previous); err != nil {
 			return err
 		}
 		if next == nil && retired == nil {

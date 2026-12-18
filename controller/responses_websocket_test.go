@@ -98,7 +98,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	t.Setenv("LOG_SQL_DSN", os.Getenv("TEST_RESPONSES_LOG_SQL_DSN"))
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
-	common.SQLitePath = filepath.Join(responsesTestDir, "responses.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(responsesTestDir, "responses.db"))
 	// A follower reads the durable activation marker from an existing schema.
 	var dialect gorm.Dialector
 	switch {

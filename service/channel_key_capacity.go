@@ -36,15 +36,13 @@ func channelCapacityControlKey(channelID int) string {
 // boot's entries expire from the ZSET on their own. KEYS[3]/KEYS[4] are the
 // optional wait queue/global keys that keep a queued request ahead of a fresh
 // acquisition.
-var channelPoolAcquireScript = redis.NewScript(channelCapacityOwnerLua + `
+var channelPoolAcquireScript = redis.NewScript(`
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
-if not capacityAllowed(ARGV[2]) then return -1 end
-capacityReap(KEYS[1],now)
-capacityReap(KEYS[2],now)
+redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
 local expiry=redis.call('ZSCORE',KEYS[2],ARGV[2])
 if expiry and tonumber(expiry)>now then return 1 end
-local current=redis.call('ZCOUNT',KEYS[2],'('..now,'+inf')
+local current=redis.call('ZCARD',KEYS[2])
 if current>=tonumber(ARGV[1]) then return 0 end
 if #KEYS>=4 then
   local head=redis.call('ZRANGE',KEYS[3],0,0)[1]
@@ -56,37 +54,59 @@ if #KEYS>=4 then
   end
 end
 local lease=now+tonumber(ARGV[3])
-capacityAdd(KEYS[1],ARGV[2],lease,ARGV[3])
-capacityAdd(KEYS[2],ARGV[2],lease,ARGV[3])
+redis.call('ZADD',KEYS[1],lease,ARGV[2])
+redis.call('PEXPIRE',KEYS[1],ARGV[3])
+redis.call('ZADD',KEYS[2],lease,ARGV[2])
+redis.call('PEXPIRE',KEYS[2],ARGV[3])
 return 1
 `)
 
-var channelPoolRenewScript = redis.NewScript(channelCapacityOwnerLua + `
+var channelPoolRenewScript = redis.NewScript(`
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
-if not capacityAllowed(ARGV[1]) then return 0 end
-capacityReap(KEYS[1],now)
-capacityReap(KEYS[2],now)
 if #KEYS>=3 and redis.call('HGET',KEYS[3],'retired:'..ARGV[3])=='1' then return 0 end
 local expiry=redis.call('ZSCORE',KEYS[2],ARGV[1])
 if not expiry or tonumber(expiry)<=now then return 0 end
-capacityAdd(KEYS[2],ARGV[1],now+tonumber(ARGV[2]),ARGV[2])
-capacityAdd(KEYS[1],ARGV[1],now+tonumber(ARGV[2]),ARGV[2])
+redis.call('ZADD',KEYS[2],now+tonumber(ARGV[2]),ARGV[1])
+redis.call('PEXPIRE',KEYS[2],ARGV[2])
+redis.call('ZADD',KEYS[1],now+tonumber(ARGV[2]),ARGV[1])
+redis.call('PEXPIRE',KEYS[1],ARGV[2])
 return 1
 `)
 
-var channelPoolReleaseScript = channelCapacityReleaseScript
+// Pool releases go through the shared owner protocol so the node owner index,
+// not only the ZSET, drops the exact member. A raw ZREM would leave an index
+// entry the manual concurrency refresh cannot resolve.
+var channelPoolReleaseScript = redis.NewScript(channelCapacityOwnerLua + `
+for _,owner in ipairs(ARGV) do
+  capacityRemove(KEYS[1],owner)
+  capacityRemove(KEYS[2],owner)
+end
+if redis.call('ZCARD',KEYS[2])==0 then
+  redis.call('DEL',KEYS[2])
+end
+return 1
+`)
+
+// channelCapacityPoolReleaseOneKeyScript removes one exact member from the
+// channel total key when no pool key was written (a pool-0 candidate).
+var channelCapacityPoolReleaseOneKeyScript = redis.NewScript(channelCapacityOwnerLua + `
+for _,owner in ipairs(ARGV) do
+  capacityRemove(KEYS[1],owner)
+end
+return 1
+`)
 
 // channelPoolTelemetryScript records the unlimited-lease marker. It keeps the
 // existing KEYS[2]=control key so a retired boot is fenced, but never reads or
 // writes durable generation or count fields.
-var channelPoolTelemetryScript = redis.NewScript(channelCapacityOwnerLua + `
-if not capacityAllowed(ARGV[1]) then return -1 end
+var channelPoolTelemetryScript = redis.NewScript(`
 if redis.call('HGET',KEYS[2],'retired:'..ARGV[3])=='1' then return -1 end
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
-capacityReap(KEYS[1],now)
-capacityAdd(KEYS[1],ARGV[1],now+tonumber(ARGV[2]),ARGV[2])
+redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now)
+redis.call('ZADD',KEYS[1],now+tonumber(ARGV[2]),ARGV[1])
+redis.call('PEXPIRE',KEYS[1],ARGV[2])
 return 1
 `)
 
@@ -131,7 +151,7 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 		if ctx.Err() != nil {
 			return nil, channelWaitContextError(ctx)
 		}
-		current, err := model.ReadChannelKeyEntriesForAdmission(ctx, allocation.ChannelID)
+		current, err := model.ReadChannelKeyEntriesSnapshot(ctx, allocation.ChannelID)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -207,21 +227,16 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	poolKey := channelCapacityPoolKey(allocation.ChannelID, poolEntryID)
 	started := time.Now()
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
-	if err := ensureChannelCapacityNodeClaimed(commandCtx, common.RDB); err != nil {
-		cancel()
-		releasePolicy()
-		if ctx.Err() == nil {
-			logChannelCapacityRedisError(ctx, allocation.ChannelID, channelCapacityAdmissionPhase, channelCapacityRedisErrorClass(err))
-		}
-		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
-	}
 	queueKey := fmt.Sprintf("new-api:channel-wait:pool:%d:%d", allocation.ChannelID, poolEntryID)
 	admitted, err := channelPoolAcquireScript.Run(commandCtx, common.RDB, []string{totalKey, poolKey, queueKey, channelWaitGlobalKey}, limit, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	cancel()
 	if err != nil || admitted != 1 {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionCleanupTimeout)
-		_, _ = channelPoolReleaseScript.Run(cleanupCtx, common.RDB, []string{totalKey, poolKey}, owner).Result()
+		_, cleanupErr := channelPoolReleaseScript.Run(cleanupCtx, common.RDB, []string{totalKey, poolKey}, owner).Result()
 		cleanupCancel()
+		if cleanupErr != nil {
+			scheduleChannelPoolOwnerCleanup(common.RDB, allocation.ChannelID, poolEntryID, poolKey, owner, started.Add(channelCapacityLeaseTTL), channelCapacityRedisErrorClass(cleanupErr))
+		}
 		releasePolicy()
 		if err != nil || admitted < 0 {
 			return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
@@ -238,18 +253,34 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	return lease, nil
 }
 
+func scheduleChannelPoolOwnerCleanup(client *redis.Client, channelID int, poolEntryID int64, poolKey string, owner string, leaseExpiry time.Time, errorClass string) {
+	pool := channelCapacityPool{channelID: channelID, entryID: poolEntryID}
+	lease := &ChannelCapacityLease{
+		channelID: channelID,
+		pool:      &pool,
+		client:    client,
+		key:       channelCapacityKey(channelID),
+		poolKey:   poolKey,
+		owner:     owner,
+	}
+	lease.leaseExpiry.Store(leaseExpiry.UnixNano())
+	lease.scheduleReleaseCleanup(false, false, errorClass)
+}
+
 func (l *ChannelCapacityLease) releasePool() {
 	if l.pool == nil {
 		return
 	}
 	if l.client != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
-		defer cancel()
 		_, err := channelPoolReleaseScript.Run(ctx, l.client, []string{l.key, l.poolKey}, l.redisOwnerMembers()...).Result()
+		cancel()
 		if err != nil {
 			l.scheduleReleaseCleanup(false, false, channelCapacityRedisErrorClass(err))
 		}
-		_ = l.client.Publish(ctx, channelWaitNotifications, "release").Err()
+		publishCtx, publishCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
+		_ = l.client.Publish(publishCtx, channelWaitNotifications, "release").Err()
+		publishCancel()
 		return
 	}
 	localChannelPools.Lock()

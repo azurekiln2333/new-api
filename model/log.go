@@ -135,6 +135,8 @@ func createLog(log *Log) error {
 	return LOG_DB.Create(log).Error
 }
 
+type logRequestContextKey struct{}
+
 // createRequestLog keeps the body out of log parameters and lists. Diagnostic
 // failure must not prevent the ordinary consume/error log from being written.
 func createRequestLog(c *gin.Context, log *Log, other *LogOther) error {
@@ -142,6 +144,7 @@ func createRequestLog(c *gin.Context, log *Log, other *LogOther) error {
 	if c != nil && c.Request != nil {
 		ctx = context.WithoutCancel(c.Request.Context())
 	}
+	ctx = context.WithValue(ctx, logRequestContextKey{}, c)
 	return writeRequestLog(ctx, log, other, common.RequestContent(c))
 }
 
@@ -163,7 +166,12 @@ func writeRequestLog(ctx context.Context, log *Log, other *LogOther, snapshot *c
 	if snapshot != nil && (snapshot.UserID != log.UserId || snapshot.RequestID != log.RequestId) {
 		snapshot = nil
 	}
-	return WithLogRequestDetail(ctx, snapshot, func(logDB *gorm.DB, detailErr error) error {
+	// Retention runs before the detail writer opens its primary write
+	// transaction: the completion append below then uses a committed log row and
+	// never nests a second primary write inside the outer transaction.
+	retainContext, _ := ctx.Value(logRequestContextKey{}).(*gin.Context)
+	stored := attemptInterceptionRetention(ctx, retainContext, log, other)
+	err := WithLogRequestDetail(ctx, snapshot, func(logDB *gorm.DB, detailErr error) error {
 		if snapshot != nil {
 			if snapshot.SubmitNodeName != "" {
 				other.SetAdmin("submit_node_name", snapshot.SubmitNodeName)
@@ -187,6 +195,15 @@ func writeRequestLog(ctx context.Context, log *Log, other *LogOther, snapshot *c
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if stored && log.Id > 0 {
+		if err := CompleteInterceptionLog(ctx, log); err != nil {
+			logger.LogError(ctx, common.LogText("interception log completion failed: %s", err.Error()))
+		}
+	}
+	return nil
 }
 
 func clickHouseLogOrder(prefix string) string {
@@ -424,6 +441,11 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
+		if params.Other != nil {
+			if steps, ok := params.Other.adminInfo["request_plugins"]; ok {
+				RetainInterceptionWithoutLog(c, LogTypeConsume, params.ModelName, params.ChannelId, steps)
+			}
+		}
 		return
 	}
 	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
