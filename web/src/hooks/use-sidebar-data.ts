@@ -61,20 +61,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const can = (resource: string, action: string) =>
     isAdmin && hasPermission(user, resource, action)
   const canReadErrors = !!sid && can('log', 'read')
-  let auditLogItem: {
-    title: string
-    url: string
-    icon: typeof ClipboardList
-  } | null = {
-    title: t('Audit Logs'),
-    url: '/usage-logs/audit',
-    icon: ClipboardList,
-  }
-  if (isAdmin) {
-    auditLogItem = can('audit', 'read')
-      ? { title: t('Audit Logs'), url: '/security-audit', icon: ClipboardList }
-      : null
-  }
+  // A non-administrator keeps the legacy audit log link. Administrators read the
+  // audit center instead, which the Admin group already links as "Security
+  // audit"; repeating it in the Logs group would duplicate that destination.
+  const auditLogItem = isAdmin
+    ? null
+    : {
+        title: t('Audit Logs'),
+        url: '/usage-logs/audit',
+        icon: ClipboardList,
+      }
   const serviceStatusItems = [
     {
       title: t('Official status'),
@@ -254,6 +250,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 {
                   title: t('Codes'),
                   icon: Ticket,
+                  requiredRole: ROLE.ADMIN,
                   items: [
                     ...(can('invitation', 'read')
                       ? [
@@ -261,6 +258,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                             title: t('Invitation codes'),
                             url: '/invitation-codes',
                             icon: Ticket,
+                            requiredRole: ROLE.ADMIN,
                           },
                         ]
                       : []),
@@ -304,6 +302,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 },
               ]
             : []),
+          ...(user?.role === ROLE.SUPER_ADMIN
+            ? [
+                {
+                  title: t('Plugins'),
+                  url: '/task-plugins',
+                  icon: PlugZap,
+                },
+              ]
+            : []),
           ...(user?.role === ROLE.SUPER_ADMIN && can('request_plugin', 'read')
             ? [
                 {
@@ -315,11 +322,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             : []),
           ...(user?.role === ROLE.SUPER_ADMIN
             ? [
-                {
-                  title: t('Plugins'),
-                  url: '/task-plugins',
-                  icon: PlugZap,
-                },
                 {
                   title: t('System Settings'),
                   url: '/system-settings/site',
