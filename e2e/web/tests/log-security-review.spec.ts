@@ -119,14 +119,15 @@ const rows = [
     },
   }),
   // 9105: a released failed review in the stored format: an observe hit,
-  // released, review.failure and no verdict. It is a review failure, never
-  // Blocked and never Not recorded.
+  // released, review.failure and no verdict, and no keyword finding of its
+  // own. It is a review failure, never Blocked and never Not recorded.
   makeRow(9105, {
     admin_info: {
       request_plugins: [
         {
           ...reviewStep,
           judgment: 'review_failed',
+          findings: [],
           review: { model: 'gpt-judge', failure: 'timeout', policy: 'allow' },
         },
       ],
