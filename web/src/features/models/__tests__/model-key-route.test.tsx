@@ -853,7 +853,8 @@ function renderModelsPage(
                 ...item,
                 priority_override: request.priority,
                 weight_override: request.weight,
-                effective_priority: request.priority ?? item.entry_priority ?? 0,
+                effective_priority:
+                  request.priority ?? item.entry_priority ?? 0,
                 effective_weight: request.weight ?? item.entry_weight ?? 1,
               }
             : item
@@ -2832,7 +2833,9 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
   await user.click(
     within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
   )
-  let editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
+  let editor = await screen.findByRole('dialog', {
+    name: 'Edit Model Key routing',
+  })
   let priority = within(editor).getByRole('textbox', { name: 'Model priority' })
   let weight = within(editor).getByRole('textbox', { name: 'Model weight' })
   expect(priority).toHaveValue('5')
@@ -2841,7 +2844,9 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
   await user.type(priority, '99')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Model Key routing' })
+    ).not.toBeInTheDocument()
   )
   expect(post).not.toHaveBeenCalled()
 
@@ -2871,10 +2876,12 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
     )
   )
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Model Key routing' })
+    ).not.toBeInTheDocument()
   )
-  expect(within(row).getByText('Key priority: 0')).toBeVisible()
-  expect(within(row).getByText('Key weight: 0')).toBeVisible()
+  expect(within(row).getByText('Key priority: 5')).toBeVisible()
+  expect(within(row).getByText('Key weight: 2')).toBeVisible()
   expect(within(row).getByText('Effective priority: 0')).toBeVisible()
   expect(within(row).getByText('Effective weight: 0')).toBeVisible()
   expect(within(row).getByText('Channel priority: 20')).toBeVisible()
@@ -4790,89 +4797,85 @@ test('a pending capacity read and an explicit failed read never display zero and
   }
 })
 
-test(
-  'production capacity sampling sends one request and stops for a missing route',
-  async () => {
-    vi.stubEnv('DEV', false)
-    try {
-      for (const status of [404, 405, 501]) {
-        // Each status gets its own production environment: the app retry
-        // policy and its timeout backoff are live for the whole case.
-        vi.useFakeTimers()
-        try {
-          const reads: CapacityRead[] = []
-          // Reconfigure the next capacity read before the page mounts its
-          // header.
-          renderCapacityRead.mockImplementation(
-            async (config: CapacityRead['config']) => {
-              const settled = await new Promise<number>((resolve) => {
-                reads.push({
-                  config,
-                  respond: resolve,
-                })
+test('production capacity sampling sends one request and stops for a missing route', async () => {
+  vi.stubEnv('DEV', false)
+  try {
+    for (const status of [404, 405, 501]) {
+      // Each status gets its own production environment: the app retry
+      // policy and its timeout backoff are live for the whole case.
+      vi.useFakeTimers()
+      try {
+        const reads: CapacityRead[] = []
+        // Reconfigure the next capacity read before the page mounts its
+        // header.
+        renderCapacityRead.mockImplementation(
+          async (config: CapacityRead['config']) => {
+            const settled = await new Promise<number>((resolve) => {
+              reads.push({
+                config,
+                respond: resolve,
               })
-              if (settled === 500) {
-                throw Object.assign(new Error('Internal Server Error'), {
-                  response: { status: 500 },
-                })
-              }
-              if (settled !== 200) {
-                throw Object.assign(new Error('Capacity read failed'), {
-                  response: { status: settled },
-                })
-              }
-              return {
-                data: {
-                  success: true,
-                  data: modelConcurrencyBatch([
-                    modelConcurrencyFixture(
-                      (config.data as { models: string[] }).models[0],
-                      (config.data as { group: string }).group
-                    ),
-                  ]),
-                },
-              }
+            })
+            if (settled === 500) {
+              throw Object.assign(new Error('Internal Server Error'), {
+                response: { status: 500 },
+              })
             }
-          )
-          renderModelsPage({
-            models: [catalog[0]],
-            appQueryClient: true,
-          })
-          const summary = await screen.findByRole('group', {
-            name: 'Model concurrency for model-alpha',
-          })
-          await waitFor(() => expect(reads).toHaveLength(1))
-          await act(async () => {
-            reads[0].respond(status)
-          })
-          // The error is observed after the failed sample resolves, not while
-          // it is still pending.
-          await waitFor(() =>
-            expect(within(summary).getByText('Unavailable')).toBeVisible()
-          )
-          await act(async () => {
-            await vi.advanceTimersByTimeAsync(15_000)
-          })
-          // One probe, then silence: a missing route must not back off through
-          // the application retry policy or keep a five-second timer alive,
-          // and the header must not present the capability gap as a failed
-          // sample.
-          expect(reads).toHaveLength(1)
-          expect(within(summary).queryByText('3/3')).not.toBeInTheDocument()
-          expect(
-            screen.queryByRole('button', { name: 'Retry' })
-          ).not.toBeInTheDocument()
-        } finally {
-          cleanup()
-          vi.useRealTimers()
-        }
+            if (settled !== 200) {
+              throw Object.assign(new Error('Capacity read failed'), {
+                response: { status: settled },
+              })
+            }
+            return {
+              data: {
+                success: true,
+                data: modelConcurrencyBatch([
+                  modelConcurrencyFixture(
+                    (config.data as { models: string[] }).models[0],
+                    (config.data as { group: string }).group
+                  ),
+                ]),
+              },
+            }
+          }
+        )
+        renderModelsPage({
+          models: [catalog[0]],
+          appQueryClient: true,
+        })
+        const summary = await screen.findByRole('group', {
+          name: 'Model concurrency for model-alpha',
+        })
+        await waitFor(() => expect(reads).toHaveLength(1))
+        await act(async () => {
+          reads[0].respond(status)
+        })
+        // The error is observed after the failed sample resolves, not while
+        // it is still pending.
+        await waitFor(() =>
+          expect(within(summary).getByText('Unavailable')).toBeVisible()
+        )
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000)
+        })
+        // One probe, then silence: a missing route must not back off through
+        // the application retry policy or keep a five-second timer alive,
+        // and the header must not present the capability gap as a failed
+        // sample.
+        expect(reads).toHaveLength(1)
+        expect(within(summary).queryByText('3/3')).not.toBeInTheDocument()
+        expect(
+          screen.queryByRole('button', { name: 'Retry' })
+        ).not.toBeInTheDocument()
+      } finally {
+        cleanup()
+        vi.useRealTimers()
       }
-    } finally {
-      vi.unstubAllEnvs()
     }
-  },
-  60_000
-)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 60_000)
 
 test('a repeated capacity HTTP 500 stays on the editor as a retryable inline failure', async () => {
   const user = userEvent.setup()
@@ -5719,10 +5722,7 @@ test.each([
     // Each batch keeps its own sample time. Pin the two samples to local
     // calendar days so the tooltip assertions hold in every time zone.
     const sampleDays = scenario.firstDay
-      ? [
-          new Date(2024, 0, 1, 12).getTime(),
-          new Date(2024, 0, 2, 12).getTime(),
-        ]
+      ? [new Date(2024, 0, 1, 12).getTime(), new Date(2024, 0, 2, 12).getTime()]
       : []
     let sampleIndex = 0
     const fixture = renderModelsPage({ models })

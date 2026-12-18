@@ -47,7 +47,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	t.Setenv("SQL_DSN", os.Getenv("TEST_CHANNEL_SQL_DSN"))
 	t.Setenv("LOG_SQL_DSN", "")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
-	common.SQLitePath = filepath.Join(t.TempDir(), "channel.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "channel.db"))
 	// A follower requires the activation marker table to exist, even when
 	// enforcement is disabled. Initialize that production startup prerequisite.
 	var seed *gorm.DB

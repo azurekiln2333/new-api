@@ -104,10 +104,13 @@ export function KeyRoutingPolicyEditor(props: {
             }
           />
           <FieldDescription id={`${id}-weight-help`} className='text-xs'>
-            {t('Enter an integer from 0 to 1000000, or leave blank for the default.')}
+            {t(
+              'Enter an integer from 0 to 1000000, or leave blank for the default.'
+            )}
           </FieldDescription>
           <FieldError id={`${id}-weight-error`}>
-            {errors.weight && t('Weight must be an integer between 0 and 1000000.')}
+            {errors.weight &&
+              t('Weight must be an integer between 0 and 1000000.')}
           </FieldError>
         </Field>
       </FieldGroup>

@@ -5187,6 +5187,7 @@ func TestChannelByTagSkipsChannelMovedToAnotherTag(t *testing.T) {
 			model.InitChannelCache()
 			if action == "enable" {
 				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{"status": common.ChannelStatusManuallyDisabled, "other_info": `{"status_reason":"manual operation"}`}).Error)
+				require.NoError(t, model.UpdateAbilityStatus(channel.Id, false))
 				model.InitChannelCache()
 			}
 			before, err := model.GetChannelById(channel.Id, true)
@@ -5220,43 +5221,33 @@ func TestChannelByTagSkipsChannelMovedToAnotherTag(t *testing.T) {
 				require.True(t, moved, "the tag batch must have read its candidate ids before the move")
 				require.NoError(t, moveErr, "the concurrent X to Y move must commit")
 			} else {
-				// The X candidate list was read before the move committed. Run the
-				// move and the X row write on one connection so the write sees the
-				// committed move, as the batch's per-row transaction does.
+				// The X candidate list was read before the move committed. The move
+				// commits, then the same tag entry point the batch uses runs its
+				// per-row check: it must skip the moved row instead of editing it.
+				// Nesting an entry point inside an outer transaction would deadlock on
+				// SQLite, where its own transaction waits on the outer writer lock.
 				moved = true
-				err := model.DB.Transaction(func(tx *gorm.DB) error {
-					if err := tx.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("tag", tagY).Error; err != nil {
-						return err
-					}
-					switch action {
-					case "rename":
-						newTag := "tag-z-" + action
-						updated, err := model.UpdateChannelConfigAtomic(channel.Id, model.ChannelConfigEdit{Apply: func(_ *model.Channel, stored *model.Channel) error {
-							stored.Tag = &newTag
-							return nil
-						}})
-						if err != nil {
-							return err
-						}
-						if updated != nil {
-							return fmt.Errorf("the X batch edited a channel moved to tag Y")
-						}
-					default:
-						status := common.ChannelStatusManuallyDisabled
-						if action == "enable" {
-							status = common.ChannelStatusEnabled
-						}
-						changed, err := model.UpdateChannelStatusAtomic(channel.Id, status, "manual tag operation")
-						if err != nil {
-							return err
-						}
-						if changed {
-							return fmt.Errorf("the X batch changed the status of a channel moved to tag Y")
-						}
-					}
-					return nil
-				})
+				// A move changes the channel and the ability rows it publishes, as the
+				// real tag edit does; leaving ability rows on the old tag would make
+				// later assertions describe a state no production write produces.
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("tag", tagY).Error)
+				require.NoError(t, model.UpdateAbilityByTag(tagX, &tagY, nil, nil))
+				movedChannel, err := model.GetChannelById(channel.Id, true)
 				require.NoError(t, err)
+				switch action {
+				case "rename":
+					newTag := "tag-z-" + action
+					require.NoError(t, model.EditChannelByTag(tagX, &newTag, nil, nil, nil, nil, nil, nil, nil))
+				case "enable":
+					require.NoError(t, model.EnableChannelByTag(tagX))
+				default:
+					require.NoError(t, model.DisableChannelByTag(tagX))
+				}
+				afterChannel, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, movedChannel.Status, afterChannel.Status, "the X batch must leave the row moved to tag Y untouched")
+				assert.Equal(t, movedChannel.OtherInfo, afterChannel.OtherInfo)
+				assert.Equal(t, movedChannel.ChannelInfo, afterChannel.ChannelInfo)
 			}
 			require.True(t, moved, "the tag batch must have read its candidate ids before the move")
 			loaded, err := model.GetChannelById(channel.Id, true)
@@ -5276,7 +5267,11 @@ func TestChannelByTagSkipsChannelMovedToAnotherTag(t *testing.T) {
 			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
 			require.NotEmpty(t, abilities)
 			for _, ability := range abilities {
-				assert.Equal(t, tagY, ability.Tag, "abilities still describe tag Y")
+				var abilityTag string
+				if ability.Tag != nil {
+					abilityTag = *ability.Tag
+				}
+				assert.Equal(t, tagY, abilityTag, "abilities still describe tag Y")
 				assert.Equal(t, loaded.Status == common.ChannelStatusEnabled, ability.Enabled)
 			}
 			cached, err := model.GetChannelById(channel.Id, false)

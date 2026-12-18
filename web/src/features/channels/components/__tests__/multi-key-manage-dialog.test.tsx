@@ -5093,7 +5093,8 @@ test('Key routing defaults preserve null inheritance, explicit zero, safe priori
       weight?: number | null
       expected_rev?: number
     }
-    if (request.action === 'get_key_status') return keyStatusResponse([sibling, key])
+    if (request.action === 'get_key_status')
+      return keyStatusResponse([sibling, key])
     if (request.action === 'set_key_routing') {
       key = {
         ...key,
@@ -5126,12 +5127,20 @@ test('Key routing defaults preserve null inheritance, explicit zero, safe priori
   )
   const row = await screen.findByRole('row', { name: /^9007199254740995 / })
   const headers = screen.getAllByRole('columnheader')
-  const priorityColumn = headers.findIndex((header) => header.textContent === 'Priority')
-  const weightColumn = headers.findIndex((header) => header.textContent === 'Weight')
+  const priorityColumn = headers.findIndex(
+    (header) => header.textContent === 'Priority'
+  )
+  const weightColumn = headers.findIndex(
+    (header) => header.textContent === 'Weight'
+  )
   expect(priorityColumn).toBeGreaterThanOrEqual(0)
   expect(weightColumn).toBeGreaterThanOrEqual(0)
-  expect(within(row).getAllByRole('cell')[priorityColumn]).toHaveTextContent('0 · Default')
-  expect(within(row).getAllByRole('cell')[weightColumn]).toHaveTextContent('1 · Default')
+  expect(within(row).getAllByRole('cell')[priorityColumn]).toHaveTextContent(
+    '0 · Default'
+  )
+  expect(within(row).getAllByRole('cell')[weightColumn]).toHaveTextContent(
+    '1 · Default'
+  )
   await selectKeyMenuAction(user, 'Edit Key routing', row)
   let editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
   let priority = within(editor).getByRole('textbox', { name: 'Priority' })
@@ -5146,11 +5155,15 @@ test('Key routing defaults preserve null inheritance, explicit zero, safe priori
   await user.type(weight, '0')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
   )
-  expect(post.mock.calls.filter(([, body]) =>
-    (body as { action: string }).action === 'set_key_routing'
-  )).toHaveLength(0)
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_routing'
+    )
+  ).toHaveLength(0)
 
   await selectKeyMenuAction(user, 'Edit Key routing', row)
   editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
@@ -5174,7 +5187,9 @@ test('Key routing defaults preserve null inheritance, explicit zero, safe priori
     )
   )
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
   )
   expect(key).toMatchObject({ priority: -9007199254740991, weight: 0, rev: 5 })
   expect(sibling).toMatchObject({ priority: 8, weight: 3, rev: 2 })
@@ -5208,6 +5223,7 @@ test('a stale Key routing revision returns the authoritative values', async () =
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const error = vi.spyOn(toast, 'error')
   let conflicted = false
   const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
     const action = (body as { action: string }).action
@@ -5241,17 +5257,27 @@ test('a stale Key routing revision returns the authoritative values', async () =
   const row = await screen.findByRole('row', { name: /^9007199254740995 / })
   await selectKeyMenuAction(user, 'Edit Key routing', row)
   const editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
-  await user.type(within(editor).getByRole('textbox', { name: 'Priority' }), '12')
+  await user.type(
+    within(editor).getByRole('textbox', { name: 'Priority' }),
+    '12'
+  )
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
   )
-  expect(await screen.findByText('Channel key configuration changed, reload and retry')).toBeVisible()
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith(
+      'Channel key configuration changed, reload and retry'
+    )
+  )
   expect(within(row).getByRole('cell', { name: '17' })).toBeVisible()
   expect(within(row).getByRole('cell', { name: '6' })).toBeVisible()
   expect(
-    post.mock.calls.filter(([, request]) =>
-      (request as { action: string }).action === 'set_key_routing'
+    post.mock.calls.filter(
+      ([, request]) =>
+        (request as { action: string }).action === 'set_key_routing'
     )
   ).toHaveLength(1)
 })

@@ -189,30 +189,19 @@ export function ModelKeyRouteList(props: {
                 <StatusBadge label={t('New')} variant='info' copyable={false} />
               )}
             </div>
-            <div className={cn('flex flex-wrap items-center gap-x-3 text-xs', opensChannel && 'pointer-events-none')}>
-              <span>
-                {t('Key priority')}: {formatNumber(keyPriority ?? 0, locale)}
-                {keyPriority == null && ` · ${t('Default')}`}
-              </span>
-              <span>
-                {t('Key weight')}: {formatNumber(keyWeight ?? 1, locale)}
-                {keyWeight == null && ` · ${t('Default')}`}
-              </span>
-              <span>
-                {t('Model priority')}: {modelPriority == null ? t('Default') : formatNumber(modelPriority, locale)}
-              </span>
-              <span>
-                {t('Model weight')}: {modelWeight == null ? t('Default') : formatNumber(modelWeight, locale)}
-              </span>
-              <span>
-                {t('Effective priority')}: {formatNumber(effectivePriority, locale)}
-              </span>
-              <span>
-                {t('Effective weight')}: {formatNumber(effectiveWeight, locale)}
-              </span>
-              <span className='text-muted-foreground'>
-                {t('Channel priority')}: {formatNumber(item.channel_priority, locale)}
-              </span>
+            <div
+              className={cn(
+                'flex flex-wrap items-center gap-x-3 text-xs',
+                opensChannel && 'pointer-events-none'
+              )}
+            >
+              <span>{`${t('Key priority')}: ${formatNumber(keyPriority ?? 0, locale)}${keyPriority == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Key weight')}: ${formatNumber(keyWeight ?? 1, locale)}${keyWeight == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Model priority')}: ${modelPriority == null ? t('Default') : formatNumber(modelPriority, locale)}`}</span>
+              <span>{`${t('Model weight')}: ${modelWeight == null ? t('Default') : formatNumber(modelWeight, locale)}`}</span>
+              <span>{`${t('Effective priority')}: ${formatNumber(effectivePriority, locale)}`}</span>
+              <span>{`${t('Effective weight')}: ${formatNumber(effectiveWeight, locale)}`}</span>
+              <span className='text-muted-foreground'>{`${t('Channel priority')}: ${formatNumber(item.channel_priority, locale)}`}</span>
               <span className='text-muted-foreground'>
                 {modelPriority != null || modelWeight != null
                   ? t('Model override')
@@ -225,7 +214,9 @@ export function ModelKeyRouteList(props: {
                 size='xs'
                 variant='outline'
                 className='relative z-10 mt-1 self-start'
-                aria-label={t('Edit routing for Key {{name}}', { name: keyName })}
+                aria-label={t('Edit routing for Key {{name}}', {
+                  name: keyName,
+                })}
                 disabled={!props.enabled || drag.sourceId !== null}
                 onClick={() => props.onEditRouting?.(item.entry_id)}
               >

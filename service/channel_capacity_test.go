@@ -1184,15 +1184,25 @@ type capacityRedisFaultHook struct {
 	holdAfterZRem         atomic.Bool
 	holdRetryAfterFailure atomic.Bool
 	holdZRem              atomic.Bool
-	failure               error
-	afterPipeline         func()
-	zremBlocked           chan struct{}
-	allowZRem             <-chan struct{}
+	// holdReleaseEval gates the first EVAL/EVALSHA owner-removal attempt. The
+	// dispatch retry deletes its exact owner with the pooled release script,
+	// which issues ZREM inside Lua, so a ZREM-only gate never observes it.
+	holdReleaseEval atomic.Bool
+	failure         error
+	afterPipeline   func()
+	zremBlocked     chan struct{}
+	allowZRem       <-chan struct{}
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
 		return ctx, errors.New("pool release before-write failure")
+	}
+	if h.holdReleaseEval.CompareAndSwap(true, false) && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+		if h.zremBlocked != nil {
+			close(h.zremBlocked)
+		}
+		<-h.allowZRem
 	}
 	if cmd.Name() == "zrem" {
 		if h.beforeZRem.CompareAndSwap(true, false) {
@@ -1801,7 +1811,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 					owner = peer.HGet(ctx, busyKey, "probe").Val()
 					fault.failPipelineOnce.Store(true)
 					if unconfirmed {
-						fault.holdZRem.Store(true)
+						fault.holdReleaseEval.Store(true)
 					}
 				}
 				fault.afterPipelineOnce.Store(true)

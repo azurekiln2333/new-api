@@ -327,5 +327,14 @@ export function useModelKeyRouteOrder(props: {
     }
   }, [])
 
-  return { query, snapshot, saving, dragging, setDragging, save, reset, settings }
+  return {
+    query,
+    snapshot,
+    saving,
+    dragging,
+    setDragging,
+    save,
+    reset,
+    settings,
+  }
 }
