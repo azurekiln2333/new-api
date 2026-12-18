@@ -46,6 +46,23 @@ type AccountUsageSnapshot struct {
 	FetchedAt    int64                  `json:"fetched_at"`
 }
 
+// AccountQuotaBucket is display-only native quota, never gateway billing. A
+// missing quantity is unknown; pointer zero is a measured zero. Units never mix.
+type AccountQuotaBucket struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+	Label       string   `json:"label"`
+	Unit        string   `json:"unit"`
+	State       string   `json:"state"`
+	Total       *float64 `json:"total,omitempty"`
+	Used        *float64 `json:"used,omitempty"`
+	Remaining   *float64 `json:"remaining,omitempty"`
+	Frozen      *float64 `json:"frozen,omitempty"`
+	Utilization *float64 `json:"utilization,omitempty"`
+	ResetAt     *int64   `json:"reset_at,omitempty"`
+	ExpiresAt   *int64   `json:"expires_at,omitempty"`
+}
+
 var ErrAccountUsageResponse = errors.New("Invalid account usage response")
 
 // ParseClaudeAccountUsage projects untrusted quota JSON without reading the

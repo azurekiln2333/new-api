@@ -368,7 +368,7 @@ func TestAccessTokenCreationChecksGrantBeforeConsumingProof(t *testing.T) {
 		proofExpiry      int64
 	}{
 		{"common user cannot grant user management", `{"name":"ci","scopes":["user:write"],"expires_at":0}`, "ACCESS_TOKEN_SCOPE_FORBIDDEN", common.RoleCommonUser, http.StatusBadRequest, []string{"user:write"}, 0},
-		{"administrator cannot grant a permission they lack", `{"name":"ci","scopes":["channel:sensitive_write"],"expires_at":0}`, "ACCESS_TOKEN_SCOPE_FORBIDDEN", common.RoleAdminUser, http.StatusBadRequest, []string{"channel:sensitive_write"}, 0},
+		{"administrator cannot grant a permission they lack", `{"name":"ci","scopes":["channel:secret_view"],"expires_at":0}`, "ACCESS_TOKEN_SCOPE_FORBIDDEN", common.RoleAdminUser, http.StatusBadRequest, []string{"channel:secret_view"}, 0},
 		{"unknown scope", `{"name":"ci","scopes":["profile:admin"],"expires_at":0}`, "ACCESS_TOKEN_SCOPE_INVALID", common.RoleAdminUser, http.StatusBadRequest, []string{"profile:admin"}, 0},
 		{"empty grant", `{"name":"ci","scopes":[],"expires_at":0}`, "ACCESS_TOKEN_SCOPE_INVALID", common.RoleAdminUser, http.StatusBadRequest, []string{"profile:read"}, 0},
 		{"expiry under one hour", fmt.Sprintf(`{"name":"ci","scopes":["profile:read"],"expires_at":%d}`, time.Now().Unix()+60), "ACCESS_TOKEN_EXPIRY_INVALID", common.RoleAdminUser, http.StatusBadRequest, []string{"profile:read"}, time.Now().Unix() + 60},
@@ -472,7 +472,7 @@ func TestAccessTokenUpdateRenamesFreelyAndChangesGrantOnlyWithProof(t *testing.T
 		name, path, body, proof, code string
 		status                        int
 	}{
-		{"permission the owner lacks", tokenPath, `{"name":"ci","scopes":["channel:sensitive_write"]}`, issueAccessTokenUpdateProof(t, identity, token.Id, "channel:sensitive_write"), "ACCESS_TOKEN_SCOPE_FORBIDDEN", http.StatusBadRequest},
+		{"permission the owner lacks", tokenPath, `{"name":"ci","scopes":["channel:secret_view"]}`, issueAccessTokenUpdateProof(t, identity, token.Id, "channel:secret_view"), "ACCESS_TOKEN_SCOPE_FORBIDDEN", http.StatusBadRequest},
 		{"empty grant", tokenPath, `{"name":"ci","scopes":[]}`, issueAccessTokenUpdateProof(t, identity, token.Id, "profile:read"), "ACCESS_TOKEN_SCOPE_INVALID", http.StatusBadRequest},
 		{"another user's token", fmt.Sprintf("/api/user/access_tokens/%d", otherToken.Id), `{"name":"ci","scopes":["usage:read"]}`, issueAccessTokenUpdateProof(t, identity, otherToken.Id, "usage:read"), "ACCESS_TOKEN_NOT_FOUND", http.StatusNotFound},
 		{"proof for another token", tokenPath, `{"name":"ci","scopes":["usage:read"]}`, issueAccessTokenUpdateProof(t, identity, otherToken.Id, "usage:read"), "SECURITY_PROOF_CONTEXT_MISMATCH", http.StatusForbidden},
@@ -703,8 +703,10 @@ func TestAuditRoleVisibilityAndPermissions(t *testing.T) {
 	require.NoError(t, model.CreateUserSession(session))
 	jwt, _, err := service.IssueAccessToken(service.AuthIdentity{UserID: admin.Id, SessionID: session.SID, UserAuthVersion: 1, SessionVersion: 1})
 	require.NoError(t, err)
+	// The senior-admin preset already grants audit read, so both credentials may
+	// read the audit center before any per-user override exists.
 	for _, credential := range []string{pat, jwt} {
-		assert.Equal(t, http.StatusForbidden, auditRequest(router, "GET", "/api/audit", credential).Code)
+		assert.Equal(t, http.StatusOK, auditRequest(router, "GET", "/api/audit?category=security&page_size=1", credential).Code)
 	}
 	require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
 		return authz.SetUserPermissionsInTx(tx, admin.Id, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: true}})
@@ -1186,7 +1188,8 @@ func verifyAuditRoleStorage(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, total)
 	require.Len(t, visible, 1)
-	assert.Equal(t, common.RoleAdminUser, visible[0].ActorRole)
+	// The row keeps the raw persisted value; legacy 10 stays readable.
+	assert.Equal(t, common.RoleLegacyAdminUser, visible[0].ActorRole)
 	visible, total, err = model.GetAuditLogs(filter, 1, 1, common.RoleCommonUser)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, total)
@@ -1435,20 +1438,22 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					verifyAuditRoleStorage(t)
 					verifyAuditJSONStorage(t)
 					require.NoError(t, authz.Init(model.DB))
-					assert.False(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
-					require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
-						return authz.SetUserPermissionsInTx(tx, 1, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: true}})
-					}))
-					require.NoError(t, authz.ReloadPolicy())
-					assert.True(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
-					require.NoError(t, authz.Init(model.DB))
-					require.NoError(t, authz.Init(model.DB))
+					// The senior-admin preset allows audit.read by default.
 					assert.True(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
 					require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
 						return authz.SetUserPermissionsInTx(tx, 1, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: false}})
 					}))
 					require.NoError(t, authz.ReloadPolicy())
 					assert.False(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
+					require.NoError(t, authz.Init(model.DB))
+					require.NoError(t, authz.Init(model.DB))
+					// Re-seeding policies keeps the per-user override.
+					assert.False(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
+					require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+						return authz.SetUserPermissionsInTx(tx, 1, authz.PermissionsMap{authz.ResourceAudit: {authz.ActionRead: true}})
+					}))
+					require.NoError(t, authz.ReloadPolicy())
+					assert.True(t, authz.Can(1, common.RoleAdminUser, authz.AuditRead))
 					assert.True(t, authz.Can(1, common.RoleRootUser, authz.AuditRead))
 				})
 			}

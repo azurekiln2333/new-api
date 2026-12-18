@@ -59,6 +59,16 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 	// Public key possession lookup has its own IP/key-hash guards, not PAT auth.
 	"POST /api/key-usage/lookup",
+	// CNB organization registration is called by the CNB platform with its own
+	// X-Reg-Token header and per-IP/token rate limits, not by a dashboard user.
+	"POST /api/account/cnb/register",
+	// Edge node API uses node tokens issued by the handshake, never access tokens.
+	"POST /api/edge-node/handshake",
+	"GET /api/edge-node/snapshot",
+	"POST /api/edge-node/leases",
+	"POST /api/edge-node/leases/:lease_id/renew",
+	"DELETE /api/edge-node/leases/:lease_id",
+	"POST /api/edge-node/usage",
 
 	// Anonymous account entry points.
 	"GET /api/verification",

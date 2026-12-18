@@ -483,7 +483,8 @@ func declareAccessTokenRouteRule(key string, rule accessTokenRouteRule, sessionO
 		// A static declaration is authoritative: a permission route declared
 		// later on the same key (GET /api/option/ keeps option:read because the
 		// handler selects per option) follows the static rule. A session request
-		// must match a session static rule.
+		// must match a session static rule; repeating an identical session rule is
+		// idempotent so a test or a second router build may register it again.
 		if sessionOverride && existing.kind != accessTokenRuleSession {
 			panic(fmt.Sprintf("access token route %s is declared twice", key))
 		}
@@ -494,6 +495,9 @@ func declareAccessTokenRouteRule(key string, rule accessTokenRouteRule, sessionO
 		case len(rule.alternates) > 0 && len(existing.alternates) > 0 && slices.Equal(existing.alternates, rule.alternates):
 			return
 		case sessionOverride && existing.kind == accessTokenRuleScope && len(existing.alternates) == 0 && existing.scope != "":
+		case sessionOverride && existing.kind == accessTokenRuleSession:
+			// The same session rule registered again: keep one copy.
+			return
 		case !sessionOverride && len(rule.alternates) == 0 && existing.kind == rule.kind && existing.scope == rule.scope:
 			return
 		default:

@@ -7,6 +7,6 @@ func init() {
 		{Action: ActionWrite, LabelKey: "Edit channel routing", DescriptionKey: "Edit non-sensitive settings such as models, groups, and routing rules.", DefaultRoles: tierL1L2},
 		{Action: ActionSensitiveWrite, LabelKey: "Create channels and edit sensitive settings", DescriptionKey: "Create channels or edit keys, base URLs, and overrides.", DefaultRoles: tierL1L2},
 		{Action: ActionDelete, LabelKey: "Delete channels", DescriptionKey: "Delete single, batch, disabled, or ollama channels.", DefaultRoles: tierL1},
-		{Action: ActionSecretView, LabelKey: "View channel secrets", DescriptionKey: "View complete channel keys after secure verification.", DefaultRoles: tierL1},
+		{Action: ActionSecretView, LabelKey: "View channel secrets", DescriptionKey: "View complete channel keys after secure verification."},
 	}})
 }

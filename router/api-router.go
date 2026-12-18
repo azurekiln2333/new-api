@@ -23,6 +23,19 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(middleware.AccessTokenAudit())
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.GET("/instance-health", middleware.DisableCache(), middleware.InstanceHealthRateLimit(), controller.GetInstanceHealth)
+	// Edge worker node API (R74): authenticated by short-lived node tokens bound
+	// to the instance list, never by cookies or access tokens. Body limits are
+	// enforced per endpoint (4 KiB, 1 MiB for usage ingest).
+	{
+		edgeNodeRoute := apiRouter.Group("/edge-node", middleware.DisableCache())
+		edgeNodeRoute.Use(middleware.GlobalAPIRateLimit())
+		edgeNodeRoute.POST("/handshake", controller.EdgeNodeHandshake)
+		edgeNodeRoute.GET("/snapshot", controller.EdgeNodeSnapshot)
+		edgeNodeRoute.POST("/leases", controller.EdgeNodeLeaseAcquire)
+		edgeNodeRoute.POST("/leases/:lease_id/renew", controller.EdgeNodeLeaseRenew)
+		edgeNodeRoute.DELETE("/leases/:lease_id", controller.EdgeNodeLeaseRelease)
+		edgeNodeRoute.POST("/usage", controller.EdgeNodeUsageIngest)
+	}
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
@@ -344,6 +357,9 @@ func SetApiRouter(router *gin.Engine) {
 		handlePermissionRoute(apiRouter.Group("", middleware.AdminAuth()), http.MethodGet, "/task_plugin_options", authz.TaskPluginBind, controller.GetTaskPluginOptions)
 		// Channel editors read the instances to bind them; changing them is
 		// plugin management (request_plugin.write, no step-up per R90).
+		// Listing selectable review keys is root-only (the site model review uses
+		// them); the token rule rejects every personal and legacy access token.
+		apiRouter.GET("/request_plugin/review_tokens", middleware.DisableCache(), middleware.RootAuth(), controller.GetRequestPluginReviewTokens)
 		requestPluginAdminRoute := apiRouter.Group("/request_plugin", middleware.AdminAuth())
 		handlePermissionRoute(requestPluginAdminRoute, http.MethodGet, "/instances", authz.RequestPluginRead, controller.GetRequestPluginInstances)
 		handlePermissionRoute(requestPluginAdminRoute, http.MethodPut, "/instances", authz.RequestPluginWrite, controller.UpdateRequestPluginInstances)
@@ -363,6 +379,8 @@ func SetApiRouter(router *gin.Engine) {
 			handleSessionPermissionRoute(accountOAuthRoute, http.MethodPost, route.path, authz.UpstreamAccountOperate, route.handlers...)
 		}
 		registerChannelRoutes(apiRouter)
+		registerManagedProxyRoutes(apiRouter)
+		registerOpsMonitorRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		// Tokens belong to their owner and every signed-in user keeps managing
 		// their own rows. Administrators additionally reach api_token.read
@@ -478,6 +496,10 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/sync", authz.InstanceRead, controller.GetNodeSync)
 			handlePermissionRoute(systemInfoRoute, http.MethodDelete, "/stale-instances", authz.InstanceWrite, controller.DeleteStaleSystemInstances)
 			handlePermissionRoute(systemInfoRoute, http.MethodDelete, "/instances/:node_name", authz.InstanceWrite, controller.DeleteStaleSystemInstance)
+			// Disabling one listed instance revokes every edge-node token of that
+			// instance immediately (the next node call reads the instance row). It is
+			// a root-only write, so no access token (legacy or personal) may call it.
+			handleSessionPermissionRoute(systemInfoRoute, http.MethodPost, "/instances/:node_name/edge-disable", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetEdgeNodeInstanceDisabled)
 		}
 
 		dataRoute := apiRouter.Group("/data", middleware.AdminAuth())

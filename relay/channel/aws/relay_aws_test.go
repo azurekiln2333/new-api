@@ -19,10 +19,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
@@ -493,6 +495,53 @@ func TestAwsStreamHandlerUsesFinalUpstreamUsage(t *testing.T) {
 	assert.Equal(t, 100, usage.BillingUsage.ClaudeUsage.InputTokens)
 	assert.Equal(t, 423, usage.BillingUsage.ClaudeUsage.OutputTokens)
 	assert.Contains(t, recorder.Body.String(), "[DONE]")
+}
+
+// A Bedrock stream fails after content was already forwarded. The shared error
+// exit must mark the same StreamStatus the controller reads, so the channel is
+// recorded as failed, and it writes the error exactly once while the output
+// already delivered stays billed.
+func TestAwsStreamHandlerMarksSharedStreamStatusFailedAfterOutput(t *testing.T) {
+	originalRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	t.Cleanup(func() {
+		common.RelayTimeout = originalRelayTimeout
+	})
+
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`,
+		`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+	}
+	info := newAwsTestRelayInfo()
+	require.NoError(t, i18n.Init())
+	client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+		var body bytes.Buffer
+		for _, event := range events {
+			if err := writeAwsStreamEvent(&body, event); err != nil {
+				return nil, err
+			}
+		}
+		return newAwsStreamResponse(request, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+	}))
+	adaptor := &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()}
+	recorder := httptest.NewRecorder()
+	c := newAwsTestContext(recorder, context.Background())
+	handlerErr, usage := awsStreamHandler(c, info, adaptor)
+
+	require.Nil(t, handlerErr, "a stream with delivered output settles instead of becoming a refundable error")
+	require.NotNil(t, usage)
+	assert.Positive(t, usage.CompletionTokens, "the delivered output is still billed")
+	require.NotNil(t, info.StreamStatus, "the controller reads this status to judge the channel")
+	assert.True(t, info.StreamStatus.ResponseFailed())
+	shared, ok := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	require.True(t, ok)
+	assert.Same(t, info.StreamStatus, shared, "the shared error exit and the adaptor hold the same status")
+	assert.Equal(t, 1, strings.Count(recorder.Body.String(), `{"error"`), "the error frame is written once")
+	assert.NotContains(t, recorder.Body.String(), "Overloaded")
+	service.MarkRequestPolicySuccess(c, info.StreamStatus)
+	assert.False(t, service.RequestPolicy(c).Successful, "a failed stream is not a successful channel result")
 }
 
 func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {

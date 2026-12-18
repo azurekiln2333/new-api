@@ -19,22 +19,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-// AccountQuotaBucket carries native quantities, not gateway billing amounts.
-// Pointer quantities preserve the difference between missing facts and zero.
-type AccountQuotaBucket struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Label       string   `json:"label"`
-	Unit        string   `json:"unit"`
-	State       string   `json:"state"`
-	Total       *float64 `json:"total,omitempty"`
-	Used        *float64 `json:"used,omitempty"`
-	Remaining   *float64 `json:"remaining,omitempty"`
-	Frozen      *float64 `json:"frozen,omitempty"`
-	Utilization *float64 `json:"utilization,omitempty"`
-	ResetAt     *int64   `json:"reset_at,omitempty"`
-	ExpiresAt   *int64   `json:"expires_at,omitempty"`
-}
+// AccountQuotaBucket is defined in account_usage.go; both adaptors project
+// into the same display-only type.
 
 func GenerateCNBRegistrationToken() (string, error) {
 	var random [32]byte
