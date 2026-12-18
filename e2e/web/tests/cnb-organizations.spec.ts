@@ -12,7 +12,8 @@ const password = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
 async function securityProof(
   page: Page,
   action: string,
-  ids: number[]
+  ids: number[],
+  expectedRevision?: string
 ): Promise<string> {
   const response = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
     method: 'POST',
@@ -20,7 +21,11 @@ async function securityProof(
       method: 'password',
       password,
       scope: 'admin.account.manage',
-      context: { action, ids },
+      // Rotating a registration token binds the revision the operator saw, so
+      // the proof cannot be replayed against a later revision.
+      context: expectedRevision
+        ? { action, ids, expected_revision: expectedRevision }
+        : { action, ids },
     },
   })
   if (!response.data?.proof_token) {
@@ -92,10 +97,14 @@ for (const width of [1440, 375]) {
         expect(currentToken.length).toBeGreaterThanOrEqual(32)
         expect(currentToken).not.toBe('synthetic-workspace-api-key')
 
+        // The proof binds the revision it was minted for. The UI rotation above
+        // moved the account to revision 2, so this call mints a fresh token at
+        // revision 2 and the receiving callback records revision 3.
         const staleProof = await securityProof(
           page,
           'rotate-registration-token',
-          [accountId!]
+          [accountId!],
+          '2'
         )
         const rotated = await apiRequest<{ registration_token: string; revision: string }>(
           page,
@@ -103,7 +112,7 @@ for (const width of [1440, 375]) {
           {
             method: 'POST',
             headers: { 'X-Security-Proof': staleProof },
-            data: { expected_revision: '1' },
+            data: { expected_revision: '2' },
           }
         )
         const nextToken = rotated.data?.registration_token ?? ''

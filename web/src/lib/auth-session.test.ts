@@ -254,8 +254,8 @@ describe('authentication session coordination', () => {
 
     expect(useAuthStore.getState().auth.accessToken).toBe('rotated-token')
     // Rotating the token keeps the signed-in user; the store normalizes the role
-  // into a copy, so compare content rather than object identity.
-  expect(useAuthStore.getState().auth.user).toEqual(bundle.user)
+    // into a copy, so compare content rather than object identity.
+    expect(useAuthStore.getState().auth.user).toEqual(bundle.user)
 
     expect(() =>
       applyAuthRotation({

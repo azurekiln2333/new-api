@@ -1050,11 +1050,11 @@ describe('model pricing badge', () => {
     })
     client.setQueryData(['status'], { SidebarModulesAdmin: '' })
     useAuthStore.getState().auth.setUser({
-    id: 1,
-    username: 'root',
-    role,
-    permissions: seniorAdminPermissions(),
-  })
+      id: 1,
+      username: 'root',
+      role,
+      permissions: seniorAdminPermissions(),
+    })
     const router = createRouter({
       routeTree: createRootRoute({ component: BadgedEntries }),
       history: createMemoryHistory({ initialEntries: [path] }),

@@ -125,7 +125,9 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
 
   await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
   const options = await screen.findAllByRole('option')
-  return options.map((option) => option.textContent?.replace(/\s+/g, ' ').trim())
+  return options.map((option) =>
+    option.textContent?.replaceAll(/\s+/g, ' ').trim()
+  )
 }
 
 test('regular users only find their own console pages in search', async () => {
