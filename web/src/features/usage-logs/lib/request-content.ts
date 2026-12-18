@@ -66,18 +66,24 @@ export function countObservedHits(steps: RequestPluginAdminStep[]): number {
   return steps.filter(isObservedRuleHit).length
 }
 
-export type ReviewVerdictState = 'violates' | 'allowed' | 'suspected' | 'unknown'
+export type ReviewVerdictState =
+  | 'violates'
+  | 'allowed'
+  | 'suspected'
+  | 'unknown'
 
 /** Normalize display aliases without changing any stored verdict. */
 export function getReviewVerdictState(
   verdict: string | undefined
 ): ReviewVerdictState {
   const normalized = (verdict ?? '').trim().toLowerCase()
-  if (['violates', 'violation', 'violated'].includes(normalized)) return 'violates'
+  if (['violates', 'violation', 'violated'].includes(normalized))
+    return 'violates'
   if (['allowed', 'allow', 'pass', 'passed', 'safe'].includes(normalized)) {
     return 'allowed'
   }
-  if (['uncertain', 'review', 'suspected'].includes(normalized)) return 'suspected'
+  if (['uncertain', 'review', 'suspected'].includes(normalized))
+    return 'suspected'
   return 'unknown'
 }
 
@@ -190,8 +196,11 @@ export function getAuditOutcomes(
           ? 'reject'
           : step.hit_action
       if (hit === 'reject') blocked = true
-      else if (hit === 'observe') keywordHit = step.action !== 'reject'
-      else if (hasKeywordFinding(step)) {
+      else if (hit === 'observe') {
+        // A review step records `observe` to mean it released the request;
+        // only an actual keyword finding is independent rule evidence.
+        keywordHit = step.action !== 'reject' && hasKeywordFinding(step)
+      } else if (hasKeywordFinding(step)) {
         if (step.action === 'reject') blocked = true
         else keywordHit = true
       }
@@ -206,13 +215,11 @@ export function getAuditOutcomes(
   const blockedByReview = !blocked && !released && verdict !== null
   // A review released the request after it flagged it or could not decide; a
   // passed review is `allowed`, and an unknown verdict is shown as recorded.
-  const releasedByReview =
-    verdict !== null && released && verdict !== 'allowed'
+  const releasedByReview = verdict !== null && released && verdict !== 'allowed'
   // Observed counts independent rule evidence let through; a review's own
   // release is `releasedByReview`, not a rule hit. A keyword hit stopped by
   // the review's own reject action is not a keyword block either.
-  const observed =
-    keywordHit && !blocked && !(verdict !== null && !released)
+  const observed = keywordHit && !blocked && !(verdict !== null && !released)
   return {
     blocked,
     blockedByReview,
@@ -278,8 +285,9 @@ export function summarizeLogAudit(
   adminInfo: LogOtherData['admin_info'] | undefined
 ): LogAuditSummary | null {
   const steps = adminInfo?.request_plugins ?? []
-  if (steps.length === 0) return null
-  const auditSteps = steps.filter(isAuditStep)
+  // Every request-filter step counts: a keyword block or an observe hit is
+  // stored without a review record, and it still states what happened.
+  const auditSteps = steps.filter((step) => step.plugin === 'request-filter')
   if (auditSteps.length === 0) return null
   const outcomes = auditSteps.map(getAuditOutcomes)
   const observedHits = outcomes.filter((item) => item.observed).length
@@ -294,6 +302,22 @@ export function summarizeLogAudit(
       (item.releasedByReview || item.blockedByReview)
   )
   const counts = { observedHits, reviewHits, reviewFailed }
+  // A processed badge is stated only for a log whose plugin steps carry no
+  // audit evidence at all; another plugin's rejection is not an audit hit.
+  const processed = steps.some(
+    (step) =>
+      (step.effects ?? 0) > 0 ||
+      (step.plugin !== 'request-filter' && Boolean(step.findings?.length))
+  )
+  const auditOnly = outcomes.every(
+    (item) =>
+      item.verdict === null &&
+      !item.blocked &&
+      !item.blockedByReview &&
+      !item.observed &&
+      !item.releasedByReview
+  )
+  if (auditOnly) return processed ? { ...counts, state: 'processed' } : null
   if (outcomes.some((item) => item.blocked || item.blockedByReview)) {
     return { ...counts, state: 'blocked' }
   }
@@ -302,11 +326,6 @@ export function summarizeLogAudit(
   if (auditSteps.some((step) => getReviewVerdict(step) === 'allowed')) {
     return { ...counts, state: 'allowed' }
   }
-  const processed = steps.some(
-    (step) =>
-      (step.effects ?? 0) > 0 ||
-      (step.plugin !== 'request-filter' && Boolean(step.findings?.length))
-  )
   if (processed) return { ...counts, state: 'processed' }
   return null
 }

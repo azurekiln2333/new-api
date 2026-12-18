@@ -478,7 +478,25 @@ func DeleteAuditEvidence(ctx context.Context, requestID string, role int, draft 
 	return deleted, nil
 }
 
+// interceptionSchemaReady reports whether the primary database has the
+// interception store schema. A caller that migrated only the log store (a
+// separate log database, or a test fixture) must not query or write the
+// primary store's interception tables.
+func interceptionSchemaReady() bool {
+	return DB != nil && DB.Migrator().HasTable(&InterceptionMigration{}) && DB.Migrator().HasTable(&InterceptionRecord{})
+}
+
 func BackfillInterceptions(ctx context.Context) error {
+	if DB == nil || LOG_DB == nil {
+		return nil
+	}
+	// The fence table belongs to the primary store. A caller that initialised
+	// only the log store (a separate log database, or a test fixture that
+	// migrated part of the primary schema) has no interception store to
+	// backfill into until the primary schema is migrated.
+	if !interceptionSchemaReady() {
+		return nil
+	}
 	var done int64
 	if err := DB.WithContext(ctx).Model(&InterceptionMigration{}).Where("version = ?", 1).Count(&done).Error; err != nil || done != 0 {
 		return err

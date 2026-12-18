@@ -40,6 +40,7 @@ import { cn } from '@/lib/utils'
 import {
   findAuditReviewStep,
   getAuditOutcomes,
+  getReviewVerdict,
   getReviewVerdictState,
   summarizeLogAudit,
   type LogAuditSummary,
@@ -234,11 +235,12 @@ function RecordEntry(props: {
   const headersOverridden = new Set(
     (entry.headers?.overridden ?? []).map((name) => name.toLowerCase())
   )
+  // Private request-filter evidence (matched words, matched rules, other
+  // findings) is rendered only for administrators; another plugin's findings
+  // are part of the record every log owner sees.
   const recordedFindings =
     !props.isAdmin && entry.plugin === 'request-filter'
-      ? (entry.findings ?? []).filter((finding) =>
-          Boolean(entry.rejected && finding.category)
-        )
+      ? []
       : (entry.findings ?? [])
   const { matchedWords, findings: recordedCounts } = splitFindings(
     entry.plugin,
@@ -247,12 +249,7 @@ function RecordEntry(props: {
   const matchedRules = [
     ...new Set(
       recordedFindings
-        .filter(
-          (finding) =>
-            props.isAdmin ||
-            (entry.plugin === 'request-filter' && entry.rejected)
-        )
-        .map((finding) => finding.rule)
+        .map((item) => item.rule)
         .filter((rule): rule is string => Boolean(rule))
     ),
   ]
@@ -612,7 +609,8 @@ function reviewOutcome(
   if (verdict === 'failed') {
     return { label: 'AI: Review failed', variant: 'warning' }
   }
-  if (verdict === 'rejected') return { label: 'AI: Violates', variant: 'danger' }
+  if (verdict === 'rejected')
+    return { label: 'AI: Violates', variant: 'danger' }
   if (verdict === 'allowed') return { label: 'AI: Allowed', variant: 'success' }
   if (verdict === 'uncertain') {
     return { label: 'AI: Suspected', variant: 'warning' }
@@ -664,36 +662,33 @@ export function RequestPluginAdminSteps(props: {
           step.plugin === 'request-filter' ? getAuditOutcomes(step) : null
         const handled =
           audit && showsHandling(step) ? handlingLabel(step, t) : null
-        const verdictBadge = step.review
-          ? reviewOutcome(step.review, step.judgment)
-          : null
-        let verdict = ''
-        if (!audit && reviewVerdict !== null) {
-          verdict = rawVerdict?.trim() || t('No verdict')
-        } else if (audit) {
-          switch (audit.verdict) {
-            case 'rejected':
-              verdict = verdictBadge ? t(verdictBadge.label) : t('Violates')
-              break
-            case 'allowed':
-              verdict = verdictBadge ? t(verdictBadge.label) : t('Allowed')
-              break
-            case 'uncertain':
-              verdict = t('Suspected')
-              break
-            case 'unknown':
-              verdict = verdictBadge?.rawVerdict
-                ? t('AI: {{verdict}}', {
-                    verdict: reviewVerdictLabel(verdictBadge.rawVerdict, t),
-                  })
-                : rawVerdict?.trim() || t('No verdict')
-              break
-            case 'failed':
-              verdict = verdictBadge ? t(verdictBadge.label) : t('Review failed')
-              break
-            default:
-              verdict = t('No verdict')
+        // The stored step keeps its own verdict: a failure is a separate
+        // "Review failure" row, and only the audit summary words the review
+        // as failed, allowed or suspect. A step outside the audit summary (a
+        // non request-filter plugin) lists the recorded verdict verbatim.
+        let verdict = t('No verdict')
+        if (rawVerdict?.trim()) {
+          if (!audit) {
+            verdict = rawVerdict
+          } else {
+            switch (getReviewVerdictState(rawVerdict)) {
+              case 'violates':
+                verdict = t('AI: Violates')
+                break
+              case 'allowed':
+                verdict = t('AI: Allowed')
+                break
+              case 'suspected':
+                verdict = t('AI: Suspected')
+                break
+              default:
+                verdict = t('AI: {{verdict}}', {
+                  verdict: reviewVerdictLabel(rawVerdict, t) || rawVerdict,
+                })
+            }
           }
+        } else if (step.review?.failure) {
+          verdict = t('Review failed')
         }
         return (
           <div
@@ -732,9 +727,7 @@ export function RequestPluginAdminSteps(props: {
                 mono
               />
             )}
-            {handled && (
-              <DetailRow label={t('Handling')} value={handled} />
-            )}
+            {handled && <DetailRow label={t('Handled')} value={handled} />}
             {step.review && (
               <>
                 <DetailRow
@@ -803,8 +796,7 @@ export function RequestPluginLogMarker(props: {
 }) {
   const { t, i18n } = useTranslation()
   const adminInfo = props.adminInfo
-  const isAdmin = adminInfo !== undefined
-  const items = adminInfo ? (props.items ?? []) : []
+  const items = props.items ?? []
   const summary: LogAuditSummary | null = summarizeLogAudit(adminInfo)
   // Reading or checking alone did nothing to the request, and neither did a
   // plugin that could not read it. A request-filter finding is private rule
@@ -879,12 +871,12 @@ export function RequestPluginLogMarker(props: {
         )
       : reviewHitTooltip
   const suspicious = summary?.state === 'suspect'
+  // `Processed` states request processing ran without a review outcome: it is
+  // the audit summary's own state, or the fallback for a log whose public
+  // record names a plugin but whose administrator record carries no review.
   const processed =
-    names.size > 0 &&
-    !suspicious &&
-    summary?.state !== 'blocked' &&
-    summary?.state !== 'review_failed' &&
-    !reviewOutcomeBadge ? (
+    summary?.state === 'processed' ||
+    (!summary && names.size > 0 && !reviewOutcomeBadge) ? (
       <TooltipProvider delay={300}>
         <Tooltip>
           <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
@@ -909,73 +901,72 @@ export function RequestPluginLogMarker(props: {
         </Tooltip>
       </TooltipProvider>
     ) : null
-  const hitBadge =
-    !summary ? null : summary.state === 'blocked' ? (
-      <TooltipProvider delay={300}>
-        <Tooltip>
-          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-            <StatusBadge
-              label={t('Blocked')}
-              variant='danger'
-              size='sm'
-              copyable={false}
-            />
-          </TooltipTrigger>
-          <TooltipContent side='top' className='max-w-xs break-words'>
-            {t('A request processing rule blocked this request.')}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    ) : summary.state === 'review_failed' ? (
-      <TooltipProvider delay={300}>
-        <Tooltip>
-          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-            <StatusBadge
-              label={t('Review failed')}
-              variant='warning'
-              size='sm'
-              copyable={false}
-            />
-          </TooltipTrigger>
-          <TooltipContent side='top' className='max-w-xs break-words'>
-            {nameOutcomeTooltip}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    ) : suspicious ? (
-      <TooltipProvider delay={300}>
-        <Tooltip>
-          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-            <StatusBadge
-              label={t('Suspect hit')}
-              variant='warning'
-              size='sm'
-              copyable={false}
-            />
-          </TooltipTrigger>
-          <TooltipContent side='top' className='max-w-xs break-words'>
-            {suspiciousTooltip}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    ) : null
+  const hitBadge = !summary ? null : summary.state === 'blocked' ? (
+    <TooltipProvider delay={300}>
+      <Tooltip>
+        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+          <StatusBadge
+            label={t('Blocked')}
+            variant='danger'
+            size='sm'
+            copyable={false}
+          />
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs break-words'>
+          {t('A request processing rule blocked this request.')}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  ) : summary.state === 'review_failed' ? (
+    <TooltipProvider delay={300}>
+      <Tooltip>
+        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+          <StatusBadge
+            label={t('Review failed')}
+            variant='warning'
+            size='sm'
+            copyable={false}
+          />
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs break-words'>
+          {nameOutcomeTooltip}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  ) : suspicious ? (
+    <TooltipProvider delay={300}>
+      <Tooltip>
+        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+          <StatusBadge
+            label={t('Suspect hit')}
+            variant='warning'
+            size='sm'
+            copyable={false}
+          />
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs break-words'>
+          {suspiciousTooltip}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  ) : null
   const aiBadge = reviewOutcomeBadge ? (
-      <TooltipProvider delay={300}>
-        <Tooltip>
-          <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
-            <StatusBadge
-              label={aiBadgeLabel}
-              variant={reviewOutcomeBadge.variant}
-              size='sm'
-              copyable={false}
-            />
-          </TooltipTrigger>
-          <TooltipContent side='top' className='max-w-xs break-words'>
-            {reviewContext || t('In-site AI model review')}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    ) : null
+    <TooltipProvider delay={300}>
+      <Tooltip>
+        <TooltipTrigger render={<span className='w-fit' tabIndex={0} />}>
+          <StatusBadge
+            label={aiBadgeLabel}
+            variant={reviewOutcomeBadge.variant}
+            size='sm'
+            copyable={false}
+          />
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs break-words'>
+          {reviewContext || t('In-site AI model review')}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  ) : null
   if (!hitBadge && !aiBadge && !processed) return null
   return (
     <span className='flex w-fit max-w-full min-w-0 flex-wrap items-center gap-1'>
@@ -1084,7 +1075,7 @@ export function LogAuditDetails(props: {
                 <Badge
                   key={word}
                   variant='warning'
-                  className='h-auto max-w-full overflow-visible whitespace-normal break-all text-left'
+                  className='h-auto max-w-full overflow-visible text-left break-all whitespace-normal'
                 >
                   {word}
                 </Badge>

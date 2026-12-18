@@ -760,6 +760,9 @@ func TestTaskSubmissionRunsRequestPlugins(t *testing.T) {
 	previousMemoryCache, previousBatchUpdate, previousLogConsume, previousRedis, previousErrorLog := common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.RedisEnabled, constant.ErrorLogEnabled
 	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	pool, err := database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Channel{}, &model.Task{}, &model.Log{}, &model.Option{}, &model.QuotaData{}))
 	testutil.MigrateUsageStatisticsForTestDatabase(t, database)
 	model.DB, model.LOG_DB = database, database

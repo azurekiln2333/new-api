@@ -35,9 +35,9 @@ import ru from '@/i18n/locales/ru.json'
 import viLocale from '@/i18n/locales/vi.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import zh from '@/i18n/locales/zh.json'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../../data/schema'
-import { useAuthStore } from '@/stores/auth-store'
 import type {
   LogOtherData,
   RequestPluginAdminStep,
@@ -220,9 +220,7 @@ test.each([true, false])(
             hit_action: 'observe',
             judgment: 'review_failed',
             released: true,
-            findings: [
-              { rule: 'keywords', category: 'malware', count: 1 },
-            ],
+            findings: [{ rule: 'keywords', category: 'malware', count: 1 }],
             review: {
               model: 'deepseek-v4.1-flash',
               verdict: 'violates',
@@ -1084,10 +1082,7 @@ describe('D9 detail locale regression', () => {
 })
 
 describe('log audit status and AI review display', () => {
-  function AdminModelCell(props: {
-    other?: LogOtherData
-    admin?: boolean
-  }) {
+  function AdminModelCell(props: { other?: LogOtherData; admin?: boolean }) {
     useAuthStore.getState().auth.setUser({
       id: 1,
       username: props.admin === false ? 'user' : 'root',
@@ -1163,7 +1158,9 @@ describe('log audit status and AI review display', () => {
                 plugin: 'request-filter',
                 name: 'Request filter',
                 stage: 'ingress',
-                findings: [{ rule: 'keywords', category: 'forbidden-term', count: 1 }],
+                findings: [
+                  { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                ],
               },
             ],
             admin_info: {
@@ -1419,7 +1416,11 @@ describe('log audit status and AI review display', () => {
                     judgment: 'review_passed',
                     released: true,
                     findings: [
-                      { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                      {
+                        rule: 'keywords',
+                        category: 'forbidden-term',
+                        count: 1,
+                      },
                     ],
                   }
                 ),
@@ -1452,7 +1453,11 @@ describe('log audit status and AI review display', () => {
                     judgment: 'review_failed',
                     released: true,
                     findings: [
-                      { rule: 'keywords', category: 'forbidden-term', count: 1 },
+                      {
+                        rule: 'keywords',
+                        category: 'forbidden-term',
+                        count: 1,
+                      },
                     ],
                   }
                 ),
@@ -1548,52 +1553,57 @@ describe('log audit status and AI review display', () => {
   test.each([
     { verdict: 'violates', label: 'Violates' },
     { verdict: 'allowed', label: 'Allowed' },
-  ])('the detail summary words the $verdict verdict as $label', ({ verdict, label }) => {
-    const reviewing = reviewStep(
-      {
-        model: 'gpt-judge',
-        verdict,
-        category: verdict === 'violates' ? 'malware' : 'none',
-        policy: verdict === 'violates' ? 'reject' : 'allow',
-      },
-      verdict === 'violates'
-        ? { hit_action: 'reject', judgment: 'confirmed' }
-        : { hit_action: 'observe', judgment: 'review_passed', released: true }
-    )
-    render(
-      withClient(
-        <DetailsDialog
-          log={makeLog({
-            admin_info: {
-              request_plugins: [reviewing],
-            },
-          })}
-          isAdmin
-          isRoot={false}
-          open
-          onOpenChange={() => undefined}
-        />
+  ])(
+    'the detail summary words the $verdict verdict as $label',
+    ({ verdict, label }) => {
+      const reviewing = reviewStep(
+        {
+          model: 'gpt-judge',
+          verdict,
+          category: verdict === 'violates' ? 'malware' : 'none',
+          policy: verdict === 'violates' ? 'reject' : 'allow',
+        },
+        verdict === 'violates'
+          ? { hit_action: 'reject', judgment: 'confirmed' }
+          : { hit_action: 'observe', judgment: 'review_passed', released: true }
       )
-    )
+      render(
+        withClient(
+          <DetailsDialog
+            log={makeLog({
+              admin_info: {
+                request_plugins: [reviewing],
+              },
+            })}
+            isAdmin
+            isRoot={false}
+            open
+            onOpenChange={() => undefined}
+          />
+        )
+      )
 
-    expect(screen.getByText('Security review and prohibited words')).toBeVisible()
-    expect(
-      screen.getAllByText('Review verdict')[0].parentElement
-    ).toHaveTextContent(label)
-    // The summary row is the first Review verdict row (the step rows follow).
-    expect(screen.getAllByText(label)[0]).toBeVisible()
-    expect(screen.getAllByText('Review model')[0].parentElement).toHaveTextContent(
-      'gpt-judge'
-    )
-    if (verdict === 'violates') {
       expect(
-        screen.getAllByText('Review category')[0].parentElement
-      ).toHaveTextContent('Malware')
-    } else {
-      // `none` is not a meaningful category for an allowed verdict.
-      expect(screen.queryByText('Review category')).toBeNull()
+        screen.getByText('Security review and prohibited words')
+      ).toBeVisible()
+      expect(
+        screen.getAllByText('Review verdict')[0].parentElement
+      ).toHaveTextContent(label)
+      // The summary row is the first Review verdict row (the step rows follow).
+      expect(screen.getAllByText(label)[0]).toBeVisible()
+      expect(
+        screen.getAllByText('Review model')[0].parentElement
+      ).toHaveTextContent('gpt-judge')
+      if (verdict === 'violates') {
+        expect(
+          screen.getAllByText('Review category')[0].parentElement
+        ).toHaveTextContent('Malware')
+      } else {
+        // `none` is not a meaningful category for an allowed verdict.
+        expect(screen.queryByText('Review category')).toBeNull()
+      }
     }
-  })
+  )
 
   test('a detail summary never shows an unknown verdict as a blank line', () => {
     render(
@@ -1635,7 +1645,11 @@ describe('log audit status and AI review display', () => {
                     truncated: true,
                     reused: true,
                   },
-                  { judgment: 'confirmed', released: true, hit_action: 'observe' }
+                  {
+                    judgment: 'confirmed',
+                    released: true,
+                    hit_action: 'observe',
+                  }
                 ),
               ],
             },
@@ -1660,9 +1674,9 @@ describe('log audit status and AI review display', () => {
     expect(
       screen.getAllByText('Truncated review input').length
     ).toBeGreaterThan(0)
-    expect(
-      screen.getAllByText('Reused review result').length
-    ).toBeGreaterThan(0)
+    expect(screen.getAllByText('Reused review result').length).toBeGreaterThan(
+      0
+    )
   })
 
   test('a keyword hit lists the matched words and rule in the detail summary', () => {

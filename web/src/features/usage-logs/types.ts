@@ -234,7 +234,6 @@ export type RequestPluginAdminStep = {
   plugin: string
   version?: string
   stage: string
-  action?: string
   /**
    * Set only when a rule actually matched: `reject` for a block and `observe`
    * for a hit the rule let through. Absent on every step that did not match.

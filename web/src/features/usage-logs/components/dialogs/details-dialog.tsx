@@ -100,8 +100,8 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
-import { summarizeLogAudit } from '../../lib/request-content'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
+import { summarizeLogAudit } from '../../lib/request-content'
 import {
   getLogTypeConfig,
   isPerCallBilling,
