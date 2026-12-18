@@ -846,7 +846,9 @@ function renderModelsPage(
       }
       serverOrder = {
         ...serverOrder,
-        revision: `${request.revision}-settings`,
+        // A settings write publishes a new snapshot, exactly like an order
+        // write, so the next mutation carries that revision.
+        revision: 'alpha-default-v2',
         items: serverOrder.items.map((item) =>
           item.entry_id === request.entry_id
             ? {
@@ -4803,7 +4805,10 @@ test('production capacity sampling sends one request and stops for a missing rou
     for (const status of [404, 405, 501]) {
       // Each status gets its own production environment: the app retry
       // policy and its timeout backoff are live for the whole case.
-      vi.useFakeTimers()
+      // The clock still advances with real time so Testing Library's waitFor
+      // observes the rendered state; advanceTimersByTimeAsync can then
+      // fast-forward the polling interval.
+      vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         const reads: CapacityRead[] = []
         // Reconfigure the next capacity read before the page mounts its
