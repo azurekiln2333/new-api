@@ -38,8 +38,8 @@ services:
     # Fallback defaults when .env is absent; any key set in .env automatically overrides these
     # and all other new-api variables (SESSION_SECRET, CRYPTO_SECRET, LOG_SQL_DSN, GOMEMLIMIT, etc.) are loaded via env_file.
     environment:
-      - SQL_DSN=${SQL_DSN:-postgresql://root:123456@postgres:5432/new-api}
-      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:123456@redis:6379}
+      - SQL_DSN=${SQL_DSN:-postgresql://${POSTGRES_USER:-root}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-new-api}}
+      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:${REDIS_PASSWORD:-123456}@redis:6379}
       - TZ=${TZ:-Asia/Shanghai}
       - ERROR_LOG_ENABLED=${ERROR_LOG_ENABLED:-true}
       - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-true}
