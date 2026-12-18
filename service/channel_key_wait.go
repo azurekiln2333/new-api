@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
@@ -201,7 +202,16 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 	var claimErr error
 	if c.client != nil {
 		claimCtx, claimCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
-		claimErr = ensureChannelCapacityNodeClaimed(claimCtx, c.client)
+		if err := ensureChannelCapacityNodeClaimed(claimCtx, c.client); err != nil {
+			// A superseded boot fence fails the whole pass closed. Any other
+			// coordinator error (for example a transient script failure) still
+			// sends the pipeline: the acquire script's own capacityAllowed check
+			// rejects a superseded member and every other outcome is a normal
+			// admission result.
+			if strings.Contains(err.Error(), "superseded") {
+				claimErr = err
+			}
+		}
 		claimCancel()
 		if claimErr == nil {
 			pipe := c.client.Pipeline()

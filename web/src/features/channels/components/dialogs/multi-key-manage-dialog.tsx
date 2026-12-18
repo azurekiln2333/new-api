@@ -599,6 +599,24 @@ export function MultiKeyManageDialog({
     ]
   )
   useEffect(() => {
+    if (!open || !currentRow || canOperate) return
+    // Losing channel operate permission cancels the in-flight Key status read;
+    // a reader without operate keeps nothing loaded.
+    statusRequest.current += 1
+    statusController.current?.abort()
+    statusController.current = null
+    setIsLoading(false)
+    setKeys([])
+    setRevision(undefined)
+    setTotal(0)
+    setTotalPages(0)
+    setEnabledCount(0)
+    setManualDisabledCount(0)
+    setAutoDisabledCount(0)
+    setStatusError(null)
+  }, [open, currentRow, canOperate])
+
+  useEffect(() => {
     if (!open || !currentRow) return
     return registerProjection((signal) =>
       loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter, {

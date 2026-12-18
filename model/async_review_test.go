@@ -104,6 +104,7 @@ func TestInterceptionLogShowsAsyncFindings(t *testing.T) {
 	runRequestSessionDatabaseMatrix(t, func(t *testing.T, _ bool) {
 		require.NoError(t, MigrateAuditLogs())
 		require.NoError(t, DB.AutoMigrate(&AuditEventOutbox{}))
+		require.NoError(t, MigrateInterceptionStore())
 		require.NoError(t, MigrateAsyncReviewFindings())
 		require.NoError(t, LOG_DB.Where("1 = 1").Delete(&Log{}).Error)
 
