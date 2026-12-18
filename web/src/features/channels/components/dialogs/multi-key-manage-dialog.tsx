@@ -121,8 +121,8 @@ import type {
   MultiKeyModelSelection,
   MultiKeyModelSyncResult,
 } from '../../types'
-import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { ChannelBalanceDetails } from '../channel-balance-details'
+import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 import {
@@ -440,7 +440,7 @@ export function MultiKeyManageDialog({
     setSyncError(null)
     setIsSavingProtocol(false)
     protocolWrite.current = false
-    if (open && currentRow && canOperate) {
+    if (open && currentRow) {
       setKeys([])
       setTotal(0)
       setTotalPages(0)
@@ -460,16 +460,6 @@ export function MultiKeyManageDialog({
       void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     } else {
       setIsLoading(false)
-      if (!canOperate) {
-        setKeys([])
-        setRevision(undefined)
-        setTotal(0)
-        setTotalPages(0)
-        setEnabledCount(0)
-        setManualDisabledCount(0)
-        setAutoDisabledCount(0)
-        setStatusError(null)
-      }
     }
     return () => {
       statusRequest.current += 1
@@ -479,125 +469,140 @@ export function MultiKeyManageDialog({
       mappingRequest.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, currentRow?.id, singleKey, currentUser?.id, currentUser?.role, sessionId, canOperate, canEditSensitive])
-
-  const loadKeyStatus = useCallback(async (
-    page: number = currentPage,
-    size: number = pageSize,
-    status: number | null = singleKey ? null : statusFilter,
-    options?: { signal?: AbortSignal; propagate?: boolean }
-  ) => {
-    if (!currentRow || !canOperate) {
-      setIsLoading(false)
-      return
-    }
-    const externalSignal = options?.signal
-    const propagate = options?.propagate ?? false
-    externalSignal?.throwIfAborted()
-
-    statusController.current?.abort()
-    const requestController = new AbortController()
-    statusController.current = requestController
-    const abortFromRefresh = () => requestController.abort(externalSignal?.reason)
-    externalSignal?.addEventListener('abort', abortFromRefresh, { once: true })
-    if (externalSignal?.aborted) abortFromRefresh()
-
-    const requestId = ++statusRequest.current
-    const editorGeneration = editorSession.current
-    const channelId = currentRow.id
-    const actorId = currentUser?.id
-    const actorRole = currentUser?.role
-    const requestIsCurrent = () => {
-      const auth = useAuthStore.getState().auth
-      return (
-        requestId === statusRequest.current &&
-        editorGeneration === editorSession.current &&
-        currentRow?.id === channelId &&
-        auth.user?.id === actorId &&
-        auth.user?.role === actorRole &&
-        auth.session?.sid === sessionId &&
-        !!auth.user &&
-        hasPermission(
-          auth.user,
-          ADMIN_PERMISSION_RESOURCES.CHANNEL,
-          ADMIN_PERMISSION_ACTIONS.OPERATE
-        )
-      )
-    }
-    setIsLoading(true)
-    setStatusError(null)
-    try {
-      const response = requireServerSuccess(
-        await getMultiKeyStatus(
-          channelId,
-          page,
-          size,
-          status === null ? undefined : status,
-          requestController.signal
-        )
-      )
-
-      requestController.signal.throwIfAborted()
-      if (!requestIsCurrent()) {
-        if (propagate) throw new DOMException('Aborted', 'AbortError')
-        return
-      }
-      if (response.data) {
-        const rows = response.data.keys ?? []
-        setRevision(response.data.revision)
-        setQuotaSupported(
-          response.data.quota_supported ??
-            rows.some((key) => key.quota?.ledger_enabled === true)
-        )
-        setKeys(rows)
-        setTotal(response.data.total || 0)
-        setCurrentPage(response.data.page || 1)
-        setPageSize(response.data.page_size || 10)
-        setTotalPages(response.data.total_pages || 0)
-        setEnabledCount(response.data.enabled_count || 0)
-        setManualDisabledCount(response.data.manual_disabled_count || 0)
-        setAutoDisabledCount(response.data.auto_disabled_count || 0)
-      } else {
-        throw new Error(t('Failed to load key status'))
-      }
-    } catch (error: unknown) {
-      if (!requestController.signal.aborted && requestIsCurrent()) {
-        setStatusError(
-          getServerErrorMessage(error, t('Failed to load key status'))
-        )
-      }
-      if (!requestController.signal.aborted && propagate) throw error
-    } finally {
-      externalSignal?.removeEventListener('abort', abortFromRefresh)
-      if (statusController.current === requestController) {
-        statusController.current = null
-      }
-      if (!requestController.signal.aborted && requestIsCurrent()) {
-        setIsLoading(false)
-      }
-    }
   }, [
-    currentRow,
-    currentPage,
-    pageSize,
+    open,
+    currentRow?.id,
     singleKey,
-    statusFilter,
     currentUser?.id,
     currentUser?.role,
     sessionId,
-    canOperate,
-    t,
+    canEditSensitive,
   ])
 
+  const loadKeyStatus = useCallback(
+    async (
+      page: number = currentPage,
+      size: number = pageSize,
+      status: number | null = singleKey ? null : statusFilter,
+      options?: { signal?: AbortSignal; propagate?: boolean }
+    ) => {
+      if (!currentRow) {
+        setIsLoading(false)
+        return
+      }
+      const externalSignal = options?.signal
+      const propagate = options?.propagate ?? false
+      externalSignal?.throwIfAborted()
+
+      statusController.current?.abort()
+      const requestController = new AbortController()
+      statusController.current = requestController
+      const abortFromRefresh = () =>
+        requestController.abort(externalSignal?.reason)
+      externalSignal?.addEventListener('abort', abortFromRefresh, {
+        once: true,
+      })
+      if (externalSignal?.aborted) abortFromRefresh()
+
+      const requestId = ++statusRequest.current
+      const editorGeneration = editorSession.current
+      const channelId = currentRow.id
+      const actorId = currentUser?.id
+      const actorRole = currentUser?.role
+      const requestIsCurrent = () => {
+        const auth = useAuthStore.getState().auth
+        return (
+          requestId === statusRequest.current &&
+          editorGeneration === editorSession.current &&
+          currentRow?.id === channelId &&
+          auth.user?.id === actorId &&
+          auth.user?.role === actorRole &&
+          auth.session?.sid === sessionId
+        )
+      }
+      setIsLoading(true)
+      setStatusError(null)
+      try {
+        const response = requireServerSuccess(
+          await getMultiKeyStatus(
+            channelId,
+            page,
+            size,
+            status === null ? undefined : status,
+            requestController.signal
+          )
+        )
+
+        requestController.signal.throwIfAborted()
+        if (!requestIsCurrent()) {
+          if (propagate) throw new DOMException('Aborted', 'AbortError')
+          return
+        }
+        if (response.data) {
+          const rows = response.data.keys ?? []
+          setRevision(response.data.revision)
+          setQuotaSupported(
+            response.data.quota_supported ??
+              rows.some((key) => key.quota?.ledger_enabled === true)
+          )
+          setKeys(rows)
+          setTotal(response.data.total || 0)
+          setCurrentPage(response.data.page || 1)
+          setPageSize(response.data.page_size || 10)
+          setTotalPages(response.data.total_pages || 0)
+          setEnabledCount(response.data.enabled_count || 0)
+          setManualDisabledCount(response.data.manual_disabled_count || 0)
+          setAutoDisabledCount(response.data.auto_disabled_count || 0)
+        } else {
+          throw new Error(t('Failed to load key status'))
+        }
+      } catch (error: unknown) {
+        if (!requestController.signal.aborted && requestIsCurrent()) {
+          setStatusError(
+            getServerErrorMessage(error, t('Failed to load key status'))
+          )
+        }
+        if (!requestController.signal.aborted && propagate) throw error
+      } finally {
+        externalSignal?.removeEventListener('abort', abortFromRefresh)
+        if (statusController.current === requestController) {
+          statusController.current = null
+        }
+        if (!requestController.signal.aborted && requestIsCurrent()) {
+          setIsLoading(false)
+        }
+      }
+    },
+    [
+      currentRow,
+      currentPage,
+      pageSize,
+      singleKey,
+      statusFilter,
+      currentUser?.id,
+      currentUser?.role,
+      sessionId,
+      t,
+    ]
+  )
   useEffect(() => {
-    if (!open || !currentRow || !canOperate) return
+    if (!open || !currentRow) return
     return registerProjection((signal) =>
       loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter, {
         signal,
         propagate: true,
       })
     )
-  }, [open, currentRow, canOperate, registerProjection, loadKeyStatus, currentPage, pageSize, singleKey, statusFilter])
+  }, [
+    open,
+    currentRow,
+    registerProjection,
+    loadKeyStatus,
+    currentPage,
+    pageSize,
+    singleKey,
+    statusFilter,
+  ])
 
   const reloadAfterConflict = async () => {
     setConcurrencyEditor(null)

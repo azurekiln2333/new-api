@@ -483,7 +483,11 @@ export type UsageEventRetentionData = {
   stale_legacy_acknowledgements: number
   retention_days: number
   cleanup_batch: number
+  // archive_boundary is the current hour boundary, used before any raw row has
+  // been archived. raw_boundary is the real archive watermark, so it stays 0
+  // until the first archived hour.
   archive_boundary: number
+  raw_boundary: number
 }
 
 export type LogStorageSummaryData = {

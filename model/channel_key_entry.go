@@ -369,6 +369,17 @@ type projectChannelKeyEntriesKey struct{}
 func WithBatchedChannelKeyEntries(ctx context.Context) context.Context {
 	return context.WithValue(ctx, projectChannelKeyEntriesKey{}, true)
 }
+
+// BatchedChannelKeyEntries reports whether ctx was produced by
+// WithBatchedChannelKeyEntries. It lets callers tell an allocation-projected
+// read apart from a plain channel row load.
+func BatchedChannelKeyEntries(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	marked, _ := ctx.Value(projectChannelKeyEntriesKey{}).(bool)
+	return marked
+}
 func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 	var entry ChannelKeyEntry
 	if err := DB.Where("channel_id = ? AND id = ? AND retired_at = 0", channelID, id).First(&entry).Error; err != nil {

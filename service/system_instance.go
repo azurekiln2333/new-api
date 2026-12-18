@@ -129,7 +129,6 @@ func ReportCurrentSystemInstance() error {
 	// fabricated "0% in use". Legacy payloads omit the flags and fall back to a
 	// conservative positive-only reading.
 	info := SystemInstanceInfo{
-		BootID:        channelPoolPolicies.bootID,
 		SchemaVersion: 1,
 		Node:          identity,
 		Role: SystemInstanceRoleInfo{

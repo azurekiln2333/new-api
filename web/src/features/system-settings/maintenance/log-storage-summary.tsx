@@ -42,6 +42,7 @@ export function LogStorageSummary() {
   })
 
   const capacity = summary.data?.request_content_capacity
+  const usageRetention = summary.data?.usage_event_retention
   let maintenance = t('Request content maintenance is pending')
   if (capacity?.reclaim_state === 'reclaimed') {
     maintenance = t('Request content maintenance completed at {{time}}', {
@@ -140,17 +141,13 @@ export function LogStorageSummary() {
           {usageRetention && (
             <div className='flex min-w-0 flex-col gap-1'>
               <p>
-                {t(
-                  'Usage event detail: {{events}} events, oldest {{oldest}}',
-                  {
-                    events:
-                      usageRetention.retained_events.toLocaleString(locale),
-                    oldest:
-                      usageRetention.oldest_occurred_at > 0
-                        ? formatTimestampToDate(usageRetention.oldest_occurred_at)
-                        : t('None'),
-                  }
-                )}
+                {t('Usage event detail: {{events}} events, oldest {{oldest}}', {
+                  events: usageRetention.retained_events.toLocaleString(locale),
+                  oldest:
+                    usageRetention.oldest_occurred_at > 0
+                      ? formatTimestampToDate(usageRetention.oldest_occurred_at)
+                      : t('None'),
+                })}
               </p>
               <p>
                 {t(

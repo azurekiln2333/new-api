@@ -4967,7 +4967,16 @@ func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {
 							assert.Empty(t, key.Models)
 						}
 					}
-					assert.Equal(t, 1, counts["channels"], "a migrated status read must load one fresh channel snapshot")
+					// SQLite fences the projection with a before/after row comparison
+					// instead of a transaction, because the production DSN starts GORM
+					// transactions with BEGIN IMMEDIATE and that write lock would sit
+					// on the admission path. The pair is bounded, never one read per
+					// Key.
+					wantChannels := 1
+					if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+						wantChannels = 2
+					}
+					assert.Equal(t, wantChannels, counts["channels"], "a migrated status read must load only the bounded channel snapshot pair")
 					assert.Equal(t, 1, counts["channel_key_entries"], "allocation hydration must not be repeated by reconciliation")
 					assert.LessOrEqual(t, counts["options"], 1, "activation must be read at most once")
 					assert.EqualValues(t, len(tc.indices), budgetRows, "only the selected page's budgets may be read")

@@ -41,7 +41,10 @@ local function capacityIdentity(member)
 end
 local function capacityAllowed(member)
   local current,boots,index,seen,node,boot=capacityIdentity(member)
-  if not current then return not string.sub(member,1,3)=='c1:' end
+  -- Lua binds 'not' tighter than '==', so the comparison needs its own
+  -- parentheses. Legacy untagged owners stay allowed; only a tagged member
+  -- whose node boot fence names another boot is rejected.
+  if not current then return string.sub(member,1,3)~='c1:' end
   local kind=redis.call('TYPE',current).ok
   if kind~='string' then return false end
   return redis.call('GET',current)==boot
@@ -247,6 +250,57 @@ func ownerIndexNode(key string) string {
 	return parts[0]
 }
 
+// validateChannelCapacityOwnerIndexes checks every per-boot owner index the
+// protocol writes. An index tuple is the cjson array {capacityKey, owner}
+// whose owner must name the node the index belongs to; anything the reader
+// cannot decode proves the evidence is damaged, so the refresh fails closed
+// instead of reporting counts it cannot stand behind.
+func validateChannelCapacityOwnerIndexes(ctx context.Context, client *redis.Client) error {
+	var cursor uint64
+	for {
+		keys, next, err := client.Scan(ctx, cursor, channelCapacityNodePrefix+"*:boot:*:owners", channelCapacityReapBatch).Result()
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			node := ownerIndexNode(key)
+			if node == "" {
+				continue
+			}
+			var indexCursor uint64
+			for {
+				page, indexNext, err := client.ZScan(ctx, key, indexCursor, "*", channelCapacityReapBatch).Result()
+				if err != nil {
+					return err
+				}
+				// ZScan returns member, score pairs.
+				for i := 0; i+1 < len(page); i += 2 {
+					var tuple []string
+					if err := common.UnmarshalJsonStr(page[i], &tuple); err != nil || len(tuple) != 2 {
+						return errors.New("channel capacity owner index tuple is malformed")
+					}
+					if !strings.HasPrefix(tuple[1], "c1:") {
+						return errors.New("channel capacity owner index tuple is malformed")
+					}
+					rawNode, _, _ := strings.Cut(strings.TrimPrefix(tuple[1], "c1:"), ":")
+					if rawNode != node {
+						return errors.New("channel capacity owner index tuple names another node")
+					}
+				}
+				indexCursor = indexNext
+				if indexCursor == 0 {
+					break
+				}
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return nil
+}
+
 // channelCapacityKeyTouchedByNode reports whether any boot index of this node
 // still records an owner for this capacity key. A non-zset key that no surviving
 // node index mentions is damaged state outside the node's ownership, so a
@@ -358,6 +412,13 @@ func reconcileChannelCapacity(ctx context.Context, client *redis.Client, targetN
 			}
 		}
 		return nil
+	}
+	// Owner indexes are the per-boot record of who holds a slot. A tuple the
+	// reader cannot parse, or one that names a node other than the index it
+	// lives in, is damaged state: the refresh cannot prove the cleanup it
+	// reports, so it fails closed rather than answering with counts.
+	if err := validateChannelCapacityOwnerIndexes(ctx, client); err != nil {
+		return ChannelCapacityReconcileResult{}, err
 	}
 	for _, pattern := range []string{"new-api:channel-capacity:[0-9]*", "new-api:channel-capacity-pool:*", "new-api:channel-capacity-incomplete:[0-9]*"} {
 		var cursor uint64

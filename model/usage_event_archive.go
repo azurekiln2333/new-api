@@ -32,11 +32,11 @@ type UsageEventArchiveHour struct {
 	UserID              int64  `gorm:"type:bigint;not null;default:0;index:ix_usage_archive_hour_user,priority:1"`
 	TokenID             int64  `gorm:"type:bigint;not null;default:0"`
 	ChannelID           int64  `gorm:"type:bigint;not null;default:0;index:ix_usage_archive_hour_channel,priority:1"`
-	Username            string `gorm:"type:text;not null;default:''"`
-	TokenName           string `gorm:"type:text;not null;default:''"`
-	ModelName           string `gorm:"type:text;not null;default:''"`
-	GroupName           string `gorm:"type:text;not null;default:''"`
-	WriterNode          string `gorm:"type:text;not null;default:''"`
+	Username            string `gorm:"type:varchar(255);not null;default:''"`
+	TokenName           string `gorm:"type:varchar(255);not null;default:''"`
+	ModelName           string `gorm:"type:varchar(255);not null;default:''"`
+	GroupName           string `gorm:"type:varchar(255);not null;default:''"`
+	WriterNode          string `gorm:"type:varchar(255);not null;default:''"`
 	ConsumeCount        int64  `gorm:"type:bigint;not null;default:0"`
 	QuotaMagnitude      int64  `gorm:"type:bigint;not null;default:0"`
 	PromptTokens        int64  `gorm:"type:bigint;not null;default:0"`
