@@ -18,28 +18,84 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { api } from '@/lib/api'
 import type { RoleCatalog } from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
 import { ROLE, isAdminRole, normalizeRole } from '@/lib/roles'
 
 import { RolesAndPermissions } from '..'
 
 const catalog: RoleCatalog = {
   roles: [
-    { role: 100, level: 'L0', key: 'root', name: 'Root', rank: 0, builtin: true, assignable: false },
-    { role: 90, level: 'L1', key: 'senior_admin', name: 'Senior Admin', rank: 1, builtin: true, assignable: true },
-    { role: 70, level: 'L2', key: 'channel_operator', name: 'Channel Operator', rank: 2, builtin: true, assignable: true },
-    { role: 50, level: 'L3', key: 'support', name: 'Support', rank: 3, builtin: true, assignable: true },
-    { role: 30, level: 'L4', key: 'auditor', name: 'Auditor', rank: 4, builtin: true, assignable: true },
-    { role: 1, level: '', key: '', name: 'Common User', rank: 5, builtin: true, assignable: true },
+    {
+      role: 100,
+      level: 'L0',
+      key: 'root',
+      name: 'Root',
+      rank: 0,
+      builtin: true,
+      assignable: false,
+    },
+    {
+      role: 90,
+      level: 'L1',
+      key: 'senior_admin',
+      name: 'Senior Admin',
+      rank: 1,
+      builtin: true,
+      assignable: true,
+    },
+    {
+      role: 70,
+      level: 'L2',
+      key: 'channel_operator',
+      name: 'Channel Operator',
+      rank: 2,
+      builtin: true,
+      assignable: true,
+    },
+    {
+      role: 50,
+      level: 'L3',
+      key: 'support',
+      name: 'Support',
+      rank: 3,
+      builtin: true,
+      assignable: true,
+    },
+    {
+      role: 30,
+      level: 'L4',
+      key: 'auditor',
+      name: 'Auditor',
+      rank: 4,
+      builtin: true,
+      assignable: true,
+    },
+    {
+      role: 1,
+      level: '',
+      key: '',
+      name: 'Common User',
+      rank: 5,
+      builtin: true,
+      assignable: true,
+    },
   ],
   resources: [
     {
       resource: 'channel',
       label_key: 'Channel Management',
       actions: [
-        { action: 'read', label_key: 'Read channels', description_key: 'View channel lists and details without secrets.' },
-        { action: 'delete', label_key: 'Delete channels', description_key: 'Delete channels.' },
+        {
+          action: 'read',
+          label_key: 'Read channels',
+          description_key: 'View channel lists and details without secrets.',
+        },
+        {
+          action: 'delete',
+          label_key: 'Delete channels',
+          description_key: 'Delete channels.',
+        },
       ],
     },
   ],
@@ -80,7 +136,9 @@ it('shows built-in tier presets and sensitive-action markers from the role catal
 
   const table = await screen.findByRole('table')
   expect(
-    within(table).getAllByRole('columnheader').map((header) => header.textContent)
+    within(table)
+      .getAllByRole('columnheader')
+      .map((header) => header.textContent)
   ).toEqual([
     'Permission',
     'L0 · Root',
@@ -90,7 +148,11 @@ it('shows built-in tier presets and sensitive-action markers from the role catal
     'L4 · Auditor',
   ])
 
-  const deleteRow = within(table).getByText('Delete channels').closest('tr')!
+  const deleteRow = within(table).getByText('Delete channels').closest('tr')
+  expect(deleteRow).not.toBeNull()
+  if (!deleteRow) {
+    return
+  }
   expect(
     within(deleteRow)
       .getAllByRole('cell')
@@ -99,7 +161,9 @@ it('shows built-in tier presets and sensitive-action markers from the role catal
       .map((classes) => classes?.includes('emerald') ?? false)
   ).toEqual([true, true, false, false, false])
   expect(
-    screen.getByText('Each administrator tier signs in with its preset permissions. Root changes a user tier from the user edit drawer after step-up verification.')
+    screen.getByText(
+      'Each administrator tier signs in with its preset permissions. Root changes a user tier from the user edit drawer after step-up verification.'
+    )
   ).toBeVisible()
 })
 
@@ -113,6 +177,14 @@ it('shows an error state and retries when the role catalog cannot be loaded', as
 it('normalizes legacy admin role 10 and recognizes every built-in admin tier', () => {
   expect(normalizeRole(10)).toBe(ROLE.ADMIN)
   expect(isAdminRole(10)).toBe(true)
-  expect([ROLE.AUDITOR, ROLE.SUPPORT, ROLE.CHANNEL_OPERATOR, ROLE.ADMIN, ROLE.SUPER_ADMIN].every(isAdminRole)).toBe(true)
+  expect(
+    [
+      ROLE.AUDITOR,
+      ROLE.SUPPORT,
+      ROLE.CHANNEL_OPERATOR,
+      ROLE.ADMIN,
+      ROLE.SUPER_ADMIN,
+    ].every(isAdminRole)
+  ).toBe(true)
   expect(isAdminRole(ROLE.USER)).toBe(false)
 })

@@ -61,6 +61,20 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const can = (resource: string, action: string) =>
     isAdmin && hasPermission(user, resource, action)
   const canReadErrors = !!sid && can('log', 'read')
+  let auditLogItem: {
+    title: string
+    url: string
+    icon: typeof ClipboardList
+  } | null = {
+    title: t('Audit Logs'),
+    url: '/usage-logs/audit',
+    icon: ClipboardList,
+  }
+  if (isAdmin) {
+    auditLogItem = can('audit', 'read')
+      ? { title: t('Audit Logs'), url: '/security-audit', icon: ClipboardList }
+      : null
+  }
   const serviceStatusItems = [
     {
       title: t('Official status'),
@@ -122,23 +136,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                     },
                   ]
                 : []),
-              ...(isAdmin && can('audit', 'read')
-                ? [
-                    {
-                      title: t('Audit Logs'),
-                      url: '/security-audit',
-                      icon: ClipboardList,
-                    },
-                  ]
-                : !isAdmin
-                  ? [
-                      {
-                        title: t('Audit Logs'),
-                        url: '/usage-logs/audit',
-                        icon: ClipboardList,
-                      },
-                    ]
-                  : []),
+              ...(auditLogItem ? [auditLogItem] : []),
               {
                 title: t('Drawing Logs'),
                 url: '/usage-logs/drawing',

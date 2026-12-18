@@ -9,6 +9,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -17,7 +18,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
@@ -211,12 +211,13 @@ function OrganizationCard(props: {
             bucket.state === 'unknown' ||
             bucket.state === 'partial' ||
             bucket.total == null
-          const progressValue =
-            !unknown && bucket.total != null && bucket.total > 0 && bucket.used != null
-              ? Math.min(100, Math.max(0, (bucket.used / bucket.total) * 100))
-              : unknown
-                ? null
+          let progressValue: number | null = null
+          if (!unknown) {
+            progressValue =
+              bucket.total != null && bucket.total > 0 && bucket.used != null
+                ? Math.min(100, Math.max(0, (bucket.used / bucket.total) * 100))
                 : 0
+          }
           const remaining = bucket.remaining
           return (
             <div key={bucket.id} className='space-y-2'>
@@ -326,10 +327,7 @@ function OrganizationCard(props: {
           </Button>
         </section>
 
-        <section
-          aria-label={t('Workspace integration')}
-          className='space-y-2'
-        >
+        <section aria-label={t('Workspace integration')} className='space-y-2'>
           <h3 className='font-medium'>{t('Workspace integration')}</h3>
           {conflict ? (
             <p role='alert' className='text-destructive text-sm'>
@@ -349,7 +347,10 @@ function OrganizationCard(props: {
           <div className='space-y-1'>
             <p className='text-muted-foreground'>{t('Registration token')}</p>
             <div className='flex min-w-0 items-center gap-1'>
-              <code className='min-w-0 break-all' data-testid='registration-token-mask'>
+              <code
+                className='min-w-0 break-all'
+                data-testid='registration-token-mask'
+              >
                 {organization.registration_token_configured
                   ? organization.registration_token_masked || '••••••••'
                   : t('Not configured')}
@@ -367,13 +368,17 @@ function OrganizationCard(props: {
           </div>
           {organization.registration_token_configured ? (
             <p className='text-muted-foreground text-xs'>
-              {t('Rotate the registration token to create a copyable workspace snippet.')}
+              {t(
+                'Rotate the registration token to create a copyable workspace snippet.'
+              )}
             </p>
           ) : (
-            <p className='text-muted-foreground text-xs'>{t('Not configured')}</p>
+            <p className='text-muted-foreground text-xs'>
+              {t('Not configured')}
+            </p>
           )}
           <div className='flex flex-wrap items-center gap-2'>
-            <code className='max-w-full break-all text-xs whitespace-pre-wrap'>
+            <code className='max-w-full text-xs break-all whitespace-pre-wrap'>
               {registrationEnvironment(props.callbackURL, '')}
             </code>
             <CopyButton
@@ -480,14 +485,16 @@ function OrganizationCard(props: {
         onOpenChange={(open) => {
           if (!open) setRotatedToken('')
         }}
-        footer={<Button onClick={() => setRotatedToken('')}>{t('Close')}</Button>}
+        footer={
+          <Button onClick={() => setRotatedToken('')}>{t('Close')}</Button>
+        }
       >
         <div className='space-y-3'>
           <p className='text-muted-foreground text-sm'>
             {t('The old registration token is no longer valid.')}
           </p>
           <div className='flex min-w-0 items-start gap-2'>
-            <code className='min-w-0 flex-1 break-all rounded-md bg-muted p-2 select-all'>
+            <code className='bg-muted min-w-0 flex-1 rounded-md p-2 break-all select-all'>
               {rotatedToken}
             </code>
             <CopyButton
@@ -495,7 +502,7 @@ function OrganizationCard(props: {
               aria-label={t('Copy registration token')}
             />
           </div>
-          <pre className='max-w-full overflow-x-auto rounded-md bg-muted p-2 text-xs break-all whitespace-pre-wrap'>
+          <pre className='bg-muted max-w-full overflow-x-auto rounded-md p-2 text-xs break-all whitespace-pre-wrap'>
             {registrationEnvironment(props.callbackURL, rotatedToken)}
           </pre>
           <CopyButton
