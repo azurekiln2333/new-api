@@ -73,6 +73,17 @@ func dispatchChannelWaitTest(c *channelWaitCoordinator) {
 	logChannelWaitDispatchFailures(diagnostics)
 }
 
+// pollChannelWaitTestResult reports a result already delivered to the waiter
+// without blocking.
+func pollChannelWaitTestResult(entry *channelWaitEntry) (channelWaitResult, bool) {
+	select {
+	case result := <-entry.result:
+		return result, true
+	default:
+		return channelWaitResult{}, false
+	}
+}
+
 func TestChannelDiagnosticAdmission(t *testing.T) {
 	t.Run("ordinary waiting still requires authentication", func(t *testing.T) {
 		setupChannelWaitLocal(t)

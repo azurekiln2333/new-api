@@ -49,6 +49,7 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await expect(manager.getByText('Page 1 of 2')).toBeVisible()
     await expect(manager.getByRole('columnheader')).toHaveText([
       'Key ID', 'Name', 'Key', 'Upstream protocol', 'Allowed Models', 'Remark',
+      'Priority', 'Weight',
       'Quota', 'Bound User', 'Disabled Reason', 'Disabled Time', 'Status', 'Actions',
     ])
     const target = initial.keys[0]

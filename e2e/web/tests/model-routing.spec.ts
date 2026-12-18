@@ -989,11 +989,16 @@ for (const mobile of [false, true]) {
       const priorityPanel = card.getByRole('region', { name: 'Channel priority', exact: true })
       for (const width of mobile ? [390, 375, 320] : [1440]) {
         await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
+        // The first channel has two upstream Keys, so its channel name repeats
+        // once per Key row; requiring at least one visible match keeps the
+        // maximum-length label check while the second Key shares the name.
         for (const label of [...channelNames, ...keyNames]) {
-          await expect(keys.getByText(label, { exact: true })).toBeVisible()
+          await expect(keys.getByText(label, { exact: true }).first()).toBeVisible()
         }
         for (const label of channelNames) {
-          await expect(priorities.getByText(label, { exact: true })).toBeVisible()
+          await expect(
+            priorities.getByText(label, { exact: true }).first()
+          ).toBeVisible()
         }
         await expect(card.getByRole('heading', { name: model, exact: true })).toBeVisible()
         await expect(priorityPanel.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()

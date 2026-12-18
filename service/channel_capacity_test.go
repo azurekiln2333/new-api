@@ -240,16 +240,26 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					require.Nil(t, coordinator.register(tail, 10, 10))
 					t.Cleanup(func() { coordinator.remove(tail) })
 					dispatchChannelWaitTest(coordinator)
-					assert.Empty(t, tail.result)
-					dispatchChannelWaitTest(coordinator)
-					select {
-					case result := <-tail.result:
+					// A confirmed queue migration re-runs the pool pass inside the
+					// same dispatch, so the eligible tail pool may be granted in
+					// this cycle already. Either way the stale first page must
+					// never hide it: a grant may only be the tail allocation.
+					if result, granted := pollChannelWaitTestResult(tail); granted {
 						require.Nil(t, result.err)
 						require.NotNil(t, result.grant)
 						assert.Equal(t, allocations[2].EntryID, result.grant.Allocation.EntryID)
 						leases = append(leases, result.grant.Lease)
-					default:
-						require.FailNow(t, "rotation did not reach the eligible tail pool")
+					} else {
+						dispatchChannelWaitTest(coordinator)
+						select {
+						case result := <-tail.result:
+							require.Nil(t, result.err)
+							require.NotNil(t, result.grant)
+							assert.Equal(t, allocations[2].EntryID, result.grant.Allocation.EntryID)
+							leases = append(leases, result.grant.Lease)
+						default:
+							require.FailNow(t, "rotation did not reach the eligible tail pool")
+						}
 					}
 					if backend == "redis" {
 						for _, lease := range leases {

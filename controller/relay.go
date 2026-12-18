@@ -662,6 +662,13 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					channel = snapshot
+					bound, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					if bound.EntryID == routeSelected.EntryID {
+						// The same allocation is bound again, so no sibling was
+						// excluded: the channel itself is saturated and channel
+						// failover is the only remaining move.
+						break
+					}
 					if routeSelected.EntryID > 0 && selectedEntryID == routeSelected.EntryID {
 						break
 					}
