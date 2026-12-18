@@ -178,7 +178,6 @@ export type SystemTaskFilters = {
 }
 
 export type SiteSettings = {
-  Notice: string
   SystemName: string
   Logo: string
   Footer: string
@@ -202,7 +201,6 @@ export type AuthSettings = {
   RegisterEnabled: boolean
   InviteRegisterEnabled: boolean
   RegisterAffiliateLinkEnabled: boolean
-  AffiliateCardEnabled: boolean
   LoginVerificationRequiredEnabled: boolean
   EmailDomainRestrictionEnabled: boolean
   EmailAliasRestrictionEnabled: boolean
@@ -249,6 +247,7 @@ export type AuthSettings = {
 }
 
 export type ContentSettings = {
+  Notice: string
   'console_setting.api_info': string
   'console_setting.announcements': string
   'console_setting.faq': string
@@ -318,6 +317,7 @@ export type BillingSettings = {
   QuotaForNewUser: number
   QuotaForInviter: number
   QuotaForInvitee: number
+  AffiliateCardEnabled: boolean
   TopUpLink: string
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.trust_quota_usd': number
@@ -349,6 +349,8 @@ export type BillingSettings = {
   AutoGroups: string
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
+  GroupDescriptions: string
+  GroupLevels: string
   'group_ratio_setting.group_special_usable_group': string
   PayAddress: string
   EpayId: string
@@ -500,6 +502,9 @@ export type LogStorageSummaryData = {
 }
 
 export type SecuritySettings = {
+  TurnstileCheckEnabled: boolean
+  TurnstileSiteKey: string
+  TurnstileSecretKey: string
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number

@@ -25,6 +25,7 @@ type SettingsSectionProps = {
   titleProps?: React.HTMLAttributes<HTMLHeadingElement>
   children: React.ReactNode
   className?: string
+  showTitle?: boolean
 }
 
 export function SettingsSection({
@@ -32,12 +33,14 @@ export function SettingsSection({
   titleProps,
   children,
   className,
+  showTitle = false,
 }: SettingsSectionProps) {
   const suppressHeader = useSuppressSettingsSectionHeader()
+  const shouldShowTitle = showTitle || !suppressHeader
 
   return (
     <section className={cn('flex flex-col gap-4', className)}>
-      {!suppressHeader && (
+      {shouldShowTitle && (
         <div className='flex flex-col gap-1'>
           <h3
             {...titleProps}

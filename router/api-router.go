@@ -489,6 +489,9 @@ func SetApiRouter(router *gin.Engine) {
 			systemInfoRoute.GET("/sync", controller.GetNodeSync)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)
 			systemInfoRoute.DELETE("/instances/:node_name", controller.DeleteStaleSystemInstance)
+			systemInfoRoute.GET("/update/targets", middleware.DisableCache(), controller.NodeUpdateTargets)
+			systemInfoRoute.GET("/update/status", middleware.DisableCache(), controller.NodeUpdateStatus)
+			systemInfoRoute.POST("/update", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TriggerNodeUpdate)
 			// Disabling one listed instance revokes every edge-node token of that
 			// instance immediately (the next node call reads the instance row).
 			systemInfoRoute.POST("/instances/:node_name/edge-disable", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetEdgeNodeInstanceDisabled)

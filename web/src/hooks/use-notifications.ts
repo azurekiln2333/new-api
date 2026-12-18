@@ -59,6 +59,16 @@ function getAnnouncementKey(item: Record<string, unknown>): string {
   return `hash:${hashString(fingerprint)}`
 }
 
+/** Shared public Notice body; disabled consumers can reuse its refetch action. */
+export function useNoticeContent(enabled = true) {
+  return useQuery({
+    queryKey: ['notice'],
+    queryFn: async () => requireServerSuccess(await getNotice()),
+    staleTime: 1000 * 60 * 5, // 5 minutes
+    enabled,
+  })
+}
+
 /**
  * Hook to manage notifications (Notice + Announcements)
  * Provides unread counts and read status management
@@ -74,11 +84,7 @@ export function useNotifications() {
     data: noticeResponse,
     isLoading: noticeLoading,
     refetch: refetchNotice,
-  } = useQuery({
-    queryKey: ['notice'],
-    queryFn: async () => requireServerSuccess(await getNotice()),
-    staleTime: 1000 * 60 * 5, // 5 minutes
-  })
+  } = useNoticeContent()
 
   // Fetch Announcements from status
   const { status, loading: statusLoading } = useStatus()
