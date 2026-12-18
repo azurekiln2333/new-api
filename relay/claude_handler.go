@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -29,7 +28,11 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected *dto.ClaudeRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+	targetEndpoint, endpointErr := resolveTextUpstreamEndpoint(c, info)
+	if endpointErr != nil {
+		return endpointErr
+	}
+	passThrough := passthroughTextRequest(info, targetEndpoint)
 	requestCopy := *claudeReq
 	request := &requestCopy
 	var err error
@@ -57,10 +60,6 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	}
 	adaptor.Init(info)
 
-	targetEndpoint, endpointErr := resolveTextUpstreamEndpoint(c, info)
-	if endpointErr != nil {
-		return endpointErr
-	}
 	if targetEndpoint == types.RelayFormatOpenAIResponses {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {

@@ -1097,6 +1097,13 @@ func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
 	})
 }
 
+func TestChannelTestEndpointHonorsExplicitChatModel(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI}
+	channel.SetSetting(dto.ChannelSettings{SupportedEndpoints: []string{"chat", "responses"}, ModelEndpoints: map[string]string{"codex-chat": "chat"}})
+	assert.Equal(t, constant.EndpointTypeOpenAI, autoChannelTestEndpoint(channel, "codex-chat"))
+	assert.Equal(t, constant.EndpointTypeOpenAIResponse, autoChannelTestEndpoint(channel, "codex-default"))
+}
+
 func TestChannelSupportedEndpointsPersistThroughCreateAndUpdate(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	for _, tc := range []struct {
@@ -1120,7 +1127,12 @@ func TestChannelSupportedEndpointsPersistThroughCreateAndUpdate(t *testing.T) {
 		{name: "all to messages", initial: `{"supported_endpoints":["chat","responses","messages"]}`, update: `{"supported_endpoints":["messages"]}`, wantEndpoints: []string{"messages"}},
 		{name: "chat messages to responses messages", initial: `{"supported_endpoints":["chat","messages"]}`, update: `{"supported_endpoints":["responses","messages"]}`, wantEndpoints: []string{"responses", "messages"}},
 		{name: "partial update to messages", initial: `{"supported_endpoints":["chat"]}`, update: `{"supported_endpoints":["messages"]}`, omitType: true, wantEndpoints: []string{"messages"}},
-		{name: "invalid create", initial: `{"supported_endpoints":["realtime"]}`, createError: "supported_endpoints must contain only chat, responses or messages"},
+		{name: "gemini to all four", initial: `{"supported_endpoints":["gemini"]}`, update: `{"supported_endpoints":["gemini","messages","chat","responses"]}`, wantEndpoints: []string{"gemini", "messages", "chat", "responses"}},
+		{name: "gemini with bearer auth and model pin", initial: `{"supported_endpoints":["chat","responses","messages","gemini"]}`, update: `{"supported_endpoints":["gemini"],"gemini_upstream_auth":"bearer","model_endpoints":{"test-model":"gemini"}}`, wantEndpoints: []string{"gemini"}},
+		{name: "invalid gemini auth", initial: `{"supported_endpoints":["gemini"],"gemini_upstream_auth":"query"}`, createError: "gemini_upstream_auth must be x-goog-api-key or bearer"},
+		{name: "invalid model endpoint pin", initial: `{"model_endpoints":{"test-model":"realtime"}}`, createError: "model_endpoints must contain only chat, responses, messages or gemini"},
+		{name: "model endpoint pin persists without channel list", initial: `{"model_endpoints":{"gemini-3-pro":"gemini","gpt-5.2":"responses"}}`, update: `{"model_endpoints":{"gemini-3-pro":"gemini","gpt-5.2":"responses"}}`, wantEndpoints: nil},
+		{name: "invalid create", initial: `{"supported_endpoints":["realtime"]}`, createError: "supported_endpoints must contain only chat, responses, messages or gemini"},
 		{name: "messages create rejects azure", initial: `{"supported_endpoints":["messages"]}`, initialType: constant.ChannelTypeAzure, createError: "supported_endpoints messages is only supported for the OpenAI channel type"},
 		{name: "messages update rejects azure", initial: `{"supported_endpoints":["responses"]}`, update: `{"supported_endpoints":["messages"]}`, updateType: constant.ChannelTypeAzure, updateError: "supported_endpoints messages is only supported for the OpenAI channel type", wantEndpoints: []string{"responses"}},
 		{name: "messages update rejects openai max", initial: `{"supported_endpoints":["responses"]}`, update: `{"supported_endpoints":["messages"]}`, updateType: constant.ChannelTypeOpenAIMax, updateError: "supported_endpoints messages is only supported for the OpenAI channel type", wantEndpoints: []string{"responses"}},

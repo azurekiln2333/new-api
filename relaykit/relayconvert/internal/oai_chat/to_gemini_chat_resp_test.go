@@ -107,6 +107,56 @@ func TestStreamResponseOpenAI2GeminiMapsToolCallFinishReasonAndUsage(t *testing.
 	assert.Equal(t, map[string]any{"q": "x"}, resp.Candidates[0].Content.Parts[0].FunctionCall.Arguments)
 }
 
+func TestResponseOpenAI2GeminiKeepsReasoningAsThoughtParts(t *testing.T) {
+	reasoning := "check the forecast"
+	toolIndex := 0
+	message := dto.Message{Role: "assistant", Content: "hello", ReasoningContent: &reasoning}
+	message.SetToolCalls([]dto.ToolCallRequest{{
+		ID:   "call_weather",
+		Type: "function",
+		Function: dto.FunctionRequest{
+			Name:      "weather",
+			Arguments: `{"city":"Paris"}`,
+		},
+	}})
+	response := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{{
+			Message:      message,
+			FinishReason: "tool_calls",
+		}},
+	}, nil)
+	require.Len(t, response.Candidates, 1)
+	parts := response.Candidates[0].Content.Parts
+	require.Len(t, parts, 3)
+	assert.Equal(t, "hello", parts[0].Text)
+	assert.False(t, parts[0].Thought)
+	assert.Equal(t, "check the forecast", parts[1].Text)
+	assert.True(t, parts[1].Thought, "reasoning must not be returned as answer text")
+	require.NotNil(t, parts[2].FunctionCall)
+
+	stream := StreamResponseOpenAI2Gemini(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+				ReasoningContent: &reasoning,
+				ToolCalls: []dto.ToolCallResponse{{
+					Index: &toolIndex,
+					Type:  "function",
+					Function: dto.FunctionResponse{
+						Name:      "lookup",
+						Arguments: `{"q":"x"}`,
+					},
+				}},
+			},
+		}},
+	}, &convmeta.Values{})
+	require.NotNil(t, stream)
+	parts = stream.Candidates[0].Content.Parts
+	require.Len(t, parts, 2)
+	assert.True(t, parts[0].Thought)
+	assert.Equal(t, "check the forecast", parts[0].Text)
+	require.NotNil(t, parts[1].FunctionCall)
+}
+
 func geminiRespPtr[T any](value T) *T {
 	return &value
 }

@@ -827,7 +827,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					state.KeyRouteEntryID = ref.EntryID
 					state.AddEvent(PolicyEvent{ChannelID: bound.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 				}
-				return bound, boundGroup, nil
+				// The caller reports no group for a user-bound channel: its key
+				// outranks group routing. boundGroup only selects the allocation.
+				return bound, "", nil
 			}
 		}
 		if ResponsesEncryptedProducerUnavailable(c) {

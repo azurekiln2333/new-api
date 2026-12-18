@@ -857,12 +857,10 @@ test('Auto on a Responses-only channel leaves endpoint resolution to the server'
   )
   const options = await endpointOptions()
   expect(options).toContain('OpenAI Responses (/v1/responses)')
-  expect(options).not.toContain(
-    'Gemini (/v1beta/models/{model}:generateContent)'
-  )
+  expect(options).toContain('Gemini (/v1beta/models/{model}:generateContent)')
 })
 
-test('a Chat-only channel does not offer explicit Responses overrides', async () => {
+test('a Chat-only channel converts Responses but cannot serve compaction', async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ChannelsProvider>
@@ -875,14 +873,15 @@ test('a Chat-only channel does not offer explicit Responses overrides', async ()
   expect(options).toContain('Auto detect (default)')
   expect(options).toContain('OpenAI (/v1/chat/completions)')
   expect(options).toContain('Embeddings (/v1/embeddings)')
-  expect(options).not.toContain('OpenAI Responses (/v1/responses)')
+  expect(options).toContain('OpenAI Responses (/v1/responses)')
   expect(options).not.toContain(
     'OpenAI Response Compaction (/v1/responses/compact)'
   )
 })
 
 test.each([
-  { endpoints: ['messages'], responses: true, compact: false, gemini: false },
+  { endpoints: ['gemini'], responses: true, compact: false, gemini: true },
+  { endpoints: ['messages'], responses: true, compact: false, gemini: true },
   {
     endpoints: ['chat', 'messages'],
     responses: true,
@@ -893,7 +892,7 @@ test.each([
     endpoints: ['responses', 'messages'],
     responses: true,
     compact: true,
-    gemini: false,
+    gemini: true,
   },
   {
     endpoints: ['chat', 'responses', 'messages'],

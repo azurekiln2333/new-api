@@ -656,7 +656,12 @@ func fetchGeminiModelIDs(ctx context.Context, channel *model.Channel, admission 
 		key = strings.TrimSpace(current.Key)
 	}
 	headers := make(http.Header)
-	headers.Set("x-goog-api-key", key)
+	settings := current.GetSetting()
+	if channel.Type != constant.ChannelTypeGemini && settings.GeminiUpstreamUsesBearer() {
+		headers.Set("Authorization", "Bearer "+key)
+	} else {
+		headers.Set("x-goog-api-key", key)
+	}
 	if err := applyFetchModelsHeaderOverrides(current, key, headers); err != nil {
 		return nil, sanitizeFetchModelsError(err, key)
 	}
@@ -806,6 +811,11 @@ func fetchChannelUpstreamModelIDsSnapshot(ctx context.Context, channel *model.Ch
 	}
 
 	if channel.Type == constant.ChannelTypeGemini {
+		return fetchGeminiModelIDs(ctx, channel, admission)
+	}
+	// An OpenAI-compatible channel whose only declared upstream endpoint is the
+	// native Gemini protocol lists models from Gemini's /v1beta/models inventory.
+	if settings := channel.GetSetting(); len(settings.SupportedEndpoints) == 1 && settings.SupportedEndpoints[0] == dto.ChannelEndpointGemini && channel.Type != constant.ChannelTypeGemini {
 		return fetchGeminiModelIDs(ctx, channel, admission)
 	}
 

@@ -225,6 +225,11 @@ type RelayInfo struct {
 	// attempt. Legacy unrestricted routing leaves it empty. It never changes
 	// the client's RelayFormat or model/billing identity.
 	UpstreamTextEndpoint types.RelayFormat
+	// TextEndpointResolved and TextRequestPassThrough freeze request processing
+	// for the selected text attempt; global passthrough applies only when the
+	// resolved upstream wire protocol matches the client protocol.
+	TextEndpointResolved   bool
+	TextRequestPassThrough bool
 
 	StreamStatus *StreamStatus
 	// VendorToolUsage reads the upstream's own billed tool counts from a raw
@@ -305,6 +310,8 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.UpstreamServiceTier = ""
 	info.FinalRequestRelayFormat = ""
 	info.UpstreamTextEndpoint = ""
+	info.TextEndpointResolved = false
+	info.TextRequestPassThrough = false
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
 	// Per-attempt only. Do not clear StreamStatus, conversion diagnostics,
@@ -843,6 +850,18 @@ func (info *RelayInfo) AppendRequestConversion(format types.RelayFormat) {
 	info.RequestConversionChain = append(info.RequestConversionChain, format)
 }
 
+// IsTextPassthrough reports the raw-body decision frozen for this text
+// attempt, falling back to the legacy global/channel policy before resolution.
+func (info *RelayInfo) IsTextPassthrough() bool {
+	if info == nil {
+		return false
+	}
+	if info.TextEndpointResolved {
+		return info.TextRequestPassThrough
+	}
+	return model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled
+}
+
 func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
 	if info == nil {
 		return ""
@@ -1284,7 +1303,13 @@ func SetJSONMember(doc *ojson.Doc, parent, key string, value any) error {
 // safety_identifier: 安全标识符，用于向 OpenAI 报告违规用户（仅 OpenAI 支持，涉及用户隐私）
 // stream_options.include_obfuscation: 响应流混淆控制字段（仅 OpenAI Responses API 支持）
 func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, channelPassThroughEnabled bool) ([]byte, error) {
-	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled {
+	return RemoveDisabledFieldsWithPassthrough(jsonData, channelOtherSettings, model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelPassThroughEnabled)
+}
+
+// RemoveDisabledFieldsWithPassthrough applies the configured disabled-field
+// filter using the caller's frozen per-attempt passthrough decision.
+func RemoveDisabledFieldsWithPassthrough(jsonData []byte, channelOtherSettings dto.ChannelOtherSettings, passThrough bool) ([]byte, error) {
+	if passThrough {
 		return jsonData, nil
 	}
 	if !hasRemovableDisabledField(jsonData, channelOtherSettings) {

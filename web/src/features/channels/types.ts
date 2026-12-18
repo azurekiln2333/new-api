@@ -20,6 +20,8 @@ import { z } from 'zod'
 
 import type { StatisticsCoverage } from '@/lib/statistics-coverage-types'
 
+import type { UpstreamEndpoint } from './lib/upstream-endpoints'
+
 export type { StatisticsCoverage }
 
 // ============================================================================
@@ -43,6 +45,7 @@ export const channelUpstreamProtocolSchema = z.enum([
   'messages',
   'chat',
   'responses',
+  'gemini',
 ])
 
 export type ChannelUpstreamProtocol = z.infer<
@@ -154,7 +157,9 @@ export interface ChannelSettings {
   model_id_case_insensitive?: boolean | null
   max_concurrent_requests?: number
   upstream_first_byte_timeout_seconds?: number | null
-  supported_endpoints?: ('chat' | 'responses' | 'messages')[]
+  supported_endpoints?: UpstreamEndpoint[]
+  model_endpoints?: Record<string, UpstreamEndpoint>
+  gemini_upstream_auth?: '' | 'bearer'
   task_plugin_key?: string
   task_extend_plugin_keys?: string[]
   /** Request processing instance ids, in the order they run. */

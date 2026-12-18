@@ -756,7 +756,7 @@ export function MultiKeyManageDialog({
         keyRevision == null ||
         !Number.isSafeInteger(keyRevision) ||
         keyRevision < 1 ||
-        !['inherit', 'messages', 'chat', 'responses'].includes(
+        !['inherit', 'messages', 'chat', 'responses', 'gemini'].includes(
           data.upstream_protocol
         )
       ) {
@@ -1757,6 +1757,14 @@ export function MultiKeyManageDialog({
     { value: 'messages', label: t('Anthropic Messages (/v1/messages)') },
     { value: 'chat', label: t('Chat Completions only') },
     { value: 'responses', label: t('Responses only') },
+    ...(currentRow.type === 1
+      ? [
+          {
+            value: 'gemini',
+            label: t('Gemini generateContent (:generateContent)'),
+          },
+        ]
+      : []),
   ]
   const renderProtocolSelect = (key: KeyStatus) => (
     <Select
@@ -1777,7 +1785,8 @@ export function MultiKeyManageDialog({
           value === 'inherit' ||
           value === 'messages' ||
           value === 'chat' ||
-          value === 'responses'
+          value === 'responses' ||
+          value === 'gemini'
         ) {
           void saveProtocol(key, value)
         }
@@ -1969,6 +1978,11 @@ export function MultiKeyManageDialog({
           <div className='grid gap-2'>
             <Label>{t('Upstream protocol')}</Label>
             {renderProtocolSelect(singleKeyStatus)}
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Keys inherit channel mappings. A selected protocol overrides them and converts compatible requests automatically.'
+              )}
+            </p>
           </div>
         )}
         {canEditSensitive ? (
@@ -2841,6 +2855,13 @@ export function MultiKeyManageDialog({
               <div className='text-muted-foreground py-12 text-center'>
                 {t('No keys found')}
               </div>
+            )}
+            {supportsChannelUpstreamPool(currentRow.type) && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Keys inherit channel mappings. A selected protocol overrides them and converts compatible requests automatically.'
+                )}
+              </p>
             )}
             {!isLoading && !statusError && keys.length > 0 && (
               <StaticDataTable

@@ -60,6 +60,7 @@ import {
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
 } from '../../lib/channel-form'
+import { modelUpstreamEndpoint } from '../../lib/upstream-endpoints'
 import { channelSchema, type Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelsProvider } from '../channels-provider'
@@ -681,12 +682,17 @@ test.each([
   { endpoints: ['chat'], expected: ['chat'] },
   { endpoints: ['responses'], expected: ['responses'] },
   { endpoints: ['messages'], expected: ['messages'] },
+  { endpoints: ['gemini'], expected: ['gemini'] },
   { endpoints: ['chat', 'responses'], expected: ['chat', 'responses'] },
   { endpoints: ['chat', 'messages'], expected: ['chat', 'messages'] },
   { endpoints: ['responses', 'messages'], expected: ['responses', 'messages'] },
   {
     endpoints: ['chat', 'responses', 'messages'],
     expected: ['chat', 'responses', 'messages'],
+  },
+  {
+    endpoints: ['chat', 'responses', 'messages', 'gemini'],
+    expected: ['chat', 'responses', 'messages', 'gemini'],
   },
 ])(
   'upstream endpoints $endpoints preserve their routing choice through save and reload',
@@ -720,12 +726,14 @@ test.each([
   {
     setting: { supported_endpoints: ['unknown'] },
     type: 1,
-    error: 'supported_endpoints must contain only chat, responses or messages',
+    error:
+      'supported_endpoints must contain only chat, responses, messages or gemini',
   },
   {
     setting: { supported_endpoints: 'responses' },
     type: 1,
-    error: 'supported_endpoints must contain only chat, responses or messages',
+    error:
+      'supported_endpoints must contain only chat, responses, messages or gemini',
   },
   {
     setting: { supported_endpoints: ['chat', 'chat'] },
@@ -814,8 +822,28 @@ test.each([
     expected: ['responses', 'messages'],
   },
   {
+    label: 'Gemini generateContent (:generateContent)',
+    expected: ['gemini'],
+  },
+  {
+    label: 'Chat Completions and Gemini generateContent',
+    expected: ['chat', 'gemini'],
+  },
+  {
     label: 'Chat Completions, Responses and Anthropic Messages',
     expected: ['chat', 'responses', 'messages'],
+  },
+  {
+    label: 'Chat Completions, Responses and Gemini generateContent',
+    expected: ['chat', 'responses', 'gemini'],
+  },
+  {
+    label: 'Chat Completions, Anthropic Messages and Gemini generateContent',
+    expected: ['chat', 'messages', 'gemini'],
+  },
+  {
+    label: 'Responses, Anthropic Messages and Gemini generateContent',
+    expected: ['responses', 'messages', 'gemini'],
   },
 ])(
   'upstream endpoints save the $label selection',
@@ -855,7 +883,7 @@ test('upstream endpoint menu fits long labels within the available width', async
     screen.getByRole('combobox', { name: 'Supported upstream endpoints' })
   )
   const longest = await screen.findByRole('option', {
-    name: 'Chat Completions, Responses and Anthropic Messages',
+    name: 'All upstream endpoints (Chat, Responses, Messages, Gemini)',
   })
   expect(longest.closest('[data-slot="select-content"]')).toHaveClass(
     'w-max',
@@ -910,6 +938,464 @@ test('explicit upstream endpoints prevent saving a channel with body passthrough
     )
   ).toBeVisible()
   expect(put).not.toHaveBeenCalled()
+})
+
+test('model endpoint rules block body passthrough even with an empty catalog and save after disabling it', async () => {
+  pluginOptions = []
+  editingChannel.models = ''
+  const rules = { 'future-*': 'responses' }
+  editingChannel.setting = JSON.stringify({
+    model_endpoints: rules,
+    pass_through_body_enabled: true,
+  })
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  expect(
+    await screen.findByText(
+      'model_endpoints cannot be combined with pass_through_body_enabled'
+    )
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  ).toHaveAttribute('aria-invalid', 'true')
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(
+    within(screen.getByRole('group', { name: 'Request processing' })).getByRole(
+      'switch',
+      { name: 'Pass Through Body' }
+    )
+  )
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as { models: string; setting: string }
+  expect(payload.models).toBe('')
+  expect(JSON.parse(payload.setting)).toMatchObject({
+    model_endpoints: rules,
+    pass_through_body_enabled: false,
+  })
+})
+
+test('model endpoints round-trip independently of the channel catalog and inherit when absent', () => {
+  const rules = {
+    'model-a': 'gemini',
+    'model-b': 'responses',
+    'future-model': 'messages',
+    'gemini-*': 'gemini',
+  }
+  const channel = {
+    ...editingChannel,
+    models: 'model-a,model-b,model-c',
+    setting: JSON.stringify({
+      supported_endpoints: ['gemini', 'responses'],
+      model_endpoints: rules,
+      gemini_upstream_auth: 'bearer',
+    }),
+  }
+  const values = transformChannelToFormDefaults(channel)
+  expect(values.model_endpoints).toEqual(rules)
+  expect(values.gemini_upstream_auth).toBe('bearer')
+  for (const models of [channel.models, 'model-a', '']) {
+    const parsed = channelFormSchema.parse({ ...values, models })
+    for (const payload of [
+      transformFormDataToCreatePayload(parsed).channel,
+      transformFormDataToUpdatePayload(parsed, channel.id),
+    ]) {
+      expect(payload.models).toBe(models)
+      const saved = JSON.parse(payload.setting ?? '{}')
+      expect(saved.model_endpoints).toEqual(rules)
+      expect(saved.gemini_upstream_auth).toBe('bearer')
+      expect(
+        transformChannelToFormDefaults({ ...channel, ...payload })
+          .model_endpoints
+      ).toEqual(rules)
+    }
+  }
+  expect(
+    getChannelConfigurationState(values, {}, true).sections.connection
+  ).toBe('ready')
+  expect(getChannelConfigurationSection('model_endpoints')).toBe('connection')
+  expect(getChannelConfigurationSection('gemini_upstream_auth')).toBe(
+    'connection'
+  )
+  expect(
+    getChannelConfigurationState(
+      { ...values, supported_endpoints: [] },
+      { model_endpoints: { type: 'custom' } },
+      true
+    ).sections.connection
+  ).toBe('error')
+  // Legacy channels without model endpoints keep the same JSON.
+  const legacy = JSON.parse(
+    buildSettingJSON(transformChannelToFormDefaults(editingChannel))
+  )
+  expect(legacy).not.toHaveProperty('model_endpoints')
+  expect(legacy).not.toHaveProperty('gemini_upstream_auth')
+})
+
+test.each([
+  {
+    model_endpoints: { 'model-a': 'text' },
+    type: 1,
+    error:
+      'model_endpoints must map models to chat, responses, messages or gemini',
+  },
+  {
+    model_endpoints: { 'model-a': 'gemini' },
+    type: 14,
+    error: 'model_endpoints is not supported for this channel type',
+  },
+  {
+    model_endpoints: { 'model-a': 'gemini' },
+    pass_through_body_enabled: true,
+    type: 1,
+    error: 'model_endpoints cannot be combined with pass_through_body_enabled',
+  },
+  {
+    model_endpoints: { 'future-*': 'responses' },
+    pass_through_body_enabled: true,
+    type: 1,
+    error: 'model_endpoints cannot be combined with pass_through_body_enabled',
+  },
+  {
+    model_endpoints: { 'model-a': 'messages' },
+    type: 3,
+    error:
+      'model_endpoints messages is only supported for the OpenAI channel type',
+  },
+  {
+    model_endpoints: { '': 'gemini' },
+    type: 1,
+    error: 'model_endpoints must use non-empty model names',
+  },
+  {
+    gemini_upstream_auth: 'bearer',
+    type: 14,
+    error: 'gemini_upstream_auth is not supported for this channel type',
+  },
+])(
+  'model endpoints reject $error',
+  ({
+    model_endpoints,
+    gemini_upstream_auth,
+    pass_through_body_enabled,
+    type,
+    error,
+  }) => {
+    const values = {
+      ...transformChannelToFormDefaults({ ...editingChannel, type }),
+      model_endpoints,
+      gemini_upstream_auth: gemini_upstream_auth ?? ('' as const),
+      pass_through_body_enabled: pass_through_body_enabled ?? false,
+    }
+    const result = channelFormSchema.safeParse(values)
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({ message: error })
+      )
+    }
+  }
+)
+
+test('exact endpoints beat the longest prefix and saving preserves future rules', () => {
+  const rules = {
+    'gemini-*': 'gemini',
+    'gemini-3*': 'responses',
+    'gemini-3-pro': 'messages',
+    'claude-*': 'messages',
+    'future-exact-model': 'chat',
+  }
+  expect(modelUpstreamEndpoint(rules, 'gemini-3-pro')).toBe('messages')
+  expect(modelUpstreamEndpoint(rules, 'gemini-3-flash')).toBe('responses')
+  expect(modelUpstreamEndpoint(rules, 'gemini-2')).toBe('gemini')
+  expect(modelUpstreamEndpoint(rules, 'other')).toBeUndefined()
+  const values = transformChannelToFormDefaults({
+    ...editingChannel,
+    models: 'gemini-3-pro,other',
+    setting: JSON.stringify({
+      supported_endpoints: ['chat'],
+      model_endpoints: rules,
+    }),
+  })
+  expect(channelFormSchema.safeParse(values).success).toBe(true)
+  expect(JSON.parse(buildSettingJSON(values)).model_endpoints).toEqual(rules)
+  for (const invalid of [
+    '*',
+    'a*b',
+    'model**',
+    ' model',
+    'model ',
+    'model name',
+    'model *',
+    'model\tname',
+    'model\nname',
+    'model\rname',
+    'model\u0085name',
+    'model\u00a0name',
+    'model\u2028name',
+    'model\u3000name',
+    'model\ufeffname',
+  ]) {
+    const result = channelFormSchema.safeParse({
+      ...values,
+      model_endpoints: { [invalid]: 'chat' },
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toContainEqual(
+        expect.objectContaining({
+          path: ['model_endpoints'],
+          message: 'Use an exact model name or a prefix ending in a single *.',
+        })
+      )
+    }
+  }
+})
+
+test('clearing the channel catalog keeps exact and wildcard rules editable and accepts new rules without selecting models', async () => {
+  pluginOptions = []
+  editingChannel.models = 'retired-model'
+  const rules = { 'retired-model': 'gemini', 'future-*': 'responses' }
+  editingChannel.setting = JSON.stringify({ model_endpoints: rules })
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_url, payload) => {
+    editingChannel = { ...editingChannel, ...(payload as Partial<Channel>) }
+    return { data: { success: true } }
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('button', { name: 'Clear All' }))
+  expect(screen.getByText('2 model mapping(s)')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Model upstream endpoint' })
+  )
+  expect(dialog.queryByRole('combobox', { name: 'Model' })).toBeNull()
+  expect(dialog.getByDisplayValue('retired-model')).toBeVisible()
+  expect(dialog.getByDisplayValue('future-*')).toBeVisible()
+  const done = dialog.getByRole('button', { name: 'Done' })
+  expect(done).toBeEnabled()
+  for (const pattern of ['future-exact-model', 'claude-*']) {
+    await user.click(dialog.getByRole('button', { name: 'Add rule' }))
+    expect(done).toBeDisabled()
+    const inputs = dialog.getAllByRole('textbox', { name: 'Model or prefix' })
+    await user.type(inputs[inputs.length - 1], pattern)
+    expect(done).toBeEnabled()
+  }
+  await user.click(done)
+  expect(screen.getByText('4 model mapping(s)')).toBeVisible()
+  const models = within(screen.getByRole('group', { name: 'Models' }))
+  expect(
+    models.getByRole('combobox', { name: 'Select models or add custom ones' })
+  ).toHaveValue('')
+  expect(models.queryByRole('button', { name: 'retired-model' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(editingChannel.models).toBe('')
+  const expected = {
+    ...rules,
+    'future-exact-model': 'chat',
+    'claude-*': 'chat',
+  }
+  expect(JSON.parse(editingChannel.setting ?? '{}').model_endpoints).toEqual(
+    expected
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'Edit Channel' })).toBeNull()
+  )
+  await user.click(screen.getByRole('button', { name: 'Open channel' }))
+  await screen.findByDisplayValue('Existing channel')
+  expect(screen.getByText('4 model mapping(s)')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  const reopened = within(
+    await screen.findByRole('dialog', { name: 'Model upstream endpoint' })
+  )
+  for (const pattern of Object.keys(expected)) {
+    expect(reopened.getByDisplayValue(pattern)).toBeVisible()
+  }
+  expect(reopened.getByRole('button', { name: 'Done' })).toBeEnabled()
+})
+
+test.each([
+  {
+    pattern: 'model-a',
+    endpoint: 'gemini',
+    label: 'Gemini generateContent (:generateContent)',
+  },
+  {
+    pattern: 'model-*',
+    endpoint: 'responses',
+    label: 'Responses (/v1/responses)',
+  },
+])(
+  'redirected models show both their target and $pattern endpoint hint',
+  async ({ pattern, endpoint, label }) => {
+    editingChannel.models = 'model-a'
+    editingChannel.model_mapping = '{"model-a":"Exact-Upstream"}'
+    editingChannel.setting = JSON.stringify({
+      model_endpoints: { [pattern]: endpoint },
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const models = within(screen.getByRole('group', { name: 'Models' }))
+    await user.click(
+      models.getByRole('combobox', { name: 'Select models or add custom ones' })
+    )
+    const option = await screen.findByRole('option', { name: 'model-a' })
+    const hint = `Redirects to Exact-Upstream · Upstream endpoint: ${label}`
+    expect(within(option).getByText(hint)).toBeVisible()
+    expect(option).toHaveAccessibleDescription(hint)
+    expect(editingChannel.models).toBe('model-a')
+  }
+)
+
+test('mapping rows reject duplicates and reveal a prefix after removing an exact rule', async () => {
+  editingChannel.models = 'gemini-3-pro,other'
+  editingChannel.setting = JSON.stringify({
+    supported_endpoints: ['chat'],
+    model_endpoints: { 'gemini-3-pro': 'responses', 'gemini-*': 'gemini' },
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Model upstream endpoint' })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Add rule' }))
+  const done = dialog.getByRole('button', { name: 'Done' })
+  expect(done).toBeDisabled()
+  const input = dialog.getAllByRole('textbox', { name: 'Model or prefix' })[2]
+  await user.type(input, 'gemini-*')
+  expect(done).toBeDisabled()
+  for (const invalid of ['*', 'model name', 'gemini- *', 'gemini-\u00a0*']) {
+    fireEvent.change(input, { target: { value: invalid } })
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(done).toBeDisabled()
+  }
+  fireEvent.change(input, { target: { value: 'gpt-5*' } })
+  expect(done).toBeEnabled()
+  await user.click(dialog.getAllByRole('button', { name: 'Delete rule' })[0])
+  expect(dialog.getByText(/gemini-\* → Gemini/)).toBeVisible()
+  await user.click(done)
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  expect(screen.getByDisplayValue('gpt-5*')).toBeVisible()
+})
+
+test('model endpoint editor chooses a model endpoint, shows inheritance and saves setting JSON', async () => {
+  editingChannel.models = 'model-a,model-b'
+  editingChannel.setting = JSON.stringify({
+    supported_endpoints: ['gemini', 'responses'],
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Model upstream endpoint',
+  })
+  expect(dialog.querySelector('#model-endpoint-model')?.textContent).toContain(
+    'model-a'
+  )
+  expect(
+    screen.getByText(/Inherits the channel upstream endpoints/)
+  ).toBeInTheDocument()
+  await user.click(
+    screen.getByRole('combobox', { name: 'Upstream endpoint for model-a' })
+  )
+  await user.click(
+    screen.getByRole('option', {
+      name: 'Gemini generateContent (:generateContent)',
+    })
+  )
+  expect(
+    screen.getByRole('combobox', {
+      name: 'Upstream endpoint for model-a',
+    })
+  ).toHaveTextContent('Gemini generateContent (:generateContent)')
+  await user.click(
+    screen.getByRole('combobox', { name: 'Gemini endpoint authentication' })
+  )
+  await user.click(
+    screen.getByRole('option', { name: 'Authorization: Bearer header' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  expect(
+    screen.queryByRole('dialog', { name: 'Model upstream endpoint' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByText('1 model mapping(s)')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const saved = JSON.parse(
+    (put.mock.calls[0][1] as { setting: string }).setting
+  )
+  expect(saved.model_endpoints).toEqual({ 'model-a': 'gemini' })
+  expect(saved.gemini_upstream_auth).toBe('bearer')
+  expect(saved.supported_endpoints).toEqual(['gemini', 'responses'])
+})
+
+test('model endpoint editor shows the inherited Key protocol and can restore inheritance', async () => {
+  editingChannel.models = 'model-a,model-b'
+  editingChannel.setting = JSON.stringify({
+    supported_endpoints: ['chat'],
+    model_endpoints: { 'model-b': 'responses' },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(
+    screen.getByRole('button', { name: 'Set model upstream endpoints' })
+  )
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Model upstream endpoint',
+  })
+  await user.click(
+    screen.getByRole('combobox', { name: 'Upstream endpoint for model-a' })
+  )
+  await user.click(
+    screen.getByRole('option', { name: 'Responses (/v1/responses)' })
+  )
+  await user.click(dialog.querySelector('#model-endpoint-model') as HTMLElement)
+  await user.click(screen.getByRole('option', { name: 'model-b' }))
+  expect(
+    screen.getByRole('combobox', { name: 'Upstream endpoint for model-b' })
+  ).toHaveTextContent('Responses (/v1/responses)')
+  await user.click(
+    screen.getByRole('combobox', { name: 'Upstream endpoint for model-b' })
+  )
+  await user.click(screen.getByRole('option', { name: 'Inherit' }))
+  expect(
+    screen.getByText(/Inherits the channel upstream endpoints/)
+  ).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const saved = JSON.parse(
+    (put.mock.calls[0][1] as { setting: string }).setting
+  )
+  expect(saved.model_endpoints).toEqual({ 'model-a': 'responses' })
+  expect(saved.gemini_upstream_auth).toBeUndefined()
 })
 
 test.each([undefined, null, 0, 15])(

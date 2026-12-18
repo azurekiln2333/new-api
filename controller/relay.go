@@ -666,8 +666,6 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						selectedEntryID = nextEntryID
 					} else if c.GetBool("channel_capacity_fixed_key") {
 						break
-					} else if selectedEntryID <= 0 || selectedEntryID == routeSelected.EntryID {
-						break
 					}
 					if selectedEntryID <= 0 {
 						break
@@ -676,6 +674,23 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					if snapshotErr != nil {
 						capacityErr = snapshotErr
 						break
+					}
+					if !hasNext {
+						// No saved route: mirror the historical sibling walk by
+						// excluding the saturated allocation and every unlimited
+						// sibling before reselecting within the channel.
+						for _, id := range snapshot.KeyEntryIDs {
+							if id == routeSelected.EntryID || routeSelected.MaxConcurrentRequests == nil && snapshot.KeyEntryConcurrentRequests[id] == nil {
+								if !slices.Contains(excluded, id) {
+									excluded = append(excluded, id)
+								}
+							}
+						}
+						channel = snapshot
+						if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, snapshot, info.OriginModelName, excluded); setupErr != nil {
+							break
+						}
+						continue
 					}
 					index := slices.Index(snapshot.KeyEntryIDs, selectedEntryID)
 					selected, ok := snapshot.ChannelAllocationByPosition(index)
