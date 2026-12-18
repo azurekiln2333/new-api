@@ -40,13 +40,14 @@ import {
   parseLogOther,
   renderLogContent,
 } from '../lib/format'
-import { countObservedHits } from '../lib/request-content'
+import { summarizeLogAudit } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { CommonLogMobileCard } from './common-log-mobile-card'
+import { RequestPluginLogMarker } from './request-plugin-record'
 import { StreamTpsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -118,6 +119,12 @@ export function CommonLogMobileRow<TData>(props: {
   const observedHits = isAdminRole(role)
     ? countObservedHits(other?.admin_info?.request_plugins ?? [])
     : 0
+  const adminInfo = isAdminRole(role) ? other?.admin_info : undefined
+  const auditSummary = displayable ? summarizeLogAudit(adminInfo) : null
+  const showAuditMarker =
+    displayable &&
+    isAdminRole(role) &&
+    (auditSummary != null || Boolean(other?.request_plugins?.length))
 
   // Operation logs carry rendered content instead of model/token metrics.
   const contentPreview = displayable
@@ -183,15 +190,6 @@ export function CommonLogMobileRow<TData>(props: {
             </span>
           )}
           {!showModel && <span className='min-w-0 flex-1' />}
-          {observedHits > 0 && (
-            <StatusBadge
-              label={t('Suspect hit')}
-              variant='warning'
-              size='sm'
-              copyable={false}
-              className='shrink-0'
-            />
-          )}
           {showCost && (
             <span className='text-foreground shrink-0 text-xs font-medium tabular-nums'>
               {formatLogQuota(log.quota)}
@@ -303,6 +301,14 @@ export function CommonLogMobileRow<TData>(props: {
           />
         </div>
       </div>
+      {showAuditMarker && (
+        <div className='min-w-0 px-3 pb-1.5'>
+          <RequestPluginLogMarker
+            items={other?.request_plugins}
+            adminInfo={adminInfo}
+          />
+        </div>
+      )}
       {expanded && (
         <div
           className='border-border/40 max-h-40 overflow-y-auto border-t px-3 pt-2 pb-2.5'

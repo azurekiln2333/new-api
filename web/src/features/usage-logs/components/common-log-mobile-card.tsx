@@ -45,13 +45,14 @@ import {
   logTokenName,
   parseLogOther,
 } from '../lib/format'
-import { countObservedHits } from '../lib/request-content'
+import { summarizeLogAudit } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
+import { RequestPluginLogMarker } from './request-plugin-record'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -161,9 +162,11 @@ export function CommonLogMobileCard<TData>(props: {
   // admin-only; a regular user's payload never carries the field. Gate on the
   // authenticated role, which is the same scope the server uses to decide
   // whether admin_info is included at all.
-  const observedHits = isAdmin
-    ? countObservedHits(other?.admin_info?.request_plugins ?? [])
-    : 0
+  const adminInfo = isAdmin ? other?.admin_info : undefined
+  const showAuditMarker =
+    isDisplayableLogType(log.type) &&
+    (summarizeLogAudit(adminInfo) != null ||
+      Boolean(other?.request_plugins?.length))
   const selected = selectedField ? fields[selectedField] : undefined
   const activeField =
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
@@ -212,12 +215,10 @@ export function CommonLogMobileCard<TData>(props: {
       className='min-w-0 space-y-2.5 text-sm leading-5'
       data-slot='mobile-log-card'
     >
-      {observedHits > 0 && (
-        <StatusBadge
-          label={t('Suspect hit')}
-          variant='warning'
-          size='sm'
-          copyable={false}
+      {showAuditMarker && (
+        <RequestPluginLogMarker
+          items={other?.request_plugins}
+          adminInfo={adminInfo}
         />
       )}
       <div
