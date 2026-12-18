@@ -231,9 +231,10 @@ describe('global theme drawer persistence', () => {
     )
     // The drawer edits the global mode, so it shows Light even though this
     // root user's browser saved Dark locally.
-    expect(
-      screen.getByRole('radio', { name: 'Select light' })
-    ).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: 'Select light' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
 
     await user.click(screen.getByRole('radio', { name: 'Select system' }))
     await waitFor(() => {

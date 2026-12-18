@@ -923,6 +923,8 @@ test('Web Search cannot be turned off during attachment conversion and stays ena
   vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (
     this: FileReader
   ) {
+    // The FileReader callback is the only place the instance is reachable.
+    // oxlint-disable-next-line typescript/no-this-alias -- the mock needs the reader instance.
     reader = this
   })
 

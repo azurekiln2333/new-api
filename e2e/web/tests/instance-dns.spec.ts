@@ -152,7 +152,7 @@ test('mismatched and unreported live nodes stay visible on desktop and mobile', 
   await expect(alert).toContainText('worker-legacy')
 })
 
-test('a failed secret-box status read warns and the refresh button clears it', async ({
+test('a failed secret-box status read warns and its Retry button clears it', async ({
   page,
 }) => {
   await loginAsRoot(page)
@@ -174,16 +174,14 @@ test('a failed secret-box status read warns and the refresh button clears it', a
           },
     })
   )
-  await page.goto('/system-info')
+  await openSystemInfo(page)
   const failed = page
     .getByRole('alert')
     .filter({ hasText: 'We could not load the secret-box key status.' })
   await expect(failed).toBeVisible()
 
   fail = false
-  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
-  await expect(refresh).toBeEnabled()
-  await refresh.click()
+  await failed.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(
     page.getByRole('alert').filter({ hasText: 'Instance secret-box keys need attention' })
   ).toBeVisible()

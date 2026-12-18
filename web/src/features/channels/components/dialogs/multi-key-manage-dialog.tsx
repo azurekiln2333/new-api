@@ -106,6 +106,10 @@ import { formatChannelBalanceSummary } from '../../lib/channel-balance'
 import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import { parseChannelOtherSettings } from '../../lib/channel-utils'
 import {
+  keyConfigurationErrorFieldFrom,
+  type KeyConfigurationField,
+} from '../../lib/key-configuration'
+import {
   extractMappingSourceModels,
   getEffectiveKeyModelMapping,
 } from '../../lib/model-mapping-validation'
@@ -127,9 +131,7 @@ import {
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import {
   MultiKeyKeyEditor,
-  keyConfigurationErrorFieldFrom,
   type KeyConfigurationChange,
-  type KeyConfigurationField,
 } from './multi-key-key-editor'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'

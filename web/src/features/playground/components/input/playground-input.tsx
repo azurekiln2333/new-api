@@ -32,11 +32,7 @@ import {
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
 import type { ModelGroupSelectorProps } from '@/components/model-group-selector'
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-} from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 import {
@@ -164,9 +160,7 @@ export function PlaygroundInput({
         </p>
       )}
       <PlaygroundWebSearchNotice
-        disabled={
-          disabled || isGenerating || !canSend || isInputSubmitting
-        }
+        disabled={disabled || isGenerating || !canSend || isInputSubmitting}
         modelValue={modelValue}
         onConfigChange={onConfigChange}
         webSearchEnabled={config.web_search}

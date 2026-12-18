@@ -1689,7 +1689,7 @@ func TestManagedProxySub2APIDataPayloadLinksAccountsAndRoundTrips(t *testing.T) 
 	for i := range proxies {
 		byName[proxies[i].Name] = proxies[i]
 		assert.NotEqual(t, "synthetic-edge-password", proxies[i].Password, "password is stored sealed")
-		assert.True(t, strings.HasPrefix(proxies[i].Password, "v1:") || proxies[i].Password == "")
+		assert.True(t, strings.HasPrefix(proxies[i].Password, "v1:") || strings.HasPrefix(proxies[i].Password, "v2:") || proxies[i].Password == "")
 	}
 	edge, backup := byName["Edge"], byName["Backup"]
 	require.NotZero(t, edge.Id)

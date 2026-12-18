@@ -25,10 +25,7 @@ import {
   useState,
 } from 'react'
 
-import {
-  useGlobalTheme,
-  useUpdateGlobalTheme,
-} from '@/hooks/use-global-theme'
+import { useGlobalTheme, useUpdateGlobalTheme } from '@/hooks/use-global-theme'
 import {
   hasThemePreference,
   readThemePreference,

@@ -50,7 +50,9 @@ function createInputProps(
 test('warns before send when native Web Search support for the selected model is unverified', async () => {
   const user = userEvent.setup()
   const onConfigChange: PlaygroundInputProps['onConfigChange'] = vi.fn()
-  const onSubmit: PlaygroundInputProps['onSubmit'] = vi.fn().mockResolvedValue(false)
+  const onSubmit: PlaygroundInputProps['onSubmit'] = vi
+    .fn()
+    .mockResolvedValue(false)
   const initialProps = createInputProps(
     'unverified-search-model',
     false,
@@ -60,7 +62,9 @@ test('warns before send when native Web Search support for the selected model is
   const view = render(<PlaygroundInput {...initialProps} />)
 
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  const composerForm = screen.getByPlaceholderText('Ask anything').closest('form')
+  const composerForm = screen
+    .getByPlaceholderText('Ask anything')
+    .closest('form')
   if (!composerForm) throw new Error('Expected the Playground composer form')
   const searchToggle = within(composerForm).getByRole('button', {
     name: 'Search',
@@ -85,12 +89,17 @@ test('warns before send when native Web Search support for the selected model is
   )
   expect(searchToggle).toHaveAttribute('aria-pressed', 'true')
 
-  await user.type(screen.getByPlaceholderText('Ask anything'), 'Keep this draft')
+  await user.type(
+    screen.getByPlaceholderText('Ask anything'),
+    'Keep this draft'
+  )
   const sendButtons = within(composerForm).getAllByRole('button', {
     name: 'SendSend',
   })
   expect(
-    sendButtons.some((button) => (button as HTMLButtonElement).disabled === false)
+    sendButtons.some(
+      (button) => (button as HTMLButtonElement).disabled === false
+    )
   ).toBe(true)
   expect(onSubmit).not.toHaveBeenCalled()
 
@@ -130,13 +139,10 @@ test('disables the Web Search toggle and notice action while a response is gener
 
 test('updates the pre-send notice when the selected model changes and omits it without a model', () => {
   const onConfigChange: PlaygroundInputProps['onConfigChange'] = vi.fn()
-  const onSubmit: PlaygroundInputProps['onSubmit'] = vi.fn().mockResolvedValue(false)
-  const props = createInputProps(
-    'first-model',
-    true,
-    onConfigChange,
-    onSubmit
-  )
+  const onSubmit: PlaygroundInputProps['onSubmit'] = vi
+    .fn()
+    .mockResolvedValue(false)
+  const props = createInputProps('first-model', true, onConfigChange, onSubmit)
   const view = render(<PlaygroundInput {...props} />)
   expect(screen.getByRole('status')).toHaveTextContent(
     'Native Web Search support has not been verified for first-model.'
