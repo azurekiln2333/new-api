@@ -113,8 +113,12 @@ export function PublicHeader(props: PublicHeaderProps) {
       className='size-full rounded-lg object-contain'
     />
   )
-  if (customLogo) logoContent = customLogo
-  if (loading) logoContent = <Skeleton className='size-full rounded-lg' />
+  if (customLogo) {
+    logoContent = customLogo
+  }
+  if (loading) {
+    logoContent = <Skeleton className='size-full rounded-lg' />
+  }
 
   let authContent = (
     <Button
@@ -143,8 +147,9 @@ export function PublicHeader(props: PublicHeaderProps) {
       </Link>
     )
   }
-  if (loading || authPending)
+  if (loading || authPending) {
     authContent = <Skeleton className='h-8 w-20 rounded-lg' />
+  }
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20)
