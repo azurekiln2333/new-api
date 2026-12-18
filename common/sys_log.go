@@ -39,6 +39,7 @@ func (w currentLogWriter) Write(p []byte) (int, error) {
 }
 
 func SysLog(s string) {
+	appendSystemLog("info", s)
 	t := time.Now()
 	LogWriterMu.RLock()
 	_, _ = fmt.Fprintf(gin.DefaultWriter, "[SYS] %v | %s \n", t.Format("2006/01/02 - 15:04:05"), s)
@@ -46,6 +47,7 @@ func SysLog(s string) {
 }
 
 func SysError(s string) {
+	appendSystemLog("error", s)
 	t := time.Now()
 	LogWriterMu.RLock()
 	_, _ = fmt.Fprintf(gin.DefaultErrorWriter, "[SYS] %v | %s \n", t.Format("2006/01/02 - 15:04:05"), s)
@@ -53,6 +55,7 @@ func SysError(s string) {
 }
 
 func FatalLog(v ...any) {
+	appendSystemLog("fatal", fmt.Sprint(v...))
 	t := time.Now()
 	LogWriterMu.RLock()
 	_, _ = fmt.Fprintf(gin.DefaultErrorWriter, "[FATAL] %v | %v \n", t.Format("2006/01/02 - 15:04:05"), v)

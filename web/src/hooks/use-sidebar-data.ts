@@ -24,6 +24,7 @@ import {
   FileText,
   Fingerprint,
   FlaskConical,
+  Gauge,
   Image,
   Key,
   LayoutDashboard,
@@ -189,6 +190,20 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                   title: t('Security audit'),
                   url: '/security-audit',
                   icon: ShieldCheck,
+                  requiredRole: ROLE.ADMIN,
+                },
+              ]
+            : []),
+          ...(user &&
+          user.role >= ROLE.ADMIN &&
+          (hasPermission(user, 'ops', 'dashboard') ||
+            hasPermission(user, 'ops', 'system_logs') ||
+            hasPermission(user, 'ops', 'alert_rules'))
+            ? [
+                {
+                  title: t('Ops monitoring'),
+                  url: '/ops-monitor',
+                  icon: Gauge,
                   requiredRole: ROLE.ADMIN,
                 },
               ]

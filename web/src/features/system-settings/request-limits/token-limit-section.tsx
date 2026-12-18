@@ -32,8 +32,13 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 
-import { SettingsForm } from '../components/settings-form-layout'
+import {
+  SettingsForm,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
@@ -41,6 +46,7 @@ import { useUpdateOption } from '../hooks/use-update-option'
 const tokenLimitSchema = z.object({
   token_setting: z.object({
     max_user_tokens: z.number().min(1),
+    public_usage_enabled: z.boolean(),
   }),
 })
 
@@ -49,6 +55,7 @@ type TokenLimitFormInput = z.input<typeof tokenLimitSchema>
 
 type NormalizedTokenLimitValues = {
   'token_setting.max_user_tokens': number
+  'token_setting.public_usage_enabled': boolean
 }
 
 type TokenLimitSectionProps = {
@@ -60,6 +67,7 @@ const buildFormDefaults = (
 ): TokenLimitFormInput => ({
   token_setting: {
     max_user_tokens: defaults['token_setting.max_user_tokens'],
+    public_usage_enabled: defaults['token_setting.public_usage_enabled'],
   },
 })
 
@@ -67,6 +75,8 @@ const normalizeFormValues = (
   values: TokenLimitFormValues
 ): NormalizedTokenLimitValues => ({
   'token_setting.max_user_tokens': values.token_setting.max_user_tokens,
+  'token_setting.public_usage_enabled':
+    values.token_setting.public_usage_enabled,
 })
 
 export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
@@ -88,6 +98,13 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
     const value = normalized[key]
     if (value !== defaultValues[key]) {
       await updateOption.mutateAsync({ key, value })
+    }
+    const publicUsage = values.token_setting.public_usage_enabled
+    if (publicUsage !== defaultValues['token_setting.public_usage_enabled']) {
+      await updateOption.mutateAsync({
+        key: 'token_setting.public_usage_enabled',
+        value: publicUsage,
+      })
     }
   }
 
@@ -122,6 +139,31 @@ export function TokenLimitSection({ defaultValues }: TokenLimitSectionProps) {
                     'Maximum number of tokens each user can create. Default 1000. Setting too large may affect performance.'
                   )}
                 </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='token_setting.public_usage_enabled'
+            render={({ field }) => (
+              <FormItem>
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Enable public key usage lookup')}</FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Lets anyone view a single API key’s quota, expiry and recent usage at /key-usage without signing in.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
                 <FormMessage />
               </FormItem>
             )}
