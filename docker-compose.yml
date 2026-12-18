@@ -20,7 +20,7 @@ x-logging: &default-logging  # 容器日志轮转：单个文件最大 10MB，�
 
 services:
   new-api:
-    image: calciumion/new-api:latest
+    image: ${NEW_API_IMAGE:-ghcr.io/azurekiln2333/new-api:latest}
     container_name: new-api
     restart: always
     logging: *default-logging
