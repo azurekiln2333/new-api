@@ -24,6 +24,9 @@ import (
 func setupAdminUserTest(t *testing.T) (*model.User, service.AuthIdentity, *model.User) {
 	t.Helper()
 	operator, identity := setupSecurityEnrollmentTest(t)
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
 	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
 	require.NoError(t, authz.Init(model.DB))
 	require.NoError(t, model.DB.Model(operator).Update("role", common.RoleRootUser).Error)

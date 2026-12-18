@@ -266,7 +266,13 @@ export function useUsersColumns(): ColumnDef<User>[] {
           return <span className='text-sm'>{t(roleConfig.labelKey)}</span>
         },
         filterFn: (row, id, value) => {
-          return value.includes(String(normalizeRole(row.getValue(id) as number)))
+          return value.includes(
+            String(normalizeRole(row.getValue(id) as number))
+          )
+        },
+        enableSorting: false,
+        size: 120,
+        meta: { mobileOrder: 20 },
       },
       {
         id: 'invite_info',

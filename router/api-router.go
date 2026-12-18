@@ -502,7 +502,9 @@ func SetApiRouter(router *gin.Engine) {
 			handleSessionPermissionRoute(systemInfoRoute, http.MethodPost, "/instances/:node_name/edge-disable", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetEdgeNodeInstanceDisabled)
 		}
 
-		dataRoute := apiRouter.Group("/data", middleware.AdminAuth())
+		// Cache-disabling runs before AdminAuth so a rejected request still carries
+		// the no-store headers that keep a dashboard payload out of caches.
+		dataRoute := apiRouter.Group("/data", middleware.DisableCache(), middleware.AdminAuth())
 		handlePermissionRoute(dataRoute, http.MethodGet, "/perf-metrics/summary", authz.LogRead, middleware.DisableCache(), controller.GetDashboardPerfMetricsSummary)
 		handlePermissionRoute(dataRoute, http.MethodGet, "/", authz.LogRead, controller.GetAllQuotaDates)
 		handlePermissionRoute(dataRoute, http.MethodGet, "/users", authz.LogRead, controller.GetQuotaDatesByUser)
