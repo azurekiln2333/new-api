@@ -28,7 +28,10 @@ export const Route = createFileRoute(
   '/_authenticated/system-settings/auth/$section'
 )({
   beforeLoad: ({ params, location }) => {
-    if (params.section === 'oauth-domains' || params.section === 'custom-oauth') {
+    if (
+      params.section === 'oauth-domains' ||
+      params.section === 'custom-oauth'
+    ) {
       throw redirect({
         to: '/system-settings/auth/$section',
         params: { section: 'oauth' },

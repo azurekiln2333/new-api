@@ -110,9 +110,8 @@ type GroupRatioVisualEditorProps = {
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
   groupSpecialUsableGroup: string
-  // Saved labels and descriptions, so a preview keeps the values its draft omits.
+  // Saved labels, so a preview keeps the values its draft omits.
   savedUserUsableGroups?: string
-  savedGroupDescriptions?: string
   onChange: (field: string, value: string) => void
 }
 
@@ -426,7 +425,6 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   maxTokenAutoGroupsField,
   groupSpecialUsableGroup,
   savedUserUsableGroups = userUsableGroups,
-  savedGroupDescriptions = groupDescriptions,
   onChange,
 }: GroupRatioVisualEditorProps) {
   const { t, i18n } = useTranslation()
@@ -721,21 +719,22 @@ function GroupPricingTable({
     ) => {
       // Each column writes only the option(s) it changes. A rename moves the
       // row's keys in every map, so it writes all of them.
-      const fields: Array<keyof GroupPricingPayload> =
-        field === 'name'
-          ? [
-              'GroupRatio',
-              'UserUsableGroups',
-              'TopupGroupRatio',
-              'GroupDescriptions',
-            ]
-          : field === 'ratio'
-            ? ['GroupRatio']
-            : field === 'topupRatio'
-              ? ['TopupGroupRatio']
-              : field === 'selectable'
-                ? ['UserUsableGroups', 'GroupDescriptions']
-                : ['GroupDescriptions']
+      const fieldsForField: Record<
+        Exclude<keyof GroupPricingRow, '_id'>,
+        Array<keyof GroupPricingPayload>
+      > = {
+        name: [
+          'GroupRatio',
+          'UserUsableGroups',
+          'TopupGroupRatio',
+          'GroupDescriptions',
+        ],
+        ratio: ['GroupRatio'],
+        topupRatio: ['TopupGroupRatio'],
+        selectable: ['UserUsableGroups', 'GroupDescriptions'],
+        description: ['GroupDescriptions'],
+      }
+      const fields = fieldsForField[field]
       emitRows(
         rows.map((row) => (row._id === id ? { ...row, [field]: value } : row)),
         levels,
@@ -791,7 +790,12 @@ function GroupPricingTable({
       emitRows(
         rows.filter((row) => row._id !== id),
         levels,
-        ['GroupRatio', 'UserUsableGroups', 'TopupGroupRatio', 'GroupDescriptions']
+        [
+          'GroupRatio',
+          'UserUsableGroups',
+          'TopupGroupRatio',
+          'GroupDescriptions',
+        ]
       )
     },
     [emitRows, rows, levels]
@@ -1126,7 +1130,9 @@ function GroupLevelPreview({
   // are not table rows, but they must stay selectable so their inherited
   // result can be checked.
   const previewOptions = useMemo(
-    () => [...new Set([...options, ...Object.keys(parseLevelMap(groupLevels))])],
+    () => [
+      ...new Set([...options, ...Object.keys(parseLevelMap(groupLevels))]),
+    ],
     [options, groupLevels]
   )
   const draft = useMemo(() => {
@@ -1145,7 +1151,14 @@ function GroupLevelPreview({
       // filter and rank inheritance it applies to the saved options.
       group_ratio: ratioMap,
     }
-  }, [previewGroup, groupRatio, userUsableGroups, groupDescriptions, groupLevels, specialGroups])
+  }, [
+    previewGroup,
+    groupRatio,
+    userUsableGroups,
+    groupDescriptions,
+    groupLevels,
+    specialGroups,
+  ])
   const preview = useMutation({
     mutationFn: async (request: typeof draft) => {
       const response = await api.post<{
@@ -1174,14 +1187,20 @@ function GroupLevelPreview({
       previewLabels.set(group, label.trim())
     }
   }
-  const ruleLabels = describeSpecialRules(draft.special_groups, draft.user_group)
+  const ruleLabels = describeSpecialRules(
+    draft.special_groups,
+    draft.user_group
+  )
   for (const [group, label] of ruleLabels) {
     previewLabels.set(group, label.trim())
   }
   // The server returns the resolved label map, so draft and saved state are
   // already consistent there; the local maps only fill groups outside it.
   const previewText = (preview.data?.groups ?? [])
-    .map((group) => preview.data?.descriptions?.[group] || previewLabels.get(group) || group)
+    .map(
+      (group) =>
+        preview.data?.descriptions?.[group] || previewLabels.get(group) || group
+    )
     .join(', ')
   // A result stays visible only while the draft it was computed from is intact.
   const previewCurrent = useMemo(() => {
@@ -1203,7 +1222,10 @@ function GroupLevelPreview({
       <CardContent className='flex flex-wrap items-center gap-2'>
         <Combobox
           aria-label={t('Select user group to preview')}
-          options={previewOptions.map((group) => ({ value: group, label: group }))}
+          options={previewOptions.map((group) => ({
+            value: group,
+            label: group,
+          }))}
           value={previewGroup}
           onValueChange={(value) => {
             setPreviewGroup(value)

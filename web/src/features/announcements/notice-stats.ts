@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
-import { createServerError, requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 export interface NoticeStats {
   notice_hash: string
@@ -95,7 +98,10 @@ export async function markNoticeRead(
     { notice_hash: noticeHash },
     { signal, skipAuthRefresh: true }
   )
-  return validateNoticeStats(requireServerSuccess(response.data).data, noticeHash)
+  return validateNoticeStats(
+    requireServerSuccess(response.data).data,
+    noticeHash
+  )
 }
 
 export async function setNoticeLike(
@@ -115,5 +121,8 @@ export async function setNoticeLike(
         signal,
         skipAuthRefresh: true,
       })
-  return validateNoticeStats(requireServerSuccess(response.data).data, noticeHash)
+  return validateNoticeStats(
+    requireServerSuccess(response.data).data,
+    noticeHash
+  )
 }

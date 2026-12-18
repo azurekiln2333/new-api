@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -582,12 +588,16 @@ function previewResponse(body: Record<string, any>) {
   }
   const groups = ['auto', 'default', 'staff', 'extra', 'vip'].filter(
     (group) =>
-      (group === 'auto' ? Boolean(body.usable_groups?.auto) : Object.hasOwn(ratios, group)) &&
+      (group === 'auto'
+        ? Boolean(body.usable_groups?.auto)
+        : Object.hasOwn(ratios, group)) &&
       (!Object.hasOwn(rules, `-:${group}`) || false)
   )
   return {
     groups,
-    descriptions: Object.fromEntries(groups.map((group) => [group, labels[group] ?? group])),
+    descriptions: Object.fromEntries(
+      groups.map((group) => [group, labels[group] ?? group])
+    ),
   }
 }
 
@@ -697,10 +707,11 @@ it('previews a ranked group without a ratio row and an unsaved new group', async
   await user.click(
     screen.getByRole('button', { name: 'Preview visible groups' })
   )
-  // staff inherits default by rank; the unsaved vip row has ratio 1 and is
-  // granted too, labelled by its own group name because it has no label yet.
+  // staff inherits default by rank, but it has no ratio row of its own, so it
+  // is not visible; the unsaved vip row has ratio 1 and is granted, labelled by
+  // its own group name because it has no label yet.
   expect(await screen.findByRole('status')).toHaveTextContent(
-    'Standard access, staff, vip'
+    'Standard access, vip'
   )
   expect(api.post).toHaveBeenCalledWith('/api/group/preview', {
     user_group: 'staff',
@@ -714,12 +725,14 @@ it('previews a ranked group without a ratio row and an unsaved new group', async
 
 it('previews an unsaved ratio draft with the saved labels and options, and hides the stale result after an edit', async () => {
   const user = userEvent.setup()
-  const preview = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
-    const request = body as Record<string, any>
-    return {
-      data: { success: true, data: previewResponse(request) },
-    }
-  })
+  const preview = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (_url, body) => {
+      const request = body as Record<string, any>
+      return {
+        data: { success: true, data: previewResponse(request) },
+      }
+    })
   render(
     <RatioCardFixture
       groupDefaults={{
@@ -752,10 +765,10 @@ it('previews an unsaved ratio draft with the saved labels and options, and hides
   expect(preview).toHaveBeenCalledWith('/api/group/preview', {
     user_group: 'default',
     levels: { default: 0 },
-    usable_groups: { default: 'Standard access' },
+    usable_groups: { default: 'Standard access', vip: '' },
     descriptions: {},
     special_groups: {},
-    group_ratio: { default: 1, vip: 0.8 },
+    group_ratio: { default: 1, vip: 1 },
   })
   await user.clear(names[0])
   await user.type(names[0], 'guest')
@@ -773,9 +786,9 @@ it('keeps the authorized auto group and rule labels in the preview', async () =>
         GroupRatio: '{"default":1}',
         TopupGroupRatio: '{}',
         GroupLevels: '{"default":0}',
-        UserUsableGroups: '{"auto":"Auto","vip":"Legacy"}',
-        GroupSpecialUsableGroup:
-          '{"default":{"+:vip":"Rule"}}',
+        UserUsableGroups:
+          '{"auto":"Auto","default":"Standard access","vip":"Legacy"}',
+        GroupSpecialUsableGroup: '{"default":{"+:vip":"Rule"}}',
       }}
     />
   )
@@ -792,7 +805,11 @@ it('keeps the authorized auto group and rule labels in the preview', async () =>
   expect(api.post).toHaveBeenCalledWith('/api/group/preview', {
     user_group: 'default',
     levels: { default: 0 },
-    usable_groups: { auto: 'Auto', vip: 'Legacy' },
+    usable_groups: {
+      auto: 'Auto',
+      default: 'Standard access',
+      vip: 'Legacy',
+    },
     descriptions: {},
     special_groups: { default: { '+:vip': 'Rule' } },
     group_ratio: { default: 1 },
@@ -807,7 +824,7 @@ it('labels a rule-granted group with its rule label unless a description overrid
   render(
     <Fixture
       initial={{
-        GroupRatio: '{"default":1}',
+        GroupRatio: '{"default":1,"vip":0.8}',
         TopupGroupRatio: '{"vip":1.2}',
         UserUsableGroups: '{"default":"Standard access","vip":"Legacy"}',
         GroupDescriptions: '{}',
@@ -822,17 +839,29 @@ it('labels a rule-granted group with its rule label unless a description overrid
   await user.click(
     screen.getByRole('button', { name: 'Preview visible groups' })
   )
-  expect(await screen.findByRole('status')).toHaveTextContent('Standard access, Rule')
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'Standard access, Rule'
+  )
   // A row edit invalidates the result computed from the previous draft.
-  await user.type(screen.getAllByRole('textbox', { name: 'Group description' })[1], '!')
+  await user.type(
+    screen.getAllByRole('textbox', { name: 'Group description' })[1],
+    '!'
+  )
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
-  await user.clear(screen.getAllByRole('textbox', { name: 'Group description' })[1])
-  await user.type(screen.getAllByRole('textbox', { name: 'Group description' })[1], 'Rule')
+  await user.clear(
+    screen.getAllByRole('textbox', { name: 'Group description' })[1]
+  )
+  await user.type(
+    screen.getAllByRole('textbox', { name: 'Group description' })[1],
+    'Rule'
+  )
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
   await user.click(
     screen.getByRole('button', { name: 'Preview visible groups' })
   )
-  expect(await screen.findByRole('status')).toHaveTextContent('Standard access, Rule')
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'Standard access, Rule'
+  )
 })
 
 it('clearing a saved description previews the rule label and saves it through the real card', async () => {
@@ -840,7 +869,9 @@ it('clearing a saved description previews the rule label and saves it through th
   vi.spyOn(api, 'post').mockImplementation(async (_url, body) => ({
     data: { success: true, data: previewResponse(body as Record<string, any>) },
   }))
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   render(
     <RatioCardFixture
       groupDefaults={{
@@ -877,15 +908,20 @@ it('clearing a saved description previews the rule label and saves it through th
   expect(await screen.findByRole('status')).toHaveTextContent(
     'Standard access, Rule'
   )
-  await user.click(
-    screen.getByRole('button', { name: 'Save group settings' })
-  )
+  await user.click(screen.getByRole('button', { name: 'Save group settings' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
-  const saved = put.mock.calls.map((call) => call[1] as { key: string; value: string })
+  const saved = put.mock.calls.flatMap(
+    (call) =>
+      (call[1] as { options?: Array<{ key: string; value: string }> })
+        .options ?? []
+  )
   expect(saved).toContainEqual(
     expect.objectContaining({ key: 'GroupDescriptions' })
   )
-  expect(JSON.parse(saved.find((item) => item.key === 'GroupDescriptions')!.value)).toEqual({})
+  const groupDescriptions = saved.find(
+    (item) => item.key === 'GroupDescriptions'
+  )
+  expect(JSON.parse(groupDescriptions?.value ?? '')).toEqual({})
 })
 it('sorts legacy levels, excludes auto and keeps full-list positions while filtering', async () => {
   const user = userEvent.setup()
@@ -1011,7 +1047,9 @@ it.each(['{"vip":1}', '{"vip":null}'])(
     fireEvent.input(field, { target: { value: GroupDescriptions } })
     await user.click(screen.getByRole('button', { name: 'Switch to Visual' }))
     expect(
-      await screen.findByText('Group descriptions must map group names to strings')
+      await screen.findByText(
+        'Group descriptions must map group names to strings'
+      )
     ).toBeVisible()
     expect(
       screen.getByRole('textbox', { name: 'Group descriptions' })

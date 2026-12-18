@@ -25,8 +25,8 @@ import ru from '@/i18n/locales/ru.json'
 import viLocale from '@/i18n/locales/vi.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 import zhCN from '@/i18n/locales/zh.json'
-import { getFreshAuthHeaders } from '@/lib/auth-session'
 import { api } from '@/lib/api'
+import { getFreshAuthHeaders } from '@/lib/auth-session'
 import { useAuthStore } from '@/stores/auth-store'
 import { useNotificationStore } from '@/stores/notification-store'
 
@@ -123,7 +123,9 @@ function NotificationCenter() {
 
 function scrollNotice(scrollTop: number) {
   const viewport = screen.getByRole('region', { name: 'Notice content' })
-  if (!(viewport instanceof HTMLElement)) throw new Error('Missing notice viewport')
+  if (!(viewport instanceof HTMLElement)) {
+    throw new Error('Missing notice viewport')
+  }
   Object.defineProperties(viewport, {
     clientHeight: { configurable: true, value: 200 },
     scrollHeight: { configurable: true, value: 1000 },
@@ -138,9 +140,9 @@ beforeEach(() => {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  digest = vi.fn().mockResolvedValue(
-    Uint8Array.from({ length: 32 }, () => 170).buffer
-  )
+  digest = vi
+    .fn()
+    .mockResolvedValue(Uint8Array.from({ length: 32 }, () => 170).buffer)
   vi.stubGlobal('crypto', { subtle: { digest } })
   signIn()
   useNotificationStore.setState({
@@ -186,8 +188,12 @@ test('only reaching the notice bottom records one revision-bound read without ch
   expect(screen.getByText('Notice read')).toBeVisible()
   scrollNotice(800)
   expect(post).toHaveBeenCalledTimes(1)
-  expect(useNotificationStore.getState().lastReadNotice).toBe('Previously acknowledged notice')
-  expect(useNotificationStore.getState().readAnnouncementKeys).toEqual(['id:17'])
+  expect(useNotificationStore.getState().lastReadNotice).toBe(
+    'Previously acknowledged notice'
+  )
+  expect(useNotificationStore.getState().readAnnouncementKeys).toEqual([
+    'id:17',
+  ])
   const region = screen.getByRole('region', { name: 'Notice content' })
   const activity = screen.getByRole('group', { name: 'Notice activity' })
   expect(region).not.toContainElement(activity)
@@ -210,10 +216,9 @@ test('reopening the same notice in StrictMode preserves its read badge and count
   expect(await screen.findByRole('img', { name: 'Reads: 13' })).toBeVisible()
   await waitFor(() => {
     expect(screen.getByText('Notice read')).toBeVisible()
-    expect(screen.getByRole('group', { name: 'Notice activity' })).toHaveAttribute(
-      'aria-busy',
-      'false'
-    )
+    expect(
+      screen.getByRole('group', { name: 'Notice activity' })
+    ).toHaveAttribute('aria-busy', 'false')
   })
   expect(post).toHaveBeenCalledTimes(1)
   expect(post).toHaveBeenCalledWith(
@@ -252,10 +257,9 @@ test('reopening the same notice in StrictMode preserves its read badge and count
   expect(like).toHaveTextContent(/^3$/)
   expect(like).toHaveAttribute('aria-pressed', 'false')
   expect(like).toBeEnabled()
-  expect(screen.getByRole('group', { name: 'Notice activity' })).toHaveAttribute(
-    'aria-busy',
-    'false'
-  )
+  expect(
+    screen.getByRole('group', { name: 'Notice activity' })
+  ).toHaveAttribute('aria-busy', 'false')
   expect(post).toHaveBeenCalledTimes(1)
 })
 
@@ -280,36 +284,54 @@ test('the shared preflight refresh finishes before sending a write for the same 
   const user = userEvent.setup()
   const { post } = mockStats()
   let finishRefresh!: (headers: Record<string, string>) => void
-  vi.mocked(getFreshAuthHeaders).mockImplementationOnce(() =>
-    new Promise((resolve) => { finishRefresh = resolve })
+  vi.mocked(getFreshAuthHeaders).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = resolve
+      })
   )
   renderNotice()
   await user.click(await screen.findByRole('button', { name: 'Like notice' }))
   expect(post).not.toHaveBeenCalled()
-  await act(async () => finishRefresh({ Authorization: 'Bearer refreshed-test-access' }))
+  await act(async () =>
+    finishRefresh({ Authorization: 'Bearer refreshed-test-access' })
+  )
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
-  expect(await screen.findByRole('button', { name: 'Unlike notice' })).toHaveAttribute('aria-pressed', 'true')
+  expect(
+    await screen.findByRole('button', { name: 'Unlike notice' })
+  ).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('switching accounts during preflight refresh cancels rather than writing with the new identity', async () => {
   const user = userEvent.setup()
   const { get, post } = mockStats()
   let finishRefresh!: (headers: Record<string, string>) => void
-  vi.mocked(getFreshAuthHeaders).mockImplementationOnce(() =>
-    new Promise((resolve) => { finishRefresh = resolve })
+  vi.mocked(getFreshAuthHeaders).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = resolve
+      })
   )
   renderNotice()
   await user.click(await screen.findByRole('button', { name: 'Like notice' }))
-  get.mockResolvedValue({ data: { success: true, data: { ...initialStats, likes: 8 } } })
+  get.mockResolvedValue({
+    data: { success: true, data: { ...initialStats, likes: 8 } },
+  })
   act(() => signIn(8, 'new-preflight-session'))
-  await act(async () => finishRefresh({ Authorization: 'Bearer ignored-test-access' }))
-  expect(await screen.findByRole('button', { name: 'Like notice' })).toHaveTextContent('8')
+  await act(async () =>
+    finishRefresh({ Authorization: 'Bearer ignored-test-access' })
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Like notice' })
+  ).toHaveTextContent('8')
   expect(post).not.toHaveBeenCalled()
 })
 
 test('the HTTP fallback hashes the same trimmed UTF-8 notice as SHA-256', async () => {
   vi.stubGlobal('crypto', {})
-  expect(await hashNotice('  hello\n')).toBe('2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824')
+  expect(await hashNotice('  hello\n')).toBe(
+    '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
+  )
 })
 
 test('anonymous viewers see aggregate counts but cannot write or inherit another reader status', async () => {
@@ -322,7 +344,9 @@ test('anonymous viewers see aggregate counts but cannot write or inherit another
   renderNotice()
   expect(await screen.findByRole('img', { name: 'Reads: 12' })).toBeVisible()
   expect(screen.getByRole('img', { name: 'Likes: 3' })).toBeVisible()
-  expect(screen.queryByRole('button', { name: /Like notice|Unlike notice/ })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: /Like notice|Unlike notice/ })
+  ).not.toBeInTheDocument()
   expect(screen.queryByText('Notice read')).not.toBeInTheDocument()
   scrollNotice(800)
   expect(get).toHaveBeenCalled()
@@ -334,7 +358,12 @@ test('liking by keyboard is independent of reading, disables overlapping writes,
   const user = userEvent.setup()
   const { post, remove } = mockStats()
   let finishLike!: (response: Reply) => void
-  post.mockImplementationOnce(() => new Promise<Reply>((resolve) => { finishLike = resolve }))
+  post.mockImplementationOnce(
+    () =>
+      new Promise<Reply>((resolve) => {
+        finishLike = resolve
+      })
+  )
   renderNotice()
   const like = await screen.findByRole('button', { name: 'Like notice' })
   like.focus()
@@ -351,19 +380,27 @@ test('liking by keyboard is independent of reading, disables overlapping writes,
     { signal: expect.any(AbortSignal), skipAuthRefresh: true }
   )
   expect(screen.queryByText('Notice read')).not.toBeInTheDocument()
-  await act(async () => finishLike({ data: { success: true, data: { ...initialStats, likes: 4, liked_by_me: true } } }))
+  await act(async () =>
+    finishLike({
+      data: {
+        success: true,
+        data: { ...initialStats, likes: 4, liked_by_me: true },
+      },
+    })
+  )
   await waitFor(() => expect(unlike).toBeEnabled())
   unlike.focus()
   await user.keyboard(' ')
-  await waitFor(() => expect(remove).toHaveBeenCalledWith(
-    '/api/notice/like',
-    {
+  await waitFor(() =>
+    expect(remove).toHaveBeenCalledWith('/api/notice/like', {
       data: { notice_hash: revision },
       signal: expect.any(AbortSignal),
       skipAuthRefresh: true,
-    }
-  ))
-  expect(await screen.findByRole('button', { name: 'Like notice' })).toHaveAttribute('aria-pressed', 'false')
+    })
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Like notice' })
+  ).toHaveAttribute('aria-pressed', 'false')
   expect(screen.getByRole('img', { name: 'Reads: 12' })).toBeVisible()
 })
 
@@ -403,7 +440,9 @@ test.each(['read', 'like'] as const)(
     await waitFor(() => {
       for (const activity of activities) {
         expect(activity).toHaveAttribute('aria-busy', 'true')
-        const like = within(activity).getByRole('button', { name: 'Like notice' })
+        const like = within(activity).getByRole('button', {
+          name: 'Like notice',
+        })
         expect(like).toBeEnabled()
         expect(like).toHaveAttribute('aria-busy', 'false')
       }
@@ -431,10 +470,16 @@ test.each(['read', 'like'] as const)(
 
     // Each endpoint returns a snapshot from before the other write completed.
     const readReply: Reply = {
-      data: { success: true, data: { ...initialStats, reads: 13, read_by_me: true } },
+      data: {
+        success: true,
+        data: { ...initialStats, reads: 13, read_by_me: true },
+      },
     }
     const likeReply: Reply = {
-      data: { success: true, data: { ...initialStats, likes: 4, liked_by_me: true } },
+      data: {
+        success: true,
+        data: { ...initialStats, likes: 4, liked_by_me: true },
+      },
     }
     await act(async () => {
       if (finishesFirst === 'read') finishRead(readReply)
@@ -461,7 +506,9 @@ test.each(['read', 'like'] as const)(
           expect(
             within(activity).getByRole('img', { name: 'Reads: 12' })
           ).toBeVisible()
-          expect(within(activity).queryByText('Notice read')).not.toBeInTheDocument()
+          expect(
+            within(activity).queryByText('Notice read')
+          ).not.toBeInTheDocument()
         }
       }
     })
@@ -500,7 +547,9 @@ test('a rejected like rolls back the visible count and leaves a keyboard-operabl
   expect(retry).toHaveTextContent('3')
   retry.focus()
   await user.keyboard('{Enter}')
-  expect(await screen.findByRole('button', { name: 'Unlike notice' })).toHaveTextContent('4')
+  expect(
+    await screen.findByRole('button', { name: 'Unlike notice' })
+  ).toHaveTextContent('4')
 })
 
 test('a rejected pending like rolls back only likes after a concurrent read succeeds', async () => {
@@ -565,10 +614,9 @@ test('a rejected pending like rolls back only likes after a concurrent read succ
     expect(like).toBeEnabled()
     expect(screen.getByRole('img', { name: 'Reads: 13' })).toBeVisible()
     expect(screen.getByText('Notice read')).toBeVisible()
-    expect(screen.getByRole('group', { name: 'Notice activity' })).toHaveAttribute(
-      'aria-busy',
-      'false'
-    )
+    expect(
+      screen.getByRole('group', { name: 'Notice activity' })
+    ).toHaveAttribute('aria-busy', 'false')
   })
   expect(post).toHaveBeenCalledTimes(2)
 })
@@ -580,7 +628,9 @@ test('a failed read is retried only by the explicit retry action, not by another
   renderNotice()
   await screen.findByRole('img', { name: 'Reads: 12' })
   scrollNotice(800)
-  const retry = await screen.findByRole('button', { name: 'Retry marking as read' })
+  const retry = await screen.findByRole('button', {
+    name: 'Retry marking as read',
+  })
   expect(screen.getByRole('img', { name: 'Reads: 12' })).toBeVisible()
   scrollNotice(800)
   expect(post).toHaveBeenCalledTimes(1)
@@ -593,11 +643,21 @@ test('a notice edit hides the old revision immediately and ignores an older pend
   const user = userEvent.setup()
   const { get, post } = mockStats()
   let finishLike!: (response: Reply) => void
-  post.mockImplementationOnce(() => new Promise<Reply>((resolve) => { finishLike = resolve }))
+  post.mockImplementationOnce(
+    () =>
+      new Promise<Reply>((resolve) => {
+        finishLike = resolve
+      })
+  )
   const view = renderNotice()
   await user.click(await screen.findByRole('button', { name: 'Like notice' }))
   digest.mockResolvedValue(Uint8Array.from({ length: 32 }, () => 187).buffer)
-  get.mockResolvedValue({ data: { success: true, data: { ...initialStats, notice_hash: nextRevision, reads: 2, likes: 0 } } })
+  get.mockResolvedValue({
+    data: {
+      success: true,
+      data: { ...initialStats, notice_hash: nextRevision, reads: 2, likes: 0 },
+    },
+  })
   view.rerender(
     <StrictMode>
       <QueryClientProvider client={client}>
@@ -605,42 +665,82 @@ test('a notice edit hides the old revision immediately and ignores an older pend
       </QueryClientProvider>
     </StrictMode>
   )
-  expect(screen.queryByRole('img', { name: 'Reads: 12' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('img', { name: 'Reads: 12' })
+  ).not.toBeInTheDocument()
   expect(await screen.findByRole('img', { name: 'Reads: 2' })).toBeVisible()
-  await act(async () => finishLike({ data: { success: true, data: { ...initialStats, likes: 4, liked_by_me: true } } }))
-  expect(screen.getByRole('button', { name: 'Like notice' })).toHaveTextContent('0')
-  expect(screen.queryByRole('button', { name: 'Unlike notice' })).not.toBeInTheDocument()
+  await act(async () =>
+    finishLike({
+      data: {
+        success: true,
+        data: { ...initialStats, likes: 4, liked_by_me: true },
+      },
+    })
+  )
+  expect(screen.getByRole('button', { name: 'Like notice' })).toHaveTextContent(
+    '0'
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Unlike notice' })
+  ).not.toBeInTheDocument()
 })
 
 test('switching readers while a like is pending never exposes the previous reader state', async () => {
   const user = userEvent.setup()
   const { get, post } = mockStats()
   let finishLike!: (response: Reply) => void
-  post.mockImplementationOnce(() => new Promise<Reply>((resolve) => { finishLike = resolve }))
+  post.mockImplementationOnce(
+    () =>
+      new Promise<Reply>((resolve) => {
+        finishLike = resolve
+      })
+  )
   renderNotice()
   await user.click(await screen.findByRole('button', { name: 'Like notice' }))
-  get.mockResolvedValue({ data: { success: true, data: { ...initialStats, reads: 21, likes: 8 } } })
+  get.mockResolvedValue({
+    data: { success: true, data: { ...initialStats, reads: 21, likes: 8 } },
+  })
   act(() => signIn(8, 'another-session'))
   expect(await screen.findByRole('img', { name: 'Reads: 21' })).toBeVisible()
-  await act(async () => finishLike({ data: { success: true, data: { ...initialStats, likes: 4, liked_by_me: true } } }))
-  expect(screen.getByRole('button', { name: 'Like notice' })).toHaveTextContent('8')
+  await act(async () =>
+    finishLike({
+      data: {
+        success: true,
+        data: { ...initialStats, likes: 4, liked_by_me: true },
+      },
+    })
+  )
+  expect(screen.getByRole('button', { name: 'Like notice' })).toHaveTextContent(
+    '8'
+  )
   act(() => useAuthStore.getState().auth.reset())
-  expect(screen.queryByRole('button', { name: /Like notice|Unlike notice/ })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: /Like notice|Unlike notice/ })
+  ).not.toBeInTheDocument()
 })
 
-test.each(['inactive', 'empty', 'loading'])('%s notice makes no stats or interaction request', async (state) => {
-  const { get, post, remove } = mockStats()
-  render(
-    <QueryClientProvider client={client}>
-      <NoticePanel notice={state === 'empty' ? '  ' : 'Service notice'} active={state !== 'inactive'} loading={state === 'loading'} />
-    </QueryClientProvider>
-  )
-  await act(async () => undefined)
-  expect(get).not.toHaveBeenCalled()
-  expect(post).not.toHaveBeenCalled()
-  expect(remove).not.toHaveBeenCalled()
-  expect(screen.queryByRole('button', { name: /Like notice|Unlike notice/ })).not.toBeInTheDocument()
-})
+test.each(['inactive', 'empty', 'loading'])(
+  '%s notice makes no stats or interaction request',
+  async (state) => {
+    const { get, post, remove } = mockStats()
+    render(
+      <QueryClientProvider client={client}>
+        <NoticePanel
+          notice={state === 'empty' ? '  ' : 'Service notice'}
+          active={state !== 'inactive'}
+          loading={state === 'loading'}
+        />
+      </QueryClientProvider>
+    )
+    await act(async () => undefined)
+    expect(get).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('button', { name: /Like notice|Unlike notice/ })
+    ).not.toBeInTheDocument()
+  }
+)
 
 test.each([false, true])(
   'the mounted Notice host refreshes cached A to published B before querying or writing B (body retry: %s)',
@@ -657,7 +757,9 @@ test.each([false, true])(
       read_by_me: false,
       liked_by_me: false,
     }
-    let finishBody!: (response: { data: { success: true; data: string } }) => void
+    let finishBody!: (response: {
+      data: { success: true; data: string }
+    }) => void
     let rejectBody!: (error: Error) => void
     let bodyFetches = 0
     let statsFetches = 0
@@ -701,10 +803,16 @@ test.each([false, true])(
     const trigger = screen.getByRole('button', { name: 'Notifications' })
     expect(get).not.toHaveBeenCalled()
     await user.click(trigger)
-    expect(await screen.findByText('Notice activity is unavailable')).toBeVisible()
+    expect(
+      await screen.findByText('Notice activity is unavailable')
+    ).toBeVisible()
     expect(screen.getByText(oldBody)).toBeVisible()
-    expect(screen.queryByRole('img', { name: /^Reads:/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Like notice' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('img', { name: /^Reads:/ })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Like notice' })
+    ).not.toBeInTheDocument()
     expect(bodyFetches).toBe(0)
     expect(statsFetches).toBe(1)
     expect(post).not.toHaveBeenCalled()
@@ -712,27 +820,39 @@ test.each([false, true])(
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(bodyFetches).toBe(1))
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
-    expect(screen.getByRole('group', { name: 'Notice activity' })).toHaveAttribute('aria-busy', 'true')
+    expect(
+      screen.getByRole('group', { name: 'Notice activity' })
+    ).toHaveAttribute('aria-busy', 'true')
     expect(statsFetches).toBe(1)
     expect(post).not.toHaveBeenCalled()
     if (failFirstBodyFetch) {
       await act(async () => rejectBody(new Error('Notice content unavailable')))
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+      )
       expect(screen.getByText(oldBody)).toBeVisible()
-      expect(screen.queryByRole('img', { name: /^Reads:/ })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('img', { name: /^Reads:/ })
+      ).not.toBeInTheDocument()
       expect(statsFetches).toBe(1)
       await user.click(screen.getByRole('button', { name: 'Retry' }))
       await waitFor(() => expect(bodyFetches).toBe(2))
     }
-    await act(async () => finishBody({ data: { success: true, data: newBody } }))
+    await act(async () =>
+      finishBody({ data: { success: true, data: newBody } })
+    )
     expect(await screen.findByText(newBody)).toBeVisible()
     expect(screen.queryByText(oldBody)).not.toBeInTheDocument()
     expect(await screen.findByRole('img', { name: 'Reads: 2' })).toBeVisible()
-    expect(screen.queryByText('Notice activity is unavailable')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Notice activity is unavailable')
+    ).not.toBeInTheDocument()
     expect(statsFetches).toBe(2)
     expect(post).not.toHaveBeenCalled()
     expect(useNotificationStore.getState().lastReadNotice).toBe(oldBody)
-    expect(useNotificationStore.getState().readAnnouncementKeys).toEqual(['id:17'])
+    expect(useNotificationStore.getState().readAnnouncementKeys).toEqual([
+      'id:17',
+    ])
 
     const like = screen.getByRole('button', { name: 'Like notice' })
     like.focus()
@@ -749,10 +869,14 @@ test.each([false, true])(
       expect(body).toEqual({ notice_hash: newHash })
     }
     await user.click(screen.getByRole('button', { name: 'Close' }))
-    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    )
     await user.click(trigger)
     expect(await screen.findByText('Notice read')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Unlike notice' })).toHaveTextContent(/^1$/)
+    expect(
+      screen.getByRole('button', { name: 'Unlike notice' })
+    ).toHaveTextContent(/^1$/)
     expect(post).toHaveBeenCalledTimes(2)
     expect(useNotificationStore.getState().lastReadNotice).toBe(newBody)
   }
@@ -763,11 +887,22 @@ test('the mounted host activates Notice only on its tab and preserves Timeline n
   client.setQueryData(['notice'], { success: true, data: 'Service notice' })
   client.setQueryData(['status'], {
     announcements_enabled: true,
-    announcements: [{ id: 17, content: 'Timeline release', extra: 'Existing timeline details' }],
+    announcements: [
+      {
+        id: 17,
+        content: 'Timeline release',
+        extra: 'Existing timeline details',
+      },
+    ],
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/announcements/stats') {
-      return { data: { success: true, data: { 17: { reads: 0, likes: 0, liked_by_me: false } } } }
+      return {
+        data: {
+          success: true,
+          data: { 17: { reads: 0, likes: 0, liked_by_me: false } },
+        },
+      }
     }
     if (url === '/api/notice/stats') {
       return { data: { success: true, data: initialStats } }
@@ -777,28 +912,47 @@ test('the mounted host activates Notice only on its tab and preserves Timeline n
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { reads: 1, likes: 0, liked_by_me: false } },
   })
-  useNotificationStore.setState({ readAnnouncementKeys: [], closedUntilDate: 'preserved-date' })
+  useNotificationStore.setState({
+    readAnnouncementKeys: [],
+    closedUntilDate: 'preserved-date',
+  })
   render(
     <QueryClientProvider client={client}>
       <NotificationCenter />
     </QueryClientProvider>
   )
   await user.click(screen.getByRole('button', { name: 'Notifications' }))
-  expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
-  expect(screen.queryByRole('group', { name: 'Notice activity' })).not.toBeInTheDocument()
-  expect(api.get).not.toHaveBeenCalledWith('/api/notice/stats', expect.anything())
+  expect(screen.getByRole('tab', { name: 'Timeline' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(
+    screen.queryByRole('group', { name: 'Notice activity' })
+  ).not.toBeInTheDocument()
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/notice/stats',
+    expect.anything()
+  )
   expect(useNotificationStore.getState().lastReadNotice).toBe('Service notice')
-  expect(useNotificationStore.getState().readAnnouncementKeys).toEqual(['id:17'])
+  expect(useNotificationStore.getState().readAnnouncementKeys).toEqual([
+    'id:17',
+  ])
   await user.click(screen.getByRole('tab', { name: 'Notice' }))
-  expect(await screen.findByRole('group', { name: 'Notice activity' })).toBeVisible()
+  expect(
+    await screen.findByRole('group', { name: 'Notice activity' })
+  ).toBeVisible()
   expect(await screen.findByRole('img', { name: 'Reads: 12' })).toBeVisible()
   expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole('tab', { name: 'Timeline' }))
-  expect(screen.queryByRole('group', { name: 'Notice activity' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('group', { name: 'Notice activity' })
+  ).not.toBeInTheDocument()
   const details = screen.getByRole('button', { name: 'Click for details' })
   details.focus()
   await user.keyboard('{Enter}')
-  const dialog = await screen.findByRole('dialog', { name: 'Announcement Details' })
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Announcement Details',
+  })
   expect(within(dialog).getByText('Existing timeline details')).toBeVisible()
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
   expect(post).toHaveBeenCalledWith('/api/announcements/17/read')
@@ -810,32 +964,42 @@ test('the mounted host activates Notice only on its tab and preserves Timeline n
 test.each([
   ['negative counts', { ...initialStats, reads: -1 }],
   ['missing viewer field', { ...initialStats, read_by_me: undefined }],
-])('%s stats leave content available and offer a stats retry without inventing zero counts', async (_name, payload) => {
-  const user = userEvent.setup()
-  const { get, post } = mockStats()
-  get.mockResolvedValue({ data: { success: true, data: payload } })
-  renderNotice()
-  expect(await screen.findByText('Notice activity is unavailable')).toBeVisible()
-  expect(screen.getByText('Service notice')).toBeVisible()
-  expect(screen.queryByRole('img', { name: /^Reads:/ })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Like notice' })).not.toBeInTheDocument()
-  get.mockResolvedValue({ data: { success: true, data: initialStats } })
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByRole('img', { name: 'Reads: 12' })).toBeVisible()
-  expect(post).not.toHaveBeenCalled()
-})
+])(
+  '%s stats leave content available and offer a stats retry without inventing zero counts',
+  async (_name, payload) => {
+    const user = userEvent.setup()
+    const { get, post } = mockStats()
+    get.mockResolvedValue({ data: { success: true, data: payload } })
+    renderNotice()
+    expect(
+      await screen.findByText('Notice activity is unavailable')
+    ).toBeVisible()
+    expect(screen.getByText('Service notice')).toBeVisible()
+    expect(
+      screen.queryByRole('img', { name: /^Reads:/ })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Like notice' })
+    ).not.toBeInTheDocument()
+    get.mockResolvedValue({ data: { success: true, data: initialStats } })
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('img', { name: 'Reads: 12' })).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+  }
+)
 
 test('a failed revision hash leaves content readable and retryable without a permanently busy activity bar', async () => {
   const user = userEvent.setup()
   const { get, post } = mockStats()
   digest.mockRejectedValueOnce(new Error('Hash unavailable'))
   renderNotice()
-  expect(await screen.findByText('Notice activity is unavailable')).toBeVisible()
+  expect(
+    await screen.findByText('Notice activity is unavailable')
+  ).toBeVisible()
   expect(screen.getByText('Service notice')).toBeVisible()
-  expect(screen.getByRole('group', { name: 'Notice activity' })).toHaveAttribute(
-    'aria-busy',
-    'false'
-  )
+  expect(
+    screen.getByRole('group', { name: 'Notice activity' })
+  ).toHaveAttribute('aria-busy', 'false')
   expect(get).not.toHaveBeenCalled()
   expect(post).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
@@ -848,23 +1012,77 @@ test('a background stats failure hides a previous success and still preserves co
   renderNotice()
   await screen.findByRole('img', { name: 'Reads: 12' })
   get.mockRejectedValue(new Error('Stats unavailable'))
-  await act(async () => { await client.invalidateQueries({ queryKey: ['notice', 'stats'] }) })
-  await waitFor(() => expect(screen.queryByRole('img', { name: /^Reads:/ })).not.toBeInTheDocument())
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['notice', 'stats'] })
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('img', { name: /^Reads:/ })
+    ).not.toBeInTheDocument()
+  )
   expect(screen.getByText('Service notice')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
 })
 
 test.each([
-  ['en', en, 'Notice content', 'Notice activity', 'Notice read', 'Like notice', 'Unlike notice'],
+  [
+    'en',
+    en,
+    'Notice content',
+    'Notice activity',
+    'Notice read',
+    'Like notice',
+    'Unlike notice',
+  ],
   ['zhCN', zhCN, '通知内容', '通知互动', '已读', '点赞通知', '取消点赞通知'],
   ['zhTW', zhTW, '通知內容', '通知互動', '已讀', '按讚通知', '取消按讚通知'],
-  ['fr', fr, 'Contenu de l’avis', 'Activité de l’avis', 'Avis lu', 'Aimer l’avis', 'Ne plus aimer l’avis'],
-  ['ru', ru, 'Содержимое уведомления', 'Активность уведомления', 'Прочитано', 'Нравится уведомлению', 'Убрать «нравится» у уведомления'],
-  ['ja', ja, '通知の内容', '通知のアクティビティ', '既読', '通知にいいね', '通知のいいねを取り消す'],
-  ['vi', viLocale, 'Nội dung thông báo', 'Hoạt động thông báo', 'Đã đọc', 'Thích thông báo', 'Bỏ thích thông báo'],
+  [
+    'fr',
+    fr,
+    'Contenu de l’avis',
+    'Activité de l’avis',
+    'Avis lu',
+    'Aimer l’avis',
+    'Ne plus aimer l’avis',
+  ],
+  [
+    'ru',
+    ru,
+    'Содержимое уведомления',
+    'Активность уведомления',
+    'Прочитано',
+    'Нравится уведомлению',
+    'Убрать «нравится» у уведомления',
+  ],
+  [
+    'ja',
+    ja,
+    '通知の内容',
+    '通知のアクティビティ',
+    '既読',
+    '通知にいいね',
+    '通知のいいねを取り消す',
+  ],
+  [
+    'vi',
+    viLocale,
+    'Nội dung thông báo',
+    'Hoạt động thông báo',
+    'Đã đọc',
+    'Thích thông báo',
+    'Bỏ thích thông báo',
+  ],
 ] as const)(
   '%s notice actions use the shipped translations and update when the language changes',
-  async (language, resource, contentLabel, activityLabel, readLabel, likeLabel, unlikeLabel) => {
+  async (
+    language,
+    resource,
+    contentLabel,
+    activityLabel,
+    readLabel,
+    likeLabel,
+    unlikeLabel
+  ) => {
     const user = userEvent.setup()
     const instance = i18next.createInstance()
     await instance.init({
@@ -891,11 +1109,13 @@ test.each([
     const unlike = await screen.findByRole('button', { name: unlikeLabel })
     await waitFor(() => expect(unlike).toBeEnabled())
     expect(unlike).toHaveAttribute('aria-pressed', 'true')
-    await act(async () => { await instance.changeLanguage('en') })
+    await act(async () => {
+      await instance.changeLanguage('en')
+    })
     expect(screen.getByRole('region', { name: 'Notice content' })).toBeVisible()
-    expect(screen.getByRole('group', { name: 'Notice activity' })).toContainElement(
-      screen.getByRole('button', { name: 'Unlike notice' })
-    )
+    expect(
+      screen.getByRole('group', { name: 'Notice activity' })
+    ).toContainElement(screen.getByRole('button', { name: 'Unlike notice' }))
     expect(screen.getByText('Notice read')).toBeVisible()
   }
 )
@@ -909,17 +1129,26 @@ test.each([
   ['ja', '1,234', '2,345'],
   ['vi', '1.234', '2.345'],
   ['invalid_locale', '1,234', '2,345'],
-])('notice counters respond to switching the interface language to %s', async (language, reads, likes) => {
-  if (language !== 'en' && language !== 'invalid_locale') {
-    i18next.addResourceBundle(language, 'translation', { 'Notice activity': 'Notice activity' })
+])(
+  'notice counters respond to switching the interface language to %s',
+  async (language, reads, likes) => {
+    if (language !== 'en' && language !== 'invalid_locale') {
+      i18next.addResourceBundle(language, 'translation', {
+        'Notice activity': 'Notice activity',
+      })
+    }
+    mockStats({ ...initialStats, reads: 1234, likes: 2345 })
+    renderNotice()
+    await screen.findByRole('img', { name: 'Reads: 1,234' })
+    await act(async () => {
+      await i18next.changeLanguage(language)
+    })
+    const activity = screen.getByRole('group', { name: 'Notice activity' })
+    const counter = within(activity).getByRole('img', { name: /^Reads:/ })
+    expect(counter).toHaveAttribute('aria-label', `Reads: ${reads}`)
+    expect(counter.textContent).toBe(reads)
+    expect(
+      within(activity).getByRole('button', { name: 'Like notice' }).textContent
+    ).toBe(likes)
   }
-  mockStats({ ...initialStats, reads: 1234, likes: 2345 })
-  renderNotice()
-  await screen.findByRole('img', { name: 'Reads: 1,234' })
-  await act(async () => { await i18next.changeLanguage(language) })
-  const activity = screen.getByRole('group', { name: 'Notice activity' })
-  const counter = within(activity).getByRole('img', { name: /^Reads:/ })
-  expect(counter).toHaveAttribute('aria-label', `Reads: ${reads}`)
-  expect(counter.textContent).toBe(reads)
-  expect(within(activity).getByRole('button', { name: 'Like notice' }).textContent).toBe(likes)
-})
+)

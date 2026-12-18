@@ -433,7 +433,11 @@ export function OAuthSection(props: OAuthSectionProps) {
             />
             {!onDirtyChange && <FormDirtyIndicator isDirty={isDirty} />}
 
-            <Tabs value={activeTab} onValueChange={setActiveTab} className='min-w-0'>
+            <Tabs
+              value={activeTab}
+              onValueChange={setActiveTab}
+              className='min-w-0'
+            >
               <div className='min-w-0 overflow-x-auto pb-1'>
                 <TabsList className='grid w-full min-w-max grid-cols-6'>
                   <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>

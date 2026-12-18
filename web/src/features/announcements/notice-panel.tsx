@@ -107,6 +107,8 @@ function NoticeRevision(props: NoticeRevisionProps) {
   const sentinel = useRef<HTMLDivElement>(null)
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { markRead, viewerKey, stats } = activity
+  const statsReady = stats !== undefined
+  const readByMe = stats?.read_by_me === true
 
   useEffect(() => {
     const rootNode = root.current
@@ -118,8 +120,8 @@ function NoticeRevision(props: NoticeRevisionProps) {
       !viewport ||
       !sentinelNode ||
       !viewerKey ||
-      !stats ||
-      stats.read_by_me ||
+      !statsReady ||
+      readByMe ||
       activity.readPending ||
       activity.readFailed
     ) {
@@ -131,7 +133,9 @@ function NoticeRevision(props: NoticeRevisionProps) {
       }
       // Markdown images have no layout height until they finish loading. Do
       // not count a temporarily short document as fully read.
-      if ([...viewport.querySelectorAll('img')].some((image) => !image.complete)) {
+      if (
+        [...viewport.querySelectorAll('img')].some((image) => !image.complete)
+      ) {
         return
       }
       if (
@@ -171,8 +175,8 @@ function NoticeRevision(props: NoticeRevisionProps) {
     activity.readFailed,
     activity.readPending,
     markRead,
-    stats?.notice_hash,
-    stats?.read_by_me,
+    readByMe,
+    statsReady,
     viewerKey,
   ])
 

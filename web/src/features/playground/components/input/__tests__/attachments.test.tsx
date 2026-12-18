@@ -131,12 +131,16 @@ function getComposerForm(textarea: HTMLElement): HTMLFormElement {
   return form
 }
 
-function ConversationComposer(props: {
-  config?: PlaygroundConfig
-  onConfigChange?: PlaygroundInputProps['onConfigChange']
-} = {}) {
+function ConversationComposer(
+  props: {
+    config?: PlaygroundConfig
+    onConfigChange?: PlaygroundInputProps['onConfigChange']
+  } = {}
+) {
   const [messages, updateMessages] = useState<Message[]>([])
-  const [config, setConfig] = useState(props.config ?? DEFAULT_CONFIG)
+  const [config, setConfig] = useState(
+    props.config ?? { ...DEFAULT_CONFIG, model: 'model', stream: false }
+  )
   const chat = useChatHandler({
     config,
     parameterEnabled: DEFAULT_PARAMETER_ENABLED,
@@ -922,10 +926,13 @@ test('Web Search cannot be turned off during attachment conversion and stays ena
     reader = this
   })
 
-  render(<ConversationComposer config={config} onConfigChange={onConfigChange} />)
+  render(
+    <ConversationComposer config={config} onConfigChange={onConfigChange} />
+  )
   await user.type(screen.getByPlaceholderText('Ask anything'), 'Question')
   await user.upload(screen.getByLabelText('Upload files'), imageFile())
-  await user.click(screen.getByRole('button', { name: 'Submit' }))
+  // The composer submit is the toolbar Send button, not PromptInputSubmit.
+  await user.click(screen.getByRole('button', { name: 'SendSend' }))
 
   await waitFor(() => expect(reader).toBeDefined())
   const turnOffSearch = screen.getByRole('button', {

@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -69,28 +76,47 @@ function renderPanel() {
 
 test('a delayed batch snapshot never renders invented zero counts and keyboard details remain usable', async () => {
   const user = userEvent.setup()
-  let finishStats!: (response: { data: { success: boolean; data: { 17: typeof stats } } }) => void
-  vi.spyOn(api, 'get').mockImplementation(() => new Promise((resolve) => { finishStats = resolve }))
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true, data: { ...stats, reads: 13 } } })
+  let finishStats!: (response: {
+    data: { success: boolean; data: { 17: typeof stats } }
+  }) => void
+  vi.spyOn(api, 'get').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishStats = resolve
+      })
+  )
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { ...stats, reads: 13 } },
+  })
   renderPanel()
   const open = screen.getByRole('button', { name: /Release announcement/ })
   expect(open).toHaveAttribute('aria-haspopup', 'dialog')
   expect(screen.queryByRole('img', { name: /^Reads:/ })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Like announcement' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Like announcement' })
+  ).not.toBeInTheDocument()
   open.focus()
   await user.keyboard('{Enter}')
-  const dialog = await screen.findByRole('dialog', { name: 'Announcement Details' })
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Announcement Details',
+  })
   expect(within(dialog).getByText(item.extra)).toBeVisible()
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
-  await act(async () => finishStats({ data: { success: true, data: { 17: stats } } }))
+  await act(async () =>
+    finishStats({ data: { success: true, data: { 17: stats } } })
+  )
   await user.keyboard('{Escape}')
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
-  expect(screen.getByRole('button', { name: /Release announcement/ })).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: /Release announcement/ })
+  ).toBeEnabled()
 })
 
 test('Space opens timeline details but Enter on a sibling Like control never opens or reads them', async () => {
   const user = userEvent.setup()
-  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { 17: stats } } })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { 17: stats } },
+  })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => ({
     data: {
       success: true,
@@ -109,6 +135,10 @@ test('Space opens timeline details but Enter on a sibling Like control never ope
   const open = screen.getByRole('button', { name: /Release announcement/ })
   open.focus()
   await user.keyboard(' ')
-  expect(await screen.findByRole('dialog', { name: 'Announcement Details' })).toBeVisible()
-  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/announcements/17/read'))
+  expect(
+    await screen.findByRole('dialog', { name: 'Announcement Details' })
+  ).toBeVisible()
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/announcements/17/read')
+  )
 })
