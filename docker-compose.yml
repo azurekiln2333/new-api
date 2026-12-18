@@ -1,0 +1,126 @@
+# New-API Docker Compose Configuration
+#
+# Quick Start:
+#   1. cp .env.example .env  # Edit per-node settings (HOST_PORT, SQL_DSN, REDIS_CONN_STRING, NODE_NAME, etc.)
+#   2. Local DB/Redis node: keep COMPOSE_PROFILES=local-db in .env
+#      Remote DB/Redis node: set COMPOSE_PROFILES= (empty) in .env (starts only new-api)
+#   3. docker compose up -d
+#   4. Access at http://localhost:${HOST_PORT:-3000}
+#
+# Multi-node deployments can keep this docker-compose.yml identical across all machines
+# and customize only the local .env file on each node.
+#
+# ⚠️  IMPORTANT: Change all default passwords before deploying to production!
+
+x-logging: &default-logging  # 容器日志轮转：单个文件最大 10MB，最多保留 3 个 (Container log rotation: 10MB per file, 3 files kept)
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  new-api:
+    image: calciumion/new-api:latest
+    container_name: new-api
+    restart: always
+    logging: *default-logging
+    command: ["--log-dir", "${LOG_DIR-/app/logs}"]
+    ports:
+      - "${HOST_PORT:-3000}:3000"
+    volumes:
+      - ./data:/data
+      - ./logs:/app/logs
+    env_file:
+      - path: .env
+        required: false
+    # Fallback defaults when .env is absent; any key set in .env automatically overrides these
+    # and all other new-api variables (SESSION_SECRET, CRYPTO_SECRET, LOG_SQL_DSN, GOMEMLIMIT, etc.) are loaded via env_file.
+    environment:
+      - SQL_DSN=${SQL_DSN:-postgresql://root:123456@postgres:5432/new-api}
+      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:123456@redis:6379}
+      - TZ=${TZ:-Asia/Shanghai}
+      - ERROR_LOG_ENABLED=${ERROR_LOG_ENABLED:-true}
+      - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-true}
+      - NODE_NAME=${NODE_NAME:-new-api-node-1}
+    networks:
+      - new-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:latest
+    container_name: redis
+    restart: always
+    logging: *default-logging
+    profiles:
+      - local-db
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-123456}"]  # ⚠️ IMPORTANT: Change in .env for production!
+    networks:
+      - new-api-network
+
+  postgres:
+    image: postgres:15
+    container_name: postgres
+    restart: always
+    logging: *default-logging
+    profiles:
+      - local-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-root}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
+      POSTGRES_DB: ${POSTGRES_DB:-new-api}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - new-api-network
+#    ports:
+#      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
+
+#  mysql:
+#    image: mysql:8.2
+#    container_name: mysql
+#    restart: always
+#    logging: *default-logging
+#    profiles:
+#      - local-mysql
+#    environment:
+#      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
+#      MYSQL_DATABASE: ${MYSQL_DATABASE:-new-api}
+#    volumes:
+#      - mysql_data:/var/lib/mysql
+#    networks:
+#      - new-api-network
+#    ports:
+#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
+
+#  clickhouse:
+#    image: clickhouse/clickhouse-server:24.8
+#    container_name: clickhouse
+#    restart: always
+#    logging: *default-logging
+#    profiles:
+#      - local-clickhouse
+#    environment:
+#      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-new_api_logs}
+#      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+#      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
+#      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+#    volumes:
+#      - clickhouse_data:/var/lib/clickhouse
+#    networks:
+#      - new-api-network
+#    ports:
+#      - "8123:8123"  # HTTP interface, uncomment if you need external access
+#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
+
+volumes:
+  pg_data:
+#  mysql_data:
+#  clickhouse_data:
+
+networks:
+  new-api-network:
+    driver: bridge
