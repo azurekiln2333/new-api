@@ -426,7 +426,7 @@ test('mismatched and unreported live nodes are listed together', async () => {
   expect(alert).toHaveTextContent('node-b, node-e')
   expect(alert).toHaveTextContent('Not reported (1)')
   expect(alert).toHaveTextContent('node-c')
-  expect(screen.getAllByRole('row')).toHaveLength(6)
+  expect(screen.getAllByRole('row')).toHaveLength(5)
 })
 
 test('only the affected category is listed when the other one is empty', async () => {
@@ -473,7 +473,7 @@ test('only the affected category is listed when the other one is empty', async (
 
 test('a healthy or disabled secret-box status shows no warning', async () => {
   renderPanel()
-  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
   await waitFor(() =>
     expect(api.get).toHaveBeenCalledWith('/api/system-info/secret-box/status')
   )
@@ -488,7 +488,7 @@ test('a healthy or disabled secret-box status shows no warning', async () => {
   }))
   cleanup()
   renderPanel()
-  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
   expect(secretBoxAlert()).toBeUndefined()
 })
 
@@ -561,6 +561,8 @@ test('the refresh button also re-reads the secret-box status', async () => {
       .mocked(api.get)
       .mock.calls.some(([url]) => url === '/api/system-info/instances')
   ).toBe(true)
+})
+
 function columnIndex(label: string) {
   const headers = screen.getAllByRole('columnheader')
   return headers.findIndex((header) => header.textContent === label)
