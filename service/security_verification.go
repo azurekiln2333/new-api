@@ -55,6 +55,18 @@ const (
 	VerificationScopeAuditClear          = "audit.clear"
 	VerificationScopeAuditExport         = "audit.export"
 	VerificationScopeAuditRetention      = "audit.retention"
+	// VerificationScopeAuditUnban reverses one automatic ban. The account id is
+	// bound into the proof so a proof issued for one account cannot unban
+	// another.
+	VerificationScopeAuditUnban = "audit.unban"
+	// VerificationScopePrehashDelete removes one message digest from the global
+	// flag list; the digest is bound into the proof.
+	VerificationScopePrehashDelete = "audit.prehash.delete"
+	// VerificationScopePrehashClear removes the whole global flag list.
+	VerificationScopePrehashClear = "audit.prehash.clear"
+	// VerificationScopePrehashAdmit adds one operator-confirmed message, with the
+	// digest bound into the proof.
+	VerificationScopePrehashAdmit = "audit.prehash.admit"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -383,6 +395,29 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeAuditUnban:
+		if len(fields) != 1 || fields["user_id"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		var userID int
+		if common.Unmarshal(fields["user_id"], &userID) != nil || userID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = map[string]int{"user_id": userID}
+	case VerificationScopePrehashDelete, VerificationScopePrehashAdmit:
+		if len(fields) != 1 || fields["hash"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		var digest string
+		if common.Unmarshal(fields["hash"], &digest) != nil || len(digest) != 64 || strings.ToLower(digest) != digest {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = map[string]string{"hash": digest}
+	case VerificationScopePrehashClear:
+		if len(fields) != 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct{}{}
 	case VerificationScopeAuditRetention:
 		if len(fields) != 1 || fields["retention_days"] == nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -480,6 +515,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 			return nil, model.ErrTwoFANotEnabled
 		}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+		VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
@@ -570,6 +606,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+				VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}

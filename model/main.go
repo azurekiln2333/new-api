@@ -503,6 +503,9 @@ func migrateDB() error {
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
 		return err
 	}
+	if err := MigrateSecurityAuditRisk(DB); err != nil {
+		return err
+	}
 	if err := MigrateOpsMonitor(DB); err != nil {
 		return err
 	}

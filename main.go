@@ -450,6 +450,9 @@ func InitResources() error {
 
 	service.StartAuthArtifactCleanup()
 	service.StartLogRequestContentCleanup()
+	// C3 runs off the request hot path: confirmed review verdicts are queued and
+	// applied here, so a ban never delays the response that produced it.
+	service.StartAuditRiskWorker(context.Background())
 	go service.RunChannelBudgetReconciliation(context.Background())
 	// Audit events are enqueued into the primary outbox and delivered here. Every
 	// node may drain: the per-row lease keeps concurrent drains from
