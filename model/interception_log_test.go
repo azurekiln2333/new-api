@@ -171,6 +171,12 @@ func TestInterceptionKindsStayDistinct(t *testing.T) {
 		{"review rejected", map[string]any{"plugin": "content-moderation", "action": "reject", "hit_action": "reject", "stage": "ingress"}, InterceptionKindReviewRejected, InterceptionOutcomeBlocked},
 		{"prehash blocked", map[string]any{"plugin": "request-filter", "action": "reject", "hit_action": "reject", "stage": "ingress", "rule": "prehash"}, InterceptionKindPrehashBlocked, InterceptionOutcomeBlocked},
 		{"review failed", map[string]any{"plugin": "content-moderation", "action": "fail", "stage": "ingress", "error_class": "timeout"}, InterceptionKindReviewError, InterceptionOutcomeError},
+		// A filter whose review check fails open releases its hook's call
+		// timeout: the request goes on, and the administrator still sees the
+		// review error with the class that was released.
+		{"release on review timeout", map[string]any{"plugin": "request-filter", "action": "fail", "stage": "ingress", "error_class": "timeout",
+			"judgment": "review_failed", "released": true,
+			"review": map[string]any{"model": "released-model", "failure": "timeout", "policy": "allow"}}, InterceptionKindReviewError, InterceptionOutcomeError},
 	}
 	for i, tc := range cases {
 		step := map[string]any{"instance": "inst-" + tc.name, "name": tc.name}
