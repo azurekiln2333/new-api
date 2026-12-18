@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatNumber, formatUseTime } from '@/lib/format'
-import { isAdminRole } from '@/lib/roles'
+import { isAdminRole, ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 

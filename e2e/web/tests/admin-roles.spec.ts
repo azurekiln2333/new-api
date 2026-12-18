@@ -27,9 +27,11 @@ const TIERS: Tier[] = [
   {
     role: 70,
     label: 'L2 Channel Operator',
-    visible: ['Channels', 'Accounts', 'Models'],
-    hidden: ['Users', 'Roles and Permissions', 'Security audit', 'System Settings'],
-    denied: ['/users', '/roles', '/security-audit'],
+    // Accounts stays root-only: the route guard and the sidebar both require
+    // ROLE.SUPER_ADMIN, so the channel operator never sees it.
+    visible: ['Channels', 'Models'],
+    hidden: ['Users', 'Roles and Permissions', 'Security audit', 'System Settings', 'Accounts'],
+    denied: ['/users', '/roles', '/security-audit', '/accounts'],
   },
   {
     role: 50,

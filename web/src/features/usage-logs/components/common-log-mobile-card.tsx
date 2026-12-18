@@ -35,7 +35,7 @@ import {
   formatTimestampToDate,
   formatNumber,
 } from '@/lib/format'
-import { isAdminRole } from '@/lib/roles'
+import { isAdminRole, ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { UsageLog } from '../data/schema'
