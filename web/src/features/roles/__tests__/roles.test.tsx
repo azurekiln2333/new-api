@@ -149,9 +149,8 @@ it('shows built-in tier presets and sensitive-action markers from the role catal
   ])
 
   const deleteRow = within(table).getByText('Delete channels').closest('tr')
-  expect(deleteRow).not.toBeNull()
   if (!deleteRow) {
-    return
+    throw new Error('Delete channels row is missing')
   }
   expect(
     within(deleteRow)
