@@ -5,6 +5,7 @@ package requestplugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -419,6 +420,13 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			step.Findings = append(step.Findings, relaycommon.RequestPluginFinding{Rule: finding.Rule, Category: finding.Category, Count: finding.Count})
 		}
 		step.HitAction = next.hitAction
+		releasedOnTimeout := err != nil && failureReleasesRequest(plugin, instance, class)
+		if releasedOnTimeout {
+			released := true
+			step.Released = &released
+			step.Judgment = "review_failed"
+			step.Review = &relaycommon.RequestPluginReview{Model: reviewModelOf(instance.Config), Failure: class, Policy: "allow"}
+		}
 		if step.Review != nil && err == nil {
 			released := next.reject == nil
 			step.Released = &released
@@ -446,8 +454,12 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			}
 			outcome.Steps = append(outcome.Steps, step)
 			// The host cannot tell whether skipping the instance is safe;
-			// an optional plugin says it is.
-			if !plugin.Meta.Optional {
+			// an optional plugin says it is, and so does an instance whose
+			// own check fails open, for the one failure it never got to
+			// decide itself. The user's record stays as it was: the check
+			// found nothing it can name, so only the administrator step
+			// carries the failure that released the request.
+			if !plugin.Meta.Optional && !releasedOnTimeout {
 				entry.Rejected = &relaycommon.RequestPluginRejected{Code: string(types.ErrorCodeRequestPluginFailed)}
 				outcome.Record = append(outcome.Record, entry)
 				outcome.Failed = &Failure{Instance: instance.ID, Class: class, Detail: step.Detail, tooLarge: errors.Is(err, common.ErrRequestBodyTooLarge)}
@@ -478,6 +490,34 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		}
 	}
 	return outcome
+}
+
+// reviewModelOf is the review model an instance names, with the default the
+// plugin schema applies when it names none.
+func reviewModelOf(config json.RawMessage) string {
+	if model := gjson.GetBytes(config, "reviewModel").Str; model != "" {
+		return model
+	}
+	return "deepseek-v4.1-flash"
+}
+
+// failureReleasesRequest reports whether a failed instance lets the request go
+// on. Only a timeout of an instance whose own review check fails open counts.
+// The host stops the hook at its call timeout, so the plugin never reaches
+// the review policy its configuration sets: an administrator who chose
+// "allow" has already answered what happens when the check cannot finish.
+// Every other class (a throw, memory, an invalid result, an effect the stage
+// does not allow, a guarded-member change, a media fault) is a plugin fault or
+// a decision the host cannot release, and an instance with review disabled
+// has no such policy.
+func failureReleasesRequest(plugin *jsplugin.LoadedPlugin, instance *request_plugin_setting.Instance, class string) bool {
+	if class != jsplugin.TransformErrorTimeout || plugin.Meta.Optional || instance.Plugin != "request-filter" {
+		return false
+	}
+	if !gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
+		return false
+	}
+	return gjson.GetBytes(instance.Config, "reviewFailurePolicy").Str == "allow"
 }
 
 // change is what one instance asked for, checked and ready to commit, with
@@ -553,11 +593,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		Config: instance.Config,
 		Media:  attachments,
 		ReviewObserver: func(result jsplugin.ReviewModelResult) {
-			reviewModel := gjson.GetBytes(instance.Config, "reviewModel").Str
-			if reviewModel == "" {
-				reviewModel = "deepseek-v4.1-flash"
-			}
-			review = &relaycommon.RequestPluginReview{Model: reviewModel, Verdict: result.Verdict, Category: result.Category, Failure: result.Failure, Truncated: result.Truncated, Reused: result.Reused}
+			review = &relaycommon.RequestPluginReview{Model: reviewModelOf(instance.Config), Verdict: result.Verdict, Category: result.Category, Failure: result.Failure, Truncated: result.Truncated, Reused: result.Reused}
 		},
 	}, request)
 	if err != nil {

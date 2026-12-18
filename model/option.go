@@ -221,6 +221,7 @@ func InitOptionMap() {
 	common.OptionMap["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
 	common.OptionMap["GroupLevels"] = setting.GroupLevels2JSONString()
+	common.OptionMap["GroupDescriptions"] = setting.GroupDescriptions2JSONString()
 	common.OptionMap["CompletionRatio"] = ratio_setting.CompletionRatio2JSONString()
 	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
@@ -382,12 +383,14 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	case "GroupGroupRatio":
 		var parsed map[string]map[string]float64
 		return common.UnmarshalJsonStr(value, &parsed)
-	case "ModelRequestRateLimitGroup":
-		return setting.CheckModelRequestRateLimitGroup(value)
-	}
-	if key == "GroupLevels" {
+	case "GroupLevels":
 		_, err := setting.ParseGroupLevels(value)
 		return err
+	case "GroupDescriptions":
+		_, err := setting.ParseGroupDescriptions(value)
+		return err
+	case "ModelRequestRateLimitGroup":
+		return setting.CheckModelRequestRateLimitGroup(value)
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
 		_, err := system_setting.ParseOAuthAllowedOrigins(value)
@@ -499,7 +502,7 @@ func UpdateOption(key string, value string) error {
 		}
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
-	if key == "GroupLevels" {
+	if key == "GroupLevels" || key == "GroupDescriptions" {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
@@ -827,6 +830,13 @@ func updateOptionMapLocked(key string, value string) (err error) {
 	if common.OptionMap == nil {
 		common.OptionMap = make(map[string]string)
 	}
+	// Reloads bypass save validation. Keep both the console and runtime labels
+	// at their last valid value if a stored description map is malformed.
+	if key == "GroupDescriptions" {
+		if err := setting.UpdateGroupDescriptionsByJSONString(value); err != nil {
+			return err
+		}
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
@@ -1121,6 +1131,8 @@ func updateOptionMapLocked(key string, value string) (err error) {
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	case "GroupLevels":
 		err = setting.UpdateGroupLevelsByJSONString(value)
+	case "GroupDescriptions":
+		err = setting.UpdateGroupDescriptionsByJSONString(value)
 	case "CompletionRatio":
 		err = ratio_setting.UpdateCompletionRatioByJSONString(value)
 	case "ModelPrice":

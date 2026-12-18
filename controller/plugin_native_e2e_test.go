@@ -49,6 +49,7 @@ func TestSiteModelReviewRelayOwnershipAndAttemptBoundary(t *testing.T) {
 			t.Setenv("CRYPTO_SECRET", "site-review-relay-stable-fixture")
 			t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "true")
 			require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.ChannelKeyEntry{}, &model.QuotaData{}))
+			require.NoError(t, model.MigrateSecurityAuditRisk(db))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
 			require.NoError(t, model.MigrateLogRequestDetails())
 			require.NoError(t, model.MigrateRequestErrorMonitor(db))
