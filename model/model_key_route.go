@@ -32,7 +32,7 @@ type ModelKeyRoute struct {
 	ChannelId  int    `json:"channel_id" gorm:"not null;index"`
 	Position   int    `json:"position" gorm:"not null"`
 	Priority   *int64 `json:"priority" gorm:"type:bigint"`
-	Weight     *uint  `json:"weight"`
+	Weight     *uint  `json:"weight" gorm:"type:bigint"`
 	UpdatedAt  int64  `json:"updated_at" gorm:"type:bigint;autoCreateTime:false;autoUpdateTime:false"`
 }
 

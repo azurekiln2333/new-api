@@ -195,37 +195,13 @@ export function ModelKeyRouteList(props: {
                 opensChannel && 'pointer-events-none'
               )}
             >
-              <span>
-                {t('Key priority')}: {formatNumber(keyPriority ?? 0, locale)}
-                {keyPriority == null && ` · ${t('Default')}`}
-              </span>
-              <span>
-                {t('Key weight')}: {formatNumber(keyWeight ?? 1, locale)}
-                {keyWeight == null && ` · ${t('Default')}`}
-              </span>
-              <span>
-                {t('Model priority')}:{' '}
-                {modelPriority == null
-                  ? t('Default')
-                  : formatNumber(modelPriority, locale)}
-              </span>
-              <span>
-                {t('Model weight')}:{' '}
-                {modelWeight == null
-                  ? t('Default')
-                  : formatNumber(modelWeight, locale)}
-              </span>
-              <span>
-                {t('Effective priority')}:{' '}
-                {formatNumber(effectivePriority, locale)}
-              </span>
-              <span>
-                {t('Effective weight')}: {formatNumber(effectiveWeight, locale)}
-              </span>
-              <span className='text-muted-foreground'>
-                {t('Channel priority')}:{' '}
-                {formatNumber(item.channel_priority, locale)}
-              </span>
+              <span>{`${t('Key priority')}: ${formatNumber(keyPriority ?? 0, locale)}${keyPriority == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Key weight')}: ${formatNumber(keyWeight ?? 1, locale)}${keyWeight == null ? ` · ${t('Default')}` : ''}`}</span>
+              <span>{`${t('Model priority')}: ${modelPriority == null ? t('Default') : formatNumber(modelPriority, locale)}`}</span>
+              <span>{`${t('Model weight')}: ${modelWeight == null ? t('Default') : formatNumber(modelWeight, locale)}`}</span>
+              <span>{`${t('Effective priority')}: ${formatNumber(effectivePriority, locale)}`}</span>
+              <span>{`${t('Effective weight')}: ${formatNumber(effectiveWeight, locale)}`}</span>
+              <span className='text-muted-foreground'>{`${t('Channel priority')}: ${formatNumber(item.channel_priority, locale)}`}</span>
               <span className='text-muted-foreground'>
                 {modelPriority != null || modelWeight != null
                   ? t('Model override')

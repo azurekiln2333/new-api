@@ -631,57 +631,51 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 					// admitted only after every earlier route entry is saturated or
 					// ineligible. A pinned/strict or encrypted-producer choice that is
 					// not a saved route entry stays fixed to its own allocation.
+					// When no saved route names the next entry, the saturated entry is
+					// already excluded, so the normal Key selection below binds the next
+					// eligible sibling on this channel instead of abandoning it.
 					nextEntryID, hasNext := middleware.NextModelKeyRouteEntryID(c, channel, info.OriginModelName, info.UsingGroup, excluded)
 					if hasNext {
 						selectedEntryID = nextEntryID
 					} else if c.GetBool("channel_capacity_fixed_key") {
 						break
-					}
-					if selectedEntryID <= 0 {
-						break
+					} else {
+						selectedEntryID = 0
 					}
 					snapshot, snapshotErr := channelCapacitySnapshot(c, channel)
 					if snapshotErr != nil {
 						capacityErr = snapshotErr
 						break
 					}
-					if !hasNext {
-						// No saved route: mirror the historical sibling walk by
-						// excluding the saturated allocation and every unlimited
-						// sibling before reselecting within the channel.
-						for _, id := range snapshot.KeyEntryIDs {
-							if id == routeSelected.EntryID || routeSelected.MaxConcurrentRequests == nil && snapshot.KeyEntryConcurrentRequests[id] == nil {
-								if !slices.Contains(excluded, id) {
-									excluded = append(excluded, id)
-								}
-							}
-						}
-						channel = snapshot
-						if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, snapshot, info.OriginModelName, excluded); setupErr != nil {
-							break
-						}
-						continue
-					}
-					index := slices.Index(snapshot.KeyEntryIDs, selectedEntryID)
-					selected, ok := snapshot.ChannelAllocationByPosition(index)
 					channel = snapshot
-					if !ok {
-						if !slices.Contains(excluded, selectedEntryID) {
-							excluded = append(excluded, selectedEntryID)
+					if selectedEntryID > 0 {
+						index := slices.Index(snapshot.KeyEntryIDs, selectedEntryID)
+						selected, ok := snapshot.ChannelAllocationByPosition(index)
+						if !ok {
+							if !slices.Contains(excluded, selectedEntryID) {
+								excluded = append(excluded, selectedEntryID)
+							}
+							continue
 						}
-						continue
-					}
-					// Capacity admission only moves within one channel. Bind the
-					// selected allocation's own Revision, credential and pool to the
-					// request context before the next admission check.
-					if !slices.Contains(excluded, selected.EntryID) {
-						excluded = append(excluded, selected.EntryID)
+						// Capacity admission only moves within one channel. Bind the
+						// selected allocation's own Revision, credential and pool to the
+						// request context before the next admission check.
+						if !slices.Contains(excluded, selected.EntryID) {
+							excluded = append(excluded, selected.EntryID)
+						}
 					}
 					if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, snapshot, info.OriginModelName, excluded); setupErr != nil {
 						break
 					}
 					channel = snapshot
-					if routeSelected.EntryID > 0 && selected.EntryID == routeSelected.EntryID {
+					bound, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					if bound.EntryID == routeSelected.EntryID {
+						// The same allocation is bound again, so no sibling was
+						// excluded: the channel itself is saturated and channel
+						// failover is the only remaining move.
+						break
+					}
+					if routeSelected.EntryID > 0 && selectedEntryID == routeSelected.EntryID {
 						break
 					}
 				}

@@ -1166,6 +1166,7 @@ func AddChannel(c *gin.Context) {
 	// Only stable-allocation management assigns a protocol to an existing Key.
 	if addChannelRequest.Channel != nil {
 		addChannelRequest.Channel.ChannelInfo.MultiKeyUpstreamProtocols = nil
+		addChannelRequest.Channel.ChannelInfo.AuthorizationEpoch = 0
 	}
 	baseURLFromPluginDefault := addChannelRequest.Channel != nil &&
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
@@ -2497,6 +2498,7 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
+	clone.ChannelInfo.AuthorizationEpoch = 0
 	clone.KeyEntryNames = maps.Clone(origin.KeyEntryNames)
 	service.DropPluginCredentials(&clone)
 	// Retain source IDs only to address the read-only Name projection while

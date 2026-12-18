@@ -958,7 +958,7 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 	}
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
-	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
+	if !ok || current.ChannelID != selected.ChannelID || current.AuthorizationEpoch != selected.AuthorizationEpoch || current.Revision != selected.Revision || current.Key != selected.Key {
 		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	excluded := make([]int64, 0, len(channel.KeyEntryIDs)-1)

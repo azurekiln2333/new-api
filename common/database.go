@@ -77,3 +77,10 @@ func sqliteDSN(path string) string {
 	}
 	return path + "?" + sqliteConcurrencyParams
 }
+
+// SQLiteDSN applies the same concurrency parameters SQLitePath uses to any
+// SQLite file. Tests that point SQLitePath at a temp file must go through it,
+// otherwise the file has no busy timeout and concurrent writers fail fast.
+func SQLiteDSN(path string) string {
+	return sqliteDSN(path)
+}

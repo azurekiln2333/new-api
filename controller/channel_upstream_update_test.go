@@ -493,13 +493,38 @@ func TestChannelManagementModelDiscoveryPersistence(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, changed)
 			assert.Equal(t, "new", stored.Models)
-			assert.Equal(t, stored.Models, source.Models)
-			assert.Empty(t, stored.GetOtherSettings().UpstreamModelUpdateLastDetectedModels)
-			assert.Empty(t, stored.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
+			// A real catalog change advances the authorization epoch so old
+			// model failures and WebSocket pins cannot be reused after restore.
+			require.Equal(t, int64(1), stored.ChannelInfo.AuthorizationEpoch)
+			preChangeEpoch := stored.ChannelInfo.AuthorizationEpoch
+			// A second discovery that only records metadata must not advance it.
+			settings := source.GetOtherSettings()
+			settings.UpstreamModelUpdateLastDetectedModels = []string{"old"}
+			settings.UpstreamModelUpdateLastRemovedModels = []string{"new"}
+			_, err = persistChannelUpstreamModelUpdate(ctx, &source, settings, "new", false)
+			require.NoError(t, err)
+			pending, err := reloadManagementChannel(ctx, source.Id)
+			require.NoError(t, err)
+			assert.Equal(t, preChangeEpoch, pending.ChannelInfo.AuthorizationEpoch)
+			require.Equal(t, "new", pending.Models)
+			restoreSource := *pending
+			_, _, _, _, changedAgain, err := applyChannelUpstreamModelUpdates(ctx, &restoreSource, []string{"old"}, nil, []string{"new"})
+			require.NoError(t, err)
+			require.True(t, changedAgain, "restoring the catalog is a real authorization change")
+			restored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "old", restored.Models, "the restored catalog is persisted")
+			assert.Equal(t, preChangeEpoch+1, restored.ChannelInfo.AuthorizationEpoch)
+			assert.Equal(t, restored.Models, restoreSource.Models)
+			concurrentRouting := source.Group != stored.Group || source.Priority != stored.Priority || source.Weight != stored.Weight || source.Tag != stored.Tag
+			if !concurrentRouting {
+				assert.Empty(t, restored.GetOtherSettings().UpstreamModelUpdateLastDetectedModels)
+				assert.Empty(t, restored.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
+			}
 			var abilities []model.Ability
 			require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
 			require.Len(t, abilities, 1)
-			assert.Equal(t, "new", abilities[0].Model)
+			assert.Equal(t, restored.Models, abilities[0].Model)
 			if mode == "routing edited" {
 				assert.Equal(t, "updated", abilities[0].Group)
 				assert.Equal(t, common.GetPointer(int64(7)), abilities[0].Priority)

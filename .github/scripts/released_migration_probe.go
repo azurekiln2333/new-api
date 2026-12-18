@@ -2480,8 +2480,8 @@ func usageMigrationTables() []usageMigrationTable {
 	modelPriority["scope_key"] = fmt.Sprintf("%x", sha256.Sum256(scopeBytes))
 	modelKeyRoute := map[string]any{
 		"scope_key": modelPriority["scope_key"], "model": modelPriority["model"], "group_name": "",
-		"key_entry_id": int64(9007199254740993), "channel_id": int64(17), "position": int64(0), "updated_at": int64(1700000123),
-		"priority": int64(1<<53 + 1), "weight": int64(2),
+		"key_entry_id": int64(9007199254740993), "channel_id": int64(17), "position": int64(0),
+		"priority": int64(-7), "weight": uint(250), "updated_at": int64(1700000123),
 	}
 	return []usageMigrationTable{
 		{"usage_events", event, []string{"id"}, []redemptionIndex{
@@ -2685,12 +2685,6 @@ func readUsageMigrationSnapshot(table usageMigrationTable) usageMigrationSnapsho
 			}
 			validType := dataType == expectedType || expectedType == "bigint" && dataType == "int8" || expectedType == "smallint" && dataType == "int2"
 			if table.name == "model_channel_priorities" && name == "channel_id" || table.name == "model_key_routes" && (name == "channel_id" || name == "position") {
-				expectedType = "integer or bigint"
-				validType = slices.Contains([]string{"int", "integer", "int4", "bigint", "int8"}, dataType)
-			}
-			// weight is a pointer with no explicit column type: SQLite declares it
-			// INTEGER while MySQL and PostgreSQL declare a 64-bit integer.
-			if table.name == "model_key_routes" && name == "weight" {
 				expectedType = "integer or bigint"
 				validType = slices.Contains([]string{"int", "integer", "int4", "bigint", "int8"}, dataType)
 			}
