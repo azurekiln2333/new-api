@@ -48,7 +48,6 @@ type UseChannelMutateFormParams = {
 
 const SENSITIVE_UPDATE_FIELDS = [
   'type',
-  'site_type',
   'key',
   'base_url',
   'openai_organization',
@@ -77,9 +76,6 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
           data,
           props.currentRow.id
         )
-        if ((data.site_type ?? 'none') === (props.currentRow.site_type || 'none')) {
-          delete payload.site_type
-        }
         if (!data.key?.trim()) {
           delete payload.key
         }

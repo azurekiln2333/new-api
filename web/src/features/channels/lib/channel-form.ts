@@ -222,7 +222,6 @@ function addRequiredIssue(
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
-    site_type: z.enum(['none', 'sub2api', 'newapi']).optional(),
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
     base_url: z.string().optional(),
     base_urls: z.string().optional(),
@@ -622,7 +621,6 @@ export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   name: '',
-  site_type: 'none',
   type: 1,
   base_url: '',
   base_urls: '',
@@ -869,7 +867,6 @@ export function transformChannelToFormDefaults(
 
   return {
     name: channel.name || '',
-    site_type: channel.site_type || 'none',
     type: channel.type,
     base_url: channel.base_url || '',
     key: '', // Never populate key from backend for security
@@ -1232,7 +1229,6 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
 
   const channel: Partial<Channel> = {
     name: formData.name,
-    site_type: formData.site_type ?? 'none',
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
     key: formData.key,
@@ -1281,7 +1277,6 @@ export function transformFormDataToUpdatePayload(
 ): Partial<Channel> {
   const payload: Partial<Channel> = {
     id: channelId,
-    site_type: formData.site_type ?? 'none',
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
