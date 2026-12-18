@@ -42,7 +42,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useModelKeyRouteOrder } from '@/features/models/hooks/use-model-key-route-order'
 import { modelKeyRouteQueryKeys } from '@/features/models/lib/query-keys'
-import { api } from '@/lib/api'
+import { api, type ApiRequestConfig } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -823,32 +823,34 @@ it('manual refresh batches all 201 visible channels, refreshes details and activ
   const gate = new Promise<void>((resolve) => {
     finish = resolve
   })
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
-    if (url === '/api/channel/concurrency') {
-      return {
-        data: {
-          success: true,
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (url: string, config?: ApiRequestConfig) => {
+      if (url === '/api/channel/concurrency') {
+        return {
           data: {
-            items: concurrencyEntries(String(config?.params?.ids), current),
+            success: true,
+            data: {
+              items: concurrencyEntries(String(config?.params?.ids), current),
+            },
           },
-        },
+        }
       }
-    }
-    if (url === '/api/channel/model_key_route/order') {
-      return {
-        data: {
-          success: true,
+      if (url === '/api/channel/model_key_route/order') {
+        return {
           data: {
-            model: 'gpt-4o',
-            group: 'vip',
-            revision: 'r1',
-            items: [{ concurrency_current: current }],
+            success: true,
+            data: {
+              model: 'gpt-4o',
+              group: 'vip',
+              revision: 'r1',
+              items: [{ concurrency_current: current }],
+            },
           },
-        },
+        }
       }
-    }
-    throw new Error(`Unexpected read ${url}`)
-  })
+      throw new Error(`Unexpected read ${url}`)
+    })
   const post = vi.spyOn(api, 'post').mockImplementation(async () => {
     await gate
     return {
@@ -896,7 +898,11 @@ it('manual refresh batches all 201 visible channels, refreshes details and activ
     ([url]) => url === '/api/channel/concurrency'
   )
   expect(
-    batches.map(([, config]) => String(config?.params?.ids).split(',').length)
+    batches.map(
+      ([, config]) =>
+        String((config as ApiRequestConfig | undefined)?.params?.ids).split(',')
+          .length
+    )
   ).toEqual([200, 1, 200, 1])
   expect(
     get.mock.calls.filter(
@@ -914,14 +920,16 @@ it.each(['partial failure', 'transport failure', 'unknown sample'])(
     let current: number | null = 2
     const get = vi
       .spyOn(api, 'get')
-      .mockImplementation(async (_url, config) => ({
-        data: {
-          success: true,
+      .mockImplementation(
+        async (_url, config: ApiRequestConfig | undefined) => ({
           data: {
-            items: concurrencyEntries(String(config?.params?.ids), current),
+            success: true,
+            data: {
+              items: concurrencyEntries(String(config?.params?.ids), current),
+            },
           },
-        },
-      }))
+        })
+      )
     vi.spyOn(api, 'post').mockImplementation(async () => {
       if (failure === 'transport failure') {
         throw new Error('Coordinator unavailable')
@@ -1055,19 +1063,21 @@ it.each([
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     const get = vi
       .spyOn(api, 'get')
-      .mockImplementation(async (_url, config) => ({
-        data: {
-          success: true,
+      .mockImplementation(
+        async (_url, config: ApiRequestConfig | undefined) => ({
           data: {
-            items: concurrencyEntries(
-              String(config?.params?.ids),
-              1,
-              shared,
-              keys
-            ),
+            success: true,
+            data: {
+              items: concurrencyEntries(
+                String(config?.params?.ids),
+                1,
+                shared,
+                keys
+              ),
+            },
           },
-        },
-      }))
+        })
+      )
     vi.spyOn(api, 'post').mockResolvedValue({
       data: {
         success: true,
@@ -1095,14 +1105,16 @@ it('manual refresh keeps a genuine zero shared count and accepts a complete empt
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-  const get = vi.spyOn(api, 'get').mockImplementation(async (_url, config) => ({
-    data: {
-      success: true,
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (_url, config: ApiRequestConfig | undefined) => ({
       data: {
-        items: concurrencyEntries(String(config?.params?.ids), 1, 0, []),
+        success: true,
+        data: {
+          items: concurrencyEntries(String(config?.params?.ids), 1, 0, []),
+        },
       },
-    },
-  }))
+    }))
   vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
@@ -1191,14 +1203,21 @@ it('manual refresh waits for the same channel Key status and announces success a
     expect(success).toHaveBeenCalledWith('Concurrency refreshed')
   )
   const statusCallsMade = post.mock.calls.filter(
-    ([, body]) => body.action === 'get_key_status'
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
   )
   expect(
-    statusCallsMade.map(([, body]) => ({
-      channel_id: body.channel_id,
-      page: body.page,
-      page_size: body.page_size,
-    }))
+    statusCallsMade.map(([, body]) => {
+      const request = body as {
+        channel_id: number
+        page: number
+        page_size: number
+      }
+      return {
+        channel_id: request.channel_id,
+        page: request.page,
+        page_size: request.page_size,
+      }
+    })
   ).toEqual([
     { channel_id: 7, page: 1, page_size: 10 },
     { channel_id: 7, page: 1, page_size: 10 },
@@ -1274,7 +1293,7 @@ it('manual refresh cancels the old channel Key status and waits for the newly se
     .click(within(dialog).getByRole('button', { name: 'Refresh concurrency' }))
   await waitFor(() => expect(statusCalls).toBe(2))
   const statusRequests = post.mock.calls.filter(
-    ([, body]) => body.action === 'get_key_status'
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
   )
   const supersededSignal = statusRequests[1][2]?.signal
   expect(supersededSignal?.aborted).toBe(false)
@@ -1293,11 +1312,13 @@ it('manual refresh cancels the old channel Key status and waits for the newly se
     expect(success).toHaveBeenCalledWith('Concurrency refreshed')
   )
   const finalStatusRequests = post.mock.calls.filter(
-    ([, body]) => body.action === 'get_key_status'
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
   )
-  expect(finalStatusRequests.map(([, body]) => body.channel_id)).toEqual([
-    7, 7, 8, 8,
-  ])
+  expect(
+    finalStatusRequests.map(
+      ([, body]) => (body as { channel_id: number }).channel_id
+    )
+  ).toEqual([7, 7, 8, 8])
 })
 
 it('multi-Key status refresh after session change uses the new session and ignores the old response', async () => {
@@ -1386,6 +1407,8 @@ it('multi-Key status refresh after session change uses the new session and ignor
           page: 1,
           page_size: 10,
           enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
         },
       },
     })
@@ -1423,7 +1446,7 @@ it('revoking channel operation permission cancels Key status loading', async () 
     user,
     session,
   })
-  let finish!: (response: unknown) => void
+  let finish!: (response: { data: MultiKeyStatusResponse }) => void
   const pending = new Promise<{ data: MultiKeyStatusResponse }>((resolve) => {
     finish = resolve
   })
@@ -1463,6 +1486,8 @@ it('revoking channel operation permission cancels Key status loading', async () 
           page: 1,
           page_size: 10,
           enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
         },
       },
     })

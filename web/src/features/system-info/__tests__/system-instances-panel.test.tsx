@@ -222,7 +222,9 @@ test('instance and sync reads stop while their section is off-screen or the tab 
   })
   expect(api.get).toHaveBeenCalledTimes(beforePause)
   act(() => focusManager.setFocused(true))
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(beforePause + 2))
+  // Instances, sync and the secret-box status are three independent reads; the
+  // panel pauses all of them together and resumes them together.
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(beforePause + 3))
   client.clear()
 })
 

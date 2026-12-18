@@ -533,16 +533,22 @@ test.each([
 )
 
 test('operating permission controls power separately from sensitive menu edits', async () => {
-  useAuthStore.getState().auth.setUser({
-    id: 2,
-    username: 'operator',
-    role: ROLE.ADMIN,
-    permissions: {
-      admin_permissions: {
-        channel: { operate: false, sensitive_write: false },
+  // Reading Key status needs channel.operate, so an operator without it sees no
+  // rows at all. Granting operate loads the rows; the power action then works
+  // while the sensitive menu edits stay disabled.
+  const setOperator = (operate: boolean) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { operate, sensitive_write: false },
+        },
       },
-    },
-  })
+    })
+  }
+  setOperator(false)
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue(keyStatusResponse([editableAllocation]))
@@ -554,35 +560,16 @@ test('operating permission controls power separately from sensitive menu edits',
       </ChannelsProvider>
     </QueryClientProvider>
   )
+  await screen.findByRole('dialog', { name: /Multi-Key Management/ })
+  expect(screen.queryByRole('row')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Disable' })
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+
+  await act(async () => setOperator(true))
   const power = await screen.findByRole('button', { name: 'Disable' })
-  expect(power).toBeDisabled()
-  await user.click(power)
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Open menu' }))
-  const menu = await screen.findByRole('menu')
-  for (const name of ['Edit', 'Model Mapping', 'Bind User']) {
-    expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
-      'aria-disabled',
-      'true'
-    )
-  }
-  await user.keyboard('{Escape}')
-  await waitFor(() =>
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
-  )
-  await act(async () => {
-    useAuthStore.getState().auth.setUser({
-      id: 2,
-      username: 'operator',
-      role: ROLE.ADMIN,
-      permissions: {
-        admin_permissions: {
-          channel: { operate: true, sensitive_write: false },
-        },
-      },
-    })
-  })
-  expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
+  expect(power).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
   for (const name of ['Edit', 'Model Mapping', 'Bind User']) {
@@ -1252,9 +1239,16 @@ test('protocol controls require sensitive permission and canonical stable identi
   expect(await editItem('32')).toHaveAttribute('aria-disabled', 'true')
   expect(await editItem('33')).not.toHaveAttribute('aria-disabled', 'true')
   await act(async () => {
-    useAuthStore
-      .getState()
-      .auth.setUser({ id: 2, username: 'viewer', role: ROLE.USER })
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { operate: true, sensitive_write: false },
+        },
+      },
+    })
   })
   await waitFor(async () =>
     expect(await editItem('33')).toHaveAttribute('aria-disabled', 'true')
@@ -1267,6 +1261,9 @@ test('protocol controls require sensitive permission and canonical stable identi
 })
 
 test('translates the disabled reasons the server writes and shows upstream text as written', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   i18next.addResourceBundle('zh', 'translation', {
     'Plugin credential needs a new login': '插件凭证需要重新登录',
   })
@@ -4707,6 +4704,9 @@ test('a late remark result from a previous channel does not update the new chann
 })
 
 test('a plugin channel shows each key its own balance', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   vi.spyOn(api, 'post').mockResolvedValue(
     keyStatusResponse([
       { index: 0, status: 1 },

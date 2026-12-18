@@ -138,7 +138,9 @@ test('anonymous, ordinary-user, and read-only administrator refresh access is de
   await loginAsRoot(page)
   const suffix = randomUUID().slice(0, 8)
   const password = 'Concurrency-Refresh-Passw0rd!'
-  const usernames = [`refresh-user-${suffix}`, `refresh-admin-${suffix}`]
+  // model.User caps username and display_name at 20 characters, so the prefix
+  // stays short enough for the 8-character suffix.
+  const usernames = [`ruser-${suffix}`, `radmin-${suffix}`]
   const createdUsernames: string[] = []
   const contexts: BrowserContext[] = []
   try {

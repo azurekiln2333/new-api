@@ -513,12 +513,26 @@ test.each(['operate', 'write', 'sensitive_write'] as const)(
     const put = vi.spyOn(api, 'put').mockResolvedValue({
       data: { success: true },
     })
-    await renderDialog([keyStatus({ id: '1001', rev: 1 })], channel, 10)
-    expect(
-      screen.queryByRole('button', { name: 'Add key' })
-    ).not.toBeInTheDocument()
+    const post = mockKeyStatus([keyStatus({ id: '1001', rev: 1 })], 10)
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DialogHarness channel={channel} />
+      </I18nextProvider>
+    )
+    if (permission === 'operate') {
+      await screen.findByRole('dialog', { name: /Multi-Key Management/ })
+      expect(
+        screen.queryByRole('button', { name: 'Add key' })
+      ).not.toBeInTheDocument()
+    } else {
+      await screen.findByText('Allowed Models')
+      expect(
+        screen.queryByRole('button', { name: 'Add key' })
+      ).not.toBeInTheDocument()
+    }
     expect(screen.queryByLabelText('Upstream Key')).not.toBeInTheDocument()
     expect(put).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(permission === 'operate' ? 0 : 1)
   }
 )
 
