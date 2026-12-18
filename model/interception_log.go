@@ -2,10 +2,12 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 // Interception log (C5) and observe hits (D9).
@@ -209,6 +211,28 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 			page.Counts[entry.Kind]++
 		}
 	}
+	// Durable async-review findings live in their own store; add them to the same
+	// list and counts so one interception log shows both on-path and background
+	// results.
+	asyncEntries, asyncErr := queryAsyncInterceptionEntries(ctx, query)
+	if asyncErr != nil {
+		return page, asyncErr
+	}
+	for _, entry := range asyncEntries {
+		entries = append(entries, entry)
+		page.Total++
+		page.Counts[entry.Kind]++
+	}
+	slices.SortStableFunc(entries, func(a, b InterceptionEntry) int {
+		switch {
+		case a.CreatedAt > b.CreatedAt:
+			return -1
+		case a.CreatedAt < b.CreatedAt:
+			return 1
+		default:
+			return 0
+		}
+	})
 	start := len(entries)
 	if page.Page-1 <= len(entries)/page.PageSize {
 		start = (page.Page - 1) * page.PageSize
@@ -216,6 +240,72 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 	end := min(start+page.PageSize, len(entries))
 	page.Items = entries[start:end]
 	return page, nil
+}
+
+// queryAsyncInterceptionEntries projects durable async-review findings into the
+// same C5 list. The findings are their own store (the source usage log is
+// retention-managed and may already be gone), so the projection reads the row
+// columns only, never a joined request store.
+func queryAsyncInterceptionEntries(ctx context.Context, query InterceptionQuery) ([]InterceptionEntry, error) {
+	if DB == nil {
+		return nil, nil
+	}
+	db := DB.WithContext(ctx).Model(&AsyncReviewFinding{}).
+		Where("kind IN ?", []string{InterceptionKindAsyncFlagged, InterceptionKindReviewError})
+	if query.StartAt > 0 {
+		db = db.Where("created_at >= ?", query.StartAt)
+	}
+	if query.EndAt > 0 {
+		db = db.Where("created_at <= ?", query.EndAt)
+	}
+	if query.RequestID != "" {
+		db = db.Where("request_id = ?", query.RequestID)
+	}
+	if query.ModelName != "" {
+		db = db.Where("model = ?", query.ModelName)
+	}
+	var rows []AsyncReviewFinding
+	if err := db.Order("created_at DESC").Order("id DESC").Limit(interceptionAggregateScanLimit).Find(&rows).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		// A deployment that predates the finding table (or a test fixture with a
+		// usage-log-only store) has no async findings yet; the ordinary log list
+		// must still work.
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "no such table") || strings.Contains(lower, "doesn't exist") || strings.Contains(lower, "does not exist") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries := make([]InterceptionEntry, 0, len(rows))
+	for index := range rows {
+		row := &rows[index]
+		if query.Kind != "" && row.Kind != query.Kind {
+			continue
+		}
+		if query.Category != "" && row.Category != query.Category {
+			continue
+		}
+		if query.Username != "" && row.Username != query.Username {
+			continue
+		}
+		if query.Source != "" && !strings.Contains(strings.ToLower(row.Instance), strings.ToLower(strings.TrimSpace(query.Source))) &&
+			!strings.Contains(strings.ToLower(row.Plugin), strings.ToLower(strings.TrimSpace(query.Source))) {
+			continue
+		}
+		entry := InterceptionEntry{
+			RequestID: row.RequestID, Kind: row.Kind, Outcome: row.Outcome,
+			Instance: row.Instance, Name: row.Name, Plugin: row.Plugin, Stage: row.Stage,
+			Username: row.Username, ModelName: row.Model, CreatedAt: row.CreatedAt,
+			MatchCount: 1, ErrorClass: row.Failure,
+		}
+		if row.Category != "" {
+			entry.Categories = []string{row.Category}
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
 }
 
 // interceptionEntriesOf derives the interception entries of one usage log. A log

@@ -505,6 +505,7 @@ func migrateDB() error {
 		&ChannelBudgetOperation{},
 		&ManagementOperationBatch{},
 		&AuditEventOutbox{},
+		&AsyncReviewFinding{},
 	)
 	if err != nil {
 		return err

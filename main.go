@@ -469,5 +469,10 @@ func InitResources() error {
 	// double-delivering the rows they claim.
 	model.StartAuditOutboxDrain(context.Background())
 
+	// Async session review (C2): runs after the request completed, pauses
+	// itself while the CPU sample is above the review gate, and stores any
+	// flagged finding with its own copied evidence in the primary audit store.
+	go requestplugin.StartAsyncReviewWorker(context.Background(), 0, nil)
+
 	return nil
 }
