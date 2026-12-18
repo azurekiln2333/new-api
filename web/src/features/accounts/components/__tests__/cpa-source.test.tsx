@@ -283,7 +283,8 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
 test('CPA rows show the account above the searchable credential filename', async () => {
   const filename = 'credential-0123.json'
   const email = 'primary@example.test'
-  const originalGet = vi.mocked(api.get).getMockImplementation()!
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  if (!originalGet) throw new Error('api.get mock is not configured')
   vi.mocked(api.get).mockImplementation(async (url, options) => {
     if (url !== '/api/cpa/sources/credentials') return originalGet(url, options)
     return {

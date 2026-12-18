@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+/* eslint-disable react/only-export-components */
 import { Loader2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -33,8 +34,8 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-
 import { getServerErrorSources } from '@/lib/server-error-message'
+
 import { supportsChannelUpstreamPool } from '../../lib'
 import type { ChannelUpstreamProtocol, KeyStatus } from '../../types'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -70,7 +71,9 @@ const keyConfigurationErrorFields = new Set<KeyConfigurationField>([
 ])
 
 // The API answers 400 with error_field; the Axios interceptor re-throws it.
-export function keyConfigurationErrorFieldFrom(value: unknown): KeyConfigurationField | null {
+export function keyConfigurationErrorFieldFrom(
+  value: unknown
+): KeyConfigurationField | null {
   for (const source of getServerErrorSources(value)) {
     const rawField = source.error_field
     if (

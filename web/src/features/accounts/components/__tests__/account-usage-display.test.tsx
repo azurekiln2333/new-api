@@ -39,9 +39,10 @@ test('Claude and Codex keep a known zero and distinguish missing usage', () => {
       }}
     />
   )
-  expect(
-    screen.getByRole('progressbar', { name: '5h' })
-  ).toHaveAttribute('aria-valuenow', '0')
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '0'
+  )
   expect(screen.getByRole('group', { name: '7d' })).toHaveTextContent(
     'Quota is unknown'
   )

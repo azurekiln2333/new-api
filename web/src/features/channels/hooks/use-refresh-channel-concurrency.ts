@@ -112,7 +112,9 @@ export function useRefreshChannelConcurrency() {
       }
       // Only active projections participate. Closed route cards and inactive
       // status pages remain stale in cache until they are opened again.
-      for (const [queryKey, entries] of client.getQueriesData<ChannelConcurrencyEntry[]>({
+      for (const [queryKey, entries] of client.getQueriesData<
+        ChannelConcurrencyEntry[]
+      >({
         queryKey: channelsQueryKeys.concurrencyFamily(),
         type: 'active',
       })) {
@@ -238,6 +240,7 @@ export function useRefreshChannelConcurrency() {
     },
   })
   const reset = mutation.reset
+  const mutateAsync = mutation.mutateAsync
   useEffect(() => {
     return () => {
       activeAttempt.current++
@@ -255,7 +258,7 @@ export function useRefreshChannelConcurrency() {
     activeAttempt.current = attempt
     controller.current = pending
     try {
-      await mutation.mutateAsync({ signal: pending.signal, attempt })
+      await mutateAsync({ signal: pending.signal, attempt })
       if (
         attempt === activeAttempt.current &&
         !pending.signal.aborted &&
@@ -274,7 +277,7 @@ export function useRefreshChannelConcurrency() {
     } finally {
       if (controller.current === pending) controller.current = null
     }
-  }, [canOperate, mutation.mutateAsync, sessionId, t, user?.id, user?.role])
+  }, [canOperate, mutateAsync, sessionId, t, user?.id, user?.role])
 
   return useMemo(
     () => ({

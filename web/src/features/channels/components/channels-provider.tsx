@@ -29,8 +29,8 @@ import React, {
 } from 'react'
 
 import { useChannelConcurrency } from '../hooks/use-channel-concurrency'
-import { useRefreshChannelConcurrency } from '../hooks/use-refresh-channel-concurrency'
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
+import { useRefreshChannelConcurrency } from '../hooks/use-refresh-channel-concurrency'
 import { channelsQueryKeys } from '../lib'
 import type { Channel } from '../types'
 import { ChannelConcurrencyContext } from './channel-concurrency-context'

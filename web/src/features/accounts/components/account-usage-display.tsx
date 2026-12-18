@@ -127,7 +127,9 @@ function rollingUsageBuckets(
       ['primary', '5h', 18000],
       ['secondary', '7d', 604800],
     ] as const) {
-      const window = windows.find((item) => item.limit_window_seconds === seconds)
+      const window = windows.find(
+        (item) => item.limit_window_seconds === seconds
+      )
       buckets.push({
         id,
         label,

@@ -4438,7 +4438,7 @@ test.each([2, 3])(
     expect(reason).toHaveValue('界'.repeat(21845))
     expect(within(editor).getByRole('button', { name: 'Save' })).toBeEnabled()
     await user.paste('a')
-    expect(reason).toHaveValue('界'.repeat(21845) + 'a')
+    expect(reason).toHaveValue(`${'界'.repeat(21845)}a`)
     expect(reason).toHaveAttribute('aria-invalid', 'true')
     expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
     await user.clear(reason)
