@@ -722,6 +722,12 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 详见子任务 `.trellis/tasks/12-15-any-endpoint-routing/prd.md`。
 
+## R99 线上幽灵并发紧急热修（2026-12-17，Team 5/6 对齐）
+
+工作区 `E:/MyNewProjects/Temp/new-api-fix-ghost-concurrency-20261217`，分支 `fix/ghost-channel-concurrency-20261217`。要求按五层分别审计并发/窗口限流、渠道池、Key池、Key分组池、多节点 Redis ZSET；追踪 100+ 计数对应的真实 owner、续租、释放、读数/UI 全因果链。Responses WebSocket 空闲连接可保持协议 socket，但必须在每轮结束时释放渠道/Key/池 lease；下一轮只对原固定 allocation 重新 Acquire，终端结算/错误/取消/panic 都恰好释放。`releaseUnlimited` 必须移除所有 owner alias、marker 和节点索引；异步失败清理 owner-specific 且有上界。新租约按 `NODE_NAME + boot_id` 建节点/boot Redis owner 索引，启动先原子 claim 新 boot、fence 旧 boot、仅清理该 NODE_NAME 下旧 boot 的渠道/Key/池占位，绝不清在线其他节点；续租使用 Redis TIME 与 boot fence，硬退出依 30 秒 lease TTL 回收。存量无归属旧格式不可按节点安全识别时不准全局清 ZSET，保留 TTL 回收并如实记录兼容边界。Redis读取/准入按 server TIME 清理过期 owner；限流窗口不得与并发计数合并。当前分支没有 `concurrency_groups` / named-group admission API；索引协议支持 pool identity，但 Team 6 必须在真实组池实现路径接入，报告不可伪称本分支已覆盖已不存在的组代码。
+
+验收由 `.trellis/tasks/12-17-ghost-channel-concurrency/prd.md` 定义：最少 101 owner 的真实 Redis 回归、同节点重启精准清除、不误删其他 node/boot 活跃成员、延迟旧 heartbeat/release 不复活或误清 successor、正常结束即时归零、硬退出不超过30秒、空闲 WS 仍保持 client socket 但活跃 lease 为0、第二轮重新 Acquire 并结束归零。用户要求本工作树仅写代码/配套测试，无 push/commit；本地只做 `git status` 和 `git diff --check`，禁止 verify/vitest/rsbuild/go test/全量 build。完成后写 external `handoff-20261217-ghost-concurrency.md`（末行 `STATUS: DONE`）交 Codex Review。
+
 ### R82/R83 补充三（用户 2026-12-15）：命中即入审计、通用日志标注已处理、条目说清楚
 
 用户原话：「我都说了违禁词 触发了就直接写入审计中心 同时在通用日志页要明确标注已处理」「审计中心 拦截日志 异常行为加载还是巨卡巨慢啊」「然后显示出来的条目信息也不明确啊」。

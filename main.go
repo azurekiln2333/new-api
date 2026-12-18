@@ -295,7 +295,13 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
+	capacityCtx, capacityCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := service.ShutdownChannelCapacityNode(capacityCtx); err != nil {
+		common.SysError(common.LogText("channel capacity shutdown cleanup failed: %s", err.Error()))
+	}
+	capacityCancel()
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_ = service.FlushChannelCapacityDrains(drainCtx)
 	drainCancel()
@@ -422,6 +428,13 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	capacityCtx, capacityCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err = service.InitChannelCapacityNode(capacityCtx)
+	capacityCancel()
+	if err != nil {
+		return err
+	}
+	service.StartChannelCapacityReaper(context.Background())
 
 	perfmetrics.Init()
 

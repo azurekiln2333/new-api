@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/go-redis/redis/v8"
-	"github.com/google/uuid"
 )
 
 func (c ChannelWaitCandidate) poolIdentity() channelCapacityPool {
@@ -49,6 +48,7 @@ type channelPoolWaitAttempt struct {
 	owner        string
 	started      time.Time
 	command      *redis.Cmd
+	claimErr     error
 }
 
 func (l *ChannelCapacityLease) waitBusyRedisKey() string {
@@ -65,21 +65,30 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 	var pending, legacy []*channelWaitEntry
 	blocked := make(map[channelCapacityPool]bool)
 	attempts := make(map[*channelWaitEntry]*channelPoolWaitAttempt)
+	var claimErr error
 	if c.client != nil {
-		pipe := c.client.Pipeline()
-		for _, entry := range c.entries {
-			if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
-				attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+		claimCtx, claimCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+		claimErr = ensureChannelCapacityNodeClaimed(claimCtx, c.client)
+		claimCancel()
+		if claimErr == nil {
+			pipe := c.client.Pipeline()
+			for _, entry := range c.entries {
+				if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+					attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+				}
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+			_, _ = pipe.Exec(ctx)
+			cancel()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
-		_, _ = pipe.Exec(ctx)
-		cancel()
 	}
 	for _, entry := range c.entries {
 		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
 			continue
+		}
+		if claimErr != nil && entry.ctx.Err() == nil {
+			attempts[entry] = &channelPoolWaitAttempt{claimErr: claimErr}
 		}
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
@@ -207,7 +216,7 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		keys = append(keys, newQueues...)
 		pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(oldQueues))
 	}
-	owner := uuid.NewString()
+	owner := channelCapacityOwner(0)
 	keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owner)}
 	args := []any{entry.id, owner, channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications, channelPoolPolicies.bootID}
 	for _, reserved := range reservations {
@@ -221,6 +230,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
 	if attempt == nil {
 		return nil, nil
+	}
+	if attempt.claimErr != nil {
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
 	result, err := attempt.command.Int64Slice()
@@ -304,9 +316,10 @@ return 1
 // limit and entryID. The live ZSETs are authoritative: no generation or
 // recorded count is consulted, and a stale gate or dead boot never blocks the
 // head ticket.
-const channelPoolWaitAcquireLua = `
+const channelPoolWaitAcquireLua = channelCapacityOwnerLua + `
 local clock=redis.call('TIME')
 local now=clock[1]*1000+math.floor(clock[2]/1000)
+if not capacityAllowed(ARGV[2]) then return {-2,0} end
 local receipt=redis.call('HMGET',KEYS[3],'owner','index','probe')
 if receipt[1] then
   local index=tonumber(receipt[2])
@@ -332,8 +345,8 @@ for i=4,#KEYS,4 do
   local a=6+(index-1)*2
   local limit=tonumber(ARGV[a])
   local member=ARGV[2]..'|'..ARGV[a+1]
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
-  redis.call('ZREMRANGEBYSCORE',KEYS[i+2],'-inf',now)
+  capacityReap(KEYS[i+1],now)
+  capacityReap(KEYS[i+2],now)
   local head=redis.call('ZRANGE',KEYS[i],0,0)[1]
   while head do
     local alive=redis.call('ZSCORE',KEYS[1],head)
@@ -343,14 +356,12 @@ for i=4,#KEYS,4 do
   end
   if head==ARGV[1] then
     local gate=redis.call('HMGET',KEYS[i+3],'until','probe_until')
-    local count=redis.call('ZCARD',KEYS[i+1])
+    local count=redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')
     if now>=(tonumber(gate[1]) or 0) and now>=(tonumber(gate[2]) or 0) and (limit<=0 or count<limit) then
       if limit>0 then
-        redis.call('ZADD',KEYS[i+1],now+tonumber(ARGV[3]),member)
-        redis.call('PEXPIRE',KEYS[i+1],ARGV[3])
+        capacityAdd(KEYS[i+1],member,now+tonumber(ARGV[3]),ARGV[3])
       end
-      redis.call('ZADD',KEYS[i+2],now+tonumber(ARGV[3]),member)
-      redis.call('PEXPIRE',KEYS[i+2],ARGV[3])
+      capacityAdd(KEYS[i+2],member,now+tonumber(ARGV[3]),ARGV[3])
       local probe=0
       if gate[1] then
         redis.call('HSET',KEYS[i+3],'probe',member,'probe_until',now+tonumber(ARGV[3]))
