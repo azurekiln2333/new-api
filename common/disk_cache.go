@@ -1,8 +1,10 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,11 +91,18 @@ func (f *diskCacheFile) Write(data []byte) (int, error) {
 	// page at a time. Include its unseen survivors before any writer spends
 	// the shared budget, including writers still using an older cache path.
 	for _, directory := range diskCacheState.directories {
-		if !directory.reconciled {
-			if err := reconcileDiskCacheDirectoryLocked(directory); err != nil {
-				diskCacheState.Unlock()
-				return 0, err
+		if directory.reconciled {
+			continue
+		}
+		if err := reconcileDiskCacheDirectoryLocked(directory); err != nil {
+			// A directory removed by its owner (a per-test cache path, an
+			// operator cleanup) must not block writes to a live directory:
+			// reconcile retired it, so keep spending the shared budget.
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
+			diskCacheState.Unlock()
+			return 0, err
 		}
 	}
 	previousSize := f.size
@@ -153,7 +162,18 @@ func (f *diskCacheFile) Close() error {
 // its retained page, including the first visit to an unregistered directory.
 func openDiskCacheDirectoryLocked(dir string) (*diskCacheDirectory, error) {
 	if directory := diskCacheState.directories[dir]; directory != nil {
-		return directory, nil
+		// A registered owner whose directory was removed (a per-test cache path,
+		// an operator cleanup) can no longer be addressed: its retained
+		// descriptor fails every create with ENOENT. Retire it so the caller
+		// opens the path the operator may have recreated.
+		if current, err := os.Stat(dir); err == nil && os.SameFile(current, directory.info) {
+			return directory, nil
+		}
+		directory.root.Close()
+		if directory.cursor != nil {
+			directory.cursor.Close()
+		}
+		delete(diskCacheState.directories, dir)
 	}
 	root, err := openDiskCacheRoot(dir, false)
 	if err != nil {
@@ -179,9 +199,20 @@ func openDiskCacheDirectoryLocked(dir string) (*diskCacheDirectory, error) {
 
 // reconcileDiskCacheDirectoryLocked establishes complete occupancy before
 // admission while preserving bytes already reserved by active writers/readers.
+// A directory removed after it was registered is retired instead of being
+// reported forever: the owner that deleted it cannot be asked to deregister.
 func reconcileDiskCacheDirectoryLocked(directory *diskCacheDirectory) error {
 	orphans, size, err := scanDiskCacheDirectoryLocked(directory)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			directory.root.Close()
+			if directory.cursor != nil {
+				directory.cursor.Close()
+			}
+			if diskCacheState.directories[directory.path] == directory {
+				delete(diskCacheState.directories, directory.path)
+			}
+		}
 		return err
 	}
 	otherUsage := atomic.LoadInt64(&diskCacheStats.CurrentDiskUsageBytes) - directory.orphanBytes
@@ -497,6 +528,11 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 	if directory.cursor == nil {
 		directory.cursor, err = directory.root.Open(".")
 		if err != nil {
+			if os.IsNotExist(err) {
+				// The retained directory is gone; drop it rather than returning
+				// its ENOENT on every later cleanup pass.
+				return nil
+			}
 			return err
 		}
 	}
@@ -538,7 +574,7 @@ func CleanupOldDiskCacheFiles(maxAge time.Duration) error {
 	if readErr != nil {
 		directory.cursor.Close()
 		directory.cursor = nil
-		if readErr != io.EOF {
+		if readErr != io.EOF && !os.IsNotExist(readErr) {
 			return readErr
 		}
 	}
@@ -580,6 +616,9 @@ func GetDiskCacheInfo() (fileCount int, totalSize int64, err error) {
 	}
 	defer retireDiskCacheDirectoryLocked(directory)
 	if err := reconcileDiskCacheDirectoryLocked(directory); err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
 		return 0, 0, err
 	}
 	count, size := len(directory.orphans), directory.orphanBytes
@@ -604,6 +643,9 @@ func syncDiskCacheUsage() {
 	}
 	for _, directory := range diskCacheState.directories {
 		if err := reconcileDiskCacheDirectoryLocked(directory); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			return
 		}
 		retireDiskCacheDirectoryLocked(directory)

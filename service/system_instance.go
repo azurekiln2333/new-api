@@ -211,7 +211,7 @@ func ReportCurrentSystemInstance() error {
 			info.Host.instanceAddress = *address
 		}
 	}
-	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
+	return model.ReportSystemInstanceHeartbeatWithCapabilities(identity.Name, info, common.StartTime, NodeUpdateCapable())
 }
 
 func reportSystemInstanceWithLog() {

@@ -23,8 +23,12 @@ type SystemInstance struct {
 	Info       string `json:"info" gorm:"type:text"`
 	StartedAt  int64  `json:"started_at" gorm:"bigint;index"`
 	LastSeenAt int64  `json:"last_seen_at" gorm:"bigint;index"`
-	CreatedAt  int64  `json:"created_at" gorm:"bigint;index"`
-	UpdatedAt  int64  `json:"updated_at" gorm:"bigint;index"`
+	// UpdateCapable mirrors whether the reporting node has a valid manual updater
+	// configured. It is written by Go code on every heartbeat and must not use a
+	// GORM boolean default tag.
+	UpdateCapable bool  `json:"update_capable" gorm:"not null;default:0"`
+	CreatedAt     int64 `json:"created_at" gorm:"bigint;index"`
+	UpdatedAt     int64 `json:"updated_at" gorm:"bigint;index"`
 
 	// SessionSigningKey and its timestamp are written only by the durable auth heartbeat.
 	SessionSigningKey            string `json:"-" gorm:"type:varchar(64);column:session_signing_key"`
@@ -45,6 +49,7 @@ type SystemInstanceResponse struct {
 	StaleAfterSeconds int64             `json:"stale_after_seconds"`
 	StartedAt         int64             `json:"started_at"`
 	LastSeenAt        int64             `json:"last_seen_at"`
+	UpdateCapable     bool              `json:"update_capable"`
 	Disabled          bool              `json:"disabled"`
 	Info              any               `json:"info"`
 }
@@ -129,6 +134,16 @@ func HeartbeatFailureCause(err error) string {
 // Unlike the general status upsert, its freshness is assigned by database time
 // and committed with the current node/key identity under the signing-key head.
 func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) error {
+	return reportSystemInstanceHeartbeat(nodeName, info, startedAt, false)
+}
+
+// ReportSystemInstanceHeartbeatWithCapabilities is ReportSystemInstanceHeartbeat
+// plus the node's non-secret manual updater capability flag.
+func ReportSystemInstanceHeartbeatWithCapabilities(nodeName string, info any, startedAt int64, updateCapable bool) error {
+	return reportSystemInstanceHeartbeat(nodeName, info, startedAt, updateCapable)
+}
+
+func reportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64, updateCapable bool) error {
 	nodeName = strings.TrimSpace(nodeName)
 	if DB == nil || nodeName == "" || startedAt <= 0 {
 		InvalidateUserSessionSigningKeyLease()
@@ -174,13 +189,13 @@ func ReportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64) e
 		}
 		instance := &SystemInstance{
 			NodeName: nodeName, Info: infoText, StartedAt: startedAt,
-			LastSeenAt: now, UpdatedAt: now, SessionSigningKey: fingerprint,
+			LastSeenAt: now, UpdatedAt: now, UpdateCapable: updateCapable, SessionSigningKey: fingerprint,
 			SessionSigningKeyHeartbeatAt: now,
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "node_name"}},
 			DoUpdates: clause.AssignmentColumns([]string{
-				"info", "started_at", "last_seen_at", "updated_at", "session_signing_key", "session_signing_key_heartbeat_at",
+				"info", "started_at", "last_seen_at", "updated_at", "update_capable", "session_signing_key", "session_signing_key_heartbeat_at",
 			}),
 		}).Create(instance).Error; err != nil {
 			return err
@@ -248,6 +263,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
 		LastSeenAt:        instance.LastSeenAt,
+		UpdateCapable:     instance.UpdateCapable,
 		Info:              info,
 	}
 }

@@ -80,6 +80,7 @@ type Announcement = {
 type AnnouncementsSectionProps = {
   enabled: boolean
   data: string
+  showTitle?: boolean
 }
 
 const announcementSchema = z.object({
@@ -135,6 +136,7 @@ const typeOptions = [
 export function AnnouncementsSection({
   enabled,
   data,
+  showTitle = false,
 }: AnnouncementsSectionProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -311,7 +313,7 @@ export function AnnouncementsSection({
   }, [announcements])
 
   return (
-    <SettingsSection title={t('Announcements')}>
+    <SettingsSection title={t('Announcement List')} showTitle={showTitle}>
       <div className='space-y-4'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <div className='flex flex-wrap items-center gap-2'>

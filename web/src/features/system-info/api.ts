@@ -18,11 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { SystemTaskFilters } from '@/features/system-settings/types'
 import { api } from '@/lib/api'
+import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   NodeSync,
   NodeSyncResponse,
+  NodeUpdateMode,
+  NodeUpdateStatusResponse,
+  NodeUpdateTargetsResponse,
+  NodeUpdateTriggerResponse,
   SecretBoxStatusResponse,
   SystemInstanceDeleteResponse,
   SystemInstanceListResponse,
@@ -84,3 +89,53 @@ export async function deleteSystemTaskHistory(
   )
   return res.data
 }
+
+/** Instances with their manual updater capability state. */
+export async function getNodeUpdateTargets() {
+  const res = await api.get<NodeUpdateTargetsResponse>(
+    '/api/system-info/update/targets',
+    { disableDuplicate: true }
+  )
+  return requireServerSuccess(res.data)
+}
+
+/** The newest node update task, or null when none exists. */
+export async function getNodeUpdateStatus(signal?: AbortSignal) {
+  const res = await api.get<NodeUpdateStatusResponse>(
+    '/api/system-info/update/status',
+    { disableDuplicate: true, signal }
+  )
+  return requireServerSuccess(res.data)
+}
+
+/**
+ * Trigger a manual multi-node update. The request carries only the mode and
+ * node names; the proof is bound to that exact body by the server.
+ */
+export async function triggerNodeUpdate(
+  body: string,
+  proofToken: string,
+  signal?: AbortSignal
+) {
+  const res = await api.post<NodeUpdateTriggerResponse>(
+    '/api/system-info/update',
+    body,
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Security-Proof': proofToken,
+      },
+      singleUseAuthorization: true,
+      skipErrorHandler: true,
+      skipBusinessError: true,
+      signal,
+    }
+  )
+  const data = res.data
+  if (!data.success) {
+    throw new AuthOperationError(data.message || 'Operation failed', data.code)
+  }
+  return data.data
+}
+
+export type { NodeUpdateMode }
