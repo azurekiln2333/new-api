@@ -100,6 +100,59 @@ func TestGroupLevelsUnionAndAuthorization(t *testing.T) {
 	assert.Equal(t, 1, setting.GetGroupLevelsCopy()["vip"], "invalid settings leave permissions intact")
 }
 
+func TestGroupDescriptionsOnlyRelabelUsableGroups(t *testing.T) {
+	configureRequestAutoGroupsTest(t)
+	previousDescriptions := setting.GroupDescriptions2JSONString()
+	previousLevels := setting.GroupLevels2JSONString()
+	t.Cleanup(func() {
+		assert.NoError(t, setting.UpdateGroupDescriptionsByJSONString(previousDescriptions))
+		assert.NoError(t, setting.UpdateGroupLevelsByJSONString(previousLevels))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"manual":"Old label","legacy":"Legacy","auto":"Old auto"}`))
+	require.NoError(t, setting.UpdateGroupLevelsByJSONString(`{"default":1,"vip":2,"svip":3}`))
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{
+		"manual":"Public", "legacy":"", "auto":"Automatic", "default":"Standard", "vip":"Premium",
+		"extra":"Special", "own":"My group", "svip":"Higher tier", "unknown":"Not a grant"
+	}`))
+
+	assert.Equal(t, "Automatic", setting.GetUsableGroupDescription("auto"))
+	assert.Equal(t, "Legacy", setting.GetUsableGroupDescription("legacy"))
+	assert.Equal(t, map[string]string{"manual": "Public", "legacy": "Legacy", "auto": "Automatic"}, GetUserUsableGroups(""))
+	assert.Equal(t, map[string]string{
+		"manual": "Public", "legacy": "Legacy", "auto": "Automatic", "default": "Standard", "vip": "Premium",
+	}, GetUserUsableGroups("vip"))
+	assert.False(t, IsUserSelectableGroup("vip", "svip"))
+	assert.Equal(t, []string{"vip", "default"}, GetUserAutoGroup("vip"))
+
+	manual := map[string]string{"manual": "Preview label", "default": "Hidden"}
+	rules := map[string]string{"+:extra": "Rule label", "legacy-rule": "Legacy rule", "-:default": "remove", "-:own": "remove"}
+	assert.Equal(t, map[string]string{
+		"manual": "Public", "extra": "Special", "legacy-rule": "Legacy rule", "own": "My group",
+	}, ResolveUserUsableGroups("own", manual, rules, nil))
+	// A draft relabels visible groups only; blank or unseen entries grant nothing.
+	assert.Equal(t, map[string]string{
+		"manual": "Draft manual", "extra": "Draft extra", "legacy-rule": "Legacy rule", "own": "My group",
+	}, ResolveUserUsableGroups("own", manual, rules, nil, map[string]string{
+		"manual": "Draft manual", "extra": "Draft extra", "default": "Hidden draft", "svip": " ", "ghost": "Ghost",
+	}))
+	// The global manual grants are passed explicitly so the anonymous branch can be checked apart from setting defaults.
+	global := map[string]string{"manual": "Old label", "legacy": "Legacy", "auto": "Old auto"}
+	assert.Equal(t, map[string]string{"manual": "Draft", "legacy": "Legacy", "auto": "Automatic"},
+		ResolveUserUsableGroups("", global, nil, nil, map[string]string{"manual": "Draft", "ghost": "Ghost"}))
+	assert.Equal(t, map[string]string{"manual": "Public", "legacy": "Legacy", "auto": "Automatic"},
+		ResolveUserUsableGroups("", global, nil, nil))
+	assert.Equal(t, map[string]string{"manual": "Draft"},
+		ResolveUserUsableGroups("", map[string]string{"manual": "Old"}, nil, nil, map[string]string{"manual": "Draft"}))
+
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{}`))
+	assert.Equal(t, "Old label", setting.GetUsableGroupDescription("manual"))
+	assert.Equal(t, "default", setting.GetUsableGroupDescription("default"))
+	assert.Equal(t, "default", GetUserUsableGroups("vip")["default"])
+	assert.Equal(t, map[string]string{
+		"manual": "Preview label", "extra": "Rule label", "legacy-rule": "Legacy rule", "own": "User group",
+	}, ResolveUserUsableGroups("own", manual, rules, nil))
+}
+
 func TestGroupLevelsRespectExplicitVisibility(t *testing.T) {
 	configureRequestAutoGroupsTest(t)
 	previousLevels := setting.GroupLevels2JSONString()
@@ -167,4 +220,47 @@ func TestGroupLevelsRespectExplicitVisibility(t *testing.T) {
 			assert.Equal(t, test.wantGroups, GetUserAutoGroup(test.userGroup))
 		})
 	}
+}
+
+func TestResolveUserUsableGroupsWithRatioDraft(t *testing.T) {
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	previousDescriptions := setting.GroupDescriptions2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+		require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(previousDescriptions))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{}`))
+
+	// Saved ratios: vip inherits by rank. The draft replaces the ratio table for
+	// rank inheritance; a ranked key whose ratio the draft removes is not
+	// inherited, and an unranked group never inherits regardless of the table.
+
+	levels := map[string]int{"default": 1, "vip": 2, "extra": 1}
+	saved := ResolveUserUsableGroups("vip", nil, nil, levels)
+	assert.Contains(t, saved, "default")
+	assert.NotContains(t, saved, "extra")
+	draft := ResolveUserUsableGroupsWithRatio("vip", nil, nil, levels, map[string]float64{"vip": 1, "extra": 1})
+	assert.NotContains(t, draft, "default", "the draft dropped default from the ratio table")
+	assert.Contains(t, draft, "extra", "the draft added extra to the ratio table")
+	assert.Contains(t, draft, "vip")
+	assert.Equal(t, "VIP group", draft["vip"], "the user's own group is usable; the saved description comes from settings")
+	assert.NotContains(t,
+		ResolveUserUsableGroupsWithRatio("unranked", nil, nil, levels, map[string]float64{"default": 1, "vip": 1}),
+		"default")
+	// A nil draft behaves exactly like the saved-ratio resolver.
+	assert.Equal(t, saved, ResolveUserUsableGroupsWithRatio("vip", nil, nil, levels, nil))
+
+	// An explicitly hidden group (ranked below vip and in the draft) stays
+	// denied; a declared description labels only the groups the resolver merged.
+	manual := map[string]string{"hidden": "Hidden"}
+	rules := map[string]string{"-:hidden": "remove"}
+	hiddenLevels := map[string]int{"default": 1, "hidden": 1, "vip": 3}
+	withDraft := ResolveUserUsableGroupsWithRatio("vip", manual, rules, hiddenLevels, map[string]float64{"default": 1, "vip": 1, "hidden": 1})
+	assert.NotContains(t, withDraft, "hidden")
+	assert.Contains(t, withDraft, "default")
+	assert.Equal(t, map[string]string{"default": "Standard", "vip": "Standard"},
+		ResolveUserUsableGroupsWithRatio("vip", nil, nil, levels, nil, map[string]string{
+			"default": "Standard", "extra": "Extra", "vip": "Standard", "hidden": "Hidden",
+		}))
 }

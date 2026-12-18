@@ -42,7 +42,9 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { NoticePanel } from '@/features/announcements/notice-panel'
 import { AnnouncementDetailModal } from '@/features/dashboard/components/overview/announcement-detail-dialog'
+import { useNoticeContent } from '@/hooks/use-notifications'
 import { getAnnouncementColorClass } from '@/lib/colors'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -179,41 +181,6 @@ function EmptyState({
 }
 
 /**
- * Notice tab content
- */
-function NoticeContent({
-  notice,
-  loading,
-  t,
-}: {
-  notice: string
-  loading: boolean
-  t: TFunction
-}) {
-  if (loading) {
-    return (
-      <EmptyState
-        icon={<Bell />}
-        title={t('Loading...')}
-        description={t('Latest platform updates and notices')}
-      />
-    )
-  }
-
-  if (!notice) {
-    return (
-      <EmptyState icon={<Bell />} title={t('No announcements at this time')} />
-    )
-  }
-
-  return (
-    <ScrollArea className='h-[min(52vh,28rem)] pr-3'>
-      <RichContent breaks content={notice} />
-    </ScrollArea>
-  )
-}
-
-/**
  * Announcements tab content
  */
 function AnnouncementsContent({
@@ -319,6 +286,7 @@ export function NotificationPopover({
   className,
 }: NotificationPopoverProps) {
   const { t } = useTranslation()
+  const { refetch: refetchNotice } = useNoticeContent(false)
   const [selectedAnnouncement, setSelectedAnnouncement] =
     useState<AnnouncementItem | null>(null)
   return (
@@ -385,7 +353,15 @@ export function NotificationPopover({
             </TabsContent>
 
             <TabsContent value='notice' className='mt-2'>
-              <NoticeContent notice={notice} loading={loading} t={t} />
+              <NoticePanel
+                notice={notice}
+                loading={loading}
+                active={open && activeTab === 'notice'}
+                refetchNotice={async () => {
+                  const result = await refetchNotice({ throwOnError: true })
+                  return result.data?.data ?? ''
+                }}
+              />
             </TabsContent>
           </Tabs>
 

@@ -20,17 +20,38 @@ func GetUserUsableGroups(userGroup string) map[string]string {
 // ResolveUserUsableGroups is shared by runtime authorization and the settings
 // preview. Manual and level grants form a union, then explicit visibility rules
 // apply. Hidden rules win over other grants; the user's own group stays usable.
-func ResolveUserUsableGroups(userGroup string, manual, specialSettings map[string]string, levels map[string]int) map[string]string {
+// Optional descriptions mirror the GroupDescriptions draft (for example the
+// settings preview). They relabel visible groups only and never grant access.
+func ResolveUserUsableGroups(userGroup string, manual, specialSettings map[string]string, levels map[string]int, descriptions ...map[string]string) map[string]string {
+	return resolveUserUsableGroups(userGroup, manual, specialSettings, levels, nil, descriptions)
+}
+
+// ResolveUserUsableGroupsWithRatio is ResolveUserUsableGroups with a GroupRatio
+// draft. A nil ratioDraft keeps the saved GroupRatio, so it behaves exactly
+// like ResolveUserUsableGroups.
+func ResolveUserUsableGroupsWithRatio(userGroup string, manual, specialSettings map[string]string, levels map[string]int, ratioDraft map[string]float64, descriptions ...map[string]string) map[string]string {
+	return resolveUserUsableGroups(userGroup, manual, specialSettings, levels, ratioDraft, descriptions)
+}
+
+// resolveUserUsableGroups is shared by runtime authorization and the settings
+// preview. Manual and level grants form a union, then explicit visibility rules
+// apply. Hidden rules win over other grants; the user's own group stays usable.
+// Optional descriptions mirror the GroupDescriptions draft (for example the
+// settings preview). They relabel visible groups only and never grant access.
+// A non-nil ratioDraft replaces the saved GroupRatio for rank inheritance.
+func resolveUserUsableGroups(userGroup string, manual, specialSettings map[string]string, levels map[string]int, ratioDraft map[string]float64, descriptions []map[string]string) map[string]string {
 	groupsCopy := maps.Clone(manual)
 	if groupsCopy == nil {
 		groupsCopy = make(map[string]string)
 	}
 	if userGroup == "" {
+		setting.ApplyGroupDescriptions(groupsCopy, descriptions...)
+		applyGroupDescriptionDraft(groupsCopy, descriptions)
 		return groupsCopy
 	}
 	if level, ranked := levels[userGroup]; ranked {
 		for group, candidateLevel := range levels {
-			if group == "auto" || candidateLevel > level || !ratio_setting.ContainsGroupRatio(group) {
+			if group == "auto" || candidateLevel > level || !groupHasRatio(group, ratioDraft) {
 				continue
 			}
 			if _, exists := groupsCopy[group]; !exists {
@@ -55,7 +76,29 @@ func ResolveUserUsableGroups(userGroup string, manual, specialSettings map[strin
 	if _, ok := groupsCopy[userGroup]; !ok {
 		groupsCopy[userGroup] = "User group"
 	}
+	setting.ApplyGroupDescriptions(groupsCopy, descriptions...)
+	applyGroupDescriptionDraft(groupsCopy, descriptions)
 	return groupsCopy
+}
+
+func applyGroupDescriptionDraft(groups map[string]string, descriptions []map[string]string) {
+	for _, draft := range descriptions {
+		for group, desc := range draft {
+			if _, visible := groups[group]; visible && strings.TrimSpace(desc) != "" {
+				groups[group] = desc
+			}
+		}
+	}
+}
+
+// groupHasRatio reports whether a group is in the ratio table a preview or the
+// runtime would filter by: the draft when one is supplied, else the saved one.
+func groupHasRatio(group string, ratioDraft map[string]float64) bool {
+	if ratioDraft != nil {
+		_, ok := ratioDraft[group]
+		return ok
+	}
+	return ratio_setting.ContainsGroupRatio(group)
 }
 
 func GroupInUserUsableGroups(userGroup, groupName string) bool {
