@@ -9,7 +9,13 @@ import (
 )
 
 func seedBuiltInRoles(db *gorm.DB) error {
-	if err := db.Model(&model.AuthzRole{}).Where("key = ?", BuiltInRoleAdmin).Update("enabled", false).Error; err != nil {
+	// key is a reserved word in MySQL, so the model column is quoted with the
+	// dialect's own identifier delimiter instead of being left bare.
+	keyColumn := "`key`"
+	if db.Dialector.Name() == "postgres" {
+		keyColumn = `"key"`
+	}
+	if err := db.Model(&model.AuthzRole{}).Where(keyColumn+" = ?", BuiltInRoleAdmin).Update("enabled", false).Error; err != nil {
 		return err
 	}
 	for _, spec := range builtInRoles {

@@ -26,7 +26,9 @@ func MigrateAdminRoles() error {
 		return err
 	}
 	if DB.Migrator().HasTable("authz_roles") {
-		if err := DB.Model(&AuthzRole{}).Where("key = ?", "admin").Update("enabled", false).Error; err != nil {
+		// key is a reserved word in MySQL, so the column must be quoted with the
+		// dialect's own identifier delimiter rather than left bare.
+		if err := DB.Model(&AuthzRole{}).Where(commonKeyCol+" = ?", "admin").Update("enabled", false).Error; err != nil {
 			return err
 		}
 	}
