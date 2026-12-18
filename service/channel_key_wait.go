@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
@@ -208,7 +207,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 			// sends the pipeline: the acquire script's own capacityAllowed check
 			// rejects a superseded member and every other outcome is a normal
 			// admission result.
-			if strings.Contains(err.Error(), "superseded") {
+			if errors.Is(err, errChannelCapacityBootSuperseded) {
 				claimErr = err
 			}
 		}

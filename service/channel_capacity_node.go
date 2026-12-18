@@ -127,13 +127,15 @@ func ensureChannelCapacityNodeClaimed(ctx context.Context, client *redis.Client)
 		return err
 	}
 	if claimed != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	channelCapacityNodeRuntime.Lock()
 	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
 	channelCapacityNodeRuntime.Unlock()
 	return nil
 }
+
+var errChannelCapacityBootSuperseded = errors.New("channel capacity node boot was superseded")
 
 var channelCapacityNodeClaimScript = redis.NewScript(`
 local function uuid(value)
@@ -478,7 +480,7 @@ func InitChannelCapacityNode(ctx context.Context) error {
 		return err
 	}
 	if claimed != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	channelCapacityNodeRuntime.Lock()
 	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
@@ -488,7 +490,7 @@ func InitChannelCapacityNode(ctx context.Context) error {
 	}
 	active, err := client.Get(ctx, current).Result()
 	if err != nil || active != boot {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	return nil
 }
@@ -509,7 +511,7 @@ func ShutdownChannelCapacityNode(ctx context.Context) error {
 		return err
 	}
 	if stopped != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	_, err = reconcileChannelCapacity(ctx, common.RDB, node, boot, "shutdown")
 	return err
