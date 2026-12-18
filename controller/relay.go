@@ -166,6 +166,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		service.DeferRelayErrorLog(c, 0, newAPIError, ingress)
 		return
 	}
+	if len(ingressSteps) > 0 {
+		// An ingress outcome without a rejection may still carry a hit
+		// decision (for example an observation). Keep it on the request so
+		// a later validation failure or missing log still retains it.
+		service.SetIngressPluginSteps(c, ingressSteps, ingressRecord)
+	}
 
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
