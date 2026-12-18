@@ -122,7 +122,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime && streamStarted &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				writeRelayStreamError(c, relayFormat, newAPIError)
+				helper.StreamErrorData(c, relayFormat, newAPIError)
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
@@ -200,7 +200,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 			}
 		}
-		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
+		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: common.NormalizeRelayPath(c.Request.URL.Path), Retry: common.GetPointer(0)}
 		channel, _, selectErr := service.SelectChannelForRequest(c, relayInfo.OriginModelName, retry)
 		if selectErr != nil {
 			message := selectErr.Message
@@ -247,7 +247,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		Ctx:         c,
 		TokenGroup:  relayInfo.TokenGroup,
 		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
+		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
 	relayInfo.RetryIndex = 0
@@ -508,42 +508,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if len(useChannel) > 1 {
 		retryLogStr := common.LogText("retry: %s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
-	}
-}
-
-func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	// 心跳提交响应头后，最终错误继续通过同一个流返回。
-	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
-	if status == nil {
-		status = relaycommon.NewStreamStatus()
-		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
-	}
-	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
-	clientError := service.PrepareSafeClientError(c, apiError)
-	upstreamURLs := common.UpstreamAddresses(c)
-	if format == types.RelayFormatClaude {
-		payload := gin.H{"type": "error", "error": clientError.ToClaudeError(upstreamURLs...)}
-		service.AddOutboundUpstreamStatus(payload, apiError)
-		if body, err := common.Marshal(payload); err == nil {
-			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
-		}
-		return
-	}
-	if format == types.RelayFormatOpenAIResponses {
-		payload := gin.H{"type": "response.failed", "response": gin.H{
-			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
-		}}
-		service.AddOutboundUpstreamStatus(payload, apiError)
-		body, err := common.Marshal(payload)
-		if err == nil {
-			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
-		}
-		return
-	}
-	payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
-	service.AddOutboundUpstreamStatus(payload, apiError)
-	if err := helper.ObjectData(c, payload); err == nil {
-		helper.Done(c)
 	}
 }
 
@@ -1326,7 +1290,7 @@ func executeTaskSubmissionWith(
 		Ctx:         c,
 		TokenGroup:  relayInfo.TokenGroup,
 		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
+		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
 
@@ -1612,7 +1576,7 @@ func executeTaskSubmissionWith(
 		// the task already recorded.
 		if session, ok := relayInfo.Billing.(*service.BillingSession); ok {
 			session.CommitTaskSubmission(service.TaskSubmissionCharge{
-				Total: result.Quota, Delta: submitCharge.Delta, SubscriptionID: submitCharge.SubscriptionID,
+				Total: result.Quota, Delta: submitCharge.Delta, SubscriptionID: submitCharge.SubscriptionID, SubscriptionDelta: submitCharge.SubscriptionDelta,
 			})
 		}
 		model.PublishCommittedTaskCharge(task.UserId, task.PrivateData.SubscriptionId,

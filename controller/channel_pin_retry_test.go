@@ -2904,9 +2904,11 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 			case "claude responses stream":
 				info.RelayFormat = types.RelayFormatOpenAIResponses
 				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
-				require.Nil(t, apiErr)
-				assert.Contains(t, recorder.Body.String(), "response.failed")
-				assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+				// A refusal that arrives before any client-visible output is refunded:
+				// the handler returns the error instead of writing response.failed and
+				// billing the request (see relay_claude_test.go's before-output case).
+				require.NotNil(t, apiErr)
+				assert.NotContains(t, recorder.Body.String(), "response.failed")
 			case "interrupted HTTP":
 				resp.StatusCode = http.StatusBadGateway
 				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))

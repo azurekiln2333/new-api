@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -74,6 +75,28 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return sendResponsesEvent(event.Type, event.Payload)
 	}
 	failResponsesStream := func(err error) bool {
+		// A failure before any client-visible output is refunded by the relay:
+		// the error event is written once from the shared error path (which also
+		// releases the pre-consumed hold and the channel budget) instead of
+		// being sent here and then settled as a successful zero-token request.
+		if claudeInfo.ResponseText.Len() == 0 {
+			if !c.Writer.Written() {
+				return false
+			}
+			// The stream already started (response.created / in_progress were
+			// delivered), so a retry would splice a second response into the
+			// same stream: the error stays final and the shared error path
+			// emits response.failed once.
+			apiErr := types.NewError(err, types.ErrorCodeBadResponse)
+			if resp != nil {
+				types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(apiErr)
+			}
+			types.ErrOptionWithSkipRetry()(apiErr)
+			info.StreamStatus.MarkFailed(string(apiErr.GetErrorCode()), string(apiErr.GetErrorType()), apiErr.StatusCode)
+			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+			streamErr = apiErr
+			return true
+		}
 		apiErr := types.NewError(err, types.ErrorCodeBadResponse)
 		if resp != nil {
 			types.ErrOptionWithUpstreamStatusCode(resp.StatusCode)(apiErr)
@@ -120,6 +143,8 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 		streamFailed = true
+		info.StreamStatus.MarkFailed("server_error", "", 0)
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 		return true
 	}
 
@@ -212,6 +237,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, streamErr
 	}
 	if streamFailed {
+		// The client received response.failed after output had been delivered:
+		// that output is billed.
+		completeClaudeStreamUsage(c, info, claudeInfo)
 		return claudeInfo.Usage, nil
 	}
 

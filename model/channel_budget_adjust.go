@@ -101,7 +101,7 @@ func queueTaskBudgetSettlement(ctx context.Context, task *Task, total, subscript
 			return ErrBudgetStaleRevision
 		}
 		var current Task
-		if err := lockForUpdate(tx).Select("id", "quota", "status").First(&current, task.ID).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "quota", "status", "private_data").First(&current, task.ID).Error; err != nil {
 			return err
 		}
 		if previous != nil && current.Status != *previous {
@@ -131,8 +131,33 @@ func queueTaskBudgetSettlement(ctx context.Context, task *Task, total, subscript
 		}
 		delta = total - current.Quota
 		if delta != 0 {
-			if err := adjustTaskFundingTx(tx, task.UserId, subscriptionID, delta); err != nil {
+			// The subscription is adjusted from what this task was actually
+			// charged (the pre-consume plus prior deltas that fit the plan cap),
+			// not from the book quota: a capped submission never received the
+			// shortfall, so refunding or re-rating the book amount would take
+			// quota another request used. Token, task and ledger keep the full
+			// cost delta. A task written before SubscriptionCharged existed was
+			// settled against the book quota without a cap, so its recorded
+			// charge is the book quota it still carries.
+			fundingDelta := delta
+			var charged int
+			if subscriptionID > 0 {
+				charged = current.Quota
+				if current.PrivateData.SubscriptionCharged != nil {
+					charged = *current.PrivateData.SubscriptionCharged
+				}
+				fundingDelta = total - charged
+			}
+			applied, err := adjustTaskFundingTx(tx, task.UserId, subscriptionID, fundingDelta)
+			if err != nil {
 				return err
+			}
+			if subscriptionID > 0 {
+				charged += applied
+				task.PrivateData.SubscriptionCharged = &charged
+				if err := tx.Model(&current).UpdateColumn("private_data", task.PrivateData).Error; err != nil {
+					return err
+				}
 			}
 			if previous != nil {
 				var err error
@@ -199,6 +224,9 @@ type TaskBudgetInsertResult struct {
 	SubscriptionID  int
 	TokenID         int
 	TokenKey        string
+	// SubscriptionDelta is the part of the submission delta the subscription
+	// actually accepted (positive capped at the plan total).
+	SubscriptionDelta int
 }
 
 // InsertTaskWithBudgetSubmit persists an accepted task together with its
@@ -267,8 +295,22 @@ func insertTaskWithBudgetSubmit(tx *gorm.DB, task *Task, omitColumns []string, s
 	if err := body.Create(task).Error; err != nil {
 		return err
 	}
-	if err := adjustTaskFundingTx(tx, task.UserId, submit.SubscriptionID, submit.Delta); err != nil {
+	appliedFunding, err := adjustTaskFundingTx(tx, task.UserId, submit.SubscriptionID, submit.Delta)
+	if err != nil {
 		return err
+	}
+	result.SubscriptionDelta = appliedFunding
+	if submit.SubscriptionID > 0 {
+		// The task keeps the subscription amount it was actually charged: the
+		// pre-consume that already ran (Total - Delta) plus the applied part of
+		// the submission delta (capped at the plan total). Refund and downward
+		// settlement later adjust only this amount, so a capped charge cannot
+		// refund quota that belongs to other requests.
+		charged := submit.Total - submit.Delta + appliedFunding
+		task.PrivateData.SubscriptionCharged = &charged
+		if err := tx.Model(task).UpdateColumn("private_data", task.PrivateData).Error; err != nil {
+			return err
+		}
 	}
 	if submit.Delta != 0 {
 		key, err := adjustTaskTokenTx(tx, task, submit.Delta)
@@ -355,43 +397,62 @@ func SubmissionOutcomeIdentityMatches(task *Task, r *ChannelBudgetReservation, w
 		r.TaskId == want.TaskID
 }
 
-func adjustTaskFundingTx(tx *gorm.DB, userID, subscriptionID, delta int) error {
+func adjustTaskFundingTx(tx *gorm.DB, userID, subscriptionID, delta int) (int, error) {
 	if delta == 0 {
-		return nil
+		return 0, nil
 	}
 	if subscriptionID > 0 {
 		// The upstream already accepted the work, so this is not an admission
-		// cap: the amount used by an accepted job is recorded even when it
-		// exceeds the subscription's declared total.
-		return recordAcceptedSubscriptionUsageTx(tx, subscriptionID, int64(delta))
+		// The task, token and channel budget keep the full settled amount; the
+		// subscription is capped at its total like any other settlement, so an
+		// overshoot leaves amount_used at amount_total instead of exceeding the
+		// plan. A negative delta still reaches the zero lower bound, and only an
+		// arithmetic overflow is rejected. The applied amount is returned so the
+		// task can persist what its subscription was actually charged.
+		applied, err := recordAcceptedSubscriptionUsageTx(tx, subscriptionID, int64(delta))
+		return int(applied), err
 	}
 	result := tx.Model(&User{}).Where("id = ? AND quota <= ?", userID,
 		common.MaxWalletQuota+min(delta, 0)).UpdateColumn("quota", gorm.Expr("quota - ?", delta))
 	if result.Error != nil {
-		return result.Error
+		return 0, result.Error
 	}
 	if result.RowsAffected != 1 {
-		return ErrWalletQuotaLimitExceeded
+		return 0, ErrWalletQuotaLimitExceeded
 	}
-	return nil
+	return delta, nil
 }
 
 // recordAcceptedSubscriptionUsageTx adds usage an accepted job already incurred.
-// Unlike admission, this must not fail on the subscription total, so it clamps
-// to a non-negative amount used and rejects only an arithmetic overflow.
-func recordAcceptedSubscriptionUsageTx(tx *gorm.DB, id int, delta int64) error {
+// Positive deltas are capped at the subscription total; negative deltas stop
+// at zero; only arithmetic overflow is rejected. It returns the delta that was
+// actually applied to amount_used.
+func recordAcceptedSubscriptionUsageTx(tx *gorm.DB, id int, delta int64) (int64, error) {
 	var sub UserSubscription
 	if err := lockForUpdate(tx).First(&sub, id).Error; err != nil {
-		return err
+		return 0, err
 	}
-	newUsed := max(sub.AmountUsed, 0)
-	if delta > 0 && newUsed > math.MaxInt64-delta {
-		return ErrBudgetConfigInvalid
+	used := max(sub.AmountUsed, 0)
+	charge := delta
+	if charge > 0 {
+		limit := int64(math.MaxInt64)
+		if sub.AmountTotal > 0 {
+			limit = sub.AmountTotal
+		}
+		if used >= limit {
+			charge = 0
+		} else {
+			charge = min(charge, limit-used)
+		}
 	}
-	if newUsed += delta; newUsed < 0 {
-		newUsed = 0
+	if charge > 0 && used > math.MaxInt64-charge {
+		return 0, ErrBudgetConfigInvalid
 	}
-	return tx.Model(&UserSubscription{}).Where("id = ?", sub.Id).Update("amount_used", newUsed).Error
+	newUsed := max(used+charge, 0)
+	if err := tx.Model(&UserSubscription{}).Where("id = ?", sub.Id).Update("amount_used", newUsed).Error; err != nil {
+		return 0, err
+	}
+	return newUsed - used, nil
 }
 
 func adjustTaskTokenTx(tx *gorm.DB, task *Task, delta int) (string, error) {
