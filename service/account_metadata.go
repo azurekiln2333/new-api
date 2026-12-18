@@ -365,6 +365,14 @@ func QueryAccountCredentialRows(ctx context.Context, rows []AccountCredentialRow
 				return order
 			}
 		}
+		// Ties keep local rows ahead of CPA rows, then fall back to a total
+		// order so paging stays deterministic across sources.
+		if left.Kind != right.Kind {
+			if left.Kind == "local" {
+				return -1
+			}
+			return 1
+		}
 		return strings.Compare(left.RowID, right.RowID)
 	})
 	groupNames := make([]string, 0, len(groups))

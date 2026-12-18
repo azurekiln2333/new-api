@@ -2663,17 +2663,20 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if updates == nil {
 		updates = make(map[string]json.RawMessage)
 	}
+	injected := false
 	if _, supplied := updates["model_id_case_insensitive"]; !supplied {
 		if value, exists := stored["model_id_case_insensitive"]; exists {
 			updates["model_id_case_insensitive"] = value
+			injected = true
 		}
 	}
 	mode, modeProvided := updates["egress_node_mode"]
 	if !modeProvided || common.GetJsonType(mode) == "null" {
 		if value, exists := stored["egress_node_mode"]; exists {
 			updates["egress_node_mode"] = value
+			mode = value
+			injected = true
 		}
-		mode = updates["egress_node_mode"]
 	}
 	modeValue := ""
 	if common.GetJsonType(mode) == "string" {
@@ -2682,6 +2685,7 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 	if modeValue == "" {
 		if storedMode, exists := stored["egress_node_mode"]; exists {
 			updates["egress_node_mode"] = storedMode
+			injected = true
 			if common.GetJsonType(storedMode) == "string" {
 				_ = common.Unmarshal(storedMode, &modeValue)
 			}
@@ -2692,8 +2696,15 @@ func (channel *Channel) MergeSettingPatch(patch *string) error {
 		if !refsProvided || common.GetJsonType(refs) == "null" {
 			if storedRefs, exists := stored["egress_node_refs"]; exists {
 				updates["egress_node_refs"] = storedRefs
+				injected = true
 			}
 		}
+	}
+	if !injected {
+		// Nothing from the stored setting had to be carried over, so keep the
+		// client's raw object verbatim instead of re-encoding map key order.
+		channel.Setting = patch
+		return nil
 	}
 	encoded, err := common.Marshal(updates)
 	if err != nil {

@@ -1293,7 +1293,9 @@ func TestNodeEgressProbeRefreshRenewsExpiredObservationsWithinBounds(t *testing.
 		return NodeEgressProbeObservation{Eligible: true, CheckedAt: &checked}
 	}
 	refreshDone := make(chan int, 1)
-	go func() { refreshDone <- refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now, 2, 2, 3, &cursor, probe) }()
+	go func() {
+		refreshDone <- refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now, 2, 2, 3, &cursor, probe)
+	}()
 	for range 3 {
 		select {
 		case <-started:

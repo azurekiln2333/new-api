@@ -202,8 +202,11 @@ func TestChannelEgressPolicyRequiresRootBrowserSessionAndCurrentReferences(t *te
 	require.NoError(t, err)
 	assert.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":[%q]}`, memberRef), *stored.Setting)
 
-	updatePayload := fmt.Sprintf(`{"id":%d,"name":"restricted-channel-updated","setting":"{\"egress_node_mode\":\"exclude\",\"egress_node_refs\":[%q]}"}`, channelID, memberRef)
-	updatedResponse := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, updatePayload)
+	updateSetting, err := common.Marshal(map[string]any{"egress_node_mode": "exclude", "egress_node_refs": []string{memberRef}})
+	require.NoError(t, err)
+	updatePayloadBytes, err := common.Marshal(map[string]any{"id": channelID, "name": "restricted-channel-updated", "setting": string(updateSetting)})
+	require.NoError(t, err)
+	updatedResponse := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(updatePayloadBytes))
 	var updated struct {
 		Success bool `json:"success"`
 	}

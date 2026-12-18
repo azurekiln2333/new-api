@@ -156,6 +156,8 @@ func accountUsageErrorMessage(class string) string {
 		return "Failed to fetch account usage"
 	case "rate_limit":
 		return "Account usage is rate limited"
+	case "response":
+		return ErrAccountUsageResponse.Error()
 	case "unsupported":
 		return "Plan usage is not supported for this account"
 	}
