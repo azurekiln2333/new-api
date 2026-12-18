@@ -51,7 +51,7 @@ import {
 import { useDirection } from '@/context/direction-provider'
 import { type Collapsible, useLayout } from '@/context/layout-provider'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
-import { useTheme } from '@/context/theme-provider'
+import { useGlobalThemeMode, useTheme } from '@/context/theme-provider'
 import { useCanEditGlobalTheme } from '@/hooks/use-global-theme'
 import {
   type ContentLayout,
@@ -84,6 +84,7 @@ function ConfigDrawerBody() {
   const { setOpen } = useSidebar()
   const { resetDir } = useDirection()
   const { resetTheme } = useTheme()
+  const { resetGlobalMode } = useGlobalThemeMode()
   const { resetLayout } = useLayout()
   const { resetCustomization } = useThemeCustomization()
 
@@ -91,6 +92,7 @@ function ConfigDrawerBody() {
     setOpen(true)
     resetDir()
     resetTheme()
+    resetGlobalMode()
     resetLayout()
     resetCustomization()
   }
@@ -226,17 +228,20 @@ function RadioGroupItem(props: {
 
 function ThemeConfig() {
   const { t } = useTranslation()
-  const { defaultTheme, theme, setTheme } = useTheme()
+  // The drawer edits the administrator-wide mode, not the root user's local
+  // mode: the selection shows what every visitor defaults to, and choosing a
+  // value saves it as the shared option.
+  const { mode: theme, setGlobalMode, resetGlobalMode } = useGlobalThemeMode()
   return (
     <div>
       <SectionTitle
         title={t('Theme')}
-        showReset={theme !== defaultTheme}
-        onReset={() => setTheme(defaultTheme)}
+        showReset={theme !== 'system'}
+        onReset={resetGlobalMode}
       />
       <Radio
         value={theme}
-        onValueChange={setTheme}
+        onValueChange={(value) => setGlobalMode(value as typeof theme)}
         className='grid w-full max-w-md grid-cols-3 gap-4'
         aria-label={t('Select theme preference')}
         aria-describedby='theme-description'

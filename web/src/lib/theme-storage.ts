@@ -42,6 +42,30 @@ export function readThemePreference<T extends string>(
   }
 }
 
+/**
+ * Whether the user has saved an explicit (valid) value under `key`.
+ *
+ * Used for the light/dark mode so the administrator's global mode can act as
+ * the default until the user picks their own mode.
+ */
+export function hasThemePreference<T extends string>(
+  key: string,
+  allowed: ReadonlySet<T>
+): boolean {
+  if (typeof window === 'undefined') return false
+
+  try {
+    const value = window.localStorage.getItem(key)
+    return value !== null && allowed.has(value as T)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Write a theme preference. Passing `null` removes the key so the fallback
+ * (global default) applies again.
+ */
 export function writeThemePreference(key: string, value: string | null): void {
   if (typeof window === 'undefined') return
 

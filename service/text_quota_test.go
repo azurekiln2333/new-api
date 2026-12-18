@@ -185,16 +185,16 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 	operation_setting.SetToolPriceForTest("fixed_billing_tool", 4)
 	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("fixed_billing_tool") })
 	for index, tc := range []struct {
-		name, expression                          string
-		estimate                                  int
-		usage                                     *dto.Usage
-		audio, stream, refund, insufficient, tool bool
-		realtime, reserveInsufficient             bool
-		wallet, outboundImages, retryReservation  int
-		groupRatio                                float64
-		want                                      int
-		unit                                      billingexpr.BillingUnit
-		requestedImages, actualImages             int
+		name, expression                                 string
+		estimate                                         int
+		usage                                            *dto.Usage
+		audio, stream, refund, insufficient, tool        bool
+		realtime, cumulativeFailure, reserveInsufficient bool
+		wallet, outboundImages, retryReservation         int
+		groupRatio                                       float64
+		want                                             int
+		unit                                             billingexpr.BillingUnit
+		requestedImages, actualImages                    int
 	}{
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -211,7 +211,8 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 		{name: "insufficient wallet never reserves tokens", expression: flat, insufficient: true},
 		{name: "image cache stream settles usage and refunds unused reservation", expression: imageExpression, estimate: 10000, usage: imageUsage, stream: true, want: 4113, unit: billingexpr.BillingUnitToken},
 		{name: "audio settlement records image cache billing inputs", expression: imageExpression, estimate: 10000, usage: imageUsage, audio: true, want: 4113, unit: billingexpr.BillingUnitToken},
-		{name: "realtime records actual expression inputs", expression: imageExpression, estimate: 10000, usage: imageUsage, realtime: true, want: 4000, unit: billingexpr.BillingUnitToken},
+		{name: "realtime reserves cumulative responses once", expression: imageExpression, usage: imageUsage, realtime: true, want: 4000, unit: billingexpr.BillingUnitToken},
+		{name: "realtime settles delivered usage after a failed cumulative hold", expression: `tier("standard", p * 5)`, estimate: 20, usage: &dto.Usage{PromptTokens: 30, TotalTokens: 30}, realtime: true, cumulativeFailure: true, wallet: 50, want: 75, unit: billingexpr.BillingUnitToken},
 		{name: "image cache insufficient wallet never reserves tokens", expression: imageExpression, estimate: 10000, insufficient: true},
 		{name: "image quantity refunds missing images", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, actualImages: 2, want: 40000, unit: billingexpr.BillingUnitRequest},
 		{name: "image quantity keeps request when actual missing", expression: `tier("image", fixed(0.04)) * image_count`, requestedImages: 3, want: 60000, unit: billingexpr.BillingUnitRequest},
@@ -233,7 +234,11 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			}
 			user := model.User{Username: fmt.Sprintf("fixed_billing_%d", index), Quota: quota, Status: common.UserStatusEnabled}
 			require.NoError(t, db.Create(&user).Error)
-			token := model.Token{UserId: user.Id, Key: fmt.Sprintf("fixed-billing-test-%d", index), Name: "fixed-billing", RemainQuota: startingQuota, Status: common.TokenStatusEnabled}
+			tokenQuota := startingQuota
+			if tc.cumulativeFailure {
+				tokenQuota = 50
+			}
+			token := model.Token{UserId: user.Id, Key: fmt.Sprintf("fixed-billing-test-%d", index), Name: "fixed-billing", RemainQuota: tokenQuota, Status: common.TokenStatusEnabled}
 			require.NoError(t, db.Create(&token).Error)
 			channel := model.Channel{Name: "fixed-billing", Key: "unused", Status: common.ChannelStatusEnabled}
 			require.NoError(t, db.Create(&channel).Error)
@@ -261,7 +266,12 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			info.SetEstimatePromptTokens(tc.estimate)
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
-			if tc.expression == imageExpression {
+			if tc.realtime {
+				ctx.Request.URL.Path = "/v1/realtime"
+				info.RelayMode = relayconstant.RelayModeRealtime
+				info.RelayFormat = types.RelayFormatOpenAIRealtime
+				info.UpstreamModelName = info.OriginModelName
+			} else if tc.expression == imageExpression {
 				ctx.Request.URL.Path = "/v1/images/generations"
 				info.RelayMode = relayconstant.RelayModeImagesGenerations
 			}
@@ -321,9 +331,36 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 						info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"fixed_billing_tool": {CallCount: 1}}}
 					}
 					if tc.realtime {
-						PostWssConsumeQuota(ctx, info, info.OriginModelName, &dto.RealtimeUsage{
-							InputTokens: tc.usage.PromptTokens, OutputTokens: tc.usage.CompletionTokens, TotalTokens: tc.usage.TotalTokens,
-						}, nil)
+						var session RealtimeBilling
+						if tc.cumulativeFailure {
+							part := &dto.RealtimeUsage{TotalTokens: 15, InputTokens: 15,
+								InputTokenDetails: dto.InputTokenDetails{TextTokens: 15}}
+							_, err := session.AddResponse(ctx, info, part)
+							require.NoError(t, err)
+							_, err = session.AddResponse(ctx, info, part)
+							require.Error(t, err)
+							assert.Equal(t, reservation, info.Billing.GetPreConsumedQuota())
+							assert.Equal(t, 30, session.Usage.TotalTokens)
+						} else {
+							for i := range 2 {
+								inputTokens := tc.usage.PromptTokens / 2
+								outputTokens := tc.usage.CompletionTokens / 2
+								if i == 1 {
+									inputTokens = tc.usage.PromptTokens - inputTokens
+									outputTokens = tc.usage.CompletionTokens - outputTokens
+								}
+								part := &dto.RealtimeUsage{
+									InputTokens: inputTokens, OutputTokens: outputTokens, TotalTokens: inputTokens + outputTokens,
+									InputTokenDetails:  dto.InputTokenDetails{TextTokens: inputTokens},
+									OutputTokenDetails: dto.OutputTokenDetails{TextTokens: outputTokens},
+								}
+								eventQuota, err := session.AddResponse(ctx, info, part)
+								require.NoError(t, err)
+								assert.Equal(t, tc.want/2, eventQuota)
+								assert.Equal(t, max(reservation, tc.want*(i+1)/2), info.Billing.GetPreConsumedQuota())
+							}
+						}
+						PostWssConsumeQuota(ctx, info, info.OriginModelName, &session.Usage, nil)
 					} else if tc.audio {
 						PostAudioConsumeQuota(ctx, info, tc.usage, nil)
 					} else {
@@ -380,7 +417,7 @@ func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {
 			require.NoError(t, db.First(&user, user.Id).Error)
 			require.NoError(t, db.First(&token, token.Id).Error)
 			assert.Equal(t, quota-tc.want, user.Quota)
-			assert.Equal(t, startingQuota-tc.want, token.RemainQuota)
+			assert.Equal(t, tokenQuota-tc.want, token.RemainQuota)
 			assert.Equal(t, tc.want, user.UsedQuota)
 			assert.Equal(t, tc.want, token.UsedQuota)
 			if !tc.refund && !tc.insufficient {

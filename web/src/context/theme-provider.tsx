@@ -25,12 +25,9 @@ import {
   useState,
 } from 'react'
 
+import { useGlobalTheme, useUpdateGlobalTheme } from '@/hooks/use-global-theme'
 import {
-  useCanEditGlobalTheme,
-  useGlobalTheme,
-  useUpdateGlobalTheme,
-} from '@/hooks/use-global-theme'
-import {
+  hasThemePreference,
   readThemePreference,
   THEME_STORAGE_KEYS,
   writeThemePreference,
@@ -86,13 +83,20 @@ export function ThemeProvider({
   const [themeValue, _setTheme] = useState<Theme>(() =>
     readThemePreference(storageKey, THEMES, defaultTheme)
   )
+  // A local mode is only persisted when the user picks one through ThemeSwitch
+  // or CommandMenu; until then the administrator's global mode applies.
+  const [hasLocalMode, setHasLocalMode] = useState<boolean>(() =>
+    hasThemePreference(storageKey, THEMES)
+  )
 
-  // An administrator-wide mode wins over the local preference; when the
-  // administrator leaves it unset, the user's own choice applies.
+  // The administrator-wide mode is the default for visitors who have not made
+  // their own choice. A user (root included) who picked light/dark/system
+  // locally with ThemeSwitch or CommandMenu keeps that choice across reloads.
+  // The ConfigDrawer shows and writes the global value through
+  // useGlobalThemeMode, so a root user's saved global mode is never masked by
+  // their local preference.
   const globalTheme = useGlobalTheme()
-  const canEditGlobalTheme = useCanEditGlobalTheme()
-  const updateGlobalTheme = useUpdateGlobalTheme()
-  const theme = globalTheme.mode ?? themeValue
+  const theme = hasLocalMode ? themeValue : (globalTheme.mode ?? themeValue)
 
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(theme)
@@ -116,20 +120,26 @@ export function ThemeProvider({
     return () => mediaQuery.removeEventListener('change', applyTheme)
   }, [theme])
 
+  // ThemeSwitch and CommandMenu only change the caller's own mode. Saving the
+  // administrator-wide mode is the ConfigDrawer selection's job (see
+  // useGlobalThemeMode), so a root user's personal toggle never rewrites what
+  // every visitor sees.
   const setTheme = useCallback(
     (nextTheme: Theme) => {
       writeThemePreference(storageKey, nextTheme)
       _setTheme(nextTheme)
-      if (canEditGlobalTheme) updateGlobalTheme({ mode: nextTheme })
+      setHasLocalMode(true)
     },
-    [canEditGlobalTheme, storageKey, updateGlobalTheme]
+    [storageKey]
   )
 
+  // Clearing the local choice falls back to the administrator default (when
+  // one is set) or to `defaultTheme`.
   const resetTheme = useCallback(() => {
     writeThemePreference(storageKey, null)
     _setTheme(defaultTheme)
-    if (canEditGlobalTheme) updateGlobalTheme({ mode: defaultTheme })
-  }, [canEditGlobalTheme, defaultTheme, storageKey, updateGlobalTheme])
+    setHasLocalMode(false)
+  }, [defaultTheme, storageKey])
 
   const contextValue = useMemo(
     () => ({
@@ -156,4 +166,28 @@ export const useTheme = () => {
   if (!context) throw new Error('useTheme must be used within a ThemeProvider')
 
   return context
+}
+
+/**
+ * The administrator-wide mode edited by the ConfigDrawer.
+ *
+ * The drawer reads and writes the shared option directly instead of going
+ * through `useTheme().theme`, which belongs to the caller's local mode. A root
+ * user saved in the browser therefore sees and edits the global default without
+ * changing the browser's explicit personal choice.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useGlobalThemeMode() {
+  const globalTheme = useGlobalTheme()
+  const updateGlobalTheme = useUpdateGlobalTheme()
+  const mode: Theme = globalTheme.mode ?? DEFAULT_THEME
+  const setGlobalMode = useCallback(
+    (nextMode: Theme) => updateGlobalTheme({ mode: nextMode }),
+    [updateGlobalTheme]
+  )
+  const resetGlobalMode = useCallback(
+    () => updateGlobalTheme({ mode: DEFAULT_THEME }),
+    [updateGlobalTheme]
+  )
+  return { mode, setGlobalMode, resetGlobalMode }
 }

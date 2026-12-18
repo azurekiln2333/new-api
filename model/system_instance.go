@@ -254,6 +254,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 	info := decodeSystemInstanceInfo(instance.Info)
 	if fields, ok := info.(map[string]any); ok {
 		delete(fields, "boot_id")
+		delete(fields, "secret_box_fingerprint")
 	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,

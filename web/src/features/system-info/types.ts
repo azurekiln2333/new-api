@@ -204,6 +204,12 @@ export type SystemInstanceListResponse = {
   data?: SystemInstance[]
 }
 
+export type SecretBoxStatusResponse = {
+  configured: boolean
+  mismatched_nodes: string[]
+  unreported_nodes: string[]
+}
+
 export type SystemInstanceDeleteResponse = {
   success: boolean
   message: string

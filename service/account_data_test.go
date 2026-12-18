@@ -151,7 +151,7 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 			row, err := model.GetAccount(t.Context(), result.Items[0].AccountID)
 			require.NoError(t, err)
 			assert.Equal(t, scenario.platform, row.Platform)
-			assert.True(t, strings.HasPrefix(row.Credentials, "v1:"))
+			assert.True(t, strings.HasPrefix(row.Credentials, "v2:"))
 			view, err := AccountManagementView(row)
 			require.NoError(t, err)
 			assert.Equal(t, scenario.platform, view.Platform, "a non-secret source discriminator remains visible in the ordinary account view")
@@ -517,7 +517,7 @@ func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 	require.NoError(t, db.First(&stored).Error)
 	assert.NotContains(t, stored.Extra, "synthetic-proxy-password")
 	assert.NotContains(t, stored.ImportData, "synthetic-proxy-password")
-	assert.True(t, strings.HasPrefix(stored.ImportData, "v1:"))
+	assert.True(t, strings.HasPrefix(stored.ImportData, "v2:"))
 	// The imported account is bound to the live proxy row and its backup edge.
 	require.NotNil(t, stored.ProxyId)
 	bound, err := model.GetProxy(t.Context(), *stored.ProxyId)

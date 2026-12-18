@@ -204,7 +204,7 @@ func TestAccountOAuthPKCECredentialStorageAndReplay(t *testing.T) {
 			assert.Equal(t, "S256", address.Query().Get("code_challenge_method"))
 			var stored model.AuthFlow
 			require.NoError(t, model.DB.Where("purpose = ?", model.AuthFlowPurposeAccountOAuth).First(&stored).Error)
-			assert.True(t, strings.HasPrefix(stored.Payload, "v1:"))
+			assert.True(t, strings.HasPrefix(stored.Payload, "v2:"))
 			assert.NotContains(t, stored.Payload, address.Query().Get("state"))
 			assert.NotContains(t, stored.Payload, "Enrollment fixture")
 			other, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "other")
