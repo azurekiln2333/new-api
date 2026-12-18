@@ -169,11 +169,12 @@ func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTi
 // DeferredRelayErrorLog owns a detached attempt until its final client write.
 // It never retains the pooled Gin context or its response writer.
 type DeferredRelayErrorLog struct {
-	context   *gin.Context
-	channelID int
-	apiError  *types.NewAPIError
-	relayInfo *relaycommon.RelayInfo
-	once      sync.Once
+	context      *gin.Context
+	channelID    int
+	apiError     *types.NewAPIError
+	relayInfo    *relaycommon.RelayInfo
+	evidenceOnly bool
+	once         sync.Once
 }
 
 func DeferRelayErrorLog(c *gin.Context, channelID int, apiError *types.NewAPIError, info *relaycommon.RelayInfo) {
@@ -190,6 +191,24 @@ func DeferRelayErrorLog(c *gin.Context, channelID int, apiError *types.NewAPIErr
 	}
 	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(apiError) {
 		c.Set("request_error_log_excluded", true)
+		if info == nil || (len(info.RequestPluginSteps) == 0 && IngressPluginSteps(c) == nil) {
+			return
+		}
+		value := relaycommon.RelayInfo{}
+		if info != nil {
+			value = *info
+			if info.ChannelMeta != nil {
+				meta := *info.ChannelMeta
+				value.ChannelMeta = &meta
+			}
+		}
+		attemptContext := c.Copy()
+		if c.Request != nil {
+			attemptContext.Request = c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
+		}
+		c.Set(string(constant.ContextKeyDeferRelayErrorLog), &DeferredRelayErrorLog{
+			context: attemptContext, channelID: channelID, apiError: apiError, relayInfo: &value, evidenceOnly: true,
+		})
 		return
 	}
 	var attemptInfo *relaycommon.RelayInfo
@@ -230,11 +249,77 @@ func TakeDeferredRelayErrorLog(c *gin.Context) *DeferredRelayErrorLog {
 	return draft
 }
 
+func RetainWSTurnInterception(requestID string, draft *DeferredRelayErrorLog, evidence *common.EvidenceOriginalHandle) {
+	if evidence != nil {
+		common.PublishEvidenceOriginal(requestID, evidence)
+	}
+	if draft != nil {
+		draft.RetainEvidence()
+	}
+}
+
+// RetainEvidence stores this draft's interception decision (and its original
+// bytes, when the decision needs them) without writing the ordinary error
+// log. Only an evidence-only draft (error logging off) is retained here;
+// other drafts are written through Write, which shares the same once.
+func (draft *DeferredRelayErrorLog) RetainEvidence() {
+	if draft == nil || !draft.evidenceOnly {
+		return
+	}
+	draft.once.Do(func() {
+		var steps any
+		var modelName string
+		if draft.relayInfo != nil {
+			if len(draft.relayInfo.RequestPluginSteps) > 0 {
+				steps = draft.relayInfo.RequestPluginSteps
+			}
+			modelName = draft.relayInfo.OriginModelName
+		}
+		if steps == nil {
+			steps = IngressPluginSteps(draft.context)
+		}
+		if steps == nil {
+			return
+		}
+		if modelName == "" {
+			modelName = draft.context.GetString("original_model")
+		}
+		model.RetainInterceptionWithoutLog(draft.context, model.LogTypeError, modelName, draft.channelID, steps)
+	})
+}
+
+const ingressPluginStepsKey = "ingress_plugin_steps"
+
+func SetIngressPluginSteps(c *gin.Context, steps []relaycommon.RequestPluginStep, record []relaycommon.RequestPluginRecord) {
+	if c == nil || len(steps) == 0 {
+		return
+	}
+	c.Set(ingressPluginStepsKey, steps)
+	if len(record) > 0 {
+		c.Set("ingress_plugin_record", record)
+	}
+}
+func IngressPluginSteps(c *gin.Context) []relaycommon.RequestPluginStep {
+	if c == nil {
+		return nil
+	}
+	if value, exists := c.Get(ingressPluginStepsKey); exists {
+		if steps, ok := value.([]relaycommon.RequestPluginStep); ok {
+			return steps
+		}
+	}
+	return nil
+}
+
 func (draft *DeferredRelayErrorLog) Write(response *GatewayErrorResponse) {
 	if draft == nil {
 		return
 	}
 	draft.once.Do(func() {
+		if draft.evidenceOnly {
+			draft.RetainEvidence()
+			return
+		}
 		if response != nil {
 			common.SetContextKey(draft.context, constant.ContextKeyGatewayErrorResponse, *response)
 		}
@@ -359,13 +444,20 @@ func RecordUpstreamModelUnavailability(c *gin.Context, channelError types.Channe
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
-	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
-		if c != nil {
-			c.Set("request_error_log_excluded", true)
-		}
+	if c == nil {
 		return
 	}
-	if c == nil {
+	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+		c.Set("request_error_log_excluded", true)
+		var steps any
+		if relayInfo != nil && len(relayInfo.RequestPluginSteps) > 0 {
+			steps = relayInfo.RequestPluginSteps
+		} else {
+			steps = IngressPluginSteps(c)
+		}
+		if steps != nil {
+			model.RetainInterceptionWithoutLog(c, model.LogTypeError, c.GetString("original_model"), channelId, steps)
+		}
 		return
 	}
 	c.Set("request_error_log_written", true)
@@ -398,6 +490,13 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetPublic("upstream_status", upstreamStatus)
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
+	if relayInfo == nil || len(relayInfo.RequestPluginSteps) == 0 {
+		// A validation failure before relayInfo exists still carries the
+		// ingress decision on the request context; keep it in the log.
+		if steps := IngressPluginSteps(c); len(steps) > 0 {
+			other.SetAdmin("request_plugins", steps)
+		}
+	}
 	if call := common.SiteReviewFrom(c); call != nil {
 		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": "failed"})
 	}
