@@ -929,10 +929,15 @@ test('Web Search cannot be turned off during attachment conversion and stays ena
   render(
     <ConversationComposer config={config} onConfigChange={onConfigChange} />
   )
-  await user.type(screen.getByPlaceholderText('Ask anything'), 'Question')
+  const textarea = screen.getByPlaceholderText('Ask anything')
+  await user.type(textarea, 'Question')
   await user.upload(screen.getByLabelText('Upload files'), imageFile())
   // The composer submit is the toolbar Send button, not PromptInputSubmit.
-  await user.click(screen.getByRole('button', { name: 'SendSend' }))
+  await user.click(
+    within(getComposerForm(textarea)).getAllByRole('button', {
+      name: 'SendSend',
+    })[0]
+  )
 
   await waitFor(() => expect(reader).toBeDefined())
   const turnOffSearch = screen.getByRole('button', {
