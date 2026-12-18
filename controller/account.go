@@ -21,8 +21,9 @@ import (
 // are explicit Authorization headers, so cookie-only CSRF cannot authorize them.
 func accountSession(c *gin.Context) bool {
 	c.Header("Cache-Control", "no-store")
-	identity, session := middleware.GetSessionAuthIdentity(c)
-	if !session || c.GetInt("role") != common.RoleRootUser {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok || c.GetInt("role") != common.RoleRootUser || c.GetBool("use_access_token") ||
+		identity.SessionID == "" || identity.UserID != c.GetInt("id") {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 		return false
 	}
@@ -37,6 +38,8 @@ func accountSession(c *gin.Context) bool {
 func accountError(c *gin.Context, err error) {
 	status, message := http.StatusInternalServerError, "Account storage is unavailable"
 	switch {
+	case errors.Is(err, model.ErrUserSessionInactive):
+		status, message = http.StatusUnauthorized, "The current session is no longer active"
 	case errors.Is(err, model.ErrAccountConflict):
 		status, message = http.StatusConflict, model.ErrAccountConflict.Error()
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -384,9 +387,35 @@ func ImportAccounts(c *gin.Context) {
 	if !accountMutationAudit(c, "import", []int{}) {
 		return
 	}
-	result, err := service.ImportAccountData(c.Request.Context(), payload)
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok || identity.SessionID == "" || identity.UserID != c.GetInt("id") {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
+	// Shared proxy rows created or changed by the import carry the same audit
+	// obligation inside their transaction as the proxy management import.
+	authority := service.AccountDataImportAuthority{
+		Identity: identity,
+		Audit: buildAuditDraft(snapshotAuditActor(c), "proxy.import", map[string]any{
+			"proxy_count": len(payload.Proxies), "source": "account.import",
+		}),
+	}
+	result, err := service.ImportAccountData(c.Request.Context(), payload, authority)
 	if err != nil {
-		accountError(c, err)
+		var failure *service.AccountDataImportFailure
+		if !errors.As(err, &failure) {
+			accountError(c, err)
+			return
+		}
+		accountError(c, failure.Err)
+		return
+	}
+	if result.ProxyCreated+result.ProxyReused > 0 {
+		// The import committed its proxy.import audit obligation with the proxy
+		// rows; the root middleware must not add a duplicate fallback event.
+		markAuditLogged(c)
+	}
+	if !accountAudit(c, "import", result.AccountCreated) {
 		return
 	}
 	common.ApiSuccess(c, result)

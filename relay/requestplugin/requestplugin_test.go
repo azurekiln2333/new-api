@@ -79,6 +79,44 @@ var optionalPlugin = strings.Replace(stagePlugin, `key: "rp-stages", name: "Stag
 const egressPlugin = `export const meta = {apiVersion: 1, key: "rp-egress", name: "Egress", version: "1.0.0", author: {name: "Test"}};
 export function egress() { return {action: "continue"}; }`
 
+// The two plugins below are the request-filter key, whose configSchema carries
+// the review fields. A hook busy until the engine stops it fails as class
+// "timeout", exactly as a filter whose own scan or review overruns does, so
+// the host's release policy can be tested without waiting for the real one.
+const filterTimeoutMeta = `export const meta = {apiVersion: 1, key: "request-filter", name: "Filter", version: "1.0.0", author: {name: "Test"},`
+const filterTimeoutSchema = `configSchema: {type: "object", properties: {
+  keywords: {type: "string", format: "keywords", title: "Keywords", default: ""},
+  reviewEnabled: {type: "boolean", title: "Review", default: false},
+  reviewModel: {type: "string", title: "Model", default: "deepseek-v4.1-flash"},
+  reviewFailurePolicy: {type: "string", title: "Failure", enum: ["reject", "allow"], default: "reject"}}}};`
+
+// filterTimeoutPlugin spins until the engine's call timeout interrupts it.
+const filterTimeoutPlugin = filterTimeoutMeta + filterTimeoutSchema + `
+export function ingress() { for (;;) {} }`
+
+// optionalTimeoutPlugin declares meta.optional, so the host skips it instead.
+var optionalTimeoutPlugin = strings.Replace(filterTimeoutPlugin, `version: "1.0.0",`, `version: "1.0.0", optional: true,`, 1)
+
+// setupFilterTimeoutPlugin registers the filter stub with a short call
+// timeout and the given list, so a timeout is reached in milliseconds.
+func setupFilterTimeoutPlugin(t *testing.T, instances string) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(filterTimeoutPlugin, jsplugin.Options{Timeout: 20 * time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, instances)
+}
+
+func setupOptionalFilterTimeoutPlugin(t *testing.T, instances string) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(optionalTimeoutPlugin, jsplugin.Options{Timeout: 20 * time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, instances)
+}
+
 func setupPlugins(t *testing.T, instances string) {
 	t.Helper()
 	require.NoError(t, i18n.Init())
@@ -659,6 +697,69 @@ func TestSettleAnswers(t *testing.T) {
 			{Plugin: "rp-stages", Name: name, Stage: StageOutbound, Unchecked: true},
 			{Plugin: "rp-stages", Name: name, Stage: StageEgress, Rejected: &relaycommon.RequestPluginRejected{Code: "request_plugin_failed"}},
 		}, info.RequestPluginRecord)
+	})
+	// A filter whose review check fails open releases a timeout: the
+	// administrator already answered what happens when the check cannot
+	// finish, and the host interrupts the hook before the plugin can apply
+	// that answer itself.
+	t.Run("a released review timeout goes on", func(t *testing.T) {
+		// Saving the instance needs a review token it may bind, so the loaded
+		// config survives SanitizeReviewConfig.
+		token := newReviewToken(t, "SyntheticReleasedTimeoutCredential12345")
+		instance := func(reviewEnabled bool, policy, model string) string {
+			config, err := common.Marshal(map[string]any{"reviewEnabled": reviewEnabled, "reviewFailurePolicy": policy,
+				"reviewModel": model, "reviewTokenId": token.Id})
+			require.NoError(t, err)
+			list, err := common.Marshal([]request_plugin_setting.Instance{{ID: "rp", Name: "Filter", Plugin: "request-filter",
+				Enabled: true, Global: true, Config: config}})
+			require.NoError(t, err)
+			return string(list)
+		}
+		for _, tc := range []struct {
+			name      string
+			instance  string
+			released  bool
+			policy    string
+			wantModel string
+		}{
+			{name: "allow", instance: instance(true, "allow", "released-model"), released: true, policy: "allow", wantModel: "released-model"},
+			{name: "allow with the default model", instance: instance(true, "allow", ""), released: true, policy: "allow", wantModel: "deepseek-v4.1-flash"},
+			{name: "reject", instance: instance(true, "reject", "released-model")},
+			{name: "review off", instance: instance(false, "allow", "released-model")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupFilterTimeoutPlugin(t, tc.instance)
+				steps, record, apiErr := Ingress(newContext(`{"model":"gpt"}`, "default"), types.RelayFormatOpenAI)
+				require.Len(t, steps, 1)
+				step := steps[0]
+				assert.Equal(t, "fail", step.Action)
+				assert.Equal(t, jsplugin.TransformErrorTimeout, step.Error)
+				if !tc.released {
+					require.NotNil(t, apiErr, "only a configured release lets the request go on")
+					assert.Equal(t, types.ErrorCodeRequestPluginFailed, apiErr.GetErrorCode())
+					assert.Nil(t, step.Review, "a failure the host does not release on records no review")
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.Empty(t, record, "the check named no finding it could not reach")
+				require.NotNil(t, step.Review)
+				assert.Equal(t, tc.policy, step.Review.Policy)
+				assert.Equal(t, jsplugin.TransformErrorTimeout, step.Review.Failure)
+				assert.Equal(t, tc.wantModel, step.Review.Model)
+				assert.Equal(t, "review_failed", step.Judgment)
+				require.NotNil(t, step.Released)
+				assert.True(t, *step.Released)
+			})
+		}
+	})
+	t.Run("an optional filter timeout is skipped", func(t *testing.T) {
+		setupOptionalFilterTimeoutPlugin(t, `[{"id":"rp","name":"Filter","plugin":"request-filter","enabled":true,"global":true,"config":{}}]`)
+		steps, record, apiErr := Ingress(newContext(`{"model":"gpt"}`, "default"), types.RelayFormatOpenAI)
+		require.Nil(t, apiErr, "an optional plugin is skipped instead")
+		assert.Empty(t, record)
+		require.Len(t, steps, 1)
+		assert.Equal(t, "fail", steps[0].Action)
+		assert.Nil(t, steps[0].Review, "a skipped instance ran no review decision")
 	})
 }
 

@@ -67,8 +67,10 @@ import {
   formatTimestampToDate,
 } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   deleteStaleSystemInstance,
@@ -84,6 +86,7 @@ import {
 } from '../lib/node-sync'
 import type { NodeSync, SystemInstance, SystemInstanceStatus } from '../types'
 import { InstanceRotationControls } from './instance-rotation-controls'
+import { NodeUpdateDialog } from './node-update-dialog'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
 const INSTANCE_SKELETON_KEYS = [
@@ -331,6 +334,30 @@ function InstanceRole({ instance }: { instance: SystemInstance }) {
   )
 }
 
+function InstanceUpdateCapability(props: { instance: SystemInstance }) {
+  const { t } = useTranslation()
+  const capable =
+    props.instance.status === 'online' && props.instance.update_capable === true
+  return (
+    <Badge
+      variant='secondary'
+      className={cn(
+        'gap-1.5 whitespace-nowrap',
+        capable ? STATUS_CLASS_NAME.online : 'bg-muted text-muted-foreground'
+      )}
+    >
+      <span
+        className={cn(
+          'size-1.5 rounded-full',
+          capable ? STATUS_DOT_CLASS_NAME.online : 'bg-muted-foreground/50'
+        )}
+        aria-hidden='true'
+      />
+      {capable ? t('Manual update ready') : t('Updater not configured')}
+    </Badge>
+  )
+}
+
 function SystemInstancesList(props: SystemInstancesTableProps) {
   const { t, i18n } = useTranslation()
 
@@ -355,6 +382,9 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             </TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Status')}
+            </TableHead>
+            <TableHead className='h-9 w-[150px] text-xs'>
+              {t('Manual update')}
             </TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Sync status')}
@@ -456,6 +486,9 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                     />
                     {t(instance.status)}
                   </Badge>
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <InstanceUpdateCapability instance={instance} />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <SyncCell instance={instance} sync={props.sync} />
@@ -580,6 +613,12 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
                 </dd>
               </div>
               <div>
+                <dt className='text-muted-foreground'>{t('Manual update')}</dt>
+                <dd>
+                  <InstanceUpdateCapability instance={instance} />
+                </dd>
+              </div>
+              <div>
                 <dt className='text-muted-foreground'>{t('CPU')}</dt>
                 <dd>
                   <ResourceUsage value={resources?.cpu?.usage_percent} />
@@ -697,6 +736,9 @@ export function SystemInstancesPanel() {
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
   const [deleteTarget, setDeleteTarget] = useState<SystemInstance | null>(null)
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const isRoot =
+    useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false)
   const [deletingNodeName, setDeletingNodeName] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<'online' | 'all'>('online')
@@ -928,6 +970,21 @@ export function SystemInstancesPanel() {
                 </ToggleGroupItem>
               </ToggleGroup>
             ) : null}
+            {isRoot && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => setUpdateDialogOpen(true)}
+              >
+                <RefreshCw
+                  data-icon='inline-start'
+                  className='size-3.5'
+                  aria-hidden='true'
+                />
+                {t('Update nodes')}
+              </Button>
+            )}
             <span className='text-muted-foreground text-xs' aria-live='polite'>
               {t('Auto-refreshing every {{seconds}}s', {
                 seconds: INSTANCE_POLL_INTERVAL_MS / 1000,
@@ -1025,6 +1082,15 @@ export function SystemInstancesPanel() {
           deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
         }}
       />
+      {isRoot && (
+        <NodeUpdateDialog
+          open={updateDialogOpen}
+          onOpenChange={setUpdateDialogOpen}
+          onTriggered={() => {
+            void invalidateInstances()
+          }}
+        />
+      )}
     </>
   )
 }

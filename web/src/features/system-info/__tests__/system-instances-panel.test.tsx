@@ -395,6 +395,7 @@ test('desktop columns list role, instances, resources and version before the rem
     'Storage',
     'Version',
     'Status',
+    'Manual update',
     'Sync status',
     'Public IPv4',
     'DNS rotation',
