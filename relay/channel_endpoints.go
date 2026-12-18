@@ -99,12 +99,15 @@ func resolveTextUpstreamEndpoint(c *gin.Context, info *relaycommon.RelayInfo) (t
 		if len(allowed) > 0 && !slices.Contains(allowed, dto.ChannelEndpointResponses) {
 			return "", endpointUnsupportedError(c, allowed)
 		}
-		if err := freezeTextUpstreamEndpoint(c, info, types.RelayFormatOpenAIResponsesCompaction, true); err != nil {
-			return "", err
+		if len(allowed) > 0 || keyPinned || modelPinned {
+			if err := freezeTextUpstreamEndpoint(c, info, types.RelayFormatOpenAIResponsesCompaction, true); err != nil {
+				return "", err
+			}
 		}
 		return types.RelayFormatOpenAIResponsesCompaction, nil
 	}
-	if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions {
+	if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions &&
+		(len(allowed) > 0 || keyPinned || modelPinned) {
 		return "", endpointUnsupportedError(c, allowed)
 	}
 

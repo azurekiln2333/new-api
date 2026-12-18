@@ -36,40 +36,43 @@ import type {
   PluginLoginInput,
   PluginLoginStep,
 } from './lib/plugin-login'
-import type {
-  AddChannelRequest,
-  BatchDeleteParams,
-  BatchSetTagParams,
-  Channel,
-  ChannelBalanceResponse,
-  ChannelBudgetView,
-  ChannelOpsResponse,
-  ChannelOptionsParams,
-  ChannelOptionsResponse,
-  ChannelTestResponse,
-  ChannelConcurrencyEntry,
-  ChannelUpdateRequest,
-  ChannelUsageDetail,
-  ChannelUsageSummary,
-  CopyChannelParams,
-  CopyChannelResponse,
-  FetchModelsResponse,
-  GetChannelResponse,
-  GetChannelsParams,
-  GetChannelsResponse,
-  KeyModelMappingMode,
-  MultiKeyDedupResult,
-  MultiKeyManageParams,
-  MultiKeyModelSelection,
-  MultiKeyModelSyncResult,
-  MultiKeyProtocolResponse,
-  MultiKeyStatusResponse,
-  ChannelUpstreamProtocol,
-  ResetChannelBudgetParams,
-  SearchChannelsParams,
-  SearchChannelsResponse,
-  SetChannelBudgetParams,
-  TagOperationParams,
+import {
+  channelCheckinSummarySchema,
+  type AddChannelRequest,
+  type BatchDeleteParams,
+  type BatchSetTagParams,
+  type Channel,
+  type ChannelBalanceResponse,
+  type ChannelBudgetView,
+  type ChannelCheckinRequestResponse,
+  type ChannelCheckinSummary,
+  type ChannelConcurrencyEntry,
+  type ChannelOpsResponse,
+  type ChannelOptionsParams,
+  type ChannelOptionsResponse,
+  type ChannelTestResponse,
+  type ChannelUpdateRequest,
+  type ChannelUsageDetail,
+  type ChannelUsageSummary,
+  type CopyChannelParams,
+  type CopyChannelResponse,
+  type FetchModelsResponse,
+  type GetChannelResponse,
+  type GetChannelsParams,
+  type GetChannelsResponse,
+  type KeyModelMappingMode,
+  type MultiKeyDedupResult,
+  type MultiKeyManageParams,
+  type MultiKeyModelSelection,
+  type MultiKeyModelSyncResult,
+  type MultiKeyProtocolResponse,
+  type MultiKeyStatusResponse,
+  type ChannelUpstreamProtocol,
+  type ResetChannelBudgetParams,
+  type SearchChannelsParams,
+  type SearchChannelsResponse,
+  type SetChannelBudgetParams,
+  type TagOperationParams,
 } from './types'
 
 const channelActionConfig = (
@@ -140,6 +143,92 @@ export async function getChannelUsageSummaries(
   })
   const result = requireServerSuccess(response.data).data
   return { items: result.items ?? [], coverage: response.data.coverage }
+}
+
+export async function getChannelCheckinSummary(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<ChannelCheckinSummary> {
+  const response = await api.get<{
+    success: boolean
+    data: ChannelCheckinSummary
+  }>(`/api/channel/${channelId}/checkin`, { signal, disableDuplicate: true })
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data)
+  if (data.success !== true || !summary.success || summary.data.channel_id !== channelId) {
+    throw new Error('Check-in status unavailable')
+  }
+  return summary.data
+}
+
+/** Root-only active accounts of one site platform, masked management view. */
+export async function getChannelCheckinAccounts(
+  platform: 'sub2api' | 'newapi',
+  params: {
+    p: number
+    page_size: number
+    platform: string
+    status: string
+    keyword?: string
+  },
+  signal?: AbortSignal
+): Promise<{
+  items: { id: number; name: string; platform: string; status: string }[]
+  total: number
+}> {
+  const response = await api.get<{
+    success: boolean
+    data: {
+      items: { id: number; name: string; platform: string; status: string }[]
+      total: number
+    }
+  }>('/api/account/', {
+    params: {
+      ...params,
+      platform,
+      ...(params.keyword ? { keyword: params.keyword } : {}),
+    },
+    signal,
+    disableDuplicate: true,
+  })
+  const data = requireServerSuccess(response.data)
+  const items = Array.isArray(data.data?.items) ? data.data.items : []
+  return {
+    items: items.filter(
+      (item) =>
+        item && typeof item.id === 'number' && typeof item.name === 'string'
+    ),
+    total: typeof data.data?.total === 'number' ? data.data.total : items.length,
+  }
+}
+
+export async function requestChannelCheckin(
+  channelId: number,
+  action: 'status' | 'submit',
+  options: { signal?: AbortSignal; accountId?: number } = {}
+): Promise<ChannelCheckinRequestResponse> {
+  const path = action === 'status' ? 'status' : ''
+  const query =
+    options.accountId && options.accountId > 0
+      ? `?account_id=${encodeURIComponent(String(options.accountId))}`
+      : ''
+  const response = await api.post<{
+    success: boolean
+    data: ChannelCheckinRequestResponse
+  }>(
+    `/api/channel/${channelId}/checkin${path ? `/${path}` : ''}${query}`,
+    {},
+    channelActionConfig({ signal: options.signal, timeout: 30_000, singleUseAuthorization: true })
+  )
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data?.summary)
+  if (
+    data.success !== true || !summary.success || summary.data.channel_id !== channelId ||
+    typeof data.data?.pending !== 'boolean' || typeof data.data?.request_id !== 'string'
+  ) {
+    throw new Error('Check-in status unavailable')
+  }
+  return { ...data.data, summary: summary.data }
 }
 
 export async function getChannelUsageDetail(

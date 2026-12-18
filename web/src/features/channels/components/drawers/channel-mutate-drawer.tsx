@@ -3444,6 +3444,45 @@ export function ChannelMutateDrawer({
               </FormItem>
             )}
           />
+          <FormField
+            control={form.control}
+            name='site_type'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Site type')}</FormLabel>
+                <Select
+                  items={[
+                    { value: 'none', label: t('None') },
+                    { value: 'sub2api', label: t('Sub2API') },
+                    { value: 'newapi', label: t('New API') },
+                  ]}
+                  value={field.value ?? 'none'}
+                  onValueChange={(value) => field.onChange(value ?? 'none')}
+                  disabled={sensitiveLocked || isSubmitting}
+                >
+                  <FormControl>
+                    <SelectTrigger aria-label={t('Site type')}>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      <SelectItem value='none'>{t('None')}</SelectItem>
+                      <SelectItem value='sub2api'>{t('Sub2API')}</SelectItem>
+                      <SelectItem value='newapi'>{t('New API')}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FormDescription>
+                  {t('Choose a site type to enable site check-in for this channel.')}
+                </FormDescription>
+                <FormMessage />
+                {field.value === 'sub2api' || field.value === 'newapi' ? (
+                  <p className='text-muted-foreground text-xs'>{t('Root binds the sign-in account in channel details.')}</p>
+                ) : null}
+              </FormItem>
+            )}
+          />
         </div>
 
         {!isEditing && (

@@ -15,6 +15,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func assertChannelCheckinRowsGone(t *testing.T, channelIDs ...int) {
+	t.Helper()
+	var count int64
+	require.NoError(t, DB.Model(&ChannelCheckinState{}).Where("channel_id IN ?", channelIDs).Count(&count).Error)
+	assert.Zero(t, count, "deleting the account removes every binding bound to it")
+}
+
 func TestAccountStoreDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -38,9 +45,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}, &ChannelCheckinState{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}, &ChannelCheckinState{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -364,6 +371,25 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.NoError(t, DB.Unscoped().First(&deleted, created.Id).Error)
 			assert.True(t, deleted.DeletedAt.Valid)
 			assert.Empty(t, deleted.Credentials, "soft deletion erases the stored credential envelope")
+			require.NoError(t, db.AutoMigrate(&ChannelCheckinState{}))
+			binding := ChannelCheckinState{ChannelID: created.Id + 9000, AccountID: created.Id, BindingID: "binding-delete", SiteURL: "https://site.example.invalid", PendingAction: "checkin", NextRunAt: 1797200000}
+			require.NoError(t, DB.Create(&binding).Error)
+			second := ChannelCheckinState{ChannelID: created.Id + 9002, AccountID: created.Id, BindingID: "binding-delete-2", SiteURL: "https://site.example.invalid", PendingAction: "check", NextRunAt: 1797200000}
+			require.NoError(t, DB.Create(&second).Error)
+			other := ChannelCheckinState{ChannelID: created.Id + 9001, AccountID: created.Id + 7, BindingID: "binding-keep", SiteURL: "https://site.example.invalid", PendingAction: "checkin", NextRunAt: 1797200000}
+			require.NoError(t, DB.Create(&other).Error)
+			_, err = DeleteAccounts(t.Context(), []int{created.Id})
+			require.NoError(t, err)
+			assertChannelCheckinRowsGone(t, binding.ChannelID, second.ChannelID)
+			// A repeated deletion must not disturb other rows either.
+			_, err = DeleteAccounts(t.Context(), []int{created.Id})
+			require.NoError(t, err)
+			assertChannelCheckinRowsGone(t, binding.ChannelID, second.ChannelID)
+			var kept ChannelCheckinState
+			require.NoError(t, DB.Where("channel_id = ?", other.ChannelID).Take(&kept).Error)
+			assert.Equal(t, other.BindingID, kept.BindingID)
+			// Remove this case's rows by primary key so a shared database keeps no residue.
+			require.NoError(t, DB.Where("channel_id = ?", other.ChannelID).Delete(&ChannelCheckinState{}).Error)
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			_, _, err = ListAccounts(ctx, AccountFilter{}, 0, 20)

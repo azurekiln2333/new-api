@@ -101,6 +101,64 @@ test.each(['create', 'edit'])(
   }
 )
 
+test.each([
+  { source: undefined, expected: 'none' },
+  { source: null, expected: 'none' },
+  { source: '', expected: 'none' },
+  { source: 'none', expected: 'none' },
+  { source: 'sub2api', expected: 'sub2api' },
+  { source: 'newapi', expected: 'newapi' },
+])('channel site type $source round-trips as $expected', ({ source, expected }) => {
+  const legacyOrConfigured = channelSchema.parse({
+    ...editingChannel,
+    site_type: source,
+  })
+  const values = transformChannelToFormDefaults(legacyOrConfigured)
+  expect(values.site_type).toBe(expected)
+  expect(transformFormDataToCreatePayload(values).channel.site_type).toBe(expected)
+  expect(transformFormDataToUpdatePayload(values, legacyOrConfigured.id).site_type).toBe(expected)
+})
+
+test('channel site type saves from its administrator-only form field', async () => {
+  pluginOptions = []
+  const put = vi.spyOn(api, 'put').mockResolvedValue({
+    data: { success: true },
+  } as never)
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('combobox', { name: 'Site type' }))
+  await user.click(screen.getByRole('option', { name: 'Sub2API', exact: true }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    id: editingChannel.id,
+    site_type: 'sub2api',
+  })
+})
+
+test('site type stays read-only for an administrator without sensitive channel permission', async () => {
+  pluginOptions = []
+  useAuthStore.setState({
+    auth: {
+      ...originalAuth,
+      user: {
+        id: 10,
+        username: 'channel-operator',
+        role: ROLE.ADMIN,
+        permissions: {
+          admin_permissions: {
+            channel: { read: true, write: true, operate: true },
+          },
+        },
+      },
+    },
+  })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  expect(screen.getByRole('combobox', { name: 'Site type' })).toBeDisabled()
+})
+
 test.each(['', 'custom-model,second-model'])(
   'optional channel models serialize %j as an explicit string on create and update',
   (models) => {

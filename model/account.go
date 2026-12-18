@@ -557,7 +557,10 @@ func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Account{})
 		count = result.RowsAffected
-		return result.Error
+		if result.Error != nil {
+			return result.Error
+		}
+		return pruneChannelCheckinAccountTx(tx, ids)
 	})
 	return count, err
 }
