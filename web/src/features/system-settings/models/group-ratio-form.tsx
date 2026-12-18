@@ -69,6 +69,8 @@ type GroupFormValues = {
   GroupRatio: string
   TopupGroupRatio: string
   UserUsableGroups: string
+  GroupDescriptions: string
+  GroupLevels: string
   GroupGroupRatio: string
   AutoGroups: string
   MaxTokenAutoGroups: number
@@ -80,12 +82,16 @@ type GroupRatioFormProps = {
   form: UseFormReturn<GroupFormValues>
   onSave: (values: GroupFormValues) => Promise<void>
   isSaving: boolean
+  // Saved options the form was loaded from; the preview falls back to labels
+  // the draft leaves empty.
+  savedValues?: Partial<GroupFormValues>
 }
 
 export const GroupRatioForm = memo(function GroupRatioForm({
   form,
   onSave,
   isSaving,
+  savedValues,
 }: GroupRatioFormProps) {
   const { t } = useTranslation()
   const values = useWatch({ control: form.control })
@@ -103,9 +109,28 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     [form]
   )
 
-  const toggleEditMode = useCallback(() => {
-    setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
-  }, [])
+  const toggleEditMode = useCallback(async () => {
+    if (editMode === 'visual') {
+      setEditMode('json')
+      return
+    }
+    // Switching to the visual editor reads the mapping values directly, so
+    // the JSON drafts must pass the same checks the save path applies. An
+    // invalid draft stays in the JSON editor with its validation error shown.
+    const fields = [
+      'GroupRatio',
+      'TopupGroupRatio',
+      'UserUsableGroups',
+      'GroupDescriptions',
+      'GroupLevels',
+      'GroupGroupRatio',
+      'AutoGroups',
+      'GroupSpecialUsableGroup',
+    ] as const
+    const valid = await form.trigger(fields, { shouldFocus: false })
+    if (!valid) return
+    setEditMode('visual')
+  }, [editMode, form])
 
   return (
     <div className='space-y-6'>
@@ -156,6 +181,8 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                 setEditMode('visual')
                 setSection('auto')
                 requestAnimationFrame(() => form.setFocus('MaxTokenAutoGroups'))
+              } else if (errors.GroupLevels || errors.GroupDescriptions) {
+                setEditMode('json')
               }
             })}
             disabled={isSaving}
@@ -170,6 +197,8 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             groupRatio={values.GroupRatio ?? ''}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
+            groupDescriptions={values.GroupDescriptions ?? '{}'}
+            groupLevels={values.GroupLevels ?? '{}'}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
             autoGroups={values.AutoGroups ?? ''}
             maxTokenAutoGroupsField={
@@ -225,6 +254,10 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               />
             }
             groupSpecialUsableGroup={values.GroupSpecialUsableGroup ?? ''}
+            savedUserUsableGroups={
+              savedValues?.UserUsableGroups ?? values.UserUsableGroups ?? ''
+            }
+
             onChange={(field, value) =>
               handleFieldChange(field as keyof GroupFormValues, value)
             }
@@ -288,7 +321,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               name='UserUsableGroups'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('Selectable groups')}</FormLabel>
+                  <FormLabel>{t('Global default visible')}</FormLabel>
                   <FormControl>
                     <JsonCodeEditor
                       value={field.value}
@@ -301,13 +334,50 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'JSON map of group → description exposed when users create API keys.'
+                      "Manual visibility is applied after level inheritance. Hidden rules take priority; a user's own group is always available."
                     )}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
               )}
             />
+
+            {(['GroupDescriptions', 'GroupLevels'] as const).map((name) => (
+              <FormField
+                key={name}
+                control={form.control}
+                name={name}
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>
+                      {name === 'GroupLevels'
+                        ? t('Group levels')
+                        : t('Group descriptions')}
+                    </FormLabel>
+                    <FormControl>
+                      <JsonCodeEditor
+                        value={field.value}
+                        onChange={field.onChange}
+                        name={field.name}
+                        onBlur={field.onBlur}
+                        textareaRef={field.ref}
+                        heightClassName='h-40 min-h-40 max-h-40'
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {name === 'GroupLevels'
+                        ? t(
+                            'Larger numbers mean higher levels, for example 0 < 1 < 2 < 3 < 4. Groups inherit the same and lower levels. Leave blank for manual visibility only.'
+                          )
+                        : t(
+                            'JSON map of group → description exposed when users create API keys.'
+                          )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            ))}
 
             <FormField
               control={form.control}
@@ -701,14 +771,14 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                   )}
                 </p>
                 <GuideCodeBlock>
-                  {`${t('Group name')}   ${t('Ratio')}   ${t('User selectable')}   ${t('Description')}
+                  {`${t('Group name')}   ${t('Ratio')}   ${t('Global default visible')}   ${t('Description')}
 standard     1.0     ${t('Yes')}               ${t('Standard price')}
 premium      0.5     ${t('Yes')}               ${t('Premium plan, half price')}
 vip          0.5     ${t('No')}                ${t('Assigned by administrator only')}`}
                 </GuideCodeBlock>
                 <p className='text-muted-foreground text-sm leading-6'>
                   {t(
-                    'Users only see groups marked as user selectable. Non-selectable groups can still be assigned by administrators.'
+                    "Manual visibility is applied after level inheritance. Hidden rules take priority; a user's own group is always available."
                   )}
                 </p>
               </AccordionContent>

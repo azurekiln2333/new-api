@@ -34,21 +34,37 @@ test('the saved referral display setting hides and restores only the Wallet card
     expect(rewardsBefore.data).toBeDefined()
 
     for (const enabled of [false, true]) {
-      await page.goto('/system-settings/auth/basic-auth')
+      await page.goto('/system-settings/billing/quota')
       const displaySwitch = page.getByRole('switch', {
         name: 'Show the referral card in Wallet',
         exact: true,
       })
+      await expect(displaySwitch).toBeVisible()
       await expect(displaySwitch).toHaveAttribute('aria-checked', String(!enabled))
       const attributionSwitch = page.getByRole('switch', {
         name: 'Allow referral links',
         exact: true,
       })
-      await expect(attributionSwitch).toHaveAttribute(
-        'aria-checked',
-        String(statusBefore.data?.affiliate_link_enabled)
+      await expect(page.getByRole('spinbutton', { name: 'Inviter Reward', exact: true })).toBeVisible()
+      await expect(page.getByRole('spinbutton', { name: 'Invitee Reward', exact: true })).toBeVisible()
+      await expect(displaySwitch).toHaveAccessibleDescription(
+        'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'
       )
-      await displaySwitch.click()
+      await page.goto('/system-settings/auth/basic-auth')
+      await expect(page.getByRole('switch', {
+        name: 'Show the referral card in Wallet',
+        exact: true,
+      })).toHaveCount(0)
+      await expect(
+        page.getByRole('switch', {
+          name: 'Allow referral links',
+          exact: true,
+        })
+      ).toHaveAttribute('aria-checked', String(statusBefore.data?.affiliate_link_enabled))
+      await page.goto('/system-settings/billing/quota')
+      await page
+        .getByRole('switch', { name: 'Show the referral card in Wallet', exact: true })
+        .click()
       await expect(displaySwitch).toHaveAttribute('aria-checked', String(enabled))
 
       const savedResponse = page.waitForResponse((response) =>
@@ -62,9 +78,17 @@ test('the saved referral display setting hides and restores only the Wallet card
         options: [{ key: 'AffiliateCardEnabled', value: enabled }],
       })
       expect((await saved.json() as { success: boolean }).success).toBe(true)
-
-      await page.reload()
       await expect(displaySwitch).toHaveAttribute('aria-checked', String(enabled))
+      await page.goto('/system-settings/auth/basic-auth')
+      await expect(page.getByRole('switch', {
+        name: 'Show the referral card in Wallet',
+        exact: true,
+      })).toHaveCount(0)
+      await page.goto('/system-settings/billing/quota')
+      await page.reload()
+      await expect(
+        page.getByRole('switch', { name: 'Show the referral card in Wallet', exact: true })
+      ).toHaveAttribute('aria-checked', String(enabled))
       await page.goto('/wallet')
       await expect(page.getByRole('heading', { name: 'Wallet', exact: true })).toBeVisible()
       if (enabled) {
