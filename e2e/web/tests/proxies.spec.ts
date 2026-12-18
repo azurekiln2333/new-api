@@ -35,7 +35,10 @@ for (const width of [1440, 375]) {
       await loginAsRoot(page)
       await page.goto('/proxies')
       await expect(page.getByRole('heading', { name: 'Proxies', exact: true })).toBeVisible()
-      const name = `synthetic-proxy-${width}-${theme}`
+      // A failed attempt leaves its imported subscription behind, so every
+      // attempt uses its own names and the row selectors stay unambiguous.
+      const attempt = test.info().retry
+      const name = `synthetic-proxy-${width}-${theme}-r${attempt}`
       const receivedProofs: { action: string; proof: string }[] = []
       let editId = 0
       let proxyCreateId = 0
@@ -138,9 +141,14 @@ for (const width of [1440, 375]) {
       for (const item of fixedCopy) {
         await expect(item).not.toHaveText(/mihomo|clash/i)
       }
-      await expect(importer.getByLabel('Name', { exact: true })).not.toHaveValue(/mihomo|clash/i)
-      await expect(importer.getByLabel('Subscription file', { exact: true })).not.toHaveValue(/mihomo|clash/i)
-      const subscriptionName = `synthetic-sub-${width}-${theme}`
+      // Fixed placeholder copy of both text inputs: the visible values must
+      // not name the engine. The file input has no value to assert on.
+      for (const input of await importer.locator('input:not([type="file"])').all()) {
+        const placeholder = (await input.getAttribute('placeholder')) ?? ''
+        expect(placeholder).not.toMatch(/mihomo|clash/i)
+        await expect(input).toHaveValue('')
+      }
+      const subscriptionName = `synthetic-sub-${width}-${theme}-r${attempt}`
       await importer.getByLabel('Name', { exact: true }).fill(subscriptionName)
       await importer.getByLabel('Subscription file', { exact: true }).setInputFiles({
         name: 'synthetic.yaml', mimeType: 'application/yaml',
@@ -165,9 +173,11 @@ for (const width of [1440, 375]) {
       expect(new Set(receivedProofs.map((item) => item.proof)).size).toBe(4)
       await page.reload()
       await page.getByRole('tab', { name: 'Subscriptions', exact: true }).click()
+      // Use the names of the current attempt: a previous failed attempt may
+      // have left an import behind and retries are the same test.
       await page.getByRole('button', { name: `View nodes ${subscriptionName}`, exact: true }).click()
-      await expect(page.getByText('Synthetic SS', { exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Enable Synthetic SS', exact: true })).toBeDisabled()
+      await expect(page.getByText('Synthetic SS', { exact: true }).first()).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Enable Synthetic SS', exact: true }).first()).toBeDisabled()
       await expect(page.locator('body')).not.toContainText('synthetic-node-only')
       await page.getByRole('button', { name: 'Proxy engine settings', exact: true }).click()
       const settings = page.getByRole('dialog', { name: 'Proxy engine settings', exact: true })
@@ -177,7 +187,13 @@ for (const width of [1440, 375]) {
       await expect(settings.getByLabel('Listener port base', { exact: true })).toHaveValue('17890')
       await expect(settings.getByText('Leave empty to manage ordinary proxies and cluster egress without an external engine.')).toBeVisible()
       await expect(settings.getByRole('button', { name: 'Sync nodes', exact: true })).toBeDisabled()
-      await expect(settings.locator('input')).not.toHaveValue(/mihomo/i)
+      // No visible value or placeholder in the dialog may name the engine.
+      for (const input of await settings.locator('input').all()) {
+        const value = await input.inputValue()
+        const placeholder = (await input.getAttribute('placeholder')) ?? ''
+        expect(value).not.toMatch(/mihomo|clash/i)
+        expect(placeholder).not.toMatch(/mihomo|clash/i)
+      }
       await expect(settings).not.toContainText(/mihomo|clash/i)
     })
   }

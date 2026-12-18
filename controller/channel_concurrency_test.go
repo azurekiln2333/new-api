@@ -383,7 +383,13 @@ func TestGetChannelConcurrencyReportsRealKeyPools(t *testing.T) {
 		if len(addedItem.Data.Items) > 0 {
 			return
 		}
-		require.NoError(t, db.Exec("INSERT INTO channel_key_entries (channel_id, position, key, scope_mode, upstream_protocol, models, status, config_revision, retired_at, created_time, updated_time) VALUES (?, 3, ?, 'all', 'inherit', '[]', 1, 1, 0, 0, 0)", channel.Id, "added-mid-request").Error)
+		// `key` is a reserved word on MySQL and PostgreSQL, so quote the column
+		// by dialect; an unquoted INSERT fails with a syntax error there.
+		keyColumn := "`key`"
+		if common.MainDatabaseType() == common.DatabaseTypePostgreSQL {
+			keyColumn = `"key"`
+		}
+		require.NoError(t, db.Exec("INSERT INTO channel_key_entries (channel_id, position, "+keyColumn+", scope_mode, upstream_protocol, models, status, config_revision, retired_at, created_time, updated_time) VALUES (?, 3, ?, 'all', 'inherit', '[]', 1, 1, 0, 0, 0)", channel.Id, "added-mid-request").Error)
 		paused := channelConcurrencyObservedAllocationsHook
 		channelConcurrencyObservedAllocationsHook = nil
 		recorder := httptest.NewRecorder()

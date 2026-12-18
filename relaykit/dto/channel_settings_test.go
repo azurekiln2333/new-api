@@ -892,7 +892,9 @@ func TestChannelSettingsAccountPoolBindingCodecContract(t *testing.T) {
 					assert.Contains(t, string(encoded), `"models":[]`)
 					return
 				}
-				if tc.wantUnsetOverrides {
+				if tc.wantUnsetOverrides || settings.AccountPool.Bindings == nil {
+					// A legacy account_ids binding has no stored overrides; only an
+					// explicit bindings entry can carry zero/false values.
 					assert.Nil(t, binding.Priority)
 					assert.Nil(t, binding.Weight)
 					assert.Nil(t, binding.Enabled)
