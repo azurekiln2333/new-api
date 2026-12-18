@@ -1,8 +1,13 @@
 package service
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -276,4 +281,60 @@ func TestOpsBackupRetentionOptionIsNotWritableThroughGenericSettings(t *testing.
 	assert.Equal(t, "3650", stored.Value)
 	assert.True(t, OpsBackupIsSafeStateCode("checksum_mismatch"))
 	assert.False(t, OpsBackupIsSafeStateCode("secret material"))
+}
+
+// TestOpsBackupInspectDoesNotBufferWholeArchive proves the archive inspection
+// path streams: a table body larger than the manifest limit is listed from its
+// tar offset, not read into memory, and the manifest still validates.
+func TestOpsBackupInspectDoesNotBufferWholeArchive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large-archive.naibackup")
+	file, err := os.Create(path)
+	require.NoError(t, err)
+	defer file.Close()
+	dataKey, header, err := OpsBackupPrepareKey("opsbk-0123456789abcdef0123456789abcdef", "synthetic-password-123!")
+	require.NoError(t, err)
+	env, err := opsBackupParseHeader(header)
+	require.NoError(t, err)
+	aead, err := opsBackupArchiveAEAD(dataKey)
+	require.NoError(t, err)
+	_, err = file.Write(header)
+	require.NoError(t, err)
+	seal := newOpsBackupSealWriter(file, "opsbk-0123456789abcdef0123456789abcdef", env, aead)
+	gz := gzip.NewWriter(seal)
+	tw := tar.NewWriter(gz)
+	big := bytes.Repeat([]byte("x"), 5<<20)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: opsBackupDataPrefix + "logs.jsonl", Mode: 0o600, Size: int64(len(big))}))
+	_, err = tw.Write(big)
+	require.NoError(t, err)
+	manifest := OpsBackupManifest{
+		Format: OpsBackupFormatName, SchemaVersion: model.OpsBackupSchemaVersion,
+		DatabaseType: "sqlite", Encrypted: true, TableCount: 1, RowCount: 1,
+		Tables:  []OpsBackupManifestTable{{Name: "logs", Rows: 1}},
+		Columns: map[string][]string{"logs": {"id"}},
+	}
+	body, err := common.Marshal(manifest)
+	require.NoError(t, err)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: opsBackupManifestName, Mode: 0o600, Size: int64(len(body))}))
+	_, err = tw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	require.NoError(t, seal.Close())
+	require.NoError(t, file.Close())
+	opened, err := os.Open(path)
+	require.NoError(t, err)
+	defer opened.Close()
+	_, err = opened.Seek(int64(opsBackupHeaderSize), io.SeekStart)
+	require.NoError(t, err)
+	stream, err := gzip.NewReader(newOpsBackupOpenReader(opened, "opsbk-0123456789abcdef0123456789abcdef", env, aead))
+	require.NoError(t, err)
+	defer stream.Close()
+	listing, err := opsBackupListTar(stream, "opsbk-0123456789abcdef0123456789abcdef")
+	require.NoError(t, err)
+	require.NotNil(t, listing.Manifest)
+	entry, ok := listing.Entries[opsBackupDataPrefix+"logs.jsonl"]
+	require.True(t, ok)
+	assert.Equal(t, int64(len(big)), entry.Size)
+	assert.Greater(t, entry.Offset, int64(0))
 }

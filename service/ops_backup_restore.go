@@ -164,7 +164,10 @@ func restoreOpsBackupPlan(ctx context.Context, id, password string, plan *opsBac
 	return restoreOpsBackupFromFile(ctx, model.DB, common.MainDatabaseType(), id, file, password, plan)
 }
 
-// OpsBackupRestorePlan is the validated, read-only plan of one archive.\ntype OpsBackupRestorePlan = opsBackupRestorePlan\n\n// restoreOpsBackupFromFile replaces the data of database from an authenticated
+// OpsBackupRestorePlan is the validated, read-only plan of one archive.
+type OpsBackupRestorePlan = opsBackupRestorePlan
+
+// restoreOpsBackupFromFile replaces the data of database from an authenticated
 // archive file that was already prechecked.
 func restoreOpsBackupFromFile(ctx context.Context, database *gorm.DB, dbType common.DatabaseType, archiveID string, file *os.File, password string, plan *opsBackupRestorePlan) error {
 	if file == nil || plan == nil {

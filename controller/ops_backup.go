@@ -660,6 +660,12 @@ func DeleteOpsBackup(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// A record that is still being written or restored is never deletable:
+	// the writer would otherwise finish against a vanished row.
+	if record.Status == model.OpsBackupStatusRunning {
+		opsBackupFailure(c, http.StatusConflict, "OPS_BACKUP_RESTORE_RUNNING")
+		return
+	}
 	if record.RestoreStatus == model.OpsBackupRestoreRunning {
 		opsBackupFailure(c, http.StatusConflict, "OPS_BACKUP_RESTORE_RUNNING")
 		return

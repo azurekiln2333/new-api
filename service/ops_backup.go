@@ -71,7 +71,11 @@ const (
 	// same limit is applied in both directions so a published archive can
 	// always be read back.
 	opsBackupMaxLineBytes = 64 << 20
-	opsBackupStreamChunk  = 64 * 1024
+
+	// opsBackupMaxToolEntryBytes bounds one table entry buffered by the
+	// decryption helper. The restore path streams entries and never uses it.
+	opsBackupMaxToolEntryBytes = 1 << 34
+	opsBackupStreamChunk       = 64 * 1024
 
 	opsBackupEnvelopeMagic   = "NAIBKUP"
 	opsBackupEnvelopeVersion = 2
@@ -1091,120 +1095,118 @@ type OpsBackupArchiveMeta struct {
 	Manifest OpsBackupManifest `json:"manifest"`
 }
 
-// openOpsBackupPlaintext opens a stored archive, verifies its checksum,
-// authenticates its key and returns the decrypted container bytes (inner
-// gzip tar). The caller has already bounded the archive size.
-func openOpsBackupPlaintext(id, expectedSHA256, password string) ([]byte, error) {
-	if !model.ValidOpsBackupID(id) {
-		return nil, model.ErrOpsBackupNotFound
-	}
-	if password == "" {
-		password = OpsBackupPassword()
-	}
-	file, _, err := model.OpenOpsBackupArchive(id)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	if expectedSHA256 != "" {
-		hasher := sha256.New()
-		if _, err := io.Copy(hasher, file); err != nil {
-			return nil, err
-		}
-		if !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), expectedSHA256) {
-			return nil, ErrOpsBackupArchiveChecksum
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-	}
-	head := make([]byte, opsBackupHeaderSize)
-	if _, err := io.ReadFull(file, head); err != nil {
-		return nil, ErrOpsBackupArchiveInvalid
-	}
-	dataKey, env, _, err := OpsBackupKeyState(id, head, password)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := opsBackupArchiveAEAD(dataKey)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := io.ReadAll(newOpsBackupOpenReader(file, id, env, aead))
-	if err != nil {
-		return nil, err
-	}
-	return plain, nil
+// opsBackupTarListing is the bounded listing of the authenticated tar stream:
+// the manifest body and, for every data entry, the byte range it occupies in
+// the decompressed stream. Row data itself is never retained here, so a large
+// archive is inspected without holding all table bodies in memory.
+type opsBackupTarListing struct {
+	Manifest     *OpsBackupManifest
+	ManifestSeen bool
+	Entries      map[string]opsBackupTarEntry
 }
 
-// readOpsBackupTar reconciles the authenticated container: the manifest is
-// parsed first (tar places it last, so it is buffered) and every entry name is
-// checked against the manifest's table set.
-func readOpsBackupTar(plain []byte, archiveID string) (*OpsBackupManifest, map[string][]byte, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(plain))
-	if err != nil {
-		return nil, nil, ErrOpsBackupArchiveInvalid
+type opsBackupTarEntry struct {
+	Offset int64
+	Size   int64
+}
+
+// openOpsBackupStream returns a fresh reader over the decompressed tar stream
+// of an archive, authenticating the container lazily as it is read. It is
+// used only for whole-archive passes: listing or verifying every entry.
+func openOpsBackupStream(file *os.File, id string, env *opsBackupEnvelope, aead cipher.AEAD) (io.ReadCloser, error) {
+	if _, err := file.Seek(int64(opsBackupHeaderSize), io.SeekStart); err != nil {
+		return nil, ErrOpsBackupArchiveInvalid
 	}
-	defer gz.Close()
-	reader := tar.NewReader(gz)
-	var manifest *OpsBackupManifest
-	bodies := map[string][]byte{}
+	return gzip.NewReader(newOpsBackupOpenReader(file, id, env, aead))
+}
+
+// opsBackupListTar walks the tar stream once with a counting reader to record
+// the manifest, validate every entry name, and remember where every table body
+// starts. Nothing but the manifest is buffered; table bodies are skipped.
+func opsBackupListTar(stream io.Reader, archiveID string) (*opsBackupTarListing, error) {
+	counting := &opsBackupCountingReader{r: stream}
+	reader := tar.NewReader(counting)
+	listing := &opsBackupTarListing{Entries: map[string]opsBackupTarEntry{}}
+	var names []string
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, nil, ErrOpsBackupArchiveInvalid
+			return nil, ErrOpsBackupArchiveInvalid
 		}
 		if !header.FileInfo().Mode().IsRegular() || strings.Contains(header.Name, "..") || !opsBackupSafeTarName(header.Name) {
-			return nil, nil, ErrOpsBackupArchiveInvalid
+			return nil, ErrOpsBackupArchiveInvalid
 		}
 		if header.Name == opsBackupManifestName {
-			if manifest != nil {
-				return nil, nil, ErrOpsBackupArchiveInvalid
+			if listing.ManifestSeen {
+				return nil, ErrOpsBackupArchiveInvalid
 			}
+			listing.ManifestSeen = true
 			body, err := opsBackupReadTarEntry(reader, header, opsBackupMaxManifestSize)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			var parsed OpsBackupManifest
 			if err := common.Unmarshal(body, &parsed); err != nil {
-				return nil, nil, ErrOpsBackupArchiveInvalid
+				return nil, ErrOpsBackupArchiveInvalid
 			}
-			manifest = &parsed
+			listing.Manifest = &parsed
 			continue
 		}
-		if _, duplicate := bodies[header.Name]; duplicate {
-			return nil, nil, ErrOpsBackupArchiveInvalid
+		if _, duplicate := listing.Entries[header.Name]; duplicate {
+			return nil, ErrOpsBackupArchiveInvalid
 		}
-		body, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, nil, ErrOpsBackupArchiveInvalid
+		// The offset of the entry's data is the stream position before the
+		// tar reader consumed its body.
+		start := counting.n - int64(opsBackupTarPadding(header.Size))
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			return nil, ErrOpsBackupArchiveInvalid
 		}
-		bodies[header.Name] = body
+		listing.Entries[header.Name] = opsBackupTarEntry{Offset: start, Size: header.Size}
+		names = append(names, header.Name)
 	}
-	if manifest == nil {
-		return nil, nil, ErrOpsBackupArchiveInvalid
+	if !listing.ManifestSeen || listing.Manifest == nil {
+		return nil, ErrOpsBackupArchiveInvalid
 	}
-	if err := validateOpsBackupManifest(manifest, archiveID); err != nil {
-		return nil, nil, err
+	if err := validateOpsBackupManifest(listing.Manifest, archiveID); err != nil {
+		return nil, err
 	}
-	allowed := make(map[string]bool, len(manifest.Tables))
-	for _, table := range manifest.Tables {
+	allowed := make(map[string]bool, len(listing.Manifest.Tables))
+	for _, table := range listing.Manifest.Tables {
 		allowed[opsBackupDataPrefix+table.Name+".jsonl"] = true
 	}
-	for name := range bodies {
+	for _, name := range names {
 		if !allowed[name] {
-			return nil, nil, ErrOpsBackupArchiveTable
+			return nil, ErrOpsBackupArchiveTable
 		}
 	}
-	for _, table := range manifest.Tables {
-		if _, ok := bodies[opsBackupDataPrefix+table.Name+".jsonl"]; !ok {
-			return nil, nil, ErrOpsBackupArchiveInvalid
+	for _, table := range listing.Manifest.Tables {
+		if _, ok := listing.Entries[opsBackupDataPrefix+table.Name+".jsonl"]; !ok {
+			return nil, ErrOpsBackupArchiveInvalid
 		}
 	}
-	return manifest, bodies, nil
+	return listing, nil
+}
+
+// opsBackupTarPadding is the alignment padding the archive writer adds after
+// each entry body: the tar reader counts it as part of the entry's data slice
+// when it positions at the next header.
+func opsBackupTarPadding(size int64) int64 {
+	return (512 - size%512) % 512
+}
+
+// opsBackupCountingReader counts the decompressed bytes consumed so far.
+type opsBackupCountingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *opsBackupCountingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // InspectOpsBackupArchive opens a stored archive, checks its checksum,
@@ -1218,15 +1220,64 @@ func InspectOpsBackupArchive(ctx context.Context, id, expectedSHA256 string) (*O
 // explicit backup password (empty falls back to the configured one).
 func InspectOpsBackupArchiveWithPassword(ctx context.Context, id, expectedSHA256, password string) (*OpsBackupManifest, error) {
 	_ = ctx
-	plain, err := openOpsBackupPlaintext(id, expectedSHA256, password)
+	file, env, aead, err := opsBackupOpenAuthenticated(id, expectedSHA256, password)
 	if err != nil {
 		return nil, err
 	}
-	manifest, _, err := readOpsBackupTar(plain, id)
+	defer file.Close()
+	plain, err := openOpsBackupStream(file, id, env, aead)
 	if err != nil {
 		return nil, err
 	}
-	return manifest, nil
+	defer plain.Close()
+	listing, err := opsBackupListTar(plain, id)
+	if err != nil {
+		return nil, err
+	}
+	return listing.Manifest, nil
+}
+
+// opsBackupOpenAuthenticated opens an archive, verifies its checksum when one
+// is known, resolves its key and returns the authenticated header material.
+func opsBackupOpenAuthenticated(id, expectedSHA256, password string) (*os.File, *opsBackupEnvelope, cipher.AEAD, error) {
+	if password == "" {
+		password = OpsBackupPassword()
+	}
+	file, _, err := model.OpenOpsBackupArchive(id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if expectedSHA256 != "" {
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, file); err != nil {
+			file.Close()
+			return nil, nil, nil, err
+		}
+		if !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), expectedSHA256) {
+			file.Close()
+			return nil, nil, nil, ErrOpsBackupArchiveChecksum
+		}
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		file.Close()
+		return nil, nil, nil, ErrOpsBackupArchiveInvalid
+	}
+	head := make([]byte, opsBackupHeaderSize)
+	if _, err := io.ReadFull(file, head); err != nil {
+		file.Close()
+		return nil, nil, nil, ErrOpsBackupArchiveInvalid
+	}
+	dataKey, env, _, err := OpsBackupKeyState(id, head, password)
+	if err != nil {
+		file.Close()
+		return nil, nil, nil, err
+	}
+	aead, err := opsBackupArchiveAEAD(dataKey)
+	if err != nil {
+		file.Close()
+		return nil, nil, nil, err
+	}
+	return file, env, aead, nil
 }
 
 func validateOpsBackupManifest(manifest *OpsBackupManifest, _ string) error {
@@ -1295,38 +1346,39 @@ func opsBackupManifestColumns(manifest *OpsBackupManifest) (map[string][]string,
 // trips. Row data is never returned for any other purpose.
 func OpsBackupDecryptColumn(ctx context.Context, id, table, column string) ([]string, error) {
 	_ = ctx
-	plain, err := openOpsBackupPlaintext(id, "", "")
-	if err != nil {
-		return nil, err
-	}
-	manifest, bodies, err := readOpsBackupTar(plain, id)
-	if err != nil {
-		return nil, err
-	}
-	body, ok := bodies[opsBackupDataPrefix+table+".jsonl"]
-	if !ok {
-		return nil, ErrOpsBackupArchiveInvalid
-	}
-	file, _, err := model.OpenOpsBackupArchive(id)
+	file, env, aead, err := opsBackupOpenAuthenticated(id, "", "")
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	head := make([]byte, opsBackupHeaderSize)
-	if _, err := io.ReadFull(file, head); err != nil {
+	stream, err := openOpsBackupStream(file, id, env, aead)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	reader := tar.NewReader(stream)
+	var body []byte
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, ErrOpsBackupArchiveInvalid
+		}
+		if header.Name != opsBackupDataPrefix+table+".jsonl" {
+			continue
+		}
+		body, err = opsBackupReadTarEntry(reader, header, opsBackupMaxToolEntryBytes)
+		if err != nil {
+			return nil, err
+		}
+		break
+	}
+	if body == nil {
 		return nil, ErrOpsBackupArchiveInvalid
 	}
-	password := OpsBackupPassword()
-	dataKey, env, _, err := OpsBackupKeyState(id, head, password)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := opsBackupArchiveAEAD(dataKey)
-	if err != nil {
-		return nil, err
-	}
 	archiveAAD := opsBackupArchiveAAD(id, env.KeyID)
-	_ = manifest
 	var out []string
 	for _, line := range bytes.Split(body, []byte("\n")) {
 		if len(line) == 0 {
@@ -1411,11 +1463,12 @@ func OpsBackupVerifyReadable(ctx context.Context, id, expectedSHA256, password s
 	if err != nil {
 		return "key_invalid"
 	}
-	plain, err := io.ReadAll(newOpsBackupOpenReader(file, id, env, aead))
+	plain, err := openOpsBackupStream(file, id, env, aead)
 	if err != nil {
-		return "tampered"
+		return "corrupt"
 	}
-	if _, _, err := readOpsBackupTar(plain, id); err != nil {
+	defer plain.Close()
+	if _, err := opsBackupListTar(plain, id); err != nil {
 		return opsBackupRestoreErrorState(err)
 	}
 	_ = ctx

@@ -792,16 +792,13 @@ func DeleteOpsBackup(ctx context.Context, lock *OpsBackupLock, id string) error 
 			return err
 		}
 	}
-	if err := DeleteOpsBackupRecord(ctx, nil, id); err != nil {
-		return err
-	}
+	// The archive and its key are removed first: if either removal fails the
+	// record stays, the cleanup can retry, and no file is left without an
+	// index entry that still proves it is there.
 	if err := DeleteOpsBackupFiles(id); err != nil {
-		// The row is already gone; a leftover file carries no index entry and
-		// holds no key material for a valid record. Report so the caller can
-		// alert.
 		return err
 	}
-	return nil
+	return DeleteOpsBackupRecord(ctx, nil, id)
 }
 
 // OpsBackupArchive describes one archive file resolved from a server-generated

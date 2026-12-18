@@ -38,6 +38,13 @@ import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import {
   SecureVerificationDialog,
@@ -53,9 +60,11 @@ import {
   createOpsBackup,
   deleteOpsBackup,
   downloadOpsBackup,
+  getOpsBackup,
   listOpsBackups,
   restoreOpsBackup,
   updateOpsBackupRetention,
+  type OpsBackupDetail,
   type OpsBackupRecord,
 } from './api'
 
@@ -158,6 +167,8 @@ export function OpsBackupPage() {
   )
   const [restoreConfirmText, setRestoreConfirmText] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<OpsBackupRecord | null>(null)
+  const [detail, setDetail] = useState<OpsBackupDetail | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
 
   useEffect(() => {
     if (query.data) setRetention(String(query.data.retention_days))
@@ -365,6 +376,20 @@ export function OpsBackupPage() {
       )
     } finally {
       setSavingRetention(false)
+    }
+  }
+
+  // The detail dialog asks the server to authenticate the archive and return
+  // its manifest, so the page can show the integrity proof without ever
+  // receiving archive bytes.
+  const openDetail = async (record: OpsBackupRecord) => {
+    setDetailId(record.id)
+    setDetail(null)
+    try {
+      const loaded = await getOpsBackup(record.id)
+      setDetail(loaded)
+    } catch {
+      setDetail({ backup: record })
     }
   }
 
@@ -606,6 +631,17 @@ export function OpsBackupPage() {
                                   variant='outline'
                                   size='sm'
                                   className='gap-1'
+                                  disabled={detailId === record.id}
+                                  onClick={() => void openDetail(record)}
+                                >
+                                  <History className='size-3.5' />
+                                  {t('Inspect backup')}
+                                </Button>
+                                <Button
+                                  type='button'
+                                  variant='outline'
+                                  size='sm'
+                                  className='gap-1'
                                   disabled={
                                     record.status !== 'completed' ||
                                     busyId === record.id
@@ -732,6 +768,103 @@ export function OpsBackupPage() {
         isLoading={deleteTarget !== null && busyId === deleteTarget.id}
         handleConfirm={() => void runDelete()}
       />
+
+      <Dialog
+        open={detailId !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDetailId(null)
+            setDetail(null)
+          }
+        }}
+      >
+        <DialogContent className='max-h-[80vh] max-w-2xl overflow-y-auto'>
+          <DialogHeader>
+            <DialogTitle>{t('Backup detail')}</DialogTitle>
+            <DialogDescription className='font-mono break-all'>
+              {detailId ?? ''}
+            </DialogDescription>
+          </DialogHeader>
+          {detail === null ? (
+            <div role='status' aria-label={t('Loading')} aria-busy='true'>
+              <LoadingState />
+            </div>
+          ) : (
+            <div className='space-y-4 text-xs'>
+              <div className='space-y-1'>
+                <h3 className='text-sm font-semibold'>
+                  {t('Archive verification')}
+                </h3>
+                <p>
+                  {detail.manifest
+                    ? t(
+                        'The archive authenticated and its manifest was verified.'
+                      )
+                    : t('Could not verify the archive')}
+                </p>
+                <p className='text-muted-foreground'>
+                  {t('Integrity proof')}:{' '}
+                  <span className='font-mono break-all'>
+                    {detail.backup.sha256 || t('Not available')}
+                  </span>
+                </p>
+                {detail.backup.error_message && (
+                  <p className='text-destructive'>
+                    {backupErrorLabel(detail.backup.error_message, t)}
+                  </p>
+                )}
+              </div>
+              <div className='space-y-1'>
+                <h3 className='text-sm font-semibold'>
+                  {t('Archive manifest')}
+                </h3>
+                {detail.manifest ? (
+                  <>
+                    <p className='text-muted-foreground'>
+                      {t('Tables and rows')}:{' '}
+                      {formatNumber(detail.manifest.table_count, locale)} /{' '}
+                      {formatNumber(detail.manifest.row_count, locale)}
+                    </p>
+                    <div className='max-h-64 overflow-y-auto rounded border'>
+                      <table className='w-full text-left'>
+                        <thead className='text-muted-foreground border-b'>
+                          <tr>
+                            <th className='px-2 py-1 font-medium'>
+                              {t('Table')}
+                            </th>
+                            <th className='px-2 py-1 text-right font-medium'>
+                              {t('Rows')}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.manifest.tables.map((table) => (
+                            <tr
+                              key={table.name}
+                              className='border-b last:border-b-0'
+                            >
+                              <td className='px-2 py-1 font-mono'>
+                                {table.name}
+                              </td>
+                              <td className='px-2 py-1 text-right tabular-nums'>
+                                {formatNumber(table.rows, locale)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <p className='text-muted-foreground'>
+                    {t('No archive manifest is available.')}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {verification.isActive && (
         <SecureVerificationDialog {...verification.dialogProps} />
