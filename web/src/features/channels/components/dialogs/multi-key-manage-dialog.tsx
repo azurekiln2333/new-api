@@ -61,7 +61,6 @@ import { formatQuotaWithCurrency } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
-  getServerErrorSources,
   getServerMessage,
   requireServerSuccess,
   translateServerText,
@@ -1558,7 +1557,12 @@ export function MultiKeyManageDialog({
             channelModelMapping={currentRow.model_mapping ?? ''}
             keyStatus={keyEditor.keyStatus}
             initialModels={keyEditor.models}
-            isSaving={isSavingConfiguration || isSavingMapping || isLoading || !!statusError}
+            isSaving={
+              isSavingConfiguration ||
+              isSavingMapping ||
+              isLoading ||
+              !!statusError
+            }
             statusBlocked={isLoading || !!statusError}
             onRetryLoad={statusError ? () => void loadKeyStatus() : undefined}
             serverErrorField={configurationErrorField}
