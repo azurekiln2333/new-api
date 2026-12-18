@@ -423,6 +423,13 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
+			// A non-root operator reaches the peer/higher-role check only because the
+			// senior-admin preset grants user_admin.quota, so the baselines must be
+			// seeded exactly as on a master node.
+			previousMaster := common.IsMasterNode
+			common.IsMasterNode = true
+			t.Cleanup(func() { common.IsMasterNode = previousMaster })
+			require.NoError(t, authz.Init(db))
 			createQuotaTestOperator(t, db, tc.operatorRole)
 			user := model.User{Id: 1, Username: "private-target-name", Role: tc.targetRole, Quota: tc.before}
 			require.NoError(t, db.Create(&user).Error)
