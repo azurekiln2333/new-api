@@ -840,7 +840,7 @@ export function SystemInstancesPanel() {
     refetchIntervalInBackground: false,
     staleTime: INSTANCE_POLL_INTERVAL_MS,
     retry: false,
-    meta: { errorToast: false },
+    meta: { errorToast: false, errorPage: false },
     refetchOnWindowFocus: true,
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
