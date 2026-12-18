@@ -93,7 +93,7 @@ export function NoticeSection({
                 <FormLabel>{t('Announcement content')}</FormLabel>
                 <FormControl>
                   <Textarea
-                    className='min-h-[240px] max-h-[70vh]'
+                    className='max-h-[70vh] min-h-[240px]'
                     placeholder={t(
                       'Planned maintenance on Friday at 22:00 UTC...'
                     )}

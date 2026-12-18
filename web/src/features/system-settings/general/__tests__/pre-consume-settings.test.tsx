@@ -151,7 +151,9 @@ const referralCardDescription =
   'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'
 
 test('referral card display switch sits beside the referral reward settings and saves independently', async () => {
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   await renderSettings()
   const inviter = screen.getByRole('spinbutton', { name: 'Inviter Reward' })
   const invitee = screen.getByRole('spinbutton', { name: 'Invitee Reward' })

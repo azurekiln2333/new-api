@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -27,7 +33,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { NodeUpdateDialog } from '../components/node-update-dialog'
 import { nodeUpdateTargetReady } from '../node-update'
-import type { NodeUpdateStatusResponse, NodeUpdateTargetsResponse } from '../types'
+import type {
+  NodeUpdateStatusResponse,
+  NodeUpdateTargetsResponse,
+} from '../types'
 
 const targetsResponse: NodeUpdateTargetsResponse = {
   success: true,
@@ -115,11 +124,7 @@ function renderDialog(onTriggered = vi.fn()) {
   })
   render(
     <QueryClientProvider client={client}>
-      <NodeUpdateDialog
-        open
-        onOpenChange={vi.fn()}
-        onTriggered={onTriggered}
-      />
+      <NodeUpdateDialog open onOpenChange={vi.fn()} onTriggered={onTriggered} />
     </QueryClientProvider>
   )
   return { client, onTriggered }

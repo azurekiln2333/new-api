@@ -59,13 +59,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
-import { ROLE } from '@/lib/roles'
-import { useAuthStore } from '@/stores/auth-store'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   deleteStaleSystemInstance,
@@ -330,9 +330,7 @@ function InstanceUpdateCapability(props: { instance: SystemInstance }) {
       variant='secondary'
       className={cn(
         'gap-1.5 whitespace-nowrap',
-        capable
-          ? STATUS_CLASS_NAME.online
-          : 'bg-muted text-muted-foreground'
+        capable ? STATUS_CLASS_NAME.online : 'bg-muted text-muted-foreground'
       )}
     >
       <span

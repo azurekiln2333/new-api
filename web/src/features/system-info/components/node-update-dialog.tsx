@@ -5,15 +5,15 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
-import {
-  SecureVerificationDialog,
-  useSecureVerification,
-} from '@/features/auth/secure-verification'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Progress } from '@/components/ui/progress'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
@@ -35,10 +35,8 @@ const NODE_UPDATE_POLL_INTERVAL_MS = 2_000
 const NODE_STATUS_CLASS_NAME: Record<NodeUpdateNodeStatus, string> = {
   pending:
     'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
-  triggering:
-    'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
-  restarting:
-    'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
+  triggering: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
+  restarting: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300',
   completed:
     'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300',
   failed: 'bg-destructive/10 text-destructive dark:bg-destructive/20',
@@ -237,9 +235,7 @@ export function NodeUpdateDialog(props: NodeUpdateDialogProps) {
     readyTargets.length > 0 &&
     readyTargets.every((target) => selected[target.node_name] !== false)
 
-  const progress = state
-    ? Math.max(0, Math.min(100, state.progress ?? 0))
-    : 0
+  const progress = state ? Math.max(0, Math.min(100, state.progress ?? 0)) : 0
   const taskFailed =
     activeTask?.status === 'failed' ||
     state?.nodes.some((node) => node.status === 'failed') === true
@@ -272,9 +268,7 @@ export function NodeUpdateDialog(props: NodeUpdateDialogProps) {
             <Button
               type='button'
               onClick={() => void submit()}
-              disabled={
-                isSubmitting || running || selectedNodes.length === 0
-              }
+              disabled={isSubmitting || running || selectedNodes.length === 0}
             >
               {isSubmitting && (
                 <Loader2
@@ -292,9 +286,7 @@ export function NodeUpdateDialog(props: NodeUpdateDialogProps) {
       >
         <div className='space-y-4'>
           <fieldset className='space-y-2'>
-            <legend className='text-sm font-medium'>
-              {t('Update mode')}
-            </legend>
+            <legend className='text-sm font-medium'>{t('Update mode')}</legend>
             <RadioGroup
               value={mode}
               onValueChange={(value) => {
@@ -350,7 +342,10 @@ export function NodeUpdateDialog(props: NodeUpdateDialogProps) {
               if (targetsQuery.isPending) {
                 return (
                   <div className='text-muted-foreground flex items-center gap-2 py-3 text-sm'>
-                    <Loader2 className='size-4 animate-spin' aria-hidden='true' />
+                    <Loader2
+                      className='size-4 animate-spin'
+                      aria-hidden='true'
+                    />
                     {t('Loading...')}
                   </div>
                 )
@@ -373,55 +368,57 @@ export function NodeUpdateDialog(props: NodeUpdateDialogProps) {
               }
               return (
                 <ul className='space-y-1.5'>
-                {targets.map((target) => {
-                  const ready = nodeUpdateTargetReady(target)
-                  let reason = ''
-                  if (!target.online) reason = t('Offline')
-                  else if (!target.update_capable) {
-                    reason = t('Updater not configured')
-                  }
-                  const inputId = `node-update-target-${target.node_name}`
-                  return (
-                    <li
-                      key={target.node_name}
-                      className='flex items-center gap-2 rounded-md border px-3 py-2'
-                    >
-                      <Checkbox
-                        id={inputId}
-                        checked={ready && selected[target.node_name] !== false}
-                        disabled={!ready || running}
-                        onCheckedChange={(checked) =>
-                          setSelected((current) => ({
-                            ...current,
-                            [target.node_name]: checked === true,
-                          }))
-                        }
-                      />
-                      <label
-                        htmlFor={inputId}
-                        className={cn(
-                          'flex min-w-0 flex-1 items-center gap-2 text-sm',
-                          !ready && 'text-muted-foreground'
-                        )}
+                  {targets.map((target) => {
+                    const ready = nodeUpdateTargetReady(target)
+                    let reason = ''
+                    if (!target.online) reason = t('Offline')
+                    else if (!target.update_capable) {
+                      reason = t('Updater not configured')
+                    }
+                    const inputId = `node-update-target-${target.node_name}`
+                    return (
+                      <li
+                        key={target.node_name}
+                        className='flex items-center gap-2 rounded-md border px-3 py-2'
                       >
-                        <span className='truncate font-medium'>
-                          {target.node_name}
-                        </span>
-                        {target.node_name === selfNode && (
-                          <Badge variant='outline' className='shrink-0'>
-                            {t('This node')}
-                          </Badge>
-                        )}
-                        {!ready && reason && (
-                          <span className='text-muted-foreground shrink-0 text-xs'>
-                            {reason}
+                        <Checkbox
+                          id={inputId}
+                          checked={
+                            ready && selected[target.node_name] !== false
+                          }
+                          disabled={!ready || running}
+                          onCheckedChange={(checked) =>
+                            setSelected((current) => ({
+                              ...current,
+                              [target.node_name]: checked === true,
+                            }))
+                          }
+                        />
+                        <label
+                          htmlFor={inputId}
+                          className={cn(
+                            'flex min-w-0 flex-1 items-center gap-2 text-sm',
+                            !ready && 'text-muted-foreground'
+                          )}
+                        >
+                          <span className='truncate font-medium'>
+                            {target.node_name}
                           </span>
-                        )}
-                      </label>
-                    </li>
-                  )
-                })}
-              </ul>
+                          {target.node_name === selfNode && (
+                            <Badge variant='outline' className='shrink-0'>
+                              {t('This node')}
+                            </Badge>
+                          )}
+                          {!ready && reason && (
+                            <span className='text-muted-foreground shrink-0 text-xs'>
+                              {reason}
+                            </span>
+                          )}
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
               )
             })()}
           </div>

@@ -139,7 +139,11 @@ test('regrouped settings preserve OAuth tabs, unsaved changes, canonical bookmar
         await expect(page.getByRole('button', { name: 'Save chat settings', exact: true })).toBeVisible()
         if (width === 375) await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click()
         const sidebar = page.locator('[data-slot="sidebar-content"]:visible')
-        const groups = sidebar.locator('[data-slot="sidebar-menu-button"]')
+        // Collapsible group triggers render through CollapsibleTrigger, which
+        // owns data-slot="collapsible-trigger" on the same element.
+        const groups = sidebar.locator(
+          '[data-slot="sidebar-menu-button"], [data-slot="collapsible-trigger"]'
+        )
         await expect(groups).toHaveText([
           'Site & Branding', 'Console Content', 'Authentication', 'Billing & Payment',
           'Models', 'Request policies', 'Security & Limits', 'Operations',

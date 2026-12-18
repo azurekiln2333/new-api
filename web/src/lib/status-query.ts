@@ -138,30 +138,20 @@ function writeCachedStatus(status: StatusData | null): void {
  * and writing the localStorage snapshot — so consumers never repeat either one.
  */
 async function fetchStatus(): Promise<StatusData | null> {
-  let status: StatusData | null = null
-  let fetched = false
-  try {
-    const response = (await getStatus()) as StatusData | null
-    if (response && typeof response === 'object') {
-      status = response
-      fetched = true
+  const status = (await getStatus()) as StatusData | null
+
+  if (status) {
+    try {
+      useSystemConfigStore.getState().setConfig(mapStatusDataToConfig(status))
+    } catch (err) {
+      if (import.meta.env.DEV) {
+        // eslint-disable-next-line no-console
+        console.warn('[status] Failed to sync status to system config', err)
+      }
     }
-  } catch (err) {
-    // Offline or failed: fall back to the last persisted snapshot.
+    writeCachedStatus(status)
   }
-  // The persisted snapshot outlives this page load; a save patches both the
-  // cache and the snapshot, so the fallback never resurrects stale settings.
-  if (!fetched) status = readCachedStatus()
-  if (!status) return null
-  try {
-    useSystemConfigStore.getState().setConfig(mapStatusDataToConfig(status))
-  } catch (err) {
-    if (import.meta.env.DEV) {
-      // eslint-disable-next-line no-console
-      console.warn('[status] Failed to sync status to system config', err)
-    }
-  }
-  if (fetched) writeCachedStatus(status)
+
   return status
 }
 

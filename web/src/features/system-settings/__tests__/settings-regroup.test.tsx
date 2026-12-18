@@ -26,7 +26,14 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance, type i18n } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -47,10 +54,10 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { Route as AuthRoute } from '@/routes/_authenticated/system-settings/auth/$section'
-import { Route as SecurityRoute } from '@/routes/_authenticated/system-settings/security/$section'
 import { Route as ContentRoute } from '@/routes/_authenticated/system-settings/content/$section'
-import { Route as SiteRoute } from '@/routes/_authenticated/system-settings/site/$section'
 import { Route as SettingsRoute } from '@/routes/_authenticated/system-settings/route'
+import { Route as SecurityRoute } from '@/routes/_authenticated/system-settings/security/$section'
+import { Route as SiteRoute } from '@/routes/_authenticated/system-settings/site/$section'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -76,13 +83,33 @@ const originalAuth = useAuthStore.getState().auth
 const originalSystemConfig = useSystemConfigStore.getState()
 const resources = { en, zh, 'zh-TW': zhTW, fr, ja, ru, vi: viLocale }
 const presetGuidanceCases = [
-  ['en', en, 'Client presets appear in the Import configuration dialog on API Keys.'],
+  [
+    'en',
+    en,
+    'Client presets appear in the Import configuration dialog on API Keys.',
+  ],
   ['zh', zh, '客户端预设会出现在 API 密钥页的导入配置对话框中。'],
   ['zh-TW', zhTW, '用戶端預設會出現在 API 金鑰頁的匯入設定對話框中。'],
-  ['fr', fr, 'Les préréglages clients apparaissent dans la boîte de dialogue Importer la configuration de la page Clés API.'],
-  ['ja', ja, 'クライアントプリセットは API キー ページの「設定をインポート」ダイアログに表示されます。'],
-  ['ru', ru, 'Пресеты клиентов отображаются в диалоге «Импорт конфигурации» на странице ключей API.'],
-  ['vi', viLocale, 'Bộ cài đặt sẵn của ứng dụng khách hiển thị trong hộp thoại Nhập cấu hình ở trang Khóa API.'],
+  [
+    'fr',
+    fr,
+    'Les préréglages clients apparaissent dans la boîte de dialogue Importer la configuration de la page Clés API.',
+  ],
+  [
+    'ja',
+    ja,
+    'クライアントプリセットは API キー ページの「設定をインポート」ダイアログに表示されます。',
+  ],
+  [
+    'ru',
+    ru,
+    'Пресеты клиентов отображаются в диалоге «Импорт конфигурации» на странице ключей API.',
+  ],
+  [
+    'vi',
+    viLocale,
+    'Bộ cài đặt sẵn của ứng dụng khách hiển thị trong hộp thoại Nhập cấu hình ở trang Khóa API.',
+  ],
 ] as const
 const savedNotice = '# Saved site pop-up notice'
 const savedAnnouncement = {
@@ -106,14 +133,20 @@ async function renderSettings(path = '/system-settings/auth/oauth') {
           <Search />
           <CommandMenu />
         </SearchProvider>
-        <Link to='/system-settings/security/$section' params={{ section: 'rate-limit' }}>
+        <Link
+          to='/system-settings/security/$section'
+          params={{ section: 'rate-limit' }}
+        >
           Open rate limits
         </Link>
         <Outlet />
       </>
     ),
   })
-  const authenticated = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const authenticated = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
   const settings = createRoute({
     getParentRoute: () => authenticated,
     path: '/system-settings',
@@ -150,7 +183,9 @@ async function renderSettings(path = '/system-settings/auth/oauth') {
   })
   const router = createRouter({
     routeTree: root.addChildren([
-      authenticated.addChildren([settings.addChildren([auth, security, content, site])]),
+      authenticated.addChildren([
+        settings.addChildren([auth, security, content, site]),
+      ]),
       forbidden,
     ]),
     history: createMemoryHistory({ initialEntries: [path] }),
@@ -187,29 +222,52 @@ beforeEach(async () => {
       { key: 'oauth.allowed_origins', value: 'https://second.example.com' },
       { key: 'TurnstileCheckEnabled', value: 'false' },
       { key: 'GroupLevels', value: '{"default":0,"vip":1}' },
-      { key: 'Chats', value: '[{"Configured client":"https://client.example.com"}]' },
+      {
+        key: 'Chats',
+        value: '[{"Configured client":"https://client.example.com"}]',
+      },
       { key: 'Notice', value: savedNotice },
-      { key: 'console_setting.announcements', value: JSON.stringify([savedAnnouncement]) },
+      {
+        key: 'console_setting.announcements',
+        value: JSON.stringify([savedAnnouncement]),
+      },
       { key: 'console_setting.announcements_enabled', value: 'true' },
     ],
   })
   client.setQueryData(STATUS_QUERY_KEY, savedStatus)
-  useAuthStore.setState({ auth: { ...originalAuth, user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN } } })
+  useAuthStore.setState({
+    auth: {
+      ...originalAuth,
+      user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN },
+    },
+  })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/option/') {
-      return { data: client.getQueryData<SystemOptionsResponse>(['system-options']) }
+      return {
+        data: client.getQueryData<SystemOptionsResponse>(['system-options']),
+      }
     }
     if (url === '/api/status') {
-      return { data: { success: true, data: { ...savedStatus, turnstile_site_key: savedSiteKey } } }
+      return {
+        data: {
+          success: true,
+          data: { ...savedStatus, turnstile_site_key: savedSiteKey },
+        },
+      }
     }
-    if (url === '/api/custom-oauth-provider/' || url === '/api/option/model_pricing/issues') {
+    if (
+      url === '/api/custom-oauth-provider/' ||
+      url === '/api/option/model_pricing/issues'
+    ) {
       return { data: { success: true, message: '', data: [] } }
     }
     throw new Error(`Unexpected settings request: ${url}`)
   })
   vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
     const request = body as { options?: { key: string; value: string }[] }
-    const siteKey = request.options?.find((option) => option.key === 'TurnstileSiteKey')
+    const siteKey = request.options?.find(
+      (option) => option.key === 'TurnstileSiteKey'
+    )
     if (siteKey) savedSiteKey = siteKey.value
     return { data: { success: true, message: '' } }
   })
@@ -226,34 +284,65 @@ afterEach(() => {
 })
 
 describe('settings regrouping', () => {
-  it.each(Object.keys(resources))('%s navigation keeps one OAuth entry and locates Turnstile under Security', async (locale) => {
-    await language.changeLanguage(locale)
-    expect(getAuthSectionNavItems(language.t)).toEqual([
-      { title: language.t('Basic Authentication'), url: '/system-settings/auth/basic-auth', badge: undefined },
-      { title: language.t('OAuth'), url: '/system-settings/auth/oauth', badge: undefined },
-      { title: language.t('Passkey Authentication'), url: '/system-settings/auth/passkey', badge: undefined },
-    ])
-    expect(getSecuritySectionNavItems(language.t).map((item) => item.url)).toEqual([
-      '/system-settings/security/rate-limit',
-      '/system-settings/security/ssrf',
-      '/system-settings/security/token-limits',
-      '/system-settings/security/bot-protection',
-    ])
-  })
+  it.each(Object.keys(resources))(
+    '%s navigation keeps one OAuth entry and locates Turnstile under Security',
+    async (locale) => {
+      await language.changeLanguage(locale)
+      expect(getAuthSectionNavItems(language.t)).toEqual([
+        {
+          title: language.t('Basic Authentication'),
+          url: '/system-settings/auth/basic-auth',
+          badge: undefined,
+        },
+        {
+          title: language.t('OAuth'),
+          url: '/system-settings/auth/oauth',
+          badge: undefined,
+        },
+        {
+          title: language.t('Passkey Authentication'),
+          url: '/system-settings/auth/passkey',
+          badge: undefined,
+        },
+      ])
+      expect(
+        getSecuritySectionNavItems(language.t).map((item) => item.url)
+      ).toEqual([
+        '/system-settings/security/rate-limit',
+        '/system-settings/security/ssrf',
+        '/system-settings/security/token-limits',
+        '/system-settings/security/bot-protection',
+      ])
+    }
+  )
 
   it('opens the three existing OAuth editors on one page with only the active editor actions', async () => {
     const user = userEvent.setup()
     await renderSettings()
     expect(await screen.findByRole('heading', { name: 'OAuth' })).toBeVisible()
-    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue('saved-github')
-    expect(screen.getAllByRole('button', { name: 'Save Changes' })).toHaveLength(1)
+    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue(
+      'saved-github'
+    )
+    expect(
+      screen.getAllByRole('button', { name: 'Save Changes' })
+    ).toHaveLength(1)
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    expect(screen.getByRole('textbox', { name: 'Allowed login websites' })).toHaveValue('https://second.example.com')
-    expect(screen.getAllByRole('button', { name: 'Save Changes' })).toHaveLength(1)
+    expect(
+      screen.getByRole('textbox', { name: 'Allowed login websites' })
+    ).toHaveValue('https://second.example.com')
+    expect(
+      screen.getAllByRole('button', { name: 'Save Changes' })
+    ).toHaveLength(1)
     await user.click(screen.getByRole('tab', { name: 'Custom OAuth' }))
-    expect(await screen.findByRole('button', { name: 'Add Provider' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Copy callback URL' })).toBeVisible()
+    expect(
+      await screen.findByRole('button', { name: 'Add Provider' })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Save Changes' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Copy callback URL' })
+    ).toBeVisible()
     expect(api.put).not.toHaveBeenCalled()
   })
 
@@ -264,23 +353,36 @@ describe('settings regrouping', () => {
     await user.clear(github)
     await user.type(github, 'draft-github')
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    const domains = screen.getByRole('textbox', { name: 'Allowed login websites' })
+    const domains = screen.getByRole('textbox', {
+      name: 'Allowed login websites',
+    })
     await user.clear(domains)
     await user.type(domains, 'https://draft.example.com')
     await user.click(screen.getByRole('tab', { name: 'OAuth Integrations' }))
-    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue('draft-github')
+    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue(
+      'draft-github'
+    )
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [{ key: 'GitHubClientId', value: 'draft-github' }],
-    }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'GitHubClientId', value: 'draft-github' }],
+      })
+    )
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
     expect(domains).toHaveValue('https://draft.example.com')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'oauth.allowed_origins', value: 'https://draft.example.com',
-    }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled())
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'oauth.allowed_origins',
+        value: 'https://draft.example.com',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
     expect(api.put).toHaveBeenCalledTimes(2)
   })
 
@@ -291,19 +393,27 @@ describe('settings regrouping', () => {
     await user.clear(github)
     await user.type(github, 'retry-github')
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    const domains = screen.getByRole('textbox', { name: 'Allowed login websites' })
+    const domains = screen.getByRole('textbox', {
+      name: 'Allowed login websites',
+    })
     await user.clear(domains)
     await user.type(domains, 'https://unsaved-retry.example.com')
     await user.click(screen.getByRole('tab', { name: 'OAuth Integrations' }))
-    vi.mocked(api.put).mockResolvedValueOnce({ data: { success: false, message: 'Save rejected' } })
+    vi.mocked(api.put).mockResolvedValueOnce({
+      data: { success: false, message: 'Save rejected' },
+    })
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
     expect(github).toHaveValue('retry-github')
     expect(screen.getByRole('button', { name: 'Reset' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
     expect(domains).toHaveValue('https://unsaved-retry.example.com')
     expect(screen.getByRole('button', { name: 'Reset' })).toBeEnabled()
@@ -312,42 +422,59 @@ describe('settings regrouping', () => {
   it('saving login domains preserves an integration draft after a redacted secret was saved', async () => {
     const user = userEvent.setup()
     await renderSettings()
-    const secret = await screen.findByLabelText('Client Secret', { exact: true })
+    const secret = await screen.findByLabelText('Client Secret', {
+      exact: true,
+    })
     await user.type(secret, 'configured-github-secret')
     // Simulate the server: a saved secret is redacted from the options echo.
     vi.mocked(api.put).mockImplementationOnce(async (_url, body) => {
       const request = body as { options?: { key: string; value: string }[] }
-      client.setQueryData<SystemOptionsResponse>(['system-options'], (previous) => {
-        if (!previous?.data) return previous
-        return {
-          ...previous,
-          data: previous.data.map((option) => {
-            const saved = request.options?.find((item) => item.key === option.key)
-            return saved ? { ...option, value: '' } : option
-          }),
+      client.setQueryData<SystemOptionsResponse>(
+        ['system-options'],
+        (previous) => {
+          if (!previous?.data) return previous
+          return {
+            ...previous,
+            data: previous.data.map((option) => {
+              const saved = request.options?.find(
+                (item) => item.key === option.key
+              )
+              return saved ? { ...option, value: '' } : option
+            }),
+          }
         }
-      })
+      )
       return { data: { success: true, message: '' } }
     })
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
     expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [{ key: 'GitHubClientSecret', value: 'configured-github-secret' }],
+      options: [
+        { key: 'GitHubClientSecret', value: 'configured-github-secret' },
+      ],
     })
     const github = screen.getByRole('textbox', { name: 'Client ID' })
     await user.clear(github)
     await user.type(github, 'unsaved-after-secret')
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    const domains = screen.getByRole('textbox', { name: 'Allowed login websites' })
+    const domains = screen.getByRole('textbox', {
+      name: 'Allowed login websites',
+    })
     await user.clear(domains)
     await user.type(domains, 'https://saved-domains.example.com')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
     // Saving domains refreshed the shared options echo, so the mounted
     // integrations form received a new default set with a redacted secret and
     // a saved Client ID. Its unsaved Client ID draft stays intact.
     expect(
-      client.getQueryData<SystemOptionsResponse>(['system-options'])?.data.find((option) => option.key === 'oauth.allowed_origins')?.value
+      client
+        .getQueryData<SystemOptionsResponse>(['system-options'])
+        ?.data.find((option) => option.key === 'oauth.allowed_origins')?.value
     ).toBe('https://saved-domains.example.com')
     await user.click(screen.getByRole('tab', { name: 'OAuth Integrations' }))
     expect(github).toHaveValue('unsaved-after-secret')
@@ -355,7 +482,9 @@ describe('settings regrouping', () => {
     expect(api.put).toHaveBeenCalledTimes(2)
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
     expect(domains).toHaveValue('https://saved-domains.example.com')
-    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    // The saved domains form is clean, so its own actions stay disabled even
+    // though the hidden integrations panel still holds an unsaved draft.
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
   })
 
   it('a hidden OAuth domains draft blocks route changes until the administrator chooses Leave', async () => {
@@ -363,19 +492,33 @@ describe('settings regrouping', () => {
     const router = await renderSettings()
     await screen.findByRole('textbox', { name: 'Client ID' })
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    const domains = screen.getByRole('textbox', { name: 'Allowed login websites' })
+    const domains = screen.getByRole('textbox', {
+      name: 'Allowed login websites',
+    })
     await user.click(domains)
     await user.keyboard('{End}{Enter}https://draft.example.net')
     await user.click(screen.getByRole('tab', { name: 'OAuth Integrations' }))
     await user.click(screen.getByRole('link', { name: 'Open rate limits' }))
-    const dialog = await screen.findByRole('alertdialog', { name: 'Unsaved changes' })
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Unsaved changes',
+    })
     await user.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(router.state.location.pathname).toBe('/system-settings/auth/oauth')
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    expect(domains).toHaveValue('https://second.example.com\nhttps://draft.example.net')
+    expect(domains).toHaveValue(
+      'https://second.example.com\nhttps://draft.example.net'
+    )
     await user.click(screen.getByRole('link', { name: 'Open rate limits' }))
-    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Leave' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/system-settings/security/rate-limit'))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Leave',
+      })
+    )
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        '/system-settings/security/rate-limit'
+      )
+    )
     expect(api.put).not.toHaveBeenCalled()
   })
 
@@ -383,35 +526,62 @@ describe('settings regrouping', () => {
     ['oauth-domains', '/system-settings/auth/oauth'],
     ['custom-oauth', '/system-settings/auth/oauth'],
     ['bot-protection', '/system-settings/security/bot-protection'],
-  ])('the old %s bookmark redirects without losing search or hash and without writing settings', async (section, target) => {
-    const router = await renderSettings(`/system-settings/auth/${section}?from=bookmark#configuration`)
-    await waitFor(() => expect(router.state.location.pathname).toBe(target))
-    expect(router.state.location.search).toEqual({ from: 'bookmark' })
-    expect(router.state.location.hash).toBe('configuration')
-    expect(api.put).not.toHaveBeenCalled()
-  })
+  ])(
+    'the old %s bookmark redirects without losing search or hash and without writing settings',
+    async (section, target) => {
+      const router = await renderSettings(
+        `/system-settings/auth/${section}?from=bookmark#configuration`
+      )
+      await waitFor(() => expect(router.state.location.pathname).toBe(target))
+      expect(router.state.location.search).toEqual({ from: 'bookmark' })
+      expect(router.state.location.hash).toBe('configuration')
+      expect(api.put).not.toHaveBeenCalled()
+    }
+  )
 
   it('the old notice bookmark and home stay on the canonical announcements page and persist Notice', async () => {
     const user = userEvent.setup()
     await renderSettings('/system-settings/site/notice')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })).toBeVisible())
+    await waitFor(() =>
+      expect(
+        screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })
+      ).toBeVisible()
+    )
     const notice = screen.getByRole('textbox', { name: 'Announcement content' })
     expect(notice).toHaveValue(savedNotice)
     await user.clear(notice)
     await user.type(notice, '# Saved by the test')
     await user.click(screen.getByRole('button', { name: 'Save notice' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', { key: 'Notice', value: '# Saved by the test' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled())
-    expect(screen.getByRole('row', { name: /Saved list announcement/ })).toBeVisible()
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'Notice',
+        value: '# Saved by the test',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
+    )
+    expect(
+      screen.getByRole('row', { name: /Saved list announcement/ })
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled()
   })
 
   it('old OAuth and notice routes redirect without writing settings', async () => {
     for (const [path, target] of [
-      ['/system-settings/auth/oauth-domains?from=bookmark#configuration', '/system-settings/auth/oauth'],
+      [
+        '/system-settings/auth/oauth-domains?from=bookmark#configuration',
+        '/system-settings/auth/oauth',
+      ],
       ['/system-settings/auth/custom-oauth', '/system-settings/auth/oauth'],
-      ['/system-settings/auth/bot-protection', '/system-settings/security/bot-protection'],
-      ['/system-settings/site/notice', '/system-settings/content/announcements'],
+      [
+        '/system-settings/auth/bot-protection',
+        '/system-settings/security/bot-protection',
+      ],
+      [
+        '/system-settings/site/notice',
+        '/system-settings/content/announcements',
+      ],
     ]) {
       const router = await renderSettings(path)
       await waitFor(() => expect(router.state.location.pathname).toBe(target))
@@ -427,23 +597,36 @@ describe('settings regrouping', () => {
     await user.clear(github)
     await user.type(github, 'draft-github')
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    const domains = screen.getByRole('textbox', { name: 'Allowed login websites' })
+    const domains = screen.getByRole('textbox', {
+      name: 'Allowed login websites',
+    })
     await user.clear(domains)
     await user.type(domains, 'https://draft.example.com')
     await user.click(screen.getByRole('tab', { name: 'OAuth Integrations' }))
-    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue('draft-github')
+    expect(screen.getByRole('textbox', { name: 'Client ID' })).toHaveValue(
+      'draft-github'
+    )
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [{ key: 'GitHubClientId', value: 'draft-github' }],
-    }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'GitHubClientId', value: 'draft-github' }],
+      })
+    )
     await user.click(screen.getByRole('tab', { name: 'OAuth login domains' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
     expect(domains).toHaveValue('https://draft.example.com')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'oauth.allowed_origins', value: 'https://draft.example.com',
-    }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled())
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'oauth.allowed_origins',
+        value: 'https://draft.example.com',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
     expect(api.put).toHaveBeenCalledTimes(2)
   })
 
@@ -455,11 +638,19 @@ describe('settings regrouping', () => {
     const search = screen.getByPlaceholderText('Type a command or search...')
     await user.type(search, 'oauth')
     const oauthOptions = await screen.findAllByRole('option', { name: /OAuth/ })
-    expect(oauthOptions.map((option) => option.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Authentication OAuth'])
+    expect(
+      oauthOptions.map((option) =>
+        option.textContent?.replaceAll(/\s+/g, ' ').trim()
+      )
+    ).toEqual(['Authentication OAuth'])
     await user.clear(search)
     await user.type(search, 'bot')
-    await user.click(screen.getByRole('option', { name: 'Security & Limits Bot Protection' }))
-    expect(await screen.findByRole('textbox', { name: 'Site Key' })).toHaveValue('saved-site')
+    await user.click(
+      screen.getByRole('option', { name: 'Security & Limits Bot Protection' })
+    )
+    expect(
+      await screen.findByRole('textbox', { name: 'Site Key' })
+    ).toHaveValue('saved-site')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(api.put).not.toHaveBeenCalled()
   })
@@ -474,22 +665,30 @@ describe('settings regrouping', () => {
     await user.type(siteKey, 'next-site')
     await user.type(screen.getByLabelText('Secret Key'), 'next-secret')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [
-        { key: 'TurnstileSiteKey', value: 'next-site' },
-        { key: 'TurnstileSecretKey', value: 'next-secret' },
-      ],
-    }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [
+          { key: 'TurnstileSiteKey', value: 'next-site' },
+          { key: 'TurnstileSecretKey', value: 'next-secret' },
+        ],
+      })
+    )
     await waitFor(() => expect(siteKey).toHaveValue('next-site'))
     expect(screen.getByLabelText('Secret Key')).toHaveValue('')
     expect(savedSiteKey).toBe('next-site')
-    await waitFor(() => expect(client.getQueryData(['status'])).toMatchObject({ turnstile_site_key: 'next-site' }))
+    await waitFor(() =>
+      expect(client.getQueryData(['status'])).toMatchObject({
+        turnstile_site_key: 'next-site',
+      })
+    )
     expect(window.localStorage.getItem('status')).toContain('next-site')
   })
 
   it('keeps the Bot Protection draft on a rejected save', async () => {
     const user = userEvent.setup()
-    vi.mocked(api.put).mockResolvedValueOnce({ data: { success: false, message: 'Rejected' } })
+    vi.mocked(api.put).mockResolvedValueOnce({
+      data: { success: false, message: 'Rejected' },
+    })
     await renderSettings('/system-settings/security/bot-protection')
     const siteKey = await screen.findByRole('textbox', { name: 'Site Key' })
     await user.clear(siteKey)
@@ -497,10 +696,14 @@ describe('settings regrouping', () => {
     await user.type(screen.getByLabelText('Secret Key'), 'draft-secret')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled())
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
     expect(siteKey).toHaveValue('draft-site')
     expect(screen.getByLabelText('Secret Key')).toHaveValue('draft-secret')
-    expect(client.getQueryData(['status'])).toMatchObject({ turnstile_site_key: 'saved-site' })
+    expect(client.getQueryData(['status'])).toMatchObject({
+      turnstile_site_key: 'saved-site',
+    })
   })
 
   it('keeps a late status response from overwriting a pending Bot Protection draft', async () => {
@@ -512,10 +715,18 @@ describe('settings regrouping', () => {
     let releaseStatus: (value: unknown) => void = () => {}
     vi.mocked(api.get).mockImplementation(async (url) => {
       if (url === '/api/status') {
-        await new Promise((resolve) => { releaseStatus = resolve })
-        return { data: { success: true, data: { ...savedStatus, turnstile_site_key: 'saved-site' } } }
+        await new Promise((resolve) => {
+          releaseStatus = resolve
+        })
+        return {
+          data: {
+            success: true,
+            data: { ...savedStatus, turnstile_site_key: 'saved-site' },
+          },
+        }
       }
-      return previousGet!(url)
+      if (!previousGet) throw new Error(`Unexpected settings request: ${url}`)
+      return previousGet(url)
     })
     await renderSettings('/system-settings/security/bot-protection')
     const siteKey = await screen.findByRole('textbox', { name: 'Site Key' })
@@ -523,7 +734,9 @@ describe('settings regrouping', () => {
     await user.type(siteKey, 'pending-site')
     await user.type(screen.getByLabelText('Secret Key'), 'pending-secret')
     releaseStatus(undefined)
-    await act(async () => { await Promise.resolve() })
+    await act(async () => {
+      await Promise.resolve()
+    })
     expect(siteKey).toHaveValue('pending-site')
     expect(screen.getByLabelText('Secret Key')).toHaveValue('pending-secret')
   })
@@ -535,87 +748,158 @@ describe('settings regrouping', () => {
     const previousGet = vi.mocked(api.get).getMockImplementation()
     vi.mocked(api.get).mockImplementation(async (url) => {
       if (url === '/api/status') throw new Error('status unavailable')
-      return previousGet!(url)
+      if (!previousGet) throw new Error(`Unexpected settings request: ${url}`)
+      return previousGet(url)
     })
     await renderSettings('/system-settings/security/bot-protection')
     const siteKey = await screen.findByRole('textbox', { name: 'Site Key' })
     await user.type(siteKey, 'fresh-site')
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
-      options: [{ key: 'TurnstileSiteKey', value: 'fresh-site' }],
-    }))
-    await waitFor(() => expect(client.getQueryData(['status'])).toMatchObject({ turnstile_site_key: 'fresh-site' }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+        options: [{ key: 'TurnstileSiteKey', value: 'fresh-site' }],
+      })
+    )
+    await waitFor(() =>
+      expect(client.getQueryData(['status'])).toMatchObject({
+        turnstile_site_key: 'fresh-site',
+      })
+    )
     expect(siteKey).toHaveValue('fresh-site')
     expect(window.localStorage.getItem('status')).toContain('fresh-site')
   })
 
-  it.each([ROLE.USER, ROLE.ADMIN])('role %s cannot reach the regrouped editors through an old bookmark', async (role) => {
-    useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role })
-    const router = await renderSettings('/system-settings/auth/bot-protection')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/403'))
-    expect(screen.queryByRole('textbox', { name: 'Site Key' })).not.toBeInTheDocument()
-    expect(api.put).not.toHaveBeenCalled()
-  })
+  it.each([ROLE.USER, ROLE.ADMIN])(
+    'role %s cannot reach the regrouped editors through an old bookmark',
+    async (role) => {
+      useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role })
+      const router = await renderSettings(
+        '/system-settings/auth/bot-protection'
+      )
+      await waitFor(() => expect(router.state.location.pathname).toBe('/403'))
+      expect(
+        screen.queryByRole('textbox', { name: 'Site Key' })
+      ).not.toBeInTheDocument()
+      expect(api.put).not.toHaveBeenCalled()
+    }
+  )
 
-  it.each(presetGuidanceCases)('%s preserves the approved API Keys preset guidance payload', (_locale, resource, expected) => {
-    expect(resource.translation).toHaveProperty(['Client presets appear in the Import configuration dialog on API Keys.'], expected)
-  })
+  it.each(presetGuidanceCases)(
+    '%s preserves the approved API Keys preset guidance payload',
+    (_locale, resource, expected) => {
+      expect(resource.translation).toHaveProperty(
+        [
+          'Client presets appear in the Import configuration dialog on API Keys.',
+        ],
+        expected
+      )
+    }
+  )
 
   it('keeps Chat Presets configured in Console Content and points to the API Keys import dialog', async () => {
     await renderSettings('/system-settings/content/chat')
-    expect(await screen.findByRole('heading', { name: 'Chat Presets' })).toBeVisible()
-    expect(screen.getByText('Client presets appear in the Import configuration dialog on API Keys.')).toBeVisible()
-    expect(screen.getByRole('row', { name: /Configured client/ })).toHaveTextContent('https://client.example.com')
+    expect(
+      await screen.findByRole('heading', { name: 'Chat Presets' })
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Client presets appear in the Import configuration dialog on API Keys.'
+      )
+    ).toBeVisible()
+    expect(
+      screen.getByRole('row', { name: /Configured client/ })
+    ).toHaveTextContent('https://client.example.com')
     expect(screen.getByRole('tab', { name: 'Visual' })).toBeVisible()
     expect(screen.getByRole('tab', { name: 'JSON' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Save chat settings' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Save chat settings' })
+    ).toBeVisible()
     expect(api.put).not.toHaveBeenCalled()
   })
 
-  it.each(Object.keys(resources))('%s groups Console Content immediately after Site & Branding without dropping any destinations', async (locale) => {
-    await language.changeLanguage(locale)
-    const groups = SYSTEM_SETTINGS_VIEW.getNavGroups(language.t, {})
-    const items = groups[0].items
-    expect(items.map((item) => item.title)).toEqual([
-      language.t('Site & Branding'),
-      language.t('Console Content'),
-      language.t('Authentication'),
-      language.t('Billing & Payment'),
-      language.t('Models'),
-      language.t('Request policies'),
-      language.t('Security & Limits'),
-      language.t('Operations'),
-    ])
-    expect(items[0].items).toEqual(getSiteSectionNavItems(language.t))
-    expect(items[1].items).toEqual(getContentSectionNavItems(language.t))
-  })
+  it.each(Object.keys(resources))(
+    '%s groups Console Content immediately after Site & Branding without dropping any destinations',
+    async (locale) => {
+      await language.changeLanguage(locale)
+      const groups = SYSTEM_SETTINGS_VIEW.getNavGroups(language.t, {})
+      const items = groups[0].items
+      expect(items.map((item) => item.title)).toEqual([
+        language.t('Site & Branding'),
+        language.t('Console Content'),
+        language.t('Authentication'),
+        language.t('Billing & Payment'),
+        language.t('Models'),
+        language.t('Request policies'),
+        language.t('Security & Limits'),
+        language.t('Operations'),
+      ])
+      expect(items[0].items).toEqual(getSiteSectionNavItems(language.t))
+      expect(items[1].items).toEqual(getContentSectionNavItems(language.t))
+    }
+  )
 
-  it.each(Object.entries(resources))('%s keeps one announcements destination and translates both editor headings distinctly', async (locale, resource) => {
-    await language.changeLanguage(locale)
-    expect(getSiteSectionNavItems(language.t).map((item) => item.url)).toEqual([
-      '/system-settings/site/system-info',
-      '/system-settings/site/header-navigation',
-      '/system-settings/site/sidebar-modules',
-    ])
-    expect(getContentSectionNavItems(language.t).filter((item) => item.url.endsWith('/announcements'))).toEqual([
-      { title: language.t('Announcements'), url: '/system-settings/content/announcements', badge: undefined },
-    ])
-    expect(resource.translation).toHaveProperty(['Site Pop-up Notice'])
-    expect(resource.translation).toHaveProperty(['Announcement List'])
-    expect(language.t('Site Pop-up Notice')).not.toBe(language.t('Announcement List'))
-    expect(language.t('Site Pop-up Notice')).not.toBe(language.t('Announcements'))
-    expect(language.t('Announcement List')).not.toBe(language.t('Announcements'))
-  })
+  it.each(Object.entries(resources))(
+    '%s keeps one announcements destination and translates both editor headings distinctly',
+    async (locale, resource) => {
+      await language.changeLanguage(locale)
+      expect(
+        getSiteSectionNavItems(language.t).map((item) => item.url)
+      ).toEqual([
+        '/system-settings/site/system-info',
+        '/system-settings/site/header-navigation',
+        '/system-settings/site/sidebar-modules',
+      ])
+      expect(
+        getContentSectionNavItems(language.t).filter((item) =>
+          item.url.endsWith('/announcements')
+        )
+      ).toEqual([
+        {
+          title: language.t('Announcements'),
+          url: '/system-settings/content/announcements',
+          badge: undefined,
+        },
+      ])
+      expect(resource.translation).toHaveProperty(['Site Pop-up Notice'])
+      expect(resource.translation).toHaveProperty(['Announcement List'])
+      expect(language.t('Site Pop-up Notice')).not.toBe(
+        language.t('Announcement List')
+      )
+      expect(language.t('Site Pop-up Notice')).not.toBe(
+        language.t('Announcements')
+      )
+      expect(language.t('Announcement List')).not.toBe(
+        language.t('Announcements')
+      )
+    }
+  )
 
   it('the old site notice bookmark redirects with search and hash to both editors without saving', async () => {
-    const router = await renderSettings('/system-settings/site/notice?from=bookmark#configuration')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/system-settings/content/announcements'))
+    const router = await renderSettings(
+      '/system-settings/site/notice?from=bookmark#configuration'
+    )
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        '/system-settings/content/announcements'
+      )
+    )
     expect(router.state.location.search).toEqual({ from: 'bookmark' })
     expect(router.state.location.hash).toBe('configuration')
-    expect(await screen.findByRole('heading', { name: 'Site Pop-up Notice', level: 3 })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Announcement List', level: 3 })).toBeVisible()
-    expect(screen.getByRole('textbox', { name: 'Announcement content' })).toHaveValue(savedNotice)
-    expect(screen.getByRole('row', { name: /Saved list announcement/ })).toBeVisible()
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Site Pop-up Notice',
+        level: 3,
+      })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('textbox', { name: 'Announcement content' })
+    ).toHaveValue(savedNotice)
+    expect(
+      screen.getByRole('row', { name: /Saved list announcement/ })
+    ).toBeVisible()
     expect(api.put).not.toHaveBeenCalled()
   })
 
@@ -628,24 +912,49 @@ describe('settings regrouping', () => {
         params: { section: 'notice' },
       })
     })
-    await waitFor(() => expect(router.state.location.pathname).toBe('/system-settings/content/announcements'))
-    await act(async () => { router.history.back() })
-    await waitFor(() => expect(router.state.location.pathname).toBe('/system-settings/content/chat'))
-    expect(await screen.findByRole('heading', { name: 'Chat Presets' })).toBeVisible()
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        '/system-settings/content/announcements'
+      )
+    )
+    await act(async () => {
+      router.history.back()
+    })
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        '/system-settings/content/chat'
+      )
+    )
+    expect(
+      await screen.findByRole('heading', { name: 'Chat Presets' })
+    ).toBeVisible()
     expect(api.put).not.toHaveBeenCalled()
   })
 
   it('the unified announcements page exposes both editor headings and a content-sized bounded Notice textarea', async () => {
     await renderSettings('/system-settings/content/announcements')
-    expect(await screen.findByRole('heading', { name: 'Announcements', level: 2 })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'Announcement List', level: 3 })).toBeVisible()
+    expect(
+      await screen.findByRole('heading', { name: 'Announcements', level: 2 })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })
+    ).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+    ).toBeVisible()
     const notice = screen.getByRole('textbox', { name: 'Announcement content' })
     expect(notice).toHaveValue(savedNotice)
     expect(notice).not.toHaveAttribute('rows')
-    expect(notice).toHaveClass('field-sizing-content', 'min-h-[240px]', 'max-h-[70vh]', 'overflow-y-auto')
+    expect(notice).toHaveClass(
+      'field-sizing-content',
+      'min-h-[240px]',
+      'max-h-[70vh]',
+      'overflow-y-auto'
+    )
     expect(screen.getByRole('button', { name: 'Save notice' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Add Announcement' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Add Announcement' })
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled()
     expect(api.put).not.toHaveBeenCalled()
   })
@@ -653,9 +962,13 @@ describe('settings regrouping', () => {
   it('saving Notice including an empty value preserves the unsaved announcement list and uses only the original Notice key', async () => {
     const user = userEvent.setup()
     await renderSettings('/system-settings/content/announcements')
-    const notice = await screen.findByRole('textbox', { name: 'Announcement content' })
+    const notice = await screen.findByRole('textbox', {
+      name: 'Announcement content',
+    })
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0])
-    const dialog = await screen.findByRole('dialog', { name: 'Edit Announcement' })
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edit Announcement',
+    })
     const content = within(dialog).getByRole('textbox', { name: 'Content' })
     await user.clear(content)
     await user.type(content, 'Unsaved list draft')
@@ -664,47 +977,93 @@ describe('settings regrouping', () => {
     await user.clear(notice)
     await user.type(notice, '# Updated pop-up notice')
     await user.click(screen.getByRole('button', { name: 'Save notice' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', { key: 'Notice', value: '# Updated pop-up notice' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled())
-    expect(screen.getByRole('row', { name: /Unsaved list draft/ })).toBeVisible()
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'Notice',
+        value: '# Updated pop-up notice',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
+    )
+    expect(
+      screen.getByRole('row', { name: /Unsaved list draft/ })
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Save Settings' })).toBeEnabled()
-    expect(client.getQueryData<SystemOptionsResponse>(['system-options'])?.data.find((option) => option.key === 'console_setting.announcements')?.value).toBe(JSON.stringify([savedAnnouncement]))
+    expect(
+      client
+        .getQueryData<SystemOptionsResponse>(['system-options'])
+        ?.data.find((option) => option.key === 'console_setting.announcements')
+        ?.value
+    ).toBe(JSON.stringify([savedAnnouncement]))
     await user.clear(notice)
     await user.click(screen.getByRole('button', { name: 'Save notice' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', { key: 'Notice', value: '' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled())
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'Notice',
+        value: '',
+      })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
+    )
     expect(notice).toHaveValue('')
-    expect(screen.getByRole('row', { name: /Unsaved list draft/ })).toBeVisible()
+    expect(
+      screen.getByRole('row', { name: /Unsaved list draft/ })
+    ).toBeVisible()
     expect(api.put).toHaveBeenCalledTimes(2)
   })
 
   it('saving announcements and their enabled switch preserves the Notice draft and original announcement keys', async () => {
     const user = userEvent.setup()
     await renderSettings('/system-settings/content/announcements')
-    const notice = await screen.findByRole('textbox', { name: 'Announcement content' })
+    const notice = await screen.findByRole('textbox', {
+      name: 'Announcement content',
+    })
     await user.clear(notice)
     await user.type(notice, '# Unsaved pop-up notice')
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0])
-    const dialog = await screen.findByRole('dialog', { name: 'Edit Announcement' })
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Edit Announcement',
+    })
     const content = within(dialog).getByRole('textbox', { name: 'Content' })
     await user.clear(content)
     await user.type(content, 'Updated list announcement')
     await user.click(within(dialog).getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: 'Save Settings' }))
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', {
-      key: 'console_setting.announcements',
-      value: JSON.stringify([{ ...savedAnnouncement, content: 'Updated list announcement' }]),
-    }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled())
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'console_setting.announcements',
+        value: JSON.stringify([
+          { ...savedAnnouncement, content: 'Updated list announcement' },
+        ]),
+      })
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Save Settings' })
+      ).toBeDisabled()
+    )
     expect(notice).toHaveValue('# Unsaved pop-up notice')
     const enabled = screen.getByRole('switch')
-    await waitFor(() => expect(enabled).not.toHaveAttribute('aria-disabled', 'true'))
+    await waitFor(() =>
+      expect(enabled).not.toHaveAttribute('aria-disabled', 'true')
+    )
     await user.click(enabled)
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/option/', { key: 'console_setting.announcements_enabled', value: false }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/', {
+        key: 'console_setting.announcements_enabled',
+        value: false,
+      })
+    )
     await waitFor(() => expect(enabled).not.toBeChecked())
     expect(notice).toHaveValue('# Unsaved pop-up notice')
-    expect(client.getQueryData<SystemOptionsResponse>(['system-options'])?.data.find((option) => option.key === 'Notice')?.value).toBe(savedNotice)
+    expect(
+      client
+        .getQueryData<SystemOptionsResponse>(['system-options'])
+        ?.data.find((option) => option.key === 'Notice')?.value
+    ).toBe(savedNotice)
     expect(api.put).toHaveBeenCalledTimes(2)
   })
 
@@ -713,31 +1072,53 @@ describe('settings regrouping', () => {
     await renderSettings('/system-settings/content/announcements')
     await screen.findByRole('heading', { name: 'Site Pop-up Notice' })
     await user.click(screen.getByRole('button', { name: 'Search' }))
-    await user.type(screen.getByPlaceholderText('Type a command or search...'), 'announcements')
-    await user.click(await screen.findByRole('option', { name: 'Console Content Announcements' }))
+    await user.type(
+      screen.getByPlaceholderText('Type a command or search...'),
+      'announcements'
+    )
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Console Content Announcements',
+      })
+    )
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Site Pop-up Notice' })).toBeVisible()
+    expect(
+      screen.getByRole('heading', { name: 'Site Pop-up Notice' })
+    ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Search' }))
-    expect(screen.queryByRole('option', { name: 'Site & Branding System Notice' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'Site & Branding System Notice' })
+    ).not.toBeInTheDocument()
     expect(api.put).not.toHaveBeenCalled()
   })
 
-  it.each([ROLE.USER, ROLE.ADMIN])('role %s cannot use the old site notice bookmark to open either editor', async (role) => {
-    useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role })
-    const router = await renderSettings('/system-settings/site/notice')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/403'))
-    expect(screen.queryByRole('textbox', { name: 'Announcement content' })).not.toBeInTheDocument()
-    expect(api.put).not.toHaveBeenCalled()
-  })
+  it.each([ROLE.USER, ROLE.ADMIN])(
+    'role %s cannot use the old site notice bookmark to open either editor',
+    async (role) => {
+      useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role })
+      const router = await renderSettings('/system-settings/site/notice')
+      await waitFor(() => expect(router.state.location.pathname).toBe('/403'))
+      expect(
+        screen.queryByRole('textbox', { name: 'Announcement content' })
+      ).not.toBeInTheDocument()
+      expect(api.put).not.toHaveBeenCalled()
+    }
+  )
 
   it('other single-editor settings retain their existing page-header suppression', async () => {
     await renderSettings('/system-settings/content/chat')
-    expect(await screen.findByRole('heading', { name: 'Chat Presets', level: 2 })).toBeVisible()
-    expect(screen.queryByRole('heading', { name: 'Chat Presets', level: 3 })).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: 'Chat Presets', level: 2 })
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('heading', { name: 'Chat Presets', level: 3 })
+    ).not.toBeInTheDocument()
   })
 
   it('regrouping preserves the Console Content destination list', () => {
-    expect(getContentSectionNavItems(language.t).map((item) => item.url)).toEqual([
+    expect(
+      getContentSectionNavItems(language.t).map((item) => item.url)
+    ).toEqual([
       '/system-settings/content/dashboard',
       '/system-settings/content/announcements',
       '/system-settings/content/api-info',

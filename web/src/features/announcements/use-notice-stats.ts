@@ -239,7 +239,8 @@ export function useNoticeStats(
           !retryRead &&
           operations.some(
             (write) =>
-              (write.state.variables as NoticeWrite | undefined)?.kind === 'read'
+              (write.state.variables as NoticeWrite | undefined)?.kind ===
+              'read'
           )
         ) {
           return
@@ -274,7 +275,9 @@ export function useNoticeStats(
   }, [active, noticeHash, viewerKey])
   const refresh = useMutation({
     mutationFn: async () => {
-      if (!currentRevision.current || currentNoticeViewer() !== viewerKey) return
+      if (!currentRevision.current || currentNoticeViewer() !== viewerKey) {
+        return
+      }
       // The cached body and current stats can belong to different revisions.
       // Refresh the body first; a changed body remounts the host panel with its
       // new hash instead of retrying statistics against the obsolete hash.
@@ -289,7 +292,9 @@ export function useNoticeStats(
       await query.refetch({ throwOnError: true })
     },
     onError: (error) => {
-      if (!currentRevision.current || currentNoticeViewer() !== viewerKey) return
+      if (!currentRevision.current || currentNoticeViewer() !== viewerKey) {
+        return
+      }
       handleServerError(error, t('Notice activity is unavailable'))
     },
     retry: false,

@@ -76,7 +76,9 @@ export function SettingsPagePanel(props: SettingsPagePanelProps) {
       value={{
         ...context,
         actionsContainer: props.active ? context.actionsContainer : null,
-        titleStatusContainer: props.active ? context.titleStatusContainer : null,
+        titleStatusContainer: props.active
+          ? context.titleStatusContainer
+          : null,
       }}
     >
       {props.children}

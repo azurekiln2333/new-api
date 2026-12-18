@@ -53,8 +53,12 @@ export function UnifiedOAuthSection(props: UnifiedOAuthSectionProps) {
       >
         <div className='min-w-0 overflow-x-auto pb-1'>
           <TabsList aria-label={t('OAuth')} className='w-full min-w-max'>
-            <TabsTrigger value='integrations'>{t('OAuth Integrations')}</TabsTrigger>
-            <TabsTrigger value='domains'>{t('OAuth login domains')}</TabsTrigger>
+            <TabsTrigger value='integrations'>
+              {t('OAuth Integrations')}
+            </TabsTrigger>
+            <TabsTrigger value='domains'>
+              {t('OAuth login domains')}
+            </TabsTrigger>
             <TabsTrigger value='custom'>{t('Custom OAuth')}</TabsTrigger>
           </TabsList>
         </div>

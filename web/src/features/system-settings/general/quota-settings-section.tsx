@@ -287,7 +287,9 @@ export function QuotaSettingsSection({
                 render={({ field }) => (
                   <SettingsSwitchItem>
                     <SettingsSwitchContent>
-                      <FormLabel>{t('Show the referral card in Wallet')}</FormLabel>
+                      <FormLabel>
+                        {t('Show the referral card in Wallet')}
+                      </FormLabel>
                       <FormDescription>
                         {t(
                           'Display only. Turning it off hides the referral card; links, attribution and stored rewards are unchanged.'

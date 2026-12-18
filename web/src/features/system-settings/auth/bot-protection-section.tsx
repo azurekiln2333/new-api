@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -66,10 +66,7 @@ type BotProtectionSectionProps = {
 }
 
 // Field keys the user can edit; the secret is never echoed or cached.
-const editableFields = [
-  'TurnstileCheckEnabled',
-  'TurnstileSiteKey',
-] as const
+const editableFields = ['TurnstileCheckEnabled', 'TurnstileSiteKey'] as const
 
 const withoutSecret = (values: BotProtectionFormValues) => ({
   TurnstileCheckEnabled: Boolean(values.TurnstileCheckEnabled),
@@ -139,7 +136,7 @@ export function BotProtectionSection({
       await updateOption.mutateAsync(
         orderedUpdates.map(([key, value]) => ({
           key,
-          value: typeof value === 'boolean' ? value : value ?? '',
+          value: typeof value === 'boolean' ? value : (value ?? ''),
         }))
       )
     } catch {
@@ -149,8 +146,9 @@ export function BotProtectionSection({
     const saved: BotProtectionFormValues = {
       ...submitted,
       // Keep what was submitted so a redacted echo or a stale status response
-      // cannot revert the saved values; the secret is never echoed.
-      TurnstileSecretKey: data.TurnstileSecretKey ?? '',
+      // cannot revert the saved values; the secret is never echoed or kept in
+      // the form after it is submitted.
+      TurnstileSecretKey: '',
     }
     baselineRef.current = saved
     submittedRef.current = saved
@@ -166,9 +164,8 @@ export function BotProtectionSection({
         turnstile_site_key: submitted.TurnstileSiteKey,
       })
     )
-    const cached = queryClient.getQueryData<Record<string, unknown>>(
-      STATUS_QUERY_KEY
-    )
+    const cached =
+      queryClient.getQueryData<Record<string, unknown>>(STATUS_QUERY_KEY)
     if (cached) {
       try {
         window.localStorage.setItem(STATUS_STORAGE_KEY, JSON.stringify(cached))
