@@ -470,6 +470,9 @@ func SetApiRouter(router *gin.Engine) {
 		systemTaskRoute.Use(middleware.RootAuth())
 		{
 			systemTaskRoute.POST("/log-cleanup", controller.CreateLogCleanupSystemTask)
+			systemTaskRoute.POST("/usage-event-archive", controller.CreateUsageEventArchiveSystemTask)
+			systemTaskRoute.POST("/legacy-acknowledgement-cleanup", controller.CreateLegacyAckCleanupSystemTask)
+			systemTaskRoute.GET("/usage-event-retention", controller.GetUsageEventRetentionStats)
 			systemTaskRoute.GET("/list", controller.ListSystemTasks)
 			systemTaskRoute.DELETE("/history", controller.DeleteSystemTaskHistory)
 			systemTaskRoute.GET("/current", controller.GetCurrentSystemTask)

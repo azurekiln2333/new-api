@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -34,6 +35,68 @@ func CreateLogCleanupSystemTask(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data":    task.ToResponse(),
+	})
+}
+
+func CreateUsageEventArchiveSystemTask(c *gin.Context) {
+	targetTimestamp, _ := strconv.ParseInt(c.Query("target_timestamp"), 10, 64)
+	var target *int64
+	if targetTimestamp > 0 {
+		target = &targetTimestamp
+	}
+	task, err := service.StartUsageEventArchiveTask(target)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    task.ToResponse(),
+	})
+}
+
+func CreateLegacyAckCleanupSystemTask(c *gin.Context) {
+	task, err := model.CreateSystemTask(service.SystemTaskTypeLegacyAckCleanup, service.LegacyAckCleanupPayload{BatchSize: 500}, service.LegacyAckCleanupState{})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    task.ToResponse(),
+	})
+}
+
+// GetUsageEventRetentionStats returns retained facts, oldest fact timestamp,
+// archive rows, legacy acknowledgement counts and the active retention
+// settings for the admin storage view.
+func GetUsageEventRetentionStats(c *gin.Context) {
+	stats, err := model.GetUsageEventRetentionStats(c.Request.Context())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	days, batch := operation_setting.UsageEventRetention()
+	staleAcks, err := model.CountStaleLegacyAcknowledgements(c.Request.Context())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": gin.H{
+			"retained_events":               stats.RetainedEvents,
+			"oldest_occurred_at":            stats.OldestAt,
+			"archive_rows":                  stats.ArchiveRows,
+			"legacy_acknowledgements":       stats.LegacyAcks,
+			"stale_legacy_acknowledgements": staleAcks,
+			"retention_days":                days,
+			"cleanup_batch":                 batch,
+			"archive_boundary":              model.UsageArchiveBoundary(common.GetTimestamp()),
+		},
 	})
 }
 

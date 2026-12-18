@@ -137,6 +137,61 @@ export function LogStorageSummary() {
               </div>
             ))}
           </dl>
+          {usageRetention && (
+            <div className='flex min-w-0 flex-col gap-1'>
+              <p>
+                {t(
+                  'Usage event detail: {{events}} events, oldest {{oldest}}',
+                  {
+                    events:
+                      usageRetention.retained_events.toLocaleString(locale),
+                    oldest:
+                      usageRetention.oldest_occurred_at > 0
+                        ? formatTimestampToDate(usageRetention.oldest_occurred_at)
+                        : t('None'),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Hourly archive: {{rows}} rows; archive boundary: {{boundary}}',
+                  {
+                    rows: usageRetention.archive_rows.toLocaleString(locale),
+                    boundary:
+                      usageRetention.raw_boundary > 0
+                        ? formatTimestampToDate(usageRetention.raw_boundary)
+                        : t('Not started'),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Legacy acknowledgements: {{acks}}, {{stale}} without a backing row',
+                  {
+                    acks: usageRetention.legacy_acknowledgements.toLocaleString(
+                      locale
+                    ),
+                    stale:
+                      usageRetention.stale_legacy_acknowledgements.toLocaleString(
+                        locale
+                      ),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Usage event retention: {{days}} days, cleanup batch {{batch}}',
+                  {
+                    days:
+                      usageRetention.retention_days === 0
+                        ? t('Unlimited')
+                        : usageRetention.retention_days,
+                    batch: usageRetention.cleanup_batch,
+                  }
+                )}
+              </p>
+            </div>
+          )}
         </>
       )}
       <p>
