@@ -710,9 +710,12 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
 			if err != nil {
+				// The lookup cannot prove the model is unconfigured, so keep the
+				// pre-existing no-available-channel refusal instead of reporting
+				// a model-not-found for an unavailable database.
 				return nil, selectGroup, &ChannelSelectError{
-					StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorGetChannelFailed,
-					Params: map[string]any{"Group": usingGroup, "Model": modelName, "Error": err.Error()},
+					StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+					Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 				}
 			}
 			status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound

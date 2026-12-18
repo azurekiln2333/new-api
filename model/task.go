@@ -132,9 +132,10 @@ type TaskPrivateData struct {
 	// this amount; the task, token and ledger keep the full cost. A nil pointer
 	// is a row written before this field existed, whose charges were recorded
 	// on the subscription as the book quota; a pointer to zero is a task whose
-	// charges were all capped away. Legacy rows decode as nil whether the JSON
-	// omits the member or carries null, which is what the field writes for them.
-	SubscriptionCharged *int                `json:"subscription_charged"`
+	// charges were all capped away. A nil pointer is omitted from the stored
+	// JSON (and a legacy row that carries an explicit null still decodes as nil),
+	// so a row without a recorded charge keeps the pre-existing column shape.
+	SubscriptionCharged *int                `json:"subscription_charged,omitempty"`
 	TokenId             int                 `json:"token_id,omitempty"`  // 令牌 ID，用于令牌额度退款
 	NodeName            string              `json:"node_name,omitempty"` // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
 	RequestContent      *TaskRequestContent `json:"request_content,omitempty"`

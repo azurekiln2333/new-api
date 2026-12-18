@@ -662,7 +662,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			})
 			t.Run("legacy subscription task without recorded charge settles against its book quota", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &UserSubscription{}))
-				user := User{Username: "legacy-subscription-owner", Quota: 100}
+				user := User{Username: "legacy-subscription-owner", AffCode: "legacy-subscription-owner", Quota: 100}
 				require.NoError(t, db.Create(&user).Error)
 				channel := Channel{Name: "legacy-subscription-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
 				require.NoError(t, db.Create(&channel).Error)
@@ -768,7 +768,7 @@ func TestChannelBudgetDatabaseMatrix(t *testing.T) {
 			// falls back to the book quota, an explicit zero is not charged back.
 			t.Run("legacy subscription task with null or zero recorded charge", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&User{}, &Task{}, &Token{}, &UserSubscription{}))
-				user := User{Username: "recorded-subscription-owner", Quota: 100}
+				user := User{Username: "recorded-subscription-owner", AffCode: "recorded-subscription-owner", Quota: 100}
 				require.NoError(t, db.Create(&user).Error)
 				channel := Channel{Name: "recorded-subscription-channel", Key: "upstream", Models: "m", Group: "default", Status: common.ChannelStatusEnabled}
 				require.NoError(t, db.Create(&channel).Error)
