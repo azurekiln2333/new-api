@@ -477,6 +477,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		assert.Equal(t, "rotated-key", stored.Key)
 		assert.Equal(t, int64(350), stored.UsedQuota)
 		assert.Equal(t, "concurrent-model", stored.Models)
+		concurrentInfo.AuthorizationEpoch++ // Disabling the channel invalidates existing routing pins.
 		assert.Equal(t, concurrentInfo, stored.ChannelInfo)
 	})
 
@@ -519,6 +520,28 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		require.NoError(t, DB.First(&stored, channel.Id).Error)
 		assert.Equal(t, "upstream failed", stored.GetBalanceDetail().Error)
 		assert.Equal(t, "other node", stored.GetOtherInfo()["status_reason"])
+	})
+
+	// A status-only edit advances the authorization epoch but leaves every Key
+	// row and the Key list revision untouched, so an editor holding the old list
+	// revision is not spuriously rejected.
+	t.Run("a status change advances the epoch without rewriting keys", func(t *testing.T) {
+		channel := Channel{Name: "status-epoch", Key: "epoch-key", Status: common.ChannelStatusEnabled, Models: "epoch-model", Group: "default"}
+		require.NoError(t, channel.Insert())
+		before, err := ReadChannelKeyEntriesSnapshot(context.Background(), channel.Id)
+		require.NoError(t, err)
+		require.NotEmpty(t, before.KeyEntryIDs)
+		var entriesBefore []ChannelKeyEntry
+		require.NoError(t, DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesBefore).Error)
+		require.True(t, UpdateChannelStatus(channel.Id, "", common.ChannelStatusManuallyDisabled, "manual operation"))
+		after, err := ReadChannelKeyEntriesSnapshot(context.Background(), channel.Id)
+		require.NoError(t, err)
+		assert.Equal(t, before.ChannelInfo.AuthorizationEpoch+1, after.ChannelInfo.AuthorizationEpoch)
+		assert.Equal(t, before.ChannelInfo.KeyEntryRevision, after.ChannelInfo.KeyEntryRevision)
+		assert.Equal(t, before.KeyEntryRevisions, after.KeyEntryRevisions)
+		var entriesAfter []ChannelKeyEntry
+		require.NoError(t, DB.Where("channel_id = ?", channel.Id).Order("id").Find(&entriesAfter).Error)
+		assert.Equal(t, entriesBefore, entriesAfter)
 	})
 }
 

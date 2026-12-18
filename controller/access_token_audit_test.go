@@ -48,6 +48,9 @@ func setupAccessTokenAudit(t *testing.T) (*model.User, string) {
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
+	// Every connection to ":memory:" opens its own empty database, so a second
+	// pooled connection would miss tables migrated on the first one.
+	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
 	require.NoError(t, i18n.Init())
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.Log{}, &model.AuditLog{}, &model.AuditEventOutbox{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.UserAccessToken{}, &model.Option{},

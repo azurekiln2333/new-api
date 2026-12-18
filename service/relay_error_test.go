@@ -645,3 +645,91 @@ func TestDecideRelayRetryNamesReportedMissingModel(t *testing.T) {
 	later := types.WithOpenAIError(types.OpenAIError{Message: "Not found"}, http.StatusNotFound)
 	assert.Equal(t, "retry_status_matched", DecideRelayRetry(c, later, 1).Reason)
 }
+
+// A transport edit (BaseURL) advances the channel's authorization epoch without
+// touching the allocation revision. The unavailability recorder must receive
+// the epoch the attempt actually used so a late 404 from the old transport is
+// not attributed to the new one.
+func TestRecordUpstreamModelUnavailabilityCarriesRequestAuthorizationEpoch(t *testing.T) {
+	previousDB, previousType := model.DB, common.MainDatabaseType()
+	previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
+	})
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, database.AutoMigrate(&model.Option{}, &model.ChannelKeyEntry{}, &model.Channel{}, &model.Ability{}, &model.SystemTask{}))
+	model.DB = database
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
+
+	channel := &model.Channel{
+		Name: "epoch-observation", Type: constant.ChannelTypeOpenAI,
+		Key: "sk-epoch", Models: "gpt-6-astra", Group: "default", Status: common.ChannelStatusEnabled,
+	}
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+
+	selected, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+
+	missing := types.WithOpenAIError(types.OpenAIError{Message: "no such model", Code: "model_not_found", Type: "invalid_request_error"}, http.StatusNotFound)
+	record := func(allocation model.ChannelAllocation) []model.ChannelModelUnavailability {
+		t.Helper()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		SetSelectedChannelAllocation(c, selected.EntryID, selected.Revision)
+		common.SetContextKey(c, constant.ContextKeyChannelAllocation, allocation)
+		RecordUpstreamModelUnavailability(c, types.ChannelError{ChannelId: channel.Id, UsingKey: "sk-epoch"}, missing,
+			&relaycommon.RelayInfo{OriginModelName: "gpt-6-astra", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-6-astra"}})
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		return stored.ChannelInfo.ModelUnavailable
+	}
+
+	// The first transport edit moves the channel from the initial epoch 0 to 1;
+	// an observation already carrying that epoch is accepted and recorded.
+	initialSelected, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	require.Equal(t, int64(0), initialSelected.AuthorizationEpoch, "a fresh channel starts before its first authorization edit")
+	staleURL := "https://upstream-a.example"
+	channel.BaseURL = &staleURL
+	require.NoError(t, channel.UpdateConfig())
+	channel, err = model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	selected, ok = channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	require.Equal(t, int64(1), selected.AuthorizationEpoch, "a BaseURL edit advances the channel epoch")
+	// A late observation that used the pre-edit snapshot (epoch 0) must be
+	// rejected even though the channel had never been edited before.
+	assert.Empty(t, record(initialSelected), "the first edit must reject the epoch-0 attempt")
+	require.Len(t, record(selected), 1)
+	_, err = model.RestoreChannelModelUnavailability(channel.Id, "", "")
+	require.NoError(t, err)
+
+	// Changing the transport again advances the epoch but leaves the entry revision intact.
+	newURL := "https://upstream-b.example"
+	channel.BaseURL = &newURL
+	require.NoError(t, channel.UpdateConfig())
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	currentAllocation, ok := current.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	require.Greater(t, currentAllocation.AuthorizationEpoch, selected.AuthorizationEpoch, "a BaseURL edit advances the channel epoch")
+	require.Equal(t, selected.Revision, currentAllocation.Revision, "the entry revision is unchanged")
+
+	// A late observation from the old transport is rejected.
+	assert.Empty(t, record(selected), "a stale epoch must not mark the new transport unavailable")
+
+	// The same observation carrying the current epoch is still accepted.
+	require.Len(t, record(currentAllocation), 1)
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-6-astra", stored.ChannelInfo.ModelUnavailable[0].UpstreamModel)
+}

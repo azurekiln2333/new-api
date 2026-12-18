@@ -68,7 +68,11 @@ func reconcileLockedKeyEdit(tx *gorm.DB, channel *Channel, update func(channel *
 		return nil, false, false, false, err
 	}
 	pollingIndex := channel.ChannelInfo.MultiKeyPollingIndex
+	previous := *channel
 	if err = update(channel); err != nil {
+		return nil, false, false, false, err
+	}
+	if err = channel.ReconcileAuthorizationEpoch(&previous); err != nil {
 		return nil, false, false, false, err
 	}
 	channel.Keys = nil
@@ -79,13 +83,13 @@ func reconcileLockedKeyEdit(tx *gorm.DB, channel *Channel, update func(channel *
 		if next, retired, err = planKeyEdit(entries, submittedKeys, KeyEdit{Replace: !hasPrefixKeys(submittedKeys, priorKeys)}); err != nil {
 			return nil, false, false, false, err
 		}
-		if channelInfoChanged(info, channel.ChannelInfo) {
+		if channelKeyProjectionChanged(info, channel.ChannelInfo) {
 			syncKeyEntryAttributesFromProjection(next, channel)
 		}
 		if err = persistKeyEntries(tx, channel, next, retired); err != nil {
 			return nil, false, false, false, err
 		}
-	} else if active && channelInfoChanged(info, channel.ChannelInfo) {
+	} else if active && channelKeyProjectionChanged(info, channel.ChannelInfo) {
 		// A legacy listener edited a key-indexed map (status, binding, model
 		// scope) in place. Copy it onto the rows and regenerate the projection
 		// so both representations describe the same allocations.
@@ -208,6 +212,7 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 		if target == nil {
 			return gorm.ErrRecordNotFound
 		}
+		previous := *target
 		status := target.Status
 		key := target.Key
 		target.Keys = nil
@@ -228,6 +233,9 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 		if err := update(target, others); err != nil {
 			return err
 		}
+		if err := target.ReconcileAuthorizationEpoch(&previous); err != nil {
+			return err
+		}
 		statusChanged, enabled = target.Status != status, target.Status == common.ChannelStatusEnabled
 		target.Keys = nil
 		if active && (target.Key != key || len(entries) != len(priorKeys)) {
@@ -236,13 +244,13 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 			if err != nil {
 				return err
 			}
-			if channelInfoChanged(beforeInfo, target.ChannelInfo) {
+			if channelKeyProjectionChanged(beforeInfo, target.ChannelInfo) {
 				syncKeyEntryAttributesFromProjection(next, target)
 			}
 			if err := persistKeyEntries(tx, target, next, retired); err != nil {
 				return err
 			}
-		} else if active && channelInfoChanged(beforeInfo, target.ChannelInfo) {
+		} else if active && channelKeyProjectionChanged(beforeInfo, target.ChannelInfo) {
 			if syncKeyEntryAttributesFromProjection(entries, target) {
 				if err := persistKeyEntries(tx, target, entries, nil); err != nil {
 					return err
@@ -338,6 +346,7 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
 			return err
 		}
+		previous := channel
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
 		channel.Keys = nil
 		priorKeys := allocationKeyList(&channel)
@@ -357,6 +366,9 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 		if err := update(&channel); err != nil {
 			return err
 		}
+		if err := channel.ReconcileAuthorizationEpoch(&previous); err != nil {
+			return err
+		}
 		channel.Keys = nil
 		if active && (channel.Key != key || len(entries) != len(priorKeys)) {
 			submittedKeys := allocationKeyList(&channel)
@@ -364,13 +376,13 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 			if err != nil {
 				return err
 			}
-			if channelInfoChanged(info, channel.ChannelInfo) {
+			if channelKeyProjectionChanged(info, channel.ChannelInfo) {
 				syncKeyEntryAttributesFromProjection(next, &channel)
 			}
 			if err := persistKeyEntries(tx, &channel, next, retired); err != nil {
 				return err
 			}
-		} else if active && channelInfoChanged(info, channel.ChannelInfo) {
+		} else if active && channelKeyProjectionChanged(info, channel.ChannelInfo) {
 			if syncKeyEntryAttributesFromProjection(entries, &channel) {
 				if err := persistKeyEntries(tx, &channel, entries, nil); err != nil {
 					return err

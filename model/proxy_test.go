@@ -26,7 +26,7 @@ func TestProxyStoreDatabaseMatrix(t *testing.T) {
 			if dialect == "sqlite" {
 				dsn = "local"
 				previousPath := common.SQLitePath
-				common.SQLitePath = filepath.Join(t.TempDir(), "proxies.db")
+				common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "proxies.db"))
 				t.Cleanup(func() { common.SQLitePath = previousPath })
 			}
 			if dsn == "" {

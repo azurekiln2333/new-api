@@ -227,12 +227,12 @@ func (account *Account) applyInput(input AccountInput) error {
 	if input.AutoPauseOnExpired != nil {
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
 	}
-	// Proxy references cannot be assigned until child 2 supplies validation.
+	// Proxy references are assigned only by SetAccountProxyTx, which validates
+	// the proxy row on the same transaction. An explicit proxy_id=0 in the
+	// management update is an unbind: it clears the live binding and records the
+	// unbind in the sealed import envelope so export cannot bring the proxy back.
 	if input.ProxyId != nil && *input.ProxyId != 0 {
 		return ErrAccountInvalid
-	}
-	if input.ProxyId != nil {
-		account.ProxyId = nil
 	}
 	if input.ExtraJSON != nil {
 		if input.Extra != nil || len(*input.ExtraJSON) > 24000 {
@@ -273,57 +273,96 @@ func (account *Account) applyInput(input AccountInput) error {
 }
 
 func CreateAccount(ctx context.Context, input AccountInput, databases ...*gorm.DB) (*Account, error) {
-	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
-		return nil, ErrAccountInvalid
+	if len(databases) > 0 && databases[0] != nil {
+		return createAccountOn(ctx, databases[0], input)
 	}
-	if len(input.ImportData) > 40000 {
-		return nil, ErrAccountInvalid
+	return createAccountOn(ctx, DB, input)
+}
+
+// CreateAccountTx runs the shared account insert and secret envelopes on the
+// caller's transaction so an account and its proxy binding commit atomically.
+func CreateAccountTx(tx *gorm.DB, input AccountInput) (*Account, error) {
+	if tx == nil {
+		return nil, ErrAccountStorage
 	}
-	credentials, err := common.Marshal(input.Credentials)
-	if err != nil || len(credentials) > 24000 {
-		return nil, ErrAccountInvalid
-	}
-	defer clear(credentials)
-	// Check configuration before beginning the insert transaction.
-	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
+	return createAccountInTx(tx, input)
+}
+
+func createAccountOn(ctx context.Context, database *gorm.DB, input AccountInput) (*Account, error) {
+	account, credentials, err := prepareAccountForCreate(input)
+	if err != nil {
 		return nil, err
-	}
-	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
-	if err := account.applyInput(input); err != nil {
-		return nil, err
-	}
-	account.CreatedTime = time.Now().Unix()
-	account.UpdatedTime = account.CreatedTime
-	database := DB
-	if len(databases) > 0 {
-		database = databases[0]
 	}
 	if database == nil {
 		return nil, ErrAccountStorage
 	}
 	err = database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(account).Error; err != nil {
-			return ErrAccountStorage
-		}
-		account.Credentials, err = common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
-		if err != nil {
-			return err
-		}
-		if input.ImportData != nil {
-			account.ImportData, err = common.SealSecret(input.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
-			if err != nil {
-				return err
-			}
-		}
-		if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
-			return ErrAccountStorage
-		}
-		return nil
+		return writeAccountCreate(tx, account, credentials, input)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return account, nil
+}
+
+func createAccountInTx(tx *gorm.DB, input AccountInput) (*Account, error) {
+	account, credentials, err := prepareAccountForCreate(input)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeAccountCreate(tx, account, credentials, input); err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+func prepareAccountForCreate(input AccountInput) (*Account, []byte, error) {
+	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
+		return nil, nil, ErrAccountInvalid
+	}
+	if len(input.ImportData) > 40000 {
+		return nil, nil, ErrAccountInvalid
+	}
+	credentials, err := common.Marshal(input.Credentials)
+	if err != nil || len(credentials) > 24000 {
+		return nil, nil, ErrAccountInvalid
+	}
+	// Check configuration before beginning the insert transaction.
+	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
+		clear(credentials)
+		return nil, nil, err
+	}
+	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
+	if err := account.applyInput(input); err != nil {
+		clear(credentials)
+		return nil, nil, err
+	}
+	account.CreatedTime = time.Now().Unix()
+	account.UpdatedTime = account.CreatedTime
+	return account, credentials, nil
+}
+
+func writeAccountCreate(tx *gorm.DB, account *Account, credentials []byte, input AccountInput) error {
+	defer clear(credentials)
+	if err := tx.Create(account).Error; err != nil {
+		return ErrAccountStorage
+	}
+	envelope, err := common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
+	if err != nil {
+		return err
+	}
+	account.Credentials = envelope
+	if input.ImportData != nil {
+		sealed, err := common.SealSecret(input.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
+		if err != nil {
+			return err
+		}
+		account.ImportData = sealed
+	}
+	if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
+		return ErrAccountStorage
+	}
+	return nil
 }
 
 func GetAccount(ctx context.Context, id int) (*Account, error) {
@@ -412,6 +451,12 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 		account.UpdatedTime = time.Now().Unix()
 		if err := tx.Save(&account).Error; err != nil {
 			return ErrAccountStorage
+		}
+		if input.ProxyId != nil && *input.ProxyId == 0 {
+			if err := unbindAccountProxyTx(tx, &account); err != nil {
+				return err
+			}
+			account.ProxyId = nil
 		}
 		return nil
 	})

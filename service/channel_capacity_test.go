@@ -240,16 +240,26 @@ func TestChannelCapacityPoolsDatabaseMatrix(t *testing.T) {
 					require.Nil(t, coordinator.register(tail, 10, 10))
 					t.Cleanup(func() { coordinator.remove(tail) })
 					dispatchChannelWaitTest(coordinator)
-					assert.Empty(t, tail.result)
-					dispatchChannelWaitTest(coordinator)
-					select {
-					case result := <-tail.result:
+					// A confirmed queue migration re-runs the pool pass inside the
+					// same dispatch, so the eligible tail pool may be granted in
+					// this cycle already. Either way the stale first page must
+					// never hide it: a grant may only be the tail allocation.
+					if result, granted := pollChannelWaitTestResult(tail); granted {
 						require.Nil(t, result.err)
 						require.NotNil(t, result.grant)
 						assert.Equal(t, allocations[2].EntryID, result.grant.Allocation.EntryID)
 						leases = append(leases, result.grant.Lease)
-					default:
-						require.FailNow(t, "rotation did not reach the eligible tail pool")
+					} else {
+						dispatchChannelWaitTest(coordinator)
+						select {
+						case result := <-tail.result:
+							require.Nil(t, result.err)
+							require.NotNil(t, result.grant)
+							assert.Equal(t, allocations[2].EntryID, result.grant.Allocation.EntryID)
+							leases = append(leases, result.grant.Lease)
+						default:
+							require.FailNow(t, "rotation did not reach the eligible tail pool")
+						}
 					}
 					if backend == "redis" {
 						for _, lease := range leases {
@@ -1176,6 +1186,7 @@ func TestChannelCapacityUnlimitedDetachedContinuationKeepsCounting(t *testing.T)
 type capacityRedisFaultHook struct {
 	before                atomic.Bool
 	after                 atomic.Bool
+	beforePoolRelease     atomic.Bool
 	failPipelineOnce      atomic.Bool
 	afterPipelineOnce     atomic.Bool
 	beforeZRem            atomic.Bool
@@ -1183,13 +1194,37 @@ type capacityRedisFaultHook struct {
 	holdAfterZRem         atomic.Bool
 	holdRetryAfterFailure atomic.Bool
 	holdZRem              atomic.Bool
-	failure               error
-	afterPipeline         func()
-	zremBlocked           chan struct{}
-	allowZRem             <-chan struct{}
+	// holdReleaseEval gates the first EVAL/EVALSHA owner-removal attempt. The
+	// dispatch retry deletes its exact owner with the pooled release script,
+	// which issues ZREM inside Lua, so a ZREM-only gate never observes it. The
+	// ticket-removal script also runs as EVAL but only names queue keys, so the
+	// gate matches the script that writes the channel capacity key.
+	holdReleaseEval atomic.Bool
+	failure         error
+	afterPipeline   func()
+	zremBlocked     chan struct{}
+	allowZRem       <-chan struct{}
+}
+
+func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
+	for _, arg := range cmd.Args() {
+		if key, ok := arg.(string); ok && strings.HasPrefix(key, "new-api:channel-capacity:") {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
+		return ctx, errors.New("pool release before-write failure")
+	}
+	if h.holdReleaseEval.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd) && h.holdReleaseEval.CompareAndSwap(true, false) {
+		if h.zremBlocked != nil {
+			close(h.zremBlocked)
+		}
+		<-h.allowZRem
+	}
 	if cmd.Name() == "zrem" {
 		if h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
@@ -1797,7 +1832,7 @@ func TestChannelCapacityRedis(t *testing.T) {
 					owner = peer.HGet(ctx, busyKey, "probe").Val()
 					fault.failPipelineOnce.Store(true)
 					if unconfirmed {
-						fault.holdZRem.Store(true)
+						fault.holdReleaseEval.Store(true)
 					}
 				}
 				fault.afterPipelineOnce.Store(true)
@@ -2723,6 +2758,39 @@ func TestChannelCapacityRedisStaleLeaseSelfHeals(t *testing.T) {
 	again, apiErr := AcquireAllocationChannelCapacity(ctx, allocation)
 	require.Nil(t, apiErr, "released slots are immediately reusable")
 	again.Release()
+}
+
+func TestChannelPoolReleaseRetriesAfterRedisFailure(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := t.Context()
+	const channelID = 91002
+	pool := channelCapacityPool{channelID: channelID, entryID: 42}
+	totalKey := channelCapacityKey(channelID)
+	poolKey := channelCapacityPoolKey(channelID, pool.entryID)
+	owner := "node-a-boot-a-owner|42"
+	expiresAt := time.Now().Add(channelCapacityLeaseTTL).UnixMilli()
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(expiresAt), Member: owner}).Err())
+	require.NoError(t, client.ZAdd(ctx, poolKey, &redis.Z{Score: float64(expiresAt), Member: owner}).Err())
+
+	fault := &capacityRedisFaultHook{}
+	require.NoError(t, channelPoolReleaseScript.Load(ctx, client).Err(), "fault injection must exercise the cached EVALSHA release path")
+	fault.beforePoolRelease.Store(true)
+	client.AddHook(fault)
+	lease := newChannelCapacityLease(ctx, channelID)
+	lease.client, lease.key, lease.poolKey, lease.owner, lease.pool = client, totalKey, poolKey, owner, &pool
+	lease.done = make(chan struct{})
+	close(lease.done)
+	lease.leaseExpiry.Store(time.Now().Add(channelCapacityLeaseTTL).UnixNano())
+	lease.Release()
+	waitForChannelCapacityReleaseCleanup(t, lease)
+
+	assert.Zero(t, client.ZCard(ctx, totalKey).Val(), "failed pool cleanup retries its exact channel member")
+	assert.Zero(t, client.ZCard(ctx, poolKey).Val(), "failed pool cleanup retries its exact pool member")
+	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, "new-api:channel-wait:pool:91002:42", channelWaitGlobalKey}, 1, "successor|42", channelCapacityLeaseTTL.Milliseconds()).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 1, admitted, "the slot is reusable after the failed release is cleaned")
 }
 
 func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
