@@ -58,6 +58,7 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
@@ -87,6 +88,7 @@ import {
   setMultiKeyModelMapping,
   setMultiKeyUser,
   setMultiKeyQuota,
+  setMultiKeyRouting,
   updateChannel,
 } from '../../api'
 import {
@@ -121,6 +123,7 @@ import { ChannelBalanceDetails } from '../channel-balance-details'
 import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
 import {
   MultiKeyAppendFields,
   type KeyAppendDraft,
@@ -271,6 +274,12 @@ export function MultiKeyManageDialog({
   const configurationWrite = useRef(false)
   const [configurationErrorField, setConfigurationErrorField] =
     useState<KeyConfigurationField | null>(null)
+  const [routingEditor, setRoutingEditor] = useState<{
+    channelId: number
+    keyStatus: KeyStatus
+  } | null>(null)
+  const [isSavingRouting, setIsSavingRouting] = useState(false)
+  const routingWrite = useRef(false)
   const [isSavingMapping, setIsSavingMapping] = useState(false)
   const mappingRequest = useRef(0)
   const [userEditor, setUserEditor] = useState<{
@@ -356,6 +365,7 @@ export function MultiKeyManageDialog({
     isPerformingAction ||
     isSavingMapping ||
     isSavingConfiguration ||
+    isSavingRouting ||
     isSavingAssignment ||
     isSavingQuota ||
     isResettingQuota ||
@@ -427,6 +437,9 @@ export function MultiKeyManageDialog({
       setKeyEditor(null)
       setIsSavingConfiguration(false)
       configurationWrite.current = false
+      setRoutingEditor(null)
+      setIsSavingRouting(false)
+      routingWrite.current = false
       void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     } else {
       setIsLoading(false)
@@ -596,6 +609,7 @@ export function MultiKeyManageDialog({
 
   const reloadAfterConflict = async () => {
     setKeyEditor(null)
+    setRoutingEditor(null)
     setMappingEditor(null)
     setShowModelMapping(false)
     setModelsEditor(null)
@@ -876,6 +890,90 @@ export function MultiKeyManageDialog({
       if (session === editorSession.current) {
         configurationWrite.current = false
         setIsSavingConfiguration(false)
+      }
+    }
+  }
+
+  const saveRouting = async (
+    priority: number | null,
+    weight: number | null
+  ) => {
+    const target = routingEditor
+    if (
+      !open ||
+      !target ||
+      !currentRow ||
+      target.channelId !== currentRow.id ||
+      !canEditSensitive ||
+      routingWrite.current ||
+      !target.keyStatus.id ||
+      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
+      target.keyStatus.rev == null ||
+      !Number.isSafeInteger(target.keyStatus.rev) ||
+      target.keyStatus.rev < 1 ||
+      (priority !== null && !Number.isSafeInteger(priority)) ||
+      (weight !== null &&
+        (!Number.isSafeInteger(weight) || weight < 0 || weight > 1000000))
+    ) {
+      return
+    }
+    const session = editorSession.current
+    routingWrite.current = true
+    setIsSavingRouting(true)
+    try {
+      const response = requireServerSuccess(
+        await setMultiKeyRouting({
+          channelId: target.channelId,
+          keyEntryId: target.keyStatus.id,
+          expectedRev: target.keyStatus.rev,
+          priority,
+          weight,
+        })
+      )
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.revision) ||
+        saved.revision < 1 ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev ||
+        saved.priority !== priority ||
+        saved.weight !== weight
+      ) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setRevision(saved.revision)
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === saved.key_entry_id && key.rev === target.keyStatus.rev
+            ? {
+                ...key,
+                rev: saved.rev,
+                priority: saved.priority,
+                weight: saved.weight,
+              }
+            : key
+        )
+      )
+      setRoutingEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      invalidateChannelRoutingQueries(queryClient)
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
+      })
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        routingWrite.current = false
+        setIsSavingRouting(false)
       }
     }
   }
@@ -1625,7 +1723,8 @@ export function MultiKeyManageDialog({
         keyEditor.channelId === currentRow.id
       }
       onOpenChange={(next) => {
-        if (next || isSavingConfiguration || isSavingMapping) return
+        if (next || isSavingConfiguration || isSavingMapping || isSavingRouting)
+          return
         if (showModelMapping && !modelsEditor) {
           mappingRequest.current += 1
           setShowModelMapping(false)
@@ -1763,6 +1862,22 @@ export function MultiKeyManageDialog({
           <Label>{t('Key ID')}</Label>
           <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
         </div>
+        <dl className='flex flex-wrap gap-x-5 gap-y-2 text-sm'>
+          <div>
+            <dt className='text-muted-foreground'>{t('Priority')}</dt>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.priority ?? 0, locale)}
+              {singleKeyStatus.priority == null ? ` · ${t('Default')}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt className='text-muted-foreground'>{t('Weight')}</dt>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.weight ?? 1, locale)}
+              {singleKeyStatus.weight == null ? ` · ${t('Default')}` : ''}
+            </dd>
+          </div>
+        </dl>
         <div className='grid gap-2'>
           <Label>{t('Name')}</Label>
           <div className='flex items-center gap-2'>
@@ -1814,6 +1929,26 @@ export function MultiKeyManageDialog({
               </>
             )}
             <div className='flex flex-wrap justify-end gap-2'>
+              <Button
+                type='button'
+                variant='outline'
+                disabled={
+                  mutationInProgress ||
+                  !canEditSensitive ||
+                  !/^[1-9]\d*$/.test(singleKeyStatus.id ?? '') ||
+                  singleKeyStatus.rev == null ||
+                  !Number.isSafeInteger(singleKeyStatus.rev) ||
+                  singleKeyStatus.rev < 1
+                }
+                onClick={() => {
+                  setRoutingEditor({
+                    channelId: currentRow.id,
+                    keyStatus: singleKeyStatus,
+                  })
+                }}
+              >
+                {t('Edit Key routing')}
+              </Button>
               <Button
                 variant='outline'
                 disabled={
@@ -1886,6 +2021,40 @@ export function MultiKeyManageDialog({
           </Dialog>
         )}
         {renderKeyEditorDialog()}
+        <Dialog
+          open={
+            open &&
+            canEditSensitive &&
+            routingEditor !== null &&
+            routingEditor.channelId === currentRow.id
+          }
+          onOpenChange={(next) => {
+            if (!next && !isSavingRouting) setRoutingEditor(null)
+          }}
+          onOpenChangeComplete={(next) => {
+            if (!next && open) bodyRef.current?.focus()
+          }}
+          title={t('Edit Key routing')}
+          description={
+            routingEditor
+              ? `${t('Key ID')}: ${routingEditor.keyStatus.id ?? '-'}`
+              : undefined
+          }
+        >
+          {routingEditor && routingEditor.channelId === currentRow.id && (
+            <KeyRoutingPolicyEditor
+              key={`${routingEditor.channelId}:${routingEditor.keyStatus.id}:${routingEditor.keyStatus.rev}`}
+              priority={routingEditor.keyStatus.priority ?? null}
+              weight={routingEditor.keyStatus.weight ?? null}
+              description={t(
+                'Priority and weight are scoped within this channel and do not change channel priority.'
+              )}
+              isSaving={isSavingRouting}
+              onCancel={() => setRoutingEditor(null)}
+              onSave={(priority, weight) => void saveRouting(priority, weight)}
+            />
+          )}
+        </Dialog>
       </>
     )
   }
@@ -2265,6 +2434,43 @@ export function MultiKeyManageDialog({
 
           {renderKeyEditorDialog()}
 
+          <Dialog
+            open={
+              open &&
+              canEditSensitive &&
+              routingEditor !== null &&
+              routingEditor.channelId === currentRow.id
+            }
+            onOpenChange={(next) => {
+              if (!next && !isSavingRouting) setRoutingEditor(null)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next && open) bodyRef.current?.focus()
+            }}
+            title={t('Edit Key routing')}
+            description={
+              routingEditor
+                ? `${t('Key ID')}: ${routingEditor.keyStatus.id ?? '-'}`
+                : undefined
+            }
+          >
+            {routingEditor && routingEditor.channelId === currentRow.id && (
+              <KeyRoutingPolicyEditor
+                key={`${routingEditor.channelId}:${routingEditor.keyStatus.id}:${routingEditor.keyStatus.rev}`}
+                priority={routingEditor.keyStatus.priority ?? null}
+                weight={routingEditor.keyStatus.weight ?? null}
+                description={t(
+                  'Priority and weight are scoped within this channel and do not change channel priority.'
+                )}
+                isSaving={isSavingRouting}
+                onCancel={() => setRoutingEditor(null)}
+                onSave={(priority, weight) =>
+                  void saveRouting(priority, weight)
+                }
+              />
+            )}
+          </Dialog>
+
           {/* Keep editors in the modal tree, but outside the fixed-height
               key-list layout so their fields remain scrollable and focused. */}
           <Dialog
@@ -2454,6 +2660,40 @@ export function MultiKeyManageDialog({
                     ),
                   },
                   {
+                    id: 'priority',
+                    header: t('Priority'),
+                    className: `${stickyHeadClassName} w-28`,
+                    cellClassName: 'font-mono text-sm',
+                    cell: (key) => (
+                      <span>
+                        {formatNumber(key.priority ?? 0, locale)}
+                        {key.priority == null && (
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            · {t('Default')}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                  },
+                  {
+                    id: 'weight',
+                    header: t('Weight'),
+                    className: `${stickyHeadClassName} w-24`,
+                    cellClassName: 'font-mono text-sm',
+                    cell: (key) => (
+                      <span>
+                        {formatNumber(key.weight ?? 1, locale)}
+                        {key.weight == null && (
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            · {t('Default')}
+                          </span>
+                        )}
+                      </span>
+                    ),
+                  },
+                  {
                     id: 'quota',
                     header: t('Quota'),
                     className: `${stickyHeadClassName} min-w-[180px]`,
@@ -2593,6 +2833,17 @@ export function MultiKeyManageDialog({
                           setModelsEditor({
                             keyStatus,
                             models: keyStatus.models ?? [],
+                          })
+                        }}
+                        onEditRouting={(keyStatus) => {
+                          setMappingEditor(null)
+                          setShowModelMapping(false)
+                          setModelsEditor(null)
+                          setUserEditor(null)
+                          setQuotaEditor(null)
+                          setRoutingEditor({
+                            channelId: currentRow.id,
+                            keyStatus,
                           })
                         }}
                         onEditUser={(keyStatus) => {

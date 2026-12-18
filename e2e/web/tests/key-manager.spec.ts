@@ -48,7 +48,8 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await page.getByRole('option', { name: 'Enabled', exact: true }).click()
     await expect(manager.getByText('Page 1 of 2')).toBeVisible()
     await expect(manager.getByRole('columnheader')).toHaveText([
-      'Key ID', 'Name', 'Key', 'Allowed Models', 'Remark',
+      'Key ID', 'Name', 'Key', 'Upstream protocol', 'Allowed Models', 'Remark',
+      'Priority', 'Weight',
       'Quota', 'Bound User', 'Disabled Reason', 'Disabled Time', 'Status', 'Actions',
     ])
     const target = initial.keys[0]
@@ -56,8 +57,8 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await expect(targetRow.getByRole('cell').nth(0)).toHaveText(target.id)
     await expect(targetRow.getByRole('cell').nth(1)).toHaveText('-')
     await expect(targetRow.getByRole('cell').nth(2)).toContainText(target.key_preview)
-    await expect(targetRow.getByRole('cell').nth(9)).toHaveText('Enabled')
-    await expect(targetRow.getByRole('cell').nth(10)).toHaveCSS('position', 'sticky')
+    await expect(targetRow.getByRole('cell').nth(12)).toHaveText('Enabled')
+    await expect(targetRow.getByRole('cell').nth(13)).toHaveCSS('position', 'sticky')
     const disableRequest = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/channel/multi_key/manage' && req.method() === 'POST' && req.postDataJSON().action === 'disable_key')
     await targetRow.getByRole('button', { name: 'Disable', exact: true }).click()
     expect((await disableRequest).postDataJSON()).toMatchObject({ channel_id: firstId, action: 'disable_key', key_entry_id: target.id, expected_rev: target.rev })
@@ -66,7 +67,7 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     expect((await readKeys(firstId)).data?.keys[0]).toMatchObject({ id: target.id, status: 2, rev: target.rev + 1 })
     await manager.getByRole('combobox', { name: 'Status', exact: true }).click()
     await page.getByRole('option', { name: 'All Status', exact: true }).click()
-    await expect(targetRow.getByRole('cell').nth(9)).toHaveText('Manual Disabled')
+    await expect(targetRow.getByRole('cell').nth(12)).toHaveText('Manual Disabled')
     await targetRow.getByRole('button', { name: 'Open menu', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     let remark = page.getByRole('dialog', { name: 'Edit Key', exact: true })

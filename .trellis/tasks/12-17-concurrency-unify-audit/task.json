@@ -1,0 +1,22 @@
+{
+  "id": "concurrency-unify-audit",
+  "name": "concurrency-unify-audit",
+  "title": "Five-layer concurrency ownership and hot-path audit",
+  "description": "Continue the approved Team 6 isolated worktree audit, pool release retries, queue cleanup and non-locking admission snapshots.",
+  "status": "in_progress",
+  "dev_type": "backend",
+  "scope": "service capacity and waiting; model admission snapshot; node-coordination spec",
+  "priority": "P0",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-17",
+  "completedAt": null,
+  "branch": "fix/concurrency-unify-audit-20261217",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/new-api-fix-concurrency-unify-20261217",
+  "commit": null,
+  "pr_url": null,
+  "children": [],
+  "parent": null,
+  "notes": "User-authorized continuation. Only this worktree is writable; no commits, pushes, dependency installation, executable local tests or builds. Team 5 owns boot/index Lua, bootstrap/shutdown, WebSocket and releaseUnlimited. Canonical protocol: external team5-concurrency-contract.md. New P0: eliminate locking/migrating allocation reader from capacity/queue/runtime admission; preserve management migration contract. Handoff ends STATUS: DONE for independent review, not release acceptance."
+}
