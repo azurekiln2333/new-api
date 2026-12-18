@@ -52,9 +52,12 @@ const (
 	VerificationScopeInstanceDNSUpdate   = "instance_dns.update"
 	VerificationScopeInstanceDNSTest     = "instance_dns.test"
 	VerificationScopeInstanceDNSRotation = "instance_dns.rotation"
-	VerificationScopeAuditClear          = "audit.clear"
-	VerificationScopeAuditExport         = "audit.export"
-	VerificationScopeAuditRetention      = "audit.retention"
+	// Node update restarts containers on selected nodes. The proof binds the
+	// mode and the exact node set so it cannot trigger a different update.
+	VerificationScopeNodeUpdate     = "instance_update.trigger"
+	VerificationScopeAuditClear     = "audit.clear"
+	VerificationScopeAuditExport    = "audit.export"
+	VerificationScopeAuditRetention = "audit.retention"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -103,6 +106,16 @@ var proxyManagementActions = []string{
 	"import", "export", "subscription_import", "node_enable",
 	"mihomo_settings", "mihomo_sync", "test", "quality",
 }
+
+// NodeUpdateContext binds a node update proof to the trigger mode and the
+// exact node set, sorted and de-duplicated before hashing.
+type NodeUpdateContext struct {
+	Mode  string   `json:"mode"`
+	Nodes []string `json:"nodes"`
+}
+
+// NodeUpdateModes is the closed vocabulary of node update trigger modes.
+var NodeUpdateModes = []string{NodeUpdateModeRolling, NodeUpdateModeParallel}
 
 type ChannelKeyReadContext struct {
 	ChannelID int `json:"channel_id"`
@@ -274,6 +287,21 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		slices.Sort(context.IDs)
 		context.IDs = slices.Compact(context.IDs)
+		normalized = context
+	case VerificationScopeNodeUpdate:
+		var context NodeUpdateContext
+		if len(fields) != 2 || common.GetJsonType(fields["mode"]) != "string" ||
+			common.GetJsonType(fields["nodes"]) != "array" ||
+			common.Unmarshal(operation.Context, &context) != nil ||
+			!slices.Contains(NodeUpdateModes, context.Mode) ||
+			len(context.Nodes) == 0 || len(context.Nodes) > 200 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		nodes, ok := NormalizeNodeUpdateTargets(context.Nodes)
+		if !ok {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Nodes = nodes
 		normalized = context
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
@@ -509,7 +537,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
 		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
-		VerificationScopeAdminUserRole:
+		VerificationScopeAdminUserRole, VerificationScopeNodeUpdate:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -575,7 +603,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore || scope == VerificationScopeAuditExport || scope == VerificationScopeAdminUserRole) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeNodeUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore || scope == VerificationScopeAuditExport || scope == VerificationScopeAdminUserRole) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && !common.IsAdminRole(state.Role) {
@@ -593,6 +621,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeProxyManage,
+				VerificationScopeNodeUpdate,
 				VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,

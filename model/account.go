@@ -235,12 +235,12 @@ func (account *Account) applyInput(input AccountInput) error {
 	if input.AutoPauseOnExpired != nil {
 		account.AutoPauseOnExpired = *input.AutoPauseOnExpired
 	}
-	// Proxy references cannot be assigned until child 2 supplies validation.
+	// Proxy references are assigned only by SetAccountProxyTx, which validates
+	// the proxy row on the same transaction. An explicit proxy_id=0 in the
+	// management update is an unbind: it clears the live binding and records the
+	// unbind in the sealed import envelope so export cannot bring the proxy back.
 	if input.ProxyId != nil && *input.ProxyId != 0 {
 		return ErrAccountInvalid
-	}
-	if input.ProxyId != nil {
-		account.ProxyId = nil
 	}
 	if input.ExtraJSON != nil {
 		if input.Extra != nil || len(*input.ExtraJSON) > 24000 {
@@ -281,99 +281,138 @@ func (account *Account) applyInput(input AccountInput) error {
 }
 
 func CreateAccount(ctx context.Context, input AccountInput, databases ...*gorm.DB) (*Account, error) {
-	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
-		return nil, ErrAccountInvalid
+	if len(databases) > 0 && databases[0] != nil {
+		return createAccountOn(ctx, databases[0], input)
 	}
-	if len(input.ImportData) > 40000 {
-		return nil, ErrAccountInvalid
+	return createAccountOn(ctx, DB, input)
+}
+
+// CreateAccountTx runs the shared account insert and secret envelopes on the
+// caller's transaction so an account and its proxy binding commit atomically.
+func CreateAccountTx(tx *gorm.DB, input AccountInput) (*Account, error) {
+	if tx == nil {
+		return nil, ErrAccountStorage
 	}
-	credentialValues := maps.Clone(input.Credentials)
-	registrationToken := ""
-	if input.Platform != nil && *input.Platform == "cnb" {
-		var err error
-		registrationToken, err = prepareCNBCredentials(credentialValues)
-		if err != nil || registrationToken != "" && !ValidStoredCNBRegistrationToken(registrationToken) {
-			return nil, ErrAccountInvalid
-		}
-	}
-	credentials, err := common.Marshal(credentialValues)
-	if err != nil || len(credentials) == 0 || len(credentials) > 24000 {
-		return nil, ErrAccountInvalid
-	}
-	defer clear(credentials)
-	registrationFingerprint := ""
-	if registrationToken != "" {
-		key, err := CNBRegistrationSecretKey()
-		if err != nil {
-			return nil, err
-		}
-		registrationFingerprint = cnbTokenVerifier(key, registrationToken)
-	}
-	// Check configuration before beginning the insert transaction.
-	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
+	return createAccountInTx(tx, input)
+}
+
+func createAccountOn(ctx context.Context, database *gorm.DB, input AccountInput) (*Account, error) {
+	account, credentials, registrationFingerprint, err := prepareAccountForCreate(input)
+	if err != nil {
 		return nil, err
-	}
-	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
-	if err := account.applyInput(input); err != nil {
-		return nil, err
-	}
-	account.CreatedTime = time.Now().Unix()
-	account.UpdatedTime = account.CreatedTime
-	database := DB
-	if len(databases) > 0 {
-		database = databases[0]
 	}
 	if database == nil {
 		return nil, ErrAccountStorage
 	}
 	err = database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(account).Error; err != nil {
-			return ErrAccountStorage
-		}
-		sealedRegistration := ""
-		if registrationFingerprint != "" {
-			state := &AccountCNBRegistration{Version: 1, Revision: "1", TokenVerifier: registrationFingerprint}
-			sealedRegistration, err = state.seal(account.Id)
-			if err != nil {
-				return err
-			}
-		}
-		account.Credentials, err = common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
-		if err != nil {
-			return err
-		}
-		if input.ImportData != nil {
-			account.ImportData, err = common.SealSecret(input.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
-			if err != nil {
-				return err
-			}
-		}
-		if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
-			return ErrAccountStorage
-		}
-		if account.Platform == "cnb" {
-			info, infoErr := account.CNBOrganizationWithDB(tx)
-			if infoErr != nil {
-				return infoErr
-			}
-			organization := strings.ToLower(info.Org)
-			row := &AccountCNB{AccountID: account.Id, Registration: sealedRegistration, Fingerprint: registrationFingerprint, Organization: &organization, UpdatedTime: account.UpdatedTime}
-			if database == DB {
-				return saveAccountCNB(tx, row)
-			}
-			// Import callers may pass an isolated database handle.
-			return tx.Session(&gorm.Session{Logger: logger.Discard}).Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "account_id"}},
-				DoUpdates: clause.AssignmentColumns([]string{"registration", "fingerprint", "organization", "updated_time"}),
-			}).Create(row).Error
-		}
-		return nil
+		return writeAccountCreate(tx, account, credentials, registrationFingerprint, input)
 	})
 	if err != nil {
 		return nil, err
 	}
 	result := *account
 	return &result, nil
+}
+
+func createAccountInTx(tx *gorm.DB, input AccountInput) (*Account, error) {
+	account, credentials, registrationFingerprint, err := prepareAccountForCreate(input)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeAccountCreate(tx, account, credentials, registrationFingerprint, input); err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+func prepareAccountForCreate(input AccountInput) (*Account, []byte, string, error) {
+	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
+		return nil, nil, "", ErrAccountInvalid
+	}
+	if len(input.ImportData) > 40000 {
+		return nil, nil, "", ErrAccountInvalid
+	}
+	// A CNB registration token is stored as a verifier, never as a credential.
+	credentialValues := maps.Clone(input.Credentials)
+	registrationToken := ""
+	if input.Platform != nil && *input.Platform == "cnb" {
+		var err error
+		registrationToken, err = prepareCNBCredentials(credentialValues)
+		if err != nil || registrationToken != "" && !ValidStoredCNBRegistrationToken(registrationToken) {
+			return nil, nil, "", ErrAccountInvalid
+		}
+	}
+	credentials, err := common.Marshal(credentialValues)
+	if err != nil || len(credentials) == 0 || len(credentials) > 24000 {
+		return nil, nil, "", ErrAccountInvalid
+	}
+	registrationFingerprint := ""
+	if registrationToken != "" {
+		key, err := CNBRegistrationSecretKey()
+		if err != nil {
+			clear(credentials)
+			return nil, nil, "", err
+		}
+		registrationFingerprint = cnbTokenVerifier(key, registrationToken)
+	}
+	// Check configuration before beginning the insert transaction.
+	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
+		clear(credentials)
+		return nil, nil, "", err
+	}
+	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
+	if err := account.applyInput(input); err != nil {
+		clear(credentials)
+		return nil, nil, "", err
+	}
+	account.CreatedTime = time.Now().Unix()
+	account.UpdatedTime = account.CreatedTime
+	return account, credentials, registrationFingerprint, nil
+}
+
+func writeAccountCreate(tx *gorm.DB, account *Account, credentials []byte, registrationFingerprint string, input AccountInput) error {
+	defer clear(credentials)
+	if err := tx.Create(account).Error; err != nil {
+		return ErrAccountStorage
+	}
+	sealedRegistration := ""
+	if registrationFingerprint != "" {
+		state := &AccountCNBRegistration{Version: 1, Revision: "1", TokenVerifier: registrationFingerprint}
+		sealed, err := state.seal(account.Id)
+		if err != nil {
+			return err
+		}
+		sealedRegistration = sealed
+	}
+	envelope, err := common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
+	if err != nil {
+		return err
+	}
+	account.Credentials = envelope
+	if input.ImportData != nil {
+		sealed, err := common.SealSecret(input.ImportData, "accounts/import/"+strconv.Itoa(account.Id))
+		if err != nil {
+			return err
+		}
+		account.ImportData = sealed
+	}
+	if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
+		return ErrAccountStorage
+	}
+	if account.Platform != "cnb" {
+		return nil
+	}
+	info, err := account.CNBOrganizationWithDB(tx)
+	if err != nil {
+		return err
+	}
+	organization := strings.ToLower(info.Org)
+	// Upsert instead of insert-then-update so a create never leaves a failed
+	// statement behind in the caller's transaction.
+	return tx.Session(&gorm.Session{Logger: logger.Discard}).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "account_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"registration", "fingerprint", "organization", "updated_time"}),
+	}).Create(&AccountCNB{AccountID: account.Id, Registration: sealedRegistration, Fingerprint: registrationFingerprint, Organization: &organization, UpdatedTime: account.UpdatedTime}).Error
 }
 
 func GetAccount(ctx context.Context, id int) (*Account, error) {
@@ -498,6 +537,12 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 		}).Error
 		if err != nil || tx.Model(&Account{}).Where("id = ?", account.Id).UpdateColumn("concurrency", account.Concurrency).Error != nil {
 			return ErrAccountStorage
+		}
+		if input.ProxyId != nil && *input.ProxyId == 0 {
+			if err := unbindAccountProxyTx(tx, &account); err != nil {
+				return err
+			}
+			account.ProxyId = nil
 		}
 		return nil
 	})

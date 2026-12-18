@@ -36,6 +36,8 @@ services:
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
       - BATCH_UPDATE_ENABLED=true  # 是否启用批量更新 (Whether to enable batch update)
       - NODE_NAME=new-api-node-1  # 节点名称，用于审计日志中标识节点身份；多节点/容器部署时建议设置 (Node name used in audit logs; recommended when running multiple instances or in containers)
+#      - NODE_UPDATE_WEBHOOK_URL=http://watchtower:8080/v1/update  # OPTIONAL：本机端手动更新器地址（宿主机 Watchtower HTTP API 手动模式，仅内网/回环可达）。只在服务端读取，绝不落库/回显/记录 (OPTIONAL: host-local manual updater endpoint; read from env only and never stored, returned or logged)
+#      - NODE_UPDATE_WEBHOOK_TOKEN=<secret>  # OPTIONAL：与本机 WATCHTOWER_HTTP_API_TOKEN 一致的 Bearer 令牌 (OPTIONAL: Bearer token matching host WATCHTOWER_HTTP_API_TOKEN)
 #      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en, zh-CN or zh-TW; en if unset)
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认120秒，如果出现空补全可以尝试改为更大值 （Streaming timeout in seconds, default is 120s. Increase if experiencing empty completions）
 #      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
@@ -135,7 +137,12 @@ services:
       - TZ=Asia/Shanghai
       - WATCHTOWER_LABEL_ENABLE=true # 只更新带 watchtower.enable=true 标签的容器；new-api 已带该标签 (Only update containers labeled watchtower.enable=true; new-api carries the label)
       - WATCHTOWER_CLEANUP=true # 更新后删除旧镜像；与上一项一并开启，避免旧镜像堆积 (Remove old images after updating; keep enabled with the option above to avoid image buildup)
-      - WATCHTOWER_POLL_INTERVAL=3600 # 检查更新间隔，单位秒 (Update check interval in seconds)
+      - WATCHTOWER_HTTP_API_UPDATE=true # 仅手动触发：由 new-api 控制台按需调用 HTTP API 更新 (Manual trigger only: the new-api console calls the HTTP API on demand)
+      - WATCHTOWER_HTTP_API_PERIODIC_POLLS=false # 关闭定时轮询，绝不自作主张自动更新 (Disable periodic polling; never auto-update on a schedule)
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_HTTP_API_TOKEN:-} # 必填：与各 new-api 节点的 NODE_UPDATE_WEBHOOK_TOKEN 一致 (Required: must match NODE_UPDATE_WEBHOOK_TOKEN on each new-api node)
+#      - WATCHTOWER_HTTP_API_HOST=0.0.0.0  # 可选：监听地址；仅内网/回环可达，不要把 8080 暴露到公网 (Optional bind address; keep it reachable only from loopback/internal networks)
+#    ports:
+#      - "127.0.0.1:8080:8080"  # 按需仅绑定回环；new-api 与服务同网时无需发布端口 (Bind loopback only if needed; omit when new-api reaches it over the shared network)
     networks:
       - new-api-network
 

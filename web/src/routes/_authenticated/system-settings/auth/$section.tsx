@@ -27,7 +27,28 @@ import {
 export const Route = createFileRoute(
   '/_authenticated/system-settings/auth/$section'
 )({
-  beforeLoad: ({ params }) => {
+  beforeLoad: ({ params, location }) => {
+    if (
+      params.section === 'oauth-domains' ||
+      params.section === 'custom-oauth'
+    ) {
+      throw redirect({
+        to: '/system-settings/auth/$section',
+        params: { section: 'oauth' },
+        search: () => location.search,
+        hash: location.hash,
+        replace: true,
+      })
+    }
+    if (params.section === 'bot-protection') {
+      throw redirect({
+        to: '/system-settings/security/$section',
+        params: { section: 'bot-protection' },
+        search: () => location.search,
+        hash: location.hash,
+        replace: true,
+      })
+    }
     const validSections = AUTH_SECTION_IDS as unknown as string[]
     if (!validSections.includes(params.section)) {
       throw redirect({

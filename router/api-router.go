@@ -496,6 +496,9 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/sync", authz.InstanceRead, controller.GetNodeSync)
 			handlePermissionRoute(systemInfoRoute, http.MethodDelete, "/stale-instances", authz.InstanceWrite, controller.DeleteStaleSystemInstances)
 			handlePermissionRoute(systemInfoRoute, http.MethodDelete, "/instances/:node_name", authz.InstanceWrite, controller.DeleteStaleSystemInstance)
+			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/update/targets", authz.InstanceRead, middleware.DisableCache(), controller.NodeUpdateTargets)
+			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/update/status", authz.InstanceRead, middleware.DisableCache(), controller.NodeUpdateStatus)
+			handleSessionPermissionRoute(systemInfoRoute, http.MethodPost, "/update", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TriggerNodeUpdate)
 			// Disabling one listed instance revokes every edge-node token of that
 			// instance immediately (the next node call reads the instance row). It is
 			// a root-only write, so no access token (legacy or personal) may call it.
