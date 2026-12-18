@@ -20,9 +20,21 @@ import (
 func RequestLogDiagnostics() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		capturing := (common.LogConsumeEnabled || constant.ErrorLogEnabled) && common.BeginRequestContentCapture(c)
+		if !capturing {
+			// Even with every usage-log switch off, the authenticated request is
+			// marked so the first body read copies the original bytes for
+			// independent interception evidence.
+			common.BeginEvidenceOriginalCapture(c)
+		}
 		if capturing {
 			defer model.TrackRequestContentWrites(c)()
 		}
+		defer func() {
+			if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+				common.DropEvidenceOriginal(requestID)
+			}
+			common.ReleaseEvidenceOriginal(c)
+		}()
 		c.Next()
 		status := c.Writer.Status()
 		if !unrecordedRelayError(c, status) {

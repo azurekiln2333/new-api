@@ -330,7 +330,10 @@ func InitLogDB() (err error) {
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
 		if common.IsMasterNode {
-			return migrateLOGDB()
+			if err := migrateLOGDB(); err != nil {
+				return err
+			}
+			return BackfillInterceptions(context.Background())
 		}
 		return
 	}
@@ -360,8 +363,10 @@ func InitLogDB() (err error) {
 			return nil
 		}
 		common.SysLog(common.LogText("database migration started"))
-		err = migrateLOGDB()
-		return err
+		if err := migrateLOGDB(); err != nil {
+			return err
+		}
+		return BackfillInterceptions(context.Background())
 	} else {
 		common.FatalLog(err)
 	}
@@ -503,6 +508,9 @@ func migrateDB() error {
 		&AuditEventOutbox{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := MigrateInterceptionStore(); err != nil {
 		return err
 	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
