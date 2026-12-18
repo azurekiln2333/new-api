@@ -721,7 +721,7 @@ func TestGatewayErrorSnapshotMatchesDeliveredResponse(t *testing.T) {
 				} else {
 					helper.SetEventStreamHeaders(c)
 					require.NoError(t, helper.PingData(c))
-					writeRelayStreamError(c, types.RelayFormat(format), apiErr)
+					helper.StreamErrorData(c, types.RelayFormat(format), apiErr)
 					wantStatus = http.StatusOK
 				}
 				snapshot, ok := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)

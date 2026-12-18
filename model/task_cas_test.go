@@ -109,6 +109,29 @@ func insertTask(t *testing.T, task *Task) {
 	require.NoError(t, DB.Create(task).Error)
 }
 
+func TestUnfinishedTaskQueriesExcludeTerminalStatuses(t *testing.T) {
+	truncateTables(t)
+	const cutoff int64 = 1_800_000_000
+
+	terminal := []TaskStatus{TaskStatusSuccess, TaskStatusFailure}
+	for _, status := range terminal {
+		task := &Task{TaskID: "terminal_" + string(status), Status: status, Progress: "50%", SubmitTime: cutoff - 1}
+		insertTask(t, task)
+	}
+	require.False(t, HasUnfinishedSyncTasks())
+	require.Empty(t, GetAllUnFinishSyncTasks(10))
+	require.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 10))
+
+	unfinished := []TaskStatus{"", TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusUnknown}
+	for _, status := range unfinished {
+		task := &Task{TaskID: "unfinished_" + string(status), Status: status, Progress: "50%", SubmitTime: cutoff - 1}
+		insertTask(t, task)
+	}
+	require.True(t, HasUnfinishedSyncTasks())
+	require.Len(t, GetAllUnFinishSyncTasks(10), len(unfinished))
+	require.Len(t, GetTimedOutUnfinishedTasks(cutoff, 10), len(unfinished))
+}
+
 func TestGetTaskForProtocolObservationScopesOwnerAndPlatform(t *testing.T) {
 	truncateTables(t)
 	task := &Task{

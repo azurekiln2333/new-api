@@ -44,7 +44,7 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	}
 	if c.Request != nil && c.Request.URL != nil {
 		// An ordinary request may run on a plugin channel whose relay routes serve its path.
-		filter.RequestPath = c.Request.URL.Path
+		filter.RequestPath = common.NormalizeRelayPath(c.Request.URL.Path)
 	}
 	GetChannelConstraints(c).AddFilter(filter)
 }
@@ -260,6 +260,8 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			}
 		}
 
+		// A later group can still serve the model after an earlier lookup fails.
+		var lookupErr error
 		for i := startGroupIndex; i < len(autoGroups); i++ {
 			autoGroup := autoGroups[i]
 			// Calculate priorityRetry for current group
@@ -272,19 +274,22 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
+			var candidate *model.Channel
 			if channel == nil {
-				channel, err = selectRetryChannel(param.Ctx,
+				candidate, err = selectRetryChannel(param.Ctx,
 					autoGroup,
 					param.ModelName,
 					priorityRetry,
 					filters,
 					selection,
 				)
+			} else {
+				candidate = channel
 			}
 			if err != nil {
-				return nil, autoGroup, err
+				lookupErr = err
 			}
-			if channel == nil {
+			if err != nil || candidate == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
 				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
@@ -298,6 +303,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 				param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
 				continue
 			}
+			channel = candidate
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, autoGroup)
 			selectGroup = autoGroup
 			logger.LogDebug(param.Ctx, "Auto selected group: %s", autoGroup)
@@ -326,6 +332,9 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
 			}
 			break
+		}
+		if channel == nil && lookupErr != nil {
+			return nil, param.TokenGroup, lookupErr
 		}
 	} else {
 		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters, selection)
@@ -939,8 +948,27 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 		if channel == nil {
+			var configured bool
+			groups := []string{usingGroup}
+			if usingGroup == "auto" {
+				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			}
+			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+			if err != nil {
+				// The lookup cannot prove the model is unconfigured, so keep the
+				// pre-existing no-available-channel refusal instead of reporting
+				// a model-not-found for an unavailable database.
+				return nil, selectGroup, &ChannelSelectError{
+					StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+					Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
+				}
+			}
+			status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound
+			if configured {
+				status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+			}
 			return nil, selectGroup, &ChannelSelectError{
-				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+				StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
 				Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 			}
 		}

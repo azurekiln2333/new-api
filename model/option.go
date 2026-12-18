@@ -408,6 +408,9 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateOpsOption(key, value); err != nil {
+		return err
+	}
 	if err := operation_setting.ValidateEpaySignOptionWithUpdates(key, value, updates); err != nil {
 		return err
 	}
@@ -1188,6 +1191,10 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "ops_setting" && configKey == "system_log_capacity" {
+		if capacity, err := strconv.Atoi(value); err == nil && capacity >= operation_setting.OpsMinSystemLogCapacity && capacity <= operation_setting.OpsMaxSystemLogCapacity {
+			common.SetSystemLogCapacity(capacity)
+		}
 	}
 
 	return true // 已处理

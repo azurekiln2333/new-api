@@ -2,7 +2,7 @@ package geminichat
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -195,15 +195,78 @@ func StreamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 	return response, isStop
 }
 
+// StreamResponseGeminiChat2OpenAIFrames splits a Gemini stream chunk into an
+// optional content chunk and one dedicated terminal chunk per finished
+// candidate, so a frame that carries text and a finish reason never emits both
+// at once.
+func StreamResponseGeminiChat2OpenAIFrames(geminiResponse *dto.GeminiChatResponse) ([]*dto.ChatCompletionsStreamResponse, bool) {
+	return streamResponseGeminiChat2OpenAIFrames(geminiResponse, true)
+}
+
+func streamResponseGeminiChat2OpenAIFrames(geminiResponse *dto.GeminiChatResponse, splitTerminal bool) ([]*dto.ChatCompletionsStreamResponse, bool) {
+	if geminiResponse == nil {
+		return nil, false
+	}
+	response, isStop, _ := streamResponseGeminiChat2OpenAIWithMode(geminiResponse, splitTerminal)
+	if response == nil {
+		return nil, isStop
+	}
+	if !splitTerminal {
+		return []*dto.ChatCompletionsStreamResponse{response}, isStop
+	}
+	terminal := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(response.Choices))
+	for index := range response.Choices {
+		choice := response.Choices[index]
+		if choice.FinishReason == nil || *choice.FinishReason == "" {
+			continue
+		}
+		terminal = append(terminal, dto.ChatCompletionsStreamResponseChoice{
+			Index:        choice.Index,
+			Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
+			FinishReason: choice.FinishReason,
+		})
+		response.Choices[index].FinishReason = nil
+	}
+	if len(terminal) == 0 {
+		return []*dto.ChatCompletionsStreamResponse{response}, isStop
+	}
+	hasContent := false
+	for index := range response.Choices {
+		choice := &response.Choices[index]
+		if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" || len(choice.Delta.ToolCalls) > 0 || len(choice.Delta.Annotations) > 0 {
+			hasContent = true
+			break
+		}
+	}
+	frames := make([]*dto.ChatCompletionsStreamResponse, 0, 2)
+	if hasContent {
+		frames = append(frames, response)
+	}
+	frames = append(frames, &dto.ChatCompletionsStreamResponse{
+		Id: response.Id, Object: response.Object, Created: response.Created, Model: response.Model,
+		Choices: terminal, Usage: response.Usage,
+	})
+	return frames, true
+}
+
 func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool, [][]renderedGeminiPart) {
+	return streamResponseGeminiChat2OpenAIWithMode(geminiResponse, false)
+}
+
+// includeStopFinishReason keeps STOP on the converted choice finish_reason for
+// the stateless single-frame converter; splitTerminal callers get the stop
+// reason on a dedicated terminal frame instead.
+func streamResponseGeminiChat2OpenAIWithMode(geminiResponse *dto.GeminiChatResponse, includeStopFinishReason bool) (*dto.ChatCompletionsStreamResponse, bool, [][]renderedGeminiPart) {
 	choices := make([]dto.ChatCompletionsStreamResponseChoice, 0, len(geminiResponse.Candidates))
 	contentParts := make([][]renderedGeminiPart, 0, len(geminiResponse.Candidates))
 	isStop := false
-	for _, candidate := range geminiResponse.Candidates {
-		if candidate.FinishReason != nil && *candidate.FinishReason == "STOP" {
-			isStop = true
-			candidate.FinishReason = nil
+	inputReasons := make(map[int64]string, len(geminiResponse.Candidates))
+	for candidateIndex := range geminiResponse.Candidates {
+		if reason := geminiResponse.Candidates[candidateIndex].FinishReason; reason != nil && *reason != "" && *reason != "FINISH_REASON_UNSPECIFIED" {
+			inputReasons[geminiResponse.Candidates[candidateIndex].Index] = *reason
 		}
+	}
+	for _, candidate := range geminiResponse.Candidates {
 		choice := dto.ChatCompletionsStreamResponseChoice{
 			Index: int(candidate.Index),
 			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{},
@@ -227,12 +290,14 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 			appended++
 			lastWasText = text
 		}
-		isTools := false
 		isThought := false
-		if candidate.FinishReason != nil {
-			switch *candidate.FinishReason {
+		reason, hasReason := inputReasons[candidate.Index]
+		if hasReason {
+			switch reason {
 			case "STOP":
-				choice.FinishReason = &types.FinishReasonStop
+				if includeStopFinishReason {
+					choice.FinishReason = &types.FinishReasonStop
+				}
 			case "MAX_TOKENS", "CONTINUATION":
 				choice.FinishReason = &types.FinishReasonLength
 			case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER":
@@ -254,7 +319,6 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 					content.WriteByte(')')
 				}
 			} else if part.FunctionCall != nil {
-				isTools = true
 				if call := geminiResponseToolCall(&part); call != nil {
 					call.SetIndex(len(choice.Delta.ToolCalls))
 					choice.Delta.ToolCalls = append(choice.Delta.ToolCalls, *call)
@@ -285,15 +349,22 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 		}
 		var emittedParts []renderedGeminiPart
 		if isThought {
-			choice.Delta.SetReasoningContent(content.String())
-		} else {
+			if content.Len() > 0 {
+				choice.Delta.SetReasoningContent(content.String())
+			}
+		} else if content.Len() > 0 {
 			choice.Delta.SetContentString(content.String())
 			emittedParts = textParts
 		}
-		if isTools {
-			choice.FinishReason = &types.FinishReasonToolCalls
-		}
 		choice.Delta.Annotations = groundingAnnotationsToChat(candidate.GroundingMetadata, textParts, content.String())
+		// Tool-call and stop reasons are per candidate and come only from an
+		// explicit terminal finish reason: a function-call frame is not a
+		// terminal on its own, and an explicit length or content-filter reason
+		// is never rewritten. Callers that track tools upgrade a normal stop to
+		// tool_calls for the candidates that called one.
+		if reason == "STOP" {
+			isStop = true
+		}
 		choices = append(choices, choice)
 		contentParts = append(contentParts, emittedParts)
 	}
@@ -313,9 +384,20 @@ func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*d
 type GeminiToChatStreamState struct {
 	id            string
 	created       int64
-	sawToolCall   bool
 	finishEmitted bool
-	latestUsage   *dto.Usage
+	// closedBeforeFinalize records that a candidate reached its terminal chunk
+	// before Finalize ran, so Finalize does not add a zero-candidate stop.
+	closedBeforeFinalize bool
+	// sawToolCallByCandidate records which candidates emitted a tool call, so
+	// a tool result finish reason stays scoped to that candidate.
+	sawToolCallByCandidate map[int64]bool
+	// finishReasons records the finish reason each candidate ended with.
+	finishReasons map[int64]string
+	// seenCandidates are the candidate indexes the stream has sent so far.
+	seenCandidates map[int64]bool
+	// finishedCandidates are candidate indexes whose terminal reason was emitted.
+	finishedCandidates map[int]bool
+	latestUsage        *dto.Usage
 	// Gemini generateContent streams complete function calls. Keep their
 	// occurrence indexes monotonic because chunk-local indexes restart at zero.
 	nextToolIndexByCandidate map[int64]int
@@ -377,19 +459,24 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	if s.partialToolByCandidate == nil {
 		s.partialToolByCandidate = make(map[int64]*geminiPartialToolCall)
 	}
+	if s.finishReasons == nil {
+		s.finishReasons = make(map[int64]string)
+	}
+	if s.finishedCandidates == nil {
+		s.finishedCandidates = make(map[int]bool)
+	}
+	if s.seenCandidates == nil {
+		s.seenCandidates = make(map[int64]bool)
+	}
+	if s.sawToolCallByCandidate == nil {
+		s.sawToolCallByCandidate = make(map[int64]bool)
+	}
 	var err error
 	geminiResponse, err = s.preparePartialFunctionCalls(geminiResponse)
 	if err != nil {
 		return nil, err
 	}
-	hasNonStopFinish := false
-	for _, candidate := range geminiResponse.Candidates {
-		if candidate.FinishReason != nil && *candidate.FinishReason != "" && *candidate.FinishReason != "STOP" {
-			hasNonStopFinish = true
-			break
-		}
-	}
-	response, isStop, contentParts := streamResponseGeminiChat2OpenAI(geminiResponse)
+	response, _, contentParts := streamResponseGeminiChat2OpenAI(geminiResponse)
 	if response == nil {
 		return nil, nil
 	}
@@ -397,12 +484,35 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 	response.Created = s.created
 	response.Model = model
 	response.Usage = usage
+
+	hasPayload := false
+	terminalFrame := false
 	for index := range geminiResponse.Candidates {
 		if index >= len(response.Choices) {
 			break
 		}
 		candidate := &geminiResponse.Candidates[index]
 		choice := &response.Choices[index]
+		s.seenCandidates[candidate.Index] = true
+		// FINISH_REASON_UNSPECIFIED is not terminal: Gemini may send it while
+		// the same candidate keeps producing text in later frames.
+		if reason := candidate.FinishReason; reason != nil && *reason != "" && *reason != "FINISH_REASON_UNSPECIFIED" {
+			// Record the mapped reason once; every later frame of this
+			// candidate is terminal and must not take content with it.
+			if s.finishReasons[candidate.Index] == "" {
+				s.finishReasons[candidate.Index] = geminiMappedFinishReason(*reason)
+			}
+			terminalFrame = true
+		}
+		// A finished candidate keeps no content delta and no finish reason on
+		// the content frame; its terminal chunk is emitted separately below.
+		choice.FinishReason = nil
+		if s.finishedCandidates[int(candidate.Index)] {
+			continue
+		}
+		if len(choice.Delta.ToolCalls) > 0 {
+			s.sawToolCallByCandidate[candidate.Index] = true
+		}
 		for toolIndex := range choice.Delta.ToolCalls {
 			callID := strings.TrimSpace(choice.Delta.ToolCalls[toolIndex].ID)
 			indexesByID := s.toolIndexByCandidateID[candidate.Index]
@@ -431,55 +541,195 @@ func (s *GeminiToChatStreamState) ConvertChunk(geminiResponse *dto.GeminiChatRes
 			candidate.Index,
 			s.sentGroundingAnnotations,
 		)
-	}
-
-	if response.IsToolCall() {
-		s.sawToolCall = true
-		if !hasNonStopFinish {
-			for i := range response.Choices {
-				if response.Choices[i].FinishReason != nil && *response.Choices[i].FinishReason == types.FinishReasonToolCalls {
-					response.Choices[i].FinishReason = nil
-				}
-			}
+		if choice.Delta.GetContentString() != "" ||
+			choice.Delta.GetReasoningContent() != "" ||
+			len(choice.Delta.ToolCalls) > 0 ||
+			len(choice.Delta.Annotations) > 0 {
+			hasPayload = true
 		}
 	}
+	if len(geminiResponse.Candidates) == 0 && usage != nil {
+		hasPayload = true
+	}
+
 	if usage != nil {
 		s.latestUsage = usage
 	}
-	for _, choice := range response.Choices {
-		if choice.FinishReason != nil && *choice.FinishReason != "" {
-			s.finishEmitted = true
-			break
+
+	pending := make([]*dto.ChatCompletionsStreamResponse, 0, 2)
+	if hasPayload {
+		kept := response.Choices[:0]
+		for index := range response.Choices {
+			choice := response.Choices[index]
+			if s.finishedCandidates[choice.Index] {
+				continue
+			}
+			if choice.Delta.GetContentString() == "" && choice.Delta.GetReasoningContent() == "" && len(choice.Delta.ToolCalls) == 0 && len(choice.Delta.Annotations) == 0 {
+				continue
+			}
+			kept = append(kept, choice)
+		}
+		response.Choices = kept
+		if len(response.Choices) > 0 || len(geminiResponse.Candidates) == 0 {
+			pending = append(pending, response)
 		}
 	}
-
-	responses := []*dto.ChatCompletionsStreamResponse{response}
-	if isStop && !s.finishEmitted {
-		responses = append(responses, s.terminalChunk(model))
+	// A non-STOP finish reason is terminal immediately: emit the per-candidate
+	// terminal chunks now (STOP closes the stream on its own frame) unless a
+	// candidate is still streaming.
+	if terminalFrame && !s.candidateStillStreaming() {
+		pending = append(pending, s.terminalChunks(model)...)
 	}
-	return responses, nil
+	return pending, nil
+}
+
+func geminiMappedFinishReason(reason string) string {
+	switch reason {
+	case "FINISH_REASON_UNSPECIFIED", "STOP":
+		return types.FinishReasonStop
+	case "MAX_TOKENS", "CONTINUATION":
+		return types.FinishReasonLength
+	default:
+		return types.FinishReasonContentFilter
+	}
+}
+
+// candidateStillStreaming reports a candidate at least one more frame is
+// expected for, i.e. not every finished candidate is terminal yet.
+func (s *GeminiToChatStreamState) candidateStillStreaming() bool {
+	for candidateIndex := range s.seenCandidates {
+		if s.finishReasons[candidateIndex] == "" && !s.finishedCandidates[int(candidateIndex)] {
+			return true
+		}
+	}
+	return false
+}
+
+// allSeenCandidatesFinished reports whether every candidate the stream has
+// seen so far reached a terminal reason. A candidate still producing output
+// holds back the stream terminal so its later frames are not dropped.
+func (s *GeminiToChatStreamState) allSeenCandidatesFinished() bool {
+	if len(s.finishReasons) == 0 {
+		return false
+	}
+	for candidateIndex := range s.seenCandidates {
+		if s.finishReasons[candidateIndex] == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// terminalChunks emits one terminal chunk per candidate whose finish reason
+// is recorded and not yet emitted, each on its own choice index.
+func (s *GeminiToChatStreamState) terminalChunks(model string) []*dto.ChatCompletionsStreamResponse {
+	indexes := make([]int64, 0, len(s.finishReasons))
+	for candidateIndex := range s.finishReasons {
+		if !s.finishedCandidates[int(candidateIndex)] {
+			indexes = append(indexes, candidateIndex)
+		}
+	}
+	slices.Sort(indexes)
+	chunks := make([]*dto.ChatCompletionsStreamResponse, 0, len(indexes))
+	for _, candidateIndex := range indexes {
+		reason := s.finishReasons[candidateIndex]
+		if reason == "" {
+			continue
+		}
+		// Only a normal stop becomes tool_calls for a candidate that called
+		// a tool; an explicit length or content filter is kept as reported.
+		if s.sawToolCallByCandidate[candidateIndex] && reason == types.FinishReasonStop {
+			reason = types.FinishReasonToolCalls
+		}
+		s.finishedCandidates[int(candidateIndex)] = true
+		chunks = append(chunks, terminalChoiceChunk(s.id, s.created, model, int(candidateIndex), reason, s.latestUsage))
+	}
+	if len(chunks) > 0 {
+		s.finishEmitted = true
+		s.closedBeforeFinalize = true
+	}
+	return chunks
+}
+
+// terminalChunkForCandidate emits the stop reason of one candidate on its own
+// index. A candidate that called a tool ends with tool_calls.
+func (s *GeminiToChatStreamState) terminalChunkForCandidate(model string, candidateIndex int64) *dto.ChatCompletionsStreamResponse {
+	reason := types.FinishReasonStop
+	if s.sawToolCallByCandidate[candidateIndex] {
+		reason = types.FinishReasonToolCalls
+	}
+	s.finishedCandidates[int(candidateIndex)] = true
+	s.finishEmitted = true
+	s.closedBeforeFinalize = true
+	return terminalChoiceChunk(s.id, s.created, model, int(candidateIndex), reason, s.latestUsage)
+}
+
+func terminalChoiceChunk(id string, created int64, model string, index int, finishReason string, usage *dto.Usage) *dto.ChatCompletionsStreamResponse {
+	return &dto.ChatCompletionsStreamResponse{
+		Id:      id,
+		Object:  "chat.completion.chunk",
+		Created: created,
+		Model:   model,
+		Choices: []dto.ChatCompletionsStreamResponseChoice{
+			{
+				Index:        index,
+				Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
+				FinishReason: &finishReason,
+			},
+		},
+		Usage: usage,
+	}
 }
 
 func (s *GeminiToChatStreamState) Finalize(model string) ([]*dto.ChatCompletionsStreamResponse, error) {
 	if s == nil {
 		return nil, nil
 	}
+	// A state built by NewGeminiToChatStreamState, or a zero value finalized
+	// before any chunk, has none of the per-chunk maps yet.
+	if s.finishedCandidates == nil {
+		s.finishedCandidates = make(map[int]bool)
+	}
+	// A call left pending on an error is not terminal: every later call keeps
+	// reporting it, so a caller can never treat the stream as complete.
 	if len(s.partialToolByCandidate) > 0 {
 		candidateIndexes := make([]int64, 0, len(s.partialToolByCandidate))
 		for candidateIndex := range s.partialToolByCandidate {
 			candidateIndexes = append(candidateIndexes, candidateIndex)
 		}
-		sort.Slice(candidateIndexes, func(i, j int) bool {
-			return candidateIndexes[i] < candidateIndexes[j]
-		})
+		slices.Sort(candidateIndexes)
 		candidateIndex := candidateIndexes[0]
 		partial := s.partialToolByCandidate[candidateIndex]
 		return nil, fmt.Errorf("Gemini stream ended with an incomplete function call for candidate %d (id %q, name %q)", candidateIndex, partial.id, partial.name)
 	}
-	if s.finishEmitted {
+	// Emit every recorded terminal reason that has not been sent yet, first,
+	// on its own candidate index.
+	pending := s.terminalChunks(model)
+	// A candidate without a recorded reason was still open when the stream
+	// ended. It gets a plain stop on its own index, so it does not borrow
+	// another candidate's finish reason; a candidate whose reason was already
+	// emitted gets nothing. Every candidate closed here or by terminalChunks
+	// is finished, so a repeated Finalize returns nothing.
+	open := make([]int64, 0, len(s.seenCandidates))
+	for candidateIndex := range s.seenCandidates {
+		if !s.finishedCandidates[int(candidateIndex)] && s.finishReasons[candidateIndex] == "" {
+			open = append(open, candidateIndex)
+		}
+	}
+	slices.Sort(open)
+	for _, candidateIndex := range open {
+		pending = append(pending, s.terminalChunkForCandidate(model, candidateIndex))
+	}
+	if len(pending) == 0 && !s.finishEmitted && !s.closedBeforeFinalize {
+		// No candidate ever reported anything: the stream still ends with
+		// one stop on candidate zero.
+		pending = append(pending, s.terminalChunkForCandidate(model, 0))
+	}
+	if len(pending) == 0 {
 		return nil, nil
 	}
-	return []*dto.ChatCompletionsStreamResponse{s.terminalChunk(model)}, nil
+	s.finishEmitted = true
+	return pending, nil
 }
 
 func (s *GeminiToChatStreamState) Usage() *dto.Usage {
@@ -715,27 +965,6 @@ func setGeminiPartialArgValue(current any, path []geminiPartialArgPathSegment, v
 	}
 	object[segment.member] = updated
 	return object, nil
-}
-
-func (s *GeminiToChatStreamState) terminalChunk(model string) *dto.ChatCompletionsStreamResponse {
-	finishReason := types.FinishReasonStop
-	if s.sawToolCall {
-		finishReason = types.FinishReasonToolCalls
-	}
-	s.finishEmitted = true
-	return &dto.ChatCompletionsStreamResponse{
-		Id:      s.id,
-		Object:  "chat.completion.chunk",
-		Created: s.created,
-		Model:   model,
-		Choices: []dto.ChatCompletionsStreamResponseChoice{
-			{
-				Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
-				FinishReason: &finishReason,
-			},
-		},
-		Usage: s.latestUsage,
-	}
 }
 
 func geminiResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
