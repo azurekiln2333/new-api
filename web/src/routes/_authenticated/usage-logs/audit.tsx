@@ -26,7 +26,11 @@ import { useAuthStore } from '@/stores/auth-store'
 export const Route = createFileRoute('/_authenticated/usage-logs/audit')({
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (user && isAdminRole(user.role) && hasPermission(user, 'audit', 'read')) {
+    if (
+      user &&
+      isAdminRole(user.role) &&
+      hasPermission(user, 'audit', 'read')
+    ) {
       throw redirect({
         to: '/security-audit',
         search: { tab: 'logs' },

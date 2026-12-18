@@ -70,8 +70,7 @@ import { ModelKeyRouteCard } from './model-key-route-card'
 export function ModelRoutingSection() {
   const user = useAuthStore((state) => state.auth.user)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
-  const canRead =
-    hasPermission(user, 'channel', 'read')
+  const canRead = hasPermission(user, 'channel', 'read')
   const canWrite = canRead && hasPermission(user, 'channel', 'write')
   const identity = useMemo<ModelChannelPriorityQueryIdentity>(
     () => ({

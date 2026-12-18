@@ -1,7 +1,15 @@
 import type { AccountUsage } from './types'
 
-export type CNBOrganizationStatus = 'online' | 'cooldown' | 'offline' | 'unknown'
-export type CNBOrganizationQuotaState = 'unfetched' | 'error' | 'known' | 'partial'
+export type CNBOrganizationStatus =
+  | 'online'
+  | 'cooldown'
+  | 'offline'
+  | 'unknown'
+export type CNBOrganizationQuotaState =
+  | 'unfetched'
+  | 'error'
+  | 'known'
+  | 'partial'
 export type CNBUpstreamMode = 'inherit' | 'auto' | 'ide' | 'classic'
 
 /** Safe management projection; the stored registration credential is never included. */

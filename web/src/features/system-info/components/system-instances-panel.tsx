@@ -59,13 +59,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
-import { hasPermission } from '@/lib/admin-permissions'
 import { toIntlLocale } from '@/i18n/languages'
-import { useAuthStore } from '@/stores/auth-store'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   deleteStaleSystemInstance,
@@ -419,10 +419,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
-                  {props.canWrite && <InstanceRotationControls
-                    nodeName={instance.node_name}
-                    rotation={instance.rotation}
-                  />}
+                  {props.canWrite && (
+                    <InstanceRotationControls
+                      nodeName={instance.node_name}
+                      rotation={instance.rotation}
+                    />
+                  )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <span className='text-muted-foreground text-xs'>
@@ -648,11 +650,13 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               <div className='mb-2 text-xs font-medium'>
                 {t('DNS rotation')}
               </div>
-              {props.canWrite && <InstanceRotationControls
-                nodeName={instance.node_name}
-                rotation={instance.rotation}
-                compact
-              />}
+              {props.canWrite && (
+                <InstanceRotationControls
+                  nodeName={instance.node_name}
+                  rotation={instance.rotation}
+                  compact
+                />
+              )}
             </div>
             {instance.status === 'stale' && (
               <Button
@@ -906,48 +910,54 @@ export function SystemInstancesPanel() {
         <div aria-busy={instancesQuery.isFetching}>{instancesContent}</div>
       </section>
 
-      {canWrite && <ConfirmDialog
-        open={deleteAllConfirmOpen}
-        onOpenChange={setDeleteAllConfirmOpen}
-        title={t('Delete stale instances')}
-        desc={t(
-          'Delete {{count}} stale instance records? Online instances will not be deleted.',
-          { count: staleInstances.length }
-        )}
-        destructive
-        isLoading={deleteStaleInstancesMutation.isPending}
-        confirmText={
-          deleteStaleInstancesMutation.isPending
-            ? t('Deleting...')
-            : t('Delete')
-        }
-        handleConfirm={() => deleteStaleInstancesMutation.mutate()}
-      />}
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteAllConfirmOpen}
+          onOpenChange={setDeleteAllConfirmOpen}
+          title={t('Delete stale instances')}
+          desc={t(
+            'Delete {{count}} stale instance records? Online instances will not be deleted.',
+            { count: staleInstances.length }
+          )}
+          destructive
+          isLoading={deleteStaleInstancesMutation.isPending}
+          confirmText={
+            deleteStaleInstancesMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => deleteStaleInstancesMutation.mutate()}
+        />
+      )}
 
-      {canWrite && <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
-        }}
-        title={t('Delete stale instance')}
-        desc={
-          deleteTarget
-            ? t(
-                'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
-                { name: getNodeName(deleteTarget) }
-              )
-            : ''
-        }
-        destructive
-        isLoading={deleteStaleInstanceMutation.isPending}
-        confirmText={
-          deleteStaleInstanceMutation.isPending ? t('Deleting...') : t('Delete')
-        }
-        handleConfirm={() => {
-          if (!deleteTarget) return
-          deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
-        }}
-      />}
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null)
+          }}
+          title={t('Delete stale instance')}
+          desc={
+            deleteTarget
+              ? t(
+                  'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
+                  { name: getNodeName(deleteTarget) }
+                )
+              : ''
+          }
+          destructive
+          isLoading={deleteStaleInstanceMutation.isPending}
+          confirmText={
+            deleteStaleInstanceMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => {
+            if (!deleteTarget) return
+            deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
+          }}
+        />
+      )}
     </>
   )
 }

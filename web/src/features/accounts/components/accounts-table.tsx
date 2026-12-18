@@ -15,15 +15,10 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
@@ -38,11 +33,11 @@ import {
   testAccount,
   updateAccountCredentials,
 } from '../api'
+import type { CNBOrganization } from '../cnb-types'
 import { getAllCpaCredentials, listCpaSources } from '../cpa-api'
 import type { CpaCredential, CpaSource } from '../cpa-types'
 import { useAccountRequestScope } from '../hooks/use-account-request-scope'
 import { useAccounts } from '../hooks/use-accounts'
-import type { CNBOrganization } from '../cnb-types'
 import type { Account, AccountUsage, UnifiedAccountRow } from '../types'
 import { canonicalPlatform, formatPlatformLabel } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
@@ -51,9 +46,9 @@ import { AccountsDetailsDialog } from './accounts-details-dialog'
 import { AccountsExportDialog } from './accounts-export-dialog'
 import { AccountsImportDialog } from './accounts-import-dialog'
 import { AccountsMutateDrawer } from './accounts-mutate-drawer'
+import { CNBOrganizations } from './cnb-organizations'
 import { cpaErrorMessageKey } from './cpa-source-utils'
 import { CpaSourcesDialog } from './cpa-sources-dialog'
-import { CNBOrganizations } from './cnb-organizations'
 
 const route = getRouteApi('/_authenticated/accounts/')
 const emptyAccounts: Account[] = []
@@ -747,188 +742,190 @@ function AccountsTableContent() {
             </TabsContent>
             <TabsContent value='accounts' className='min-h-0 flex-1'>
               {includeNative && nativeQuery.isError ? (
-            <ErrorState
-              title={t('Failed to load accounts')}
-              onRetry={() => {
-                void nativeQuery.refetch()
-              }}
-            />
-          ) : (
-            <div className='flex h-full min-h-0 flex-col gap-3'>
-              {cpaErrorAlerts.length > 0 && (
-                <Alert variant='destructive'>
-                  <AlertTitle>{t('CPA source connection issue')}</AlertTitle>
-                  <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
-                    <ul className='list-inside list-disc text-sm'>
-                      {cpaErrorAlerts.map((entry) => (
-                        <li key={entry.sourceId}>
-                          {entry.sourceName}:{' '}
-                          {t(cpaErrorMessageKey(entry.code))}
-                        </li>
-                      ))}
-                    </ul>
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      onClick={() =>
-                        setCpaDialog({
-                          open: true,
-                          sourceId: cpaErrorAlerts[0]?.sourceId,
-                        })
-                      }
-                    >
-                      {t('Manage source')}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
-              )}
-              <div
-                className='min-h-0 flex-1'
-                onClick={details.onClick}
-                onKeyDown={details.onKeyDown}
-              >
-                <DataTablePage
-                  table={table}
-                  columns={columns}
-                  isLoading={isLoading}
-                  isFetching={isFetching}
-                  emptyTitle={t('No accounts found')}
-                  emptyDescription={t(
-                    'Create or import an account, or add a CPA source to view plan usage.'
+                <ErrorState
+                  title={t('Failed to load accounts')}
+                  onRetry={() => {
+                    void nativeQuery.refetch()
+                  }}
+                />
+              ) : (
+                <div className='flex h-full min-h-0 flex-col gap-3'>
+                  {cpaErrorAlerts.length > 0 && (
+                    <Alert variant='destructive'>
+                      <AlertTitle>
+                        {t('CPA source connection issue')}
+                      </AlertTitle>
+                      <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+                        <ul className='list-inside list-disc text-sm'>
+                          {cpaErrorAlerts.map((entry) => (
+                            <li key={entry.sourceId}>
+                              {entry.sourceName}:{' '}
+                              {t(cpaErrorMessageKey(entry.code))}
+                            </li>
+                          ))}
+                        </ul>
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          onClick={() =>
+                            setCpaDialog({
+                              open: true,
+                              sourceId: cpaErrorAlerts[0]?.sourceId,
+                            })
+                          }
+                        >
+                          {t('Manage source')}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
                   )}
-                  applyHeaderSize
-                  showMobileBulkActions
-                  mobileProps={{
-                    enableRowSelection: true,
-                    getRowProps: (row) =>
-                      row.original.kind === 'native'
-                        ? {
-                            ...details.getRowProps(
+                  <div
+                    className='min-h-0 flex-1'
+                    onClick={details.onClick}
+                    onKeyDown={details.onKeyDown}
+                  >
+                    <DataTablePage
+                      table={table}
+                      columns={columns}
+                      isLoading={isLoading}
+                      isFetching={isFetching}
+                      emptyTitle={t('No accounts found')}
+                      emptyDescription={t(
+                        'Create or import an account, or add a CPA source to view plan usage.'
+                      )}
+                      applyHeaderSize
+                      showMobileBulkActions
+                      mobileProps={{
+                        enableRowSelection: true,
+                        getRowProps: (row) =>
+                          row.original.kind === 'native'
+                            ? {
+                                ...details.getRowProps(
+                                  row.original.account,
+                                  `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
+                                ),
+                                role: 'group',
+                              }
+                            : {
+                                role: 'group',
+                                'aria-label': row.original.name,
+                              },
+                      }}
+                      toolbarProps={{
+                        searchPlaceholder: t('Filter by name...'),
+                        searchDebounceMs: 400,
+                        filters: [
+                          {
+                            columnId: 'source',
+                            title: t('Source'),
+                            singleSelect: true,
+                            options: sourceFilterOptions,
+                          },
+                          {
+                            columnId: 'platform',
+                            title: t('Platform'),
+                            singleSelect: true,
+                            options: platformFilterOptions,
+                          },
+                          {
+                            columnId: 'type',
+                            title: t('Type'),
+                            singleSelect: true,
+                            options: [
+                              { value: 'oauth', label: 'OAuth' },
+                              { value: 'setup-token', label: t('Setup token') },
+                              { value: 'apikey', label: t('API Key') },
+                              { value: 'upstream', label: t('Upstream') },
+                            ],
+                          },
+                          {
+                            columnId: 'status',
+                            title: t('Status'),
+                            singleSelect: true,
+                            options: [
+                              { value: 'active', label: t('Active') },
+                              { value: 'disabled', label: t('Disabled') },
+                              { value: 'error', label: t('Error') },
+                            ],
+                          },
+                        ],
+                      }}
+                      renderRow={(row, helpers) => {
+                        if (row.original.kind === 'cpa') {
+                          return (
+                            <DataTableRow
+                              key={row.id}
+                              row={row}
+                              aria-label={row.original.name}
+                              getColumnClassName={(id) =>
+                                helpers.getCellClassName(id)
+                              }
+                              cellRenderColumns={table.options.columns}
+                            />
+                          )
+                        }
+                        return (
+                          <DataTableRow
+                            key={row.id}
+                            row={row}
+                            {...details.getRowProps(
                               row.original.account,
                               `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
-                            ),
-                            role: 'group',
-                          }
-                        : {
-                            role: 'group',
-                            'aria-label': row.original.name,
-                          },
-                  }}
-                  toolbarProps={{
-                    searchPlaceholder: t('Filter by name...'),
-                    searchDebounceMs: 400,
-                    filters: [
-                      {
-                        columnId: 'source',
-                        title: t('Source'),
-                        singleSelect: true,
-                        options: sourceFilterOptions,
-                      },
-                      {
-                        columnId: 'platform',
-                        title: t('Platform'),
-                        singleSelect: true,
-                        options: platformFilterOptions,
-                      },
-                      {
-                        columnId: 'type',
-                        title: t('Type'),
-                        singleSelect: true,
-                        options: [
-                          { value: 'oauth', label: 'OAuth' },
-                          { value: 'setup-token', label: t('Setup token') },
-                          { value: 'apikey', label: t('API Key') },
-                          { value: 'upstream', label: t('Upstream') },
-                        ],
-                      },
-                      {
-                        columnId: 'status',
-                        title: t('Status'),
-                        singleSelect: true,
-                        options: [
-                          { value: 'active', label: t('Active') },
-                          { value: 'disabled', label: t('Disabled') },
-                          { value: 'error', label: t('Error') },
-                        ],
-                      },
-                    ],
-                  }}
-                  renderRow={(row, helpers) => {
-                    if (row.original.kind === 'cpa') {
-                      return (
-                        <DataTableRow
-                          key={row.id}
-                          row={row}
-                          aria-label={row.original.name}
-                          getColumnClassName={(id) =>
-                            helpers.getCellClassName(id)
-                          }
-                          cellRenderColumns={table.options.columns}
-                        />
-                      )
-                    }
-                    return (
-                      <DataTableRow
-                        key={row.id}
-                        row={row}
-                        {...details.getRowProps(
-                          row.original.account,
-                          `${t('Details')} #${row.original.account.id}: ${row.original.account.name}`
-                        )}
-                        className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
-                        getColumnClassName={(id) =>
-                          helpers.getCellClassName(id)
-                        }
-                        cellRenderColumns={table.options.columns}
-                      />
-                    )
-                  }}
-                  bulkActions={
-                    <DataTableBulkActions
-                      table={table}
-                      entityName={t('Accounts')}
-                      placement='inline'
-                    >
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={refresh.isPending}
-                        onClick={() => refresh.mutate(selectedIDs)}
-                      >
-                        {t('Refresh usage')}
-                      </Button>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={clearError.isPending}
-                        onClick={() => clearError.mutate(selectedIDs)}
-                      >
-                        {t('Clear errors')}
-                      </Button>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        onClick={() => {
-                          setCredentialError('')
-                          setCredentialJSON('')
-                          setClearFields('')
-                          setCredentialTargets(selectedIDs)
-                        }}
-                      >
-                        {t('Update credentials')}
-                      </Button>
-                      <Button
-                        size='sm'
-                        variant='destructive'
-                        onClick={() => setDeleteTargets(selected)}
-                      >
-                        {t('Delete selected accounts')}
-                      </Button>
-                    </DataTableBulkActions>
-                  }
-                />
-              </div>
-            </div>
+                            )}
+                            className='cursor-pointer focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                            getColumnClassName={(id) =>
+                              helpers.getCellClassName(id)
+                            }
+                            cellRenderColumns={table.options.columns}
+                          />
+                        )
+                      }}
+                      bulkActions={
+                        <DataTableBulkActions
+                          table={table}
+                          entityName={t('Accounts')}
+                          placement='inline'
+                        >
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            disabled={refresh.isPending}
+                            onClick={() => refresh.mutate(selectedIDs)}
+                          >
+                            {t('Refresh usage')}
+                          </Button>
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            disabled={clearError.isPending}
+                            onClick={() => clearError.mutate(selectedIDs)}
+                          >
+                            {t('Clear errors')}
+                          </Button>
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            onClick={() => {
+                              setCredentialError('')
+                              setCredentialJSON('')
+                              setClearFields('')
+                              setCredentialTargets(selectedIDs)
+                            }}
+                          >
+                            {t('Update credentials')}
+                          </Button>
+                          <Button
+                            size='sm'
+                            variant='destructive'
+                            onClick={() => setDeleteTargets(selected)}
+                          >
+                            {t('Delete selected accounts')}
+                          </Button>
+                        </DataTableBulkActions>
+                      }
+                    />
+                  </div>
+                </div>
               )}
             </TabsContent>
           </Tabs>

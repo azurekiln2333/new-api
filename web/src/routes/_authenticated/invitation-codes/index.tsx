@@ -26,7 +26,9 @@ import { useAuthStore } from '@/stores/auth-store'
 export const Route = createFileRoute('/_authenticated/invitation-codes/')({
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (!hasPermission(user, 'invitation', 'read')) throw redirect({ to: '/403' })
+    if (!hasPermission(user, 'invitation', 'read')) {
+      throw redirect({ to: '/403' })
+    }
   },
   validateSearch: z.object({
     page: z.number().optional().catch(1),

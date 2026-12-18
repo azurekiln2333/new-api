@@ -62,64 +62,64 @@ function RolePermissionMatrix(props: { catalog: RoleCatalog }) {
           <TableHead>{t('Permission')}</TableHead>
           {tiers.map((tier) => (
             <TableHead key={tier.key} className='text-center whitespace-nowrap'>
-                {tierLabel(tier, t)}
+              {tierLabel(tier, t)}
             </TableHead>
           ))}
         </TableRow>
       </TableHeader>
       <TableBody>
         {props.catalog.resources.map((resource) =>
-            resource.actions.map((action, index) => {
-              const sensitive = props.catalog.sensitive_actions.includes(
-                `${resource.resource}.${action.action}`
-              )
-              return (
-                <TableRow key={`${resource.resource}.${action.action}`}>
-                  <TableCell className='min-w-48'>
-                    {index === 0 && (
-                      <div className='font-medium'>{t(resource.label_key)}</div>
+          resource.actions.map((action, index) => {
+            const sensitive = props.catalog.sensitive_actions.includes(
+              `${resource.resource}.${action.action}`
+            )
+            return (
+              <TableRow key={`${resource.resource}.${action.action}`}>
+                <TableCell className='min-w-48'>
+                  {index === 0 && (
+                    <div className='font-medium'>{t(resource.label_key)}</div>
+                  )}
+                  <div className='text-muted-foreground flex items-center gap-1 text-xs'>
+                    {t(action.label_key)}
+                    {sensitive && (
+                      <Lock
+                        className='size-3'
+                        aria-label={t('Requires two-step verification')}
+                      />
                     )}
-                    <div className='text-muted-foreground flex items-center gap-1 text-xs'>
-                      {t(action.label_key)}
-                      {sensitive && (
-                        <Lock
-                          className='size-3'
-                          aria-label={t('Requires two-step verification')}
+                  </div>
+                </TableCell>
+                {tiers.map((tier) => {
+                  const granted =
+                    props.catalog.grants[tier.key]?.[resource.resource]?.[
+                      action.action
+                    ] === true
+                  return (
+                    <TableCell
+                      key={tier.key}
+                      className='text-center'
+                      aria-label={`${tierLabel(tier, t)} · ${t(action.label_key)}`}
+                    >
+                      <span className='sr-only'>
+                        {granted ? t('Allowed') : t('Not allowed')}
+                      </span>
+                      {granted ? (
+                        <Check
+                          className='mx-auto size-4 text-emerald-600'
+                          aria-hidden='true'
+                        />
+                      ) : (
+                        <Minus
+                          className='text-muted-foreground mx-auto size-4'
+                          aria-hidden='true'
                         />
                       )}
-                    </div>
-                  </TableCell>
-                  {tiers.map((tier) => {
-                    const granted =
-                      props.catalog.grants[tier.key]?.[resource.resource]?.[
-                        action.action
-                      ] === true
-                    return (
-                      <TableCell
-                        key={tier.key}
-                        className='text-center'
-                        aria-label={`${tierLabel(tier, t)} · ${t(action.label_key)}`}
-                      >
-                        <span className='sr-only'>
-                          {granted ? t('Allowed') : t('Not allowed')}
-                        </span>
-                        {granted ? (
-                          <Check
-                            className='mx-auto size-4 text-emerald-600'
-                            aria-hidden='true'
-                          />
-                        ) : (
-                          <Minus
-                            className='text-muted-foreground mx-auto size-4'
-                            aria-hidden='true'
-                          />
-                        )}
-                      </TableCell>
-                    )
-                  })}
-                </TableRow>
-              )
-            })
+                    </TableCell>
+                  )
+                })}
+              </TableRow>
+            )
+          })
         )}
       </TableBody>
     </StaticDataTable>
@@ -137,9 +137,13 @@ export function RolesAndPermissions() {
 
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Roles and Permissions')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>
+        {t('Roles and Permissions')}
+      </SectionPageLayout.Title>
       <SectionPageLayout.Content>
-        {catalogQuery.isLoading && <LoadingState message={t('Loading roles')} />}
+        {catalogQuery.isLoading && (
+          <LoadingState message={t('Loading roles')} />
+        )}
         {catalogQuery.isError && (
           <ErrorState
             title={t('Failed to load roles')}
@@ -152,7 +156,9 @@ export function RolesAndPermissions() {
               {adminTiers(catalog).map((tier) => (
                 <Badge
                   key={tier.key}
-                  variant={tier.role === ROLE.SUPER_ADMIN ? 'default' : 'secondary'}
+                  variant={
+                    tier.role === ROLE.SUPER_ADMIN ? 'default' : 'secondary'
+                  }
                 >
                   {tierLabel(tier, t)}
                 </Badge>

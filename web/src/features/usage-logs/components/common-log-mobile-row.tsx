@@ -115,10 +115,9 @@ export function CommonLogMobileRow<TData>(props: {
   // any payload a regular user can receive. Gating on the role keeps the badge
   // off even if such a payload were ever delivered.
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const observedHits =
-    isAdminRole(role)
-      ? countObservedHits(other?.admin_info?.request_plugins ?? [])
-      : 0
+  const observedHits = isAdminRole(role)
+    ? countObservedHits(other?.admin_info?.request_plugins ?? [])
+    : 0
 
   // Operation logs carry rendered content instead of model/token metrics.
   const contentPreview = displayable

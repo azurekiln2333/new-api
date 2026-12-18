@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AxiosRequestConfig } from 'axios'
 
-import type {
-  PermissionCatalog,
-  RoleCatalog,
-} from '@/lib/admin-permissions'
+import type { PermissionCatalog, RoleCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'

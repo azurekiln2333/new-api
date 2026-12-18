@@ -28,11 +28,11 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { formatTimestampToDate } from '@/lib/format'
 import { hasPermission } from '@/lib/admin-permissions'
-import { useAuthStore } from '@/stores/auth-store'
+import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   digestInstanceDNSBody,
@@ -206,28 +206,30 @@ export function InstanceRotationControls(props: InstanceRotationControlsProps) {
           {t('Restore is available after a healthy probe.')}
         </span>
       )}
-      {canManage && <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title={t(
-          nextManualOut
-            ? 'Remove instance from DNS rotation'
-            : 'Restore instance to DNS rotation'
-        )}
-        desc={t(
-          nextManualOut
-            ? 'New connections will stop being directed to this instance after DNS changes take effect. Existing connections are not moved.'
-            : 'This instance will return to DNS rotation after two successful health checks.'
-        )}
-        destructive={nextManualOut}
-        isLoading={isPending}
-        confirmText={
-          isPending
-            ? t('Updating DNS...')
-            : t(nextManualOut ? 'Remove instance' : 'Restore instance')
-        }
-        handleConfirm={() => void submitRotation()}
-      />}
+      {canManage && (
+        <ConfirmDialog
+          open={confirmOpen}
+          onOpenChange={setConfirmOpen}
+          title={t(
+            nextManualOut
+              ? 'Remove instance from DNS rotation'
+              : 'Restore instance to DNS rotation'
+          )}
+          desc={t(
+            nextManualOut
+              ? 'New connections will stop being directed to this instance after DNS changes take effect. Existing connections are not moved.'
+              : 'This instance will return to DNS rotation after two successful health checks.'
+          )}
+          destructive={nextManualOut}
+          isLoading={isPending}
+          confirmText={
+            isPending
+              ? t('Updating DNS...')
+              : t(nextManualOut ? 'Remove instance' : 'Restore instance')
+          }
+          handleConfirm={() => void submitRotation()}
+        />
+      )}
       <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )

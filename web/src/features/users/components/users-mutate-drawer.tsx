@@ -275,10 +275,13 @@ export function UsersMutateDrawer({
   const normalizedCurrentRole = currentRow
     ? normalizeRole(currentRow.role)
     : undefined
-  const nextRole = selectedTier ?? normalizedCurrentRole ?? normalizeRole(selectedRole)
+  const nextRole =
+    selectedTier ?? normalizedCurrentRole ?? normalizeRole(selectedRole)
   const selectedRoleKey =
     roleCatalog.roles.find(
-      (role) => role.role === (isUpdate ? normalizedCurrentRole : normalizeRole(selectedRole))
+      (role) =>
+        role.role ===
+        (isUpdate ? normalizedCurrentRole : normalizeRole(selectedRole))
     )?.key ?? 'senior_admin'
   const canEditProfile =
     hasPermission(currentUser, 'user_admin', 'operate') &&
@@ -335,7 +338,9 @@ export function UsersMutateDrawer({
         roleOperationEpoch.current !== epoch ||
         activeUserId.current !== targetId ||
         useAuthStore.getState().auth.user !== currentUser
-      ) return
+      ) {
+        return
+      }
       const result = await setUserRole(
         { id: targetId, action: 'set_role', value: role },
         proof.proof_token
@@ -362,7 +367,13 @@ export function UsersMutateDrawer({
 
   const onSubmit = async (data: UserFormValues) => {
     const targetId = currentRow?.id
-    if (!canEditProfile || !isUserReady || (isUpdate && targetId === undefined)) return
+    if (
+      !canEditProfile ||
+      !isUserReady ||
+      (isUpdate && targetId === undefined)
+    ) {
+      return
+    }
 
     if (!isUpdate || data.password) {
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
@@ -384,7 +395,10 @@ export function UsersMutateDrawer({
       )
 
       if (!canEditAdminPermissions) delete payload.admin_permissions
-      if (isUpdate && !hasPermission(currentUser, 'user_admin', 'sensitive_write')) {
+      if (
+        isUpdate &&
+        !hasPermission(currentUser, 'user_admin', 'sensitive_write')
+      ) {
         delete payload.password
       }
       if (
@@ -632,8 +646,15 @@ export function UsersMutateDrawer({
                                 ? `${tier.level} · ${t(tier.name)}`
                                 : t(tier.name),
                             })),
-                          ...(!roleOptions.some((tier) => tier.role === ROLE.USER)
-                            ? [{ value: String(ROLE.USER), label: t('Common User') }]
+                          ...(!roleOptions.some(
+                            (tier) => tier.role === ROLE.USER
+                          )
+                            ? [
+                                {
+                                  value: String(ROLE.USER),
+                                  label: t('Common User'),
+                                },
+                              ]
                             : []),
                         ]}
                         onValueChange={(value) =>
@@ -656,13 +677,18 @@ export function UsersMutateDrawer({
                                   : tier.role === ROLE.USER
                               )
                               .map((tier) => (
-                                <SelectItem key={tier.role} value={String(tier.role)}>
+                                <SelectItem
+                                  key={tier.role}
+                                  value={String(tier.role)}
+                                >
                                   {tier.level
                                     ? `${tier.level} · ${t(tier.name)}`
                                     : t(tier.name)}
                                 </SelectItem>
                               ))}
-                            {!roleOptions.some((tier) => tier.role === ROLE.USER) && (
+                            {!roleOptions.some(
+                              (tier) => tier.role === ROLE.USER
+                            ) && (
                               <SelectItem value={String(ROLE.USER)}>
                                 {t('Common User')}
                               </SelectItem>
@@ -842,7 +868,10 @@ export function UsersMutateDrawer({
             {isUpdate && currentRow && (
               <SideDrawerSection>
                 <h3 className='text-sm font-medium'>{t('Rate Limiting')}</h3>
-                <UserRateLimitSection userId={currentRow.id} disabled={!canEditProfile} />
+                <UserRateLimitSection
+                  userId={currentRow.id}
+                  disabled={!canEditProfile}
+                />
               </SideDrawerSection>
             )}
 
@@ -895,52 +924,69 @@ export function UsersMutateDrawer({
                 </SideDrawerSection>
               )}
 
-            {canEditAdminPermissions && isUpdate && currentRow?.id !== currentUser?.id && normalizedCurrentRole !== ROLE.SUPER_ADMIN && roleOptions.length > 0 && (
-              <SideDrawerSection>
-                <h3 className='text-sm font-medium'>{t('Administrator Tier')}</h3>
-                <p className='text-muted-foreground text-xs'>
-                  {t('Choose the preset permissions this administrator signs in with.')}
-                </p>
-                <div className='flex items-center gap-2'>
-                  <Select
-                    items={roleOptions.map((tier) => ({
-                      value: String(tier.role),
-                      label: tier.level ? `${tier.level} · ${t(tier.name)}` : t(tier.name),
-                    }))}
-                    value={String(nextRole)}
-                    onValueChange={(value) => {
-                      if (value !== null) setSelectedTier(Number(value))
-                    }}
-                    disabled={!isUserReady || isChangingRole}
-                  >
-                    <SelectTrigger aria-label={t('Administrator Tier')}>
-                      <SelectValue placeholder={t('Select a tier')} />
-                    </SelectTrigger>
-                    <SelectContent alignItemWithTrigger={false}>
-                      <SelectGroup>
-                        {roleOptions.map((tier) => (
-                          <SelectItem key={tier.role} value={String(tier.role)}>
-                            {tier.level ? `${tier.level} · ${t(tier.name)}` : t(tier.name)}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    aria-label={t('Change administrator tier')}
-                    disabled={!tierChanged || isChangingRole}
-                    onClick={handleSetRole}
-                  >
-                    {isChangingRole ? t('Processing...') : t('Confirm')}
-                  </Button>
-                </div>
-                <p className='text-muted-foreground text-xs'>
-                  {t('Changing the tier signs the user out and applies the preset permissions of the new tier.')}
-                </p>
-              </SideDrawerSection>
-            )}
+            {canEditAdminPermissions &&
+              isUpdate &&
+              currentRow?.id !== currentUser?.id &&
+              normalizedCurrentRole !== ROLE.SUPER_ADMIN &&
+              roleOptions.length > 0 && (
+                <SideDrawerSection>
+                  <h3 className='text-sm font-medium'>
+                    {t('Administrator Tier')}
+                  </h3>
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Choose the preset permissions this administrator signs in with.'
+                    )}
+                  </p>
+                  <div className='flex items-center gap-2'>
+                    <Select
+                      items={roleOptions.map((tier) => ({
+                        value: String(tier.role),
+                        label: tier.level
+                          ? `${tier.level} · ${t(tier.name)}`
+                          : t(tier.name),
+                      }))}
+                      value={String(nextRole)}
+                      onValueChange={(value) => {
+                        if (value !== null) setSelectedTier(Number(value))
+                      }}
+                      disabled={!isUserReady || isChangingRole}
+                    >
+                      <SelectTrigger aria-label={t('Administrator Tier')}>
+                        <SelectValue placeholder={t('Select a tier')} />
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectGroup>
+                          {roleOptions.map((tier) => (
+                            <SelectItem
+                              key={tier.role}
+                              value={String(tier.role)}
+                            >
+                              {tier.level
+                                ? `${tier.level} · ${t(tier.name)}`
+                                : t(tier.name)}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      aria-label={t('Change administrator tier')}
+                      disabled={!tierChanged || isChangingRole}
+                      onClick={handleSetRole}
+                    >
+                      {isChangingRole ? t('Processing...') : t('Confirm')}
+                    </Button>
+                  </div>
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Changing the tier signs the user out and applies the preset permissions of the new tier.'
+                    )}
+                  </p>
+                </SideDrawerSection>
+              )}
 
             {/* Binding Information (Read-only) */}
             {isUpdate && (
@@ -981,7 +1027,13 @@ export function UsersMutateDrawer({
           <Button
             form='user-form'
             type='submit'
-            disabled={isSubmitting || !isUserReady || isAdjustingQuota || isChangingRole || !canEditProfile}
+            disabled={
+              isSubmitting ||
+              !isUserReady ||
+              isAdjustingQuota ||
+              isChangingRole ||
+              !canEditProfile
+            }
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}
           </Button>
