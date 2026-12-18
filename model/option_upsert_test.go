@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -400,10 +401,72 @@ func TestOrdinaryOptionsBatchDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestUpdateOptionPersistsAcrossDialectsGroupDescriptions(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := optionTestDB(t, dialect)
+			previous := setting.GroupDescriptions2JSONString()
+			previousPolicy := requestPolicySnapshot.Load()
+			previousCapacity := operation_setting.LogRequestContentCapacityBytes()
+			t.Cleanup(func() {
+				assert.NoError(t, setting.UpdateGroupDescriptionsByJSONString(previous))
+				requestPolicySnapshot.Store(previousPolicy)
+				common.OptionMapRWMutex.Lock()
+				operation_setting.GetLogSetting().RequestContentCapacityBytes = previousCapacity
+				common.OptionMapRWMutex.Unlock()
+			})
+
+			const key = "GroupDescriptions"
+			const value = `{"vip":"Premium access","special":"特殊分组"}`
+			want := map[string]string{"vip": "Premium access", "special": "特殊分组"}
+			require.NoError(t, UpdateOrdinaryOptionsBatch(t.Context(), []Option{{Key: key, Value: value}}, AuditEventDraft{
+				EventId: common.NewRequestId(), Action: "option.batch.test",
+			}))
+			assert.Equal(t, want, setting.GetGroupDescriptionsCopy())
+			require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{}`))
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.Equal(t, want, setting.GetGroupDescriptionsCopy())
+
+			// A valid description draft must not publish during validation of
+			// a section whose next option is invalid.
+			err := UpdateOrdinaryOptionsBatch(t.Context(), []Option{
+				{Key: key, Value: `{"vip":"Unsaved"}`},
+				{Key: "GroupLevels", Value: `{"vip":null}`},
+			}, AuditEventDraft{EventId: common.NewRequestId(), Action: "option.batch.test"})
+			var rejected *OptionUpdateError
+			require.ErrorAs(t, err, &rejected)
+			assert.Equal(t, "GroupLevels", rejected.Key)
+			assert.Equal(t, want, setting.GetGroupDescriptionsCopy())
+
+			for _, invalid := range []string{
+				``, `null`, `[]`, `{"vip":null}`, `{"vip":1}`, `{"vip":false}`, `{"vip":{}}`,
+				`{"":"empty"}`, `{" ":"blank"}`, `{" vip":"padded"}`, `{"vip":"ok"} trailing`,
+				`{"vip":"` + "\xff" + `"}`,
+			} {
+				var message *common.Message
+				require.ErrorAs(t, UpdateOption(key, invalid), &message, "input: %q", invalid)
+				assert.Equal(t, "Invalid parameters", message.Key)
+				assert.Error(t, updateOptionMap(key, invalid), "invalid stored data must not replace the last good publication")
+			}
+			assert.Equal(t, value, common.OptionMap[key])
+			assert.Equal(t, want, setting.GetGroupDescriptionsCopy())
+			var stored Option
+			require.NoError(t, db.Where(&Option{Key: key}).First(&stored).Error)
+			assert.JSONEq(t, value, stored.Value)
+
+			require.NoError(t, UpdateOption(key, `{}`))
+			assert.Empty(t, setting.GetGroupDescriptionsCopy())
+			require.NoError(t, LoadOptionsFromDatabase())
+			assert.JSONEq(t, `{}`, setting.GroupDescriptions2JSONString())
+		})
+	}
+}
+
 func TestOrdinaryOptionsBatchValidationDoesNotPublish(t *testing.T) {
 	db := optionTestDB(t, "sqlite")
 	for _, invalid := range []Option{
 		{Key: "GroupLevels", Value: `{"vip":null}`},
+		{Key: "GroupDescriptions", Value: `{"default":"draft","vip":null}`},
 		{Key: "Chats", Value: "not-json"},
 		{Key: "log_setting.retention_days", Value: "-1"},
 		{Key: "log_setting.request_content_retention_days", Value: "36501"},

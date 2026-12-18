@@ -232,3 +232,184 @@ func TestGetTokenAutoGroupsReturnsFullFilteredGlobalOrderAndLimit(t *testing.T) 
 	assert.Equal(t, []string{"vip", "default"}, data.Groups)
 	assert.Equal(t, 1, data.MaxCount)
 }
+
+func TestPreviewGroupVisibilityAcceptsDescriptionsDraft(t *testing.T) {
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	// Every group the ranked fixture grants has a ratio, and hidden stays in
+	// the table so its denial is proven by the resolver rather than the filter.
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"manual":1,"extra":1,"own":1,"hidden":1}`))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+	})
+	preview := func(body map[string]any) []string {
+		ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/group/preview", body, 1)
+		PreviewGroupVisibility(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var data struct {
+			Groups []string `json:"groups"`
+		}
+		require.NoError(t, common.Unmarshal(response.Data, &data))
+		return data.Groups
+	}
+	// The preview keeps the saved ratio filter: hidden is in the ratio table but never granted,
+	// while a rank that does not include own cannot inherit the ranked groups.
+	base := map[string]any{
+		"user_group":     "own",
+		"levels":         map[string]int{"default": 1, "vip": 2},
+		"usable_groups":  map[string]string{"manual": "Manual"},
+		"special_groups": map[string]map[string]string{"own": {"+:extra": "Extra"}},
+	}
+	assert.Equal(t, []string{"extra", "manual", "own"}, preview(base))
+	for _, draft := range []map[string]string{
+		{"default": "Standard", "vip": " ", "extra": "Special"},
+		{"hidden": "Hidden"},
+	} {
+		base["descriptions"] = draft
+		// Descriptions relabel visible groups only; blank drafts fall back and hidden groups stay hidden.
+		assert.Equal(t, []string{"extra", "manual", "own"}, preview(base))
+	}
+
+	// Ranked inheritance needs the ratio table and the level map to agree.
+	owned := map[string]any{
+		"user_group":     "own",
+		"levels":         map[string]int{"own": 3, "default": 1, "vip": 2, "manual": 1, "extra": 2, "hidden": 4},
+		"usable_groups":  map[string]string{"manual": "Manual"},
+		"special_groups": map[string]map[string]string{"own": {"+:extra": "Extra", "-:hidden": "remove"}},
+	}
+	assert.Equal(t, []string{"default", "extra", "manual", "own", "vip"}, preview(owned))
+	owned["descriptions"] = map[string]string{"default": "Standard", "vip": " ", "extra": "Special", "hidden": "Hidden"}
+	assert.Equal(t, []string{"default", "extra", "manual", "own", "vip"}, preview(owned))
+	owned["descriptions"] = map[string]string{"hidden": "Hidden"}
+	assert.Equal(t, []string{"default", "extra", "manual", "own", "vip"}, preview(owned))
+}
+
+// A ratio draft changes the preview filter and rank inheritance in the same
+// request; omitting it keeps the saved-ratio behavior. The response carries the
+// filtered group names and the resolver's label map for the same draft.
+func TestPreviewGroupVisibilityAcceptsRatioDraft(t *testing.T) {
+	originalRatios := ratio_setting.GroupRatio2JSONString()
+	originalDescriptions := setting.GroupDescriptions2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"staff":2,"vip":1,"hidden":1}`))
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{}`))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
+		require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(originalDescriptions))
+	})
+	preview := func(body map[string]any) ([]string, map[string]string) {
+		ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/group/preview", body, 1)
+		PreviewGroupVisibility(ctx)
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		var data struct {
+			Groups       []string          `json:"groups"`
+			Descriptions map[string]string `json:"descriptions"`
+		}
+		require.NoError(t, common.Unmarshal(response.Data, &data))
+		return data.Groups, data.Descriptions
+	}
+	expectGroups := func(body map[string]any, want ...string) map[string]string {
+		groups, descriptions := preview(body)
+		assert.Equal(t, want, groups)
+		return descriptions
+	}
+
+	// Saved groups only: every ranked group below vip is inherited, and vip is
+	// the user's own group. hidden ranks above vip and is not granted.
+	saved := map[string]any{
+		"user_group":     "vip",
+		"levels":         map[string]int{"default": 1, "staff": 2, "vip": 3, "hidden": 4},
+		"usable_groups":  map[string]string{},
+		"special_groups": map[string]map[string]string{},
+		"descriptions":   map[string]string{},
+	}
+	expectGroups(saved, "default", "staff", "vip")
+
+	// An explicit hide wins over the saved table and the draft alike: hidden
+	// ranks below vip and has a ratio in both tables, yet is not visible.
+	saved["special_groups"] = map[string]map[string]string{"vip": {"-:hidden": "remove"}}
+	saved["group_ratio"] = map[string]float64{"default": 1, "staff": 1, "vip": 1, "hidden": 1}
+	expectGroups(saved, "default", "staff", "vip")
+
+	// A draft that drops staff from the ratio table: hidden, ranked below vip
+	// and in the draft, would be granted, but the explicit hide removes it.
+	draft := map[string]any{
+		"user_group":     "vip",
+		"levels":         map[string]int{"default": 1, "staff": 2, "vip": 3, "hidden": 1},
+		"usable_groups":  map[string]string{},
+		"special_groups": map[string]map[string]string{"vip": {"-:hidden": "remove"}},
+		"descriptions":   map[string]string{},
+		"group_ratio":    map[string]float64{"default": 1, "vip": 1, "hidden": 1},
+	}
+	expectGroups(draft, "default", "vip")
+	draft["group_ratio"] = map[string]float64{"default": 1, "staff": 1, "vip": 1, "hidden": 1}
+	expectGroups(draft, "default", "staff", "vip")
+
+	// A draft can add a ranked group the saved table lacks.
+	draft["levels"] = map[string]int{"default": 1, "staff": 2, "extra": 1, "vip": 3}
+	draft["group_ratio"] = map[string]float64{"default": 1, "staff": 1, "vip": 1, "extra": 1}
+	expectGroups(draft, "default", "extra", "staff", "vip")
+	draft["levels"] = map[string]int{"default": 1, "extra": 2, "vip": 3}
+	draft["special_groups"] = map[string]map[string]string{}
+	expectGroups(draft, "default", "extra", "vip")
+
+	// Omitting group_ratio keeps the saved filter: extra is not in the saved
+	// table, so it is dropped; staff returns once the levels rank it again.
+	delete(draft, "group_ratio")
+	draft["levels"] = map[string]int{"default": 1, "staff": 2, "vip": 3}
+	expectGroups(draft, "default", "staff", "vip")
+	draft["levels"] = map[string]int{"default": 1, "extra": 2, "vip": 3}
+
+	// An explicitly hidden group stays hidden even when the draft table and the
+	// levels would grant it: hidden ranks below vip and has a draft ratio.
+	draft["group_ratio"] = map[string]float64{"default": 1, "vip": 1, "extra": 1, "hidden": 1}
+	draft["levels"] = map[string]int{"default": 1, "hidden": 1, "extra": 2, "vip": 3}
+	draft["usable_groups"] = map[string]string{"hidden": "Hidden"}
+	draft["special_groups"] = map[string]map[string]string{"vip": {"-:hidden": "remove"}}
+	expectGroups(draft, "default", "extra", "vip")
+
+	// The authorized auto pseudo group survives a ratio draft without its own
+	// ratio entry. Unauthorized auto is not added; an explicit hide removes it.
+	auto := map[string]any{
+		"user_group":     "default",
+		"levels":         map[string]int{"default": 1},
+		"usable_groups":  map[string]string{"auto": "Auto"},
+		"special_groups": map[string]map[string]string{},
+		"descriptions":   map[string]string{},
+		"group_ratio":    map[string]float64{"default": 1},
+	}
+	descriptions := expectGroups(auto, "auto", "default")
+	assert.Contains(t, descriptions, "auto")
+	auto["special_groups"] = map[string]map[string]string{"default": {"-:auto": "remove"}}
+	expectGroups(auto, "default")
+	auto["usable_groups"] = map[string]string{}
+	auto["special_groups"] = map[string]map[string]string{}
+	expectGroups(auto, "default")
+
+	// The preview labels follow the same draft the save would write: a cleared
+	// draft description does not fall back to the saved description but to the
+	// grant label, a rule label applies when no description is set, and a draft
+	// description overrides both.
+	require.NoError(t, setting.UpdateGroupDescriptionsByJSONString(`{"vip":"Independent","extra":"Saved extra"}`))
+	labeled := map[string]any{
+		"user_group":     "default",
+		"levels":         map[string]int{"default": 1, "extra": 1, "vip": 1},
+		"usable_groups":  map[string]string{"default": "Standard access", "vip": "Legacy"},
+		"special_groups": map[string]map[string]string{"default": {"+:extra": "Extra rule"}},
+		"descriptions":   map[string]string{"vip": "", "extra": ""},
+		"group_ratio":    map[string]float64{"default": 1, "extra": 1, "vip": 1},
+	}
+	descriptions = expectGroups(labeled, "default", "extra", "vip")
+	assert.Equal(t, "Standard access", descriptions["default"])
+	assert.Equal(t, "Extra rule", descriptions["extra"], "a cleared draft description falls back to the rule label")
+	assert.Equal(t, "Legacy", descriptions["vip"], "a cleared draft description falls back to the manual label")
+	labeled["descriptions"] = map[string]string{"vip": "Draft"}
+	descriptions = expectGroups(labeled, "default", "extra", "vip")
+	assert.Equal(t, "Draft", descriptions["vip"])
+
+	// A malformed draft is rejected rather than silently ignored.
+	labeled["group_ratio"] = "not-a-map"
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/group/preview", labeled, 1)
+	PreviewGroupVisibility(ctx)
+	assert.False(t, decodeAPIResponse(t, recorder).Success)
+}
