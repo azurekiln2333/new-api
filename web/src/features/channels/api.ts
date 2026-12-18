@@ -210,7 +210,7 @@ export async function getChannelCheckinAccounts(
 export async function requestChannelCheckin(
   channelId: number,
   action: 'status' | 'submit',
-  options: { signal?: AbortSignal; accountId?: number } = {}
+  options: { signal?: AbortSignal; accountId?: number; proof?: string } = {}
 ): Promise<ChannelCheckinRequestResponse> {
   const path = action === 'status' ? 'status' : ''
   const query =
@@ -227,6 +227,9 @@ export async function requestChannelCheckin(
       signal: options.signal,
       timeout: 30_000,
       singleUseAuthorization: true,
+      ...(options.proof
+        ? { headers: { 'X-Security-Proof': options.proof } }
+        : {}),
     })
   )
   const data = requireServerSuccess(response.data)

@@ -1091,7 +1091,9 @@ test('model endpoints round-trip independently of the channel catalog and inheri
   expect(
     getChannelConfigurationState(
       { ...values, supported_endpoints: [] },
-      { model_endpoints: { type: 'custom', message: 'missing' } },
+      {
+        model_endpoints: { 'model-a': { type: 'custom', message: 'missing' } },
+      },
       true
     ).sections.connection
   ).toBe('error')
@@ -1252,7 +1254,9 @@ test('clearing the channel catalog keeps exact and wildcard rules editable and a
     await user.click(dialog.getByRole('button', { name: 'Add rule' }))
     expect(done).toBeDisabled()
     const inputs = dialog.getAllByRole('textbox', { name: 'Model or prefix' })
-    await user.type(inputs.at(-1) ?? '', pattern)
+    const input = inputs.at(-1)
+    if (!input) throw new Error('model endpoint input is missing')
+    await user.type(input, pattern)
     expect(done).toBeEnabled()
   }
   await user.click(done)
