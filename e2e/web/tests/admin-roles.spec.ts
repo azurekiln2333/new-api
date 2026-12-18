@@ -36,16 +36,19 @@ const TIERS: Tier[] = [
   {
     role: 50,
     label: 'L3 Support',
-    visible: ['Users'],
-    hidden: ['Channels', 'Accounts', 'Models', 'Roles and Permissions', 'Security audit'],
+    // users:read also exposes the Roles and Permissions entry, gated by the
+    // same capability; the route guard mirrors hasPermission(user_admin, read).
+    visible: ['Users', 'Roles and Permissions'],
+    hidden: ['Channels', 'Accounts', 'Models', 'Security audit'],
     denied: ['/channels', '/models/routing', '/security-audit'],
   },
   {
     role: 30,
     label: 'L4 Auditor',
-    visible: ['Security audit', 'Users', 'Roles and Permissions'],
-    hidden: ['System Settings', 'Plugins', 'Channels'],
-    denied: ['/channels', '/system-settings/site'],
+    // Auditor reads channels (tierL1L2L4) but cannot manage them.
+    visible: ['Security audit', 'Users', 'Roles and Permissions', 'Channels'],
+    hidden: ['System Settings', 'Plugins'],
+    denied: ['/system-settings/site'],
   },
 ]
 

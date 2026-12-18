@@ -73,8 +73,10 @@ for (const width of [1440, 375]) {
           exact: true,
         })
         await confirmation.getByRole('button', { name: 'Rotate token', exact: true }).click()
+        // The verification dialog takes the operation title, so it is named after
+        // the action rather than the generic "Security verification" heading.
         const verification = page.getByRole('dialog', {
-          name: 'Security verification',
+          name: 'Rotate registration token',
           exact: true,
         })
         await expect(verification).toBeVisible()
