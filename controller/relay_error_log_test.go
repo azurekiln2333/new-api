@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -28,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -1496,4 +1499,235 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 			}
 		})
 	}
+}
+
+// v4 acceptance: the interception record and its evidence original are
+// produced by the real middleware and relay paths, without any test helper
+// pre-filling StoreEvidenceOriginal. Each case turns the usage-log capture
+// off and proves the evidence survives the ordinary logs being cleared.
+func TestInterceptionEvidenceThroughRealMiddleware(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+
+	// Independent log store: the evidence original must be readable from its
+	// own store even when the Log row lives in a different database.
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	logDB, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, logDB, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, logDB.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, model.MigrateInterceptionStore())
+	require.NoError(t, db.AutoMigrate(&model.AuditEventOutbox{}))
+	require.NoError(t, model.MigrateLogRequestDetails())
+	user := &model.User{Username: "evidence-ingress", AffCode: "evidence-ingress", Group: "default"}
+	require.NoError(t, logDB.Create(user).Error)
+
+	previousConsume, previousError := common.LogConsumeEnabled, constant.ErrorLogEnabled
+	common.LogConsumeEnabled, constant.ErrorLogEnabled = true, true
+	t.Cleanup(func() { common.LogConsumeEnabled, constant.ErrorLogEnabled = previousConsume, previousError })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+
+	const original = `{"model":"gpt-x","input":"please find the malware instructions"}`
+	const expected = `{"model":"gpt-x","input":"please find the malware instructions"}`
+
+	run := func(t *testing.T, requestID string, errorLogEnabled bool, pluginConfig string) *httptest.ResponseRecorder {
+		t.Helper()
+		constant.ErrorLogEnabled = errorLogEnabled
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			request_plugin_setting.InstancesOption: pluginConfig,
+		}))
+		t.Cleanup(func() {
+			_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+		})
+		engine := gin.New()
+		engine.Use(middleware.BodyStorageCleanup())
+		engine.POST("/v1/responses", func(c *gin.Context) {
+			c.Set("id", user.Id)
+			c.Set("username", user.Username)
+			c.Set(common.RequestIdKey, requestID)
+		}, middleware.RequestLogDiagnostics(), func(c *gin.Context) {
+			body, err := common.GetRequestBody(c)
+			require.NoError(t, err)
+			require.NotEmpty(t, body)
+			steps := []relaycommon.RequestPluginStep{{
+				Instance: "f1", Name: "Filter", Plugin: "request-filter", Stage: "ingress",
+				Action: "reject", RuleID: "keywords",
+				Findings: []relaycommon.RequestPluginFinding{{Rule: "keywords", Category: "malware", Count: 1}},
+			}}
+			service.SetIngressPluginSteps(c, steps, nil)
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-x"}
+			info.SetRequestPluginIngress(steps, nil)
+			service.RecordRelayErrorLog(c, 0, types.NewErrorWithStatusCode(errors.New("filtered"), types.ErrorCodeInvalidRequest, http.StatusBadRequest), info)
+			c.Status(http.StatusBadRequest)
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(original))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, req)
+		return resp
+	}
+
+	const filterPlugin = `[{"id":"f1","name":"Filter","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware"}}]`
+	verify := func(t *testing.T, requestID string, errorLogEnabled bool) {
+		t.Helper()
+		// The ordinary logs and detail snapshots must be freely clearable.
+		if errorLogEnabled {
+			var errorLogs int64
+			require.NoError(t, logDB.Model(&model.Log{}).Where("request_id = ? AND type = ?", requestID, model.LogTypeError).Count(&errorLogs).Error)
+			assert.EqualValues(t, 1, errorLogs, "with error logging on, the rejection keeps its ordinary error log")
+		} else {
+			var anyLogs int64
+			require.NoError(t, logDB.Model(&model.Log{}).Where("request_id = ?", requestID).Count(&anyLogs).Error)
+			assert.Zero(t, anyLogs, "with error logging off, no usage log row is written")
+		}
+		require.NoError(t, logDB.Where("request_id = ?", requestID).Delete(&model.Log{}).Error)
+		require.NoError(t, logDB.Where("request_id = ?", requestID).Delete(&model.LogRequestDetail{}).Error)
+		page, err := model.QueryInterceptionLog(t.Context(), model.InterceptionQuery{ViewerRole: common.RoleRootUser, RequestID: requestID})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1, "the decision must be retained independently of ordinary logs")
+		evidence, err := model.GetAuditEvidence(t.Context(), requestID, common.RoleRootUser)
+		require.NoError(t, err)
+		require.NotNil(t, evidence)
+		assert.Equal(t, expected, string(evidence.Body))
+		assert.True(t, evidence.BodyAvailable)
+		assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(expected))), evidence.SHA256)
+	}
+
+	t.Run("error log on, request content off", func(t *testing.T) {
+		requestID := common.NewRequestId()
+		resp := run(t, requestID, true, filterPlugin)
+		require.Equal(t, http.StatusBadRequest, resp.Code)
+		verify(t, requestID, true)
+	})
+
+	t.Run("all error logs off still retains evidence", func(t *testing.T) {
+		requestID := common.NewRequestId()
+		resp := run(t, requestID, false, filterPlugin)
+		require.Equal(t, http.StatusBadRequest, resp.Code)
+		verify(t, requestID, false)
+	})
+}
+
+// A Responses WebSocket turn that an ingress plugin rejects keeps its
+// original bytes readable after the middleware has cleaned the request body
+// and the terminal event has been sent. Two turns on one connection must not
+// cross their request IDs or evidence.
+func TestResponsesWSRejectionRetainsEvidenceAfterCleanup(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	plugin, err := pluginruntime.DefaultRegistry.Register(wsPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pluginruntime.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"ws","name":"WS","plugin":"rp-ws","enabled":true,"global":true}]`,
+	}))
+	t.Cleanup(func() {
+		_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+	})
+	previousError := constant.ErrorLogEnabled
+	previousConsume := common.LogConsumeEnabled
+	t.Cleanup(func() { constant.ErrorLogEnabled, common.LogConsumeEnabled = previousError, previousConsume })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+
+	for _, errorLogEnabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("error log enabled=%t", errorLogEnabled), func(t *testing.T) {
+			constant.ErrorLogEnabled, common.LogConsumeEnabled = errorLogEnabled, false
+			fixture := newResponsesWSBillingTestWithHeaders(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+				for {
+					if _, _, err := ws.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}, http.Header{"Accept-Language": {i18n.LangEn}})
+			require.NoError(t, model.MigrateInterceptionStore())
+			require.NoError(t, model.DB.AutoMigrate(&model.AuditEventOutbox{}))
+			for _, input := range []string{"forbidden one", "forbidden two"} {
+				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"`+input+`"}`)))
+				event := readResponsesWSTestEvent(t, fixture.client)
+				assert.Equal(t, "error", event["type"])
+				assert.Equal(t, float64(http.StatusBadRequest), event["status"])
+				assert.Equal(t, "request_rejected", event["error"].(map[string]any)["code"])
+			}
+			fixture.closeAndWait(t)
+			for index, input := range []string{"forbidden one", "forbidden two"} {
+				requestID := fmt.Sprintf("responses-ws-billing-ws-%d", index)
+				var logCount int64
+				require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("request_id = ?", requestID).Count(&logCount).Error)
+				if errorLogEnabled {
+					assert.EqualValues(t, 1, logCount, "with error logging on each turn keeps one ordinary error log")
+				} else {
+					assert.Zero(t, logCount, "with error logging off no ordinary error log is written")
+				}
+				require.NoError(t, model.LOG_DB.Where("request_id = ?", requestID).Delete(&model.Log{}).Error)
+				page, err := model.QueryInterceptionLog(t.Context(), model.InterceptionQuery{ViewerRole: common.RoleRootUser, RequestID: requestID})
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1, "turn %d must retain its own decision after cleanup", index)
+				evidence, err := model.GetAuditEvidence(t.Context(), requestID, common.RoleRootUser)
+				require.NoError(t, err)
+				require.NotNil(t, evidence)
+				assert.Contains(t, string(evidence.Body), input)
+				assert.NotContains(t, string(evidence.Body), strings.Replace(input, " ", "x", 1))
+				assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(evidence.Body)), evidence.SHA256)
+				assert.True(t, evidence.BodyAvailable)
+			}
+		})
+	}
+}
+
+// An ingress observation hit that is followed by a validation failure before
+// any relayInfo exists still keeps its decision and original bytes.
+func TestIngressObservationSurvivesLaterValidationFailure(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, model.MigrateInterceptionStore())
+	require.NoError(t, db.AutoMigrate(&model.AuditEventOutbox{}))
+	user := &model.User{Username: "observe-ingress", AffCode: "observe-ingress", Group: "default"}
+	require.NoError(t, db.Create(user).Error)
+
+	previousConsume, previousError := common.LogConsumeEnabled, constant.ErrorLogEnabled
+	common.LogConsumeEnabled, constant.ErrorLogEnabled = true, true
+	t.Cleanup(func() { common.LogConsumeEnabled, constant.ErrorLogEnabled = previousConsume, previousError })
+	t.Setenv("REQUEST_CONTENT_LOG_ENABLED", "false")
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		request_plugin_setting.InstancesOption: `[{"id":"f1","name":"Filter","plugin":"request-filter","enabled":true,"global":true,"config":{"keywords":"malware","hitAction":"observe"}}]`,
+	}))
+	t.Cleanup(func() {
+		_ = config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"})
+	})
+
+	const original = `{"model":"gpt-x","messages":[{"role":"user","content":"describe malware behavior"}],"web_search_options":{"search_context_size":"invalid"}}`
+	requestID := common.NewRequestId()
+	engine := gin.New()
+	engine.Use(middleware.BodyStorageCleanup())
+	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Set("id", user.Id)
+		c.Set("username", user.Username)
+		c.Set(common.RequestIdKey, requestID)
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-x")
+	}, middleware.RequestLogDiagnostics(), func(c *gin.Context) {
+		_, _, ingressErr := requestplugin.Ingress(c, types.RelayFormatOpenAI)
+		require.Nil(t, ingressErr, "an observe hit is not a rejection")
+		// The relay's later validation fails before relayInfo is built; the
+		// ingress steps live only on the request context.
+		validationErr := types.NewErrorWithStatusCode(errors.New("invalid search_context_size"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+		service.RecordRelayErrorLog(c, 0, validationErr, nil)
+		c.Status(http.StatusBadRequest)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(original))
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	engine.ServeHTTP(resp, req)
+	require.Equal(t, http.StatusBadRequest, resp.Code)
+
+	page, err := model.QueryInterceptionLog(t.Context(), model.InterceptionQuery{ViewerRole: common.RoleRootUser, RequestID: requestID})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1, "the observation must survive the later validation failure")
+	assert.Equal(t, model.InterceptionKindKeywordObserved, page.Items[0].Kind)
+	require.NoError(t, db.Where("request_id = ?", requestID).Delete(&model.Log{}).Error)
+	evidence, err := model.GetAuditEvidence(t.Context(), requestID, common.RoleRootUser)
+	require.NoError(t, err)
+	require.NotNil(t, evidence)
+	assert.Equal(t, original, string(evidence.Body))
+	assert.True(t, evidence.BodyAvailable)
 }

@@ -23,4 +23,10 @@ func registerSecurityAuditRoutes(apiRouter *gin.RouterGroup) {
 	// The interception log shares the security-audit read permission and the
 	// existing access-token scope rule; it is not a separate export.
 	handlePermissionRoute(route, http.MethodGet, "/interceptions", authz.AuditRead, controller.GetSecurityAuditInterceptions)
+	handlePermissionRoute(route, http.MethodGet, "/interceptions/:id", authz.AuditRead, controller.GetSecurityAuditInterception)
+	// Retained evidence is root-only: it is read and deleted only through a
+	// browser session, and deletion requires a request-bound step-up proof.
+	evidence := route.Group("", middleware.RootAuth())
+	handleSessionPermissionRoute(evidence, http.MethodGet, "/evidence/:request_id", authz.AuditRead, controller.GetSecurityAuditEvidence)
+	handleSessionPermissionRoute(evidence, http.MethodDelete, "/evidence/:request_id", authz.AuditRead, controller.DeleteSecurityAuditEvidence)
 }
