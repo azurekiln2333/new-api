@@ -817,8 +817,17 @@ func (h *channelPoolGrantFaultHook) BeforeProcess(ctx context.Context, _ redis.C
 func (h *channelPoolGrantFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
 	if h.failCleanup.Load() {
 		switch cmd.Name() {
-		case "eval", "evalsha", "del", "zrem":
+		case "del", "zrem":
 			return errors.New("injected transient cleanup failure")
+		case "eval", "evalsha":
+			// The boot claim runs through the same client before admission.
+			// Only cleanup traffic targets a channel capacity owner; the node
+			// claim script must still succeed or admission never starts.
+			for _, arg := range cmd.Args() {
+				if key, ok := arg.(string); ok && strings.HasPrefix(key, "new-api:channel-capacity:") {
+					return errors.New("injected transient cleanup failure")
+				}
+			}
 		}
 	}
 	return nil

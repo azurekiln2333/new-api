@@ -41,7 +41,7 @@ local function capacityIdentity(member)
 end
 local function capacityAllowed(member)
   local current,boots,index,seen,node,boot=capacityIdentity(member)
-  if not current then return not string.sub(member,1,3)=='c1:' end
+  if not current then return string.sub(member,1,3)~='c1:' end
   local kind=redis.call('TYPE',current).ok
   if kind~='string' then return false end
   return redis.call('GET',current)==boot
