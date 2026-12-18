@@ -846,9 +846,9 @@ function renderModelsPage(
       }
       serverOrder = {
         ...serverOrder,
-        // A settings write publishes a new snapshot, exactly like an order
-        // write, so the next mutation carries that revision.
-        revision: 'alpha-default-v2',
+        // A settings write publishes a new snapshot that the server stamps, and
+        // the next mutation carries the revision the server returns here.
+        revision: `${request.revision}-settings`,
         items: serverOrder.items.map((item) =>
           item.entry_id === request.entry_id
             ? {
@@ -2897,7 +2897,7 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
       {
         model: 'model-alpha',
         group: 'default',
-        revision: 'alpha-default-v2',
+        revision: 'alpha-default-v1-settings',
         entry_ids: ['9007199254740995', '9007199254740993'],
       },
       expect.anything()
@@ -5771,7 +5771,9 @@ test.each([
       })
       act(() =>
         screen
-          .getByRole('button', { name: 'Expand Keys for ' + models[0].model })
+          .getByRole('button', {
+            name: `Expand Keys for ${models[0].model}`,
+          })
           .focus()
       )
       await user.tab()
@@ -5785,7 +5787,9 @@ test.each([
       expect(firstTooltip).toHaveTextContent(scenario.firstDay)
       act(() =>
         screen
-          .getByRole('button', { name: 'Expand Keys for ' + models[200].model })
+          .getByRole('button', {
+            name: `Expand Keys for ${models[200].model}`,
+          })
           .focus()
       )
       await user.tab()

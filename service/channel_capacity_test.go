@@ -1196,7 +1196,9 @@ type capacityRedisFaultHook struct {
 	holdZRem              atomic.Bool
 	// holdReleaseEval gates the first EVAL/EVALSHA owner-removal attempt. The
 	// dispatch retry deletes its exact owner with the pooled release script,
-	// which issues ZREM inside Lua, so a ZREM-only gate never observes it.
+	// which issues ZREM inside Lua, so a ZREM-only gate never observes it. The
+	// ticket-removal script also runs as EVAL but only names queue keys, so the
+	// gate matches the script that writes the channel capacity key.
 	holdReleaseEval atomic.Bool
 	failure         error
 	afterPipeline   func()
@@ -1204,11 +1206,20 @@ type capacityRedisFaultHook struct {
 	allowZRem       <-chan struct{}
 }
 
+func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
+	for _, arg := range cmd.Args() {
+		if key, ok := arg.(string); ok && strings.HasPrefix(key, "new-api:channel-capacity:") {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
 		return ctx, errors.New("pool release before-write failure")
 	}
-	if h.holdReleaseEval.CompareAndSwap(true, false) && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.holdReleaseEval.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd) && h.holdReleaseEval.CompareAndSwap(true, false) {
 		if h.zremBlocked != nil {
 			close(h.zremBlocked)
 		}
