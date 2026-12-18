@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/tokenkit"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -481,6 +482,153 @@ type invalidPromptMetadata struct {
 
 func (request invalidPromptMetadata) GetTokenCountMetaForEstimation() *types.TokenCountMeta {
 	return request.meta
+}
+
+func TestPromptReservationBoundsInlineMediaWithoutDroppingText(t *testing.T) {
+	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, false
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
+	for _, tc := range []struct {
+		name, body string
+		request    dto.Request
+		format     types.RelayFormat
+		inline     bool
+	}{
+		{"chat text resembling media", `{"messages":[{"role":"user","content":"data:image/png;base64,%s"}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, false},
+		{"responses text", `{"input":"%s"}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses, false},
+		{"chat image URL", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/%s","detail":"low"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, false},
+		{"chat inline image", `{"messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image_url","image_url":{"url":"data:image/png;base64,%s","detail":"low"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, true},
+		{"responses inline image", `{"input":[{"role":"user","content":[{"type":"input_text","text":"inspect"},{"type":"input_image","image_url":"data:image/png;base64,%s"}]}]}`, &dto.OpenAIResponsesRequest{}, types.RelayFormatOpenAIResponses, true},
+		{"chat inline audio", `{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"%s","format":"wav"}}]}]}`, &dto.GeneralOpenAIRequest{}, types.RelayFormatOpenAI, true},
+		{"Claude inline image", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"%s"}}]}]}`, &dto.ClaudeRequest{}, types.RelayFormatClaude, true},
+		{"Gemini inline image", `{"contents":[{"parts":[{"text":"inspect"},{"inlineData":{"mimeType":"image/png","data":"%s"}}]}]}`, &dto.GeminiChatRequest{}, types.RelayFormatGemini, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var smallReservation int
+			for _, size := range []int{64, 32_768} {
+				body := []byte(fmt.Sprintf(tc.body, strings.Repeat("a1B2", size/4)))
+				require.NoError(t, common.Unmarshal(body, tc.request))
+				c, info := promptBillingFixture(t, body, tc.request)
+				info.RelayFormat = tc.format
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+				exactMeta := tc.request.GetTokenCountMeta()
+				inlineBytes := 0
+				for _, file := range exactMeta.Files {
+					if file == nil || file.Source == nil || file.Source.IsURL() {
+						continue
+					}
+					rawData := file.Source.GetRawData()
+					if _, payload, ok := strings.Cut(rawData, ";base64,"); ok {
+						rawData = payload
+					}
+					inlineBytes += len(rawData)
+				}
+				reservation, meta, err := service.PrepareRequestTokenEstimate(c, info)
+				require.NoError(t, err)
+				exact, err := service.CountRequestToken(c, exactMeta, info)
+				require.NoError(t, err)
+				textMeta := *exactMeta
+				textMeta.Files = nil
+				textTokens, err := service.CountRequestToken(c, &textMeta, info)
+				require.NoError(t, err)
+				assert.Equal(t, len(body)-inlineBytes+3+exact-textTokens, reservation, "OpenAI BPE reserves one token per non-media byte")
+				assert.GreaterOrEqual(t, reservation, exact)
+				assert.Equal(t, exact, info.GetEstimatePromptTokens())
+				assert.Empty(t, meta.CombineText)
+				if size == 64 {
+					smallReservation = reservation
+				} else if tc.inline {
+					assert.Equal(t, smallReservation, reservation, "inline bytes never grow the text hold")
+				} else {
+					assert.Greater(t, reservation, smallReservation, "text and URLs remain in the hold")
+				}
+			}
+		})
+	}
+
+	t.Run("weighted estimator retains fourfold text bound", func(t *testing.T) {
+		const modelName = "claude-sonnet-4-6"
+		assert.NotEqual(t, tokenkit.FamilyOpenAI, tokenkit.ModelFamily(modelName))
+		text := strings.Repeat("@", 128)
+		weightedTextTokens := tokenkit.Count(modelName, text)
+		assert.Greater(t, weightedTextTokens, len(text), "the weighted estimator can exceed one token per text byte")
+		assert.LessOrEqual(t, weightedTextTokens, 4*len(text), "the fourfold text bound covers this weighted input")
+		var firstReservation int
+		for _, size := range []int{64, 32_768} {
+			payload := strings.Repeat("a1B2", size/4)
+			body := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":[{"type":"text","text":%q},{"type":"image_url","image_url":{"url":"data:image/png;base64,%s","detail":"low"}}]}]}`, text, payload))
+			request := &dto.GeneralOpenAIRequest{}
+			require.NoError(t, common.Unmarshal(body, request))
+			inlineMediaBytes := 0
+			for _, file := range request.GetTokenCountMeta().Files {
+				if file == nil || file.Source == nil || file.Source.IsURL() {
+					continue
+				}
+				rawData := file.Source.GetRawData()
+				if _, payload, ok := strings.Cut(rawData, ";base64,"); ok {
+					rawData = payload
+				}
+				inlineMediaBytes += len(rawData)
+			}
+			c, info := promptBillingFixture(t, body, request)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+			reservation, meta, err := service.PrepareRequestTokenEstimate(c, info)
+			require.NoError(t, err)
+			textMeta := *request.GetTokenCountMeta()
+			textMeta.Files = nil
+			textTokens, err := service.CountRequestToken(c, &textMeta, info)
+			require.NoError(t, err)
+			exact := info.GetEstimatePromptTokens()
+			assert.GreaterOrEqual(t, textTokens, weightedTextTokens)
+			assert.Equal(t, 4*(len(body)-inlineMediaBytes)+3+exact-textTokens, reservation,
+				"weighted text keeps a four-token-per-byte hold while inline media is priced separately")
+			assert.GreaterOrEqual(t, reservation, exact)
+			assert.Empty(t, meta.CombineText)
+			if firstReservation == 0 {
+				firstReservation = reservation
+			} else {
+				assert.Equal(t, firstReservation, reservation, "the weighted bound excludes only inline media")
+			}
+		}
+	})
+}
+
+func TestPrepareRequestTokenEstimateBoundsMalformedUTF8AndRepeatedText(t *testing.T) {
+	previousCount, previousMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, false
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = previousCount, previousMedia })
+	invalidText := string([]byte{0xff, 0xfe, 0x80})
+	for _, tc := range []struct {
+		name    string
+		body    []byte
+		request *dto.GeneralOpenAIRequest
+	}{
+		{
+			name:    "invalid UTF-8",
+			body:    []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"` + invalidText + `"}]}`),
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: invalidText}}},
+		},
+		{
+			name: "repeated message fields",
+			body: []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"first repeated prompt field"},{"role":"assistant","content":"second repeated prompt field"},{"role":"user","content":"third repeated prompt field"}]}`),
+			request: &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+				{Role: "user", Content: "first repeated prompt field"},
+				{Role: "assistant", Content: "second repeated prompt field"},
+				{Role: "user", Content: "third repeated prompt field"},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, info := promptBillingFixture(t, tc.body, tc.request)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "")
+			reservation, _, err := service.PrepareRequestTokenEstimate(c, info)
+			require.NoError(t, err)
+			exact, err := service.CountRequestToken(c, tc.request.GetTokenCountMeta(), info)
+			require.NoError(t, err)
+			assert.Equal(t, 4*len(tc.body)+3, reservation, "invalid UTF-8 replacement and every repeated message field keep the safety margin")
+			assert.GreaterOrEqual(t, reservation, exact)
+		})
+	}
 }
 
 func TestPrepareRequestBillingRejectsInvalidPromptBounds(t *testing.T) {

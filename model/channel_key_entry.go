@@ -2,6 +2,9 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -391,6 +394,16 @@ type projectChannelKeyEntriesKey struct{}
 // ProjectChannelKeyEntries for a bulk channel read.
 func WithBatchedChannelKeyEntries(ctx context.Context) context.Context {
 	return context.WithValue(ctx, projectChannelKeyEntriesKey{}, true)
+}
+
+// IsBatchedChannelKeyEntries reports whether ctx belongs to a bulk channel
+// read whose allocation projection is owned by the caller.
+func IsBatchedChannelKeyEntries(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	batched, _ := ctx.Value(projectChannelKeyEntriesKey{}).(bool)
+	return batched
 }
 func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 	var entry ChannelKeyEntry
@@ -798,35 +811,75 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 	return persistKeyEntries(tx, channel, entries, nil)
 }
 
-// ReadChannelKeyEntriesSnapshot reads current channel configuration and its
-// authoritative allocations together. The owning row lock fences allocation
-// writers on MySQL/PostgreSQL; SQLite keeps one read snapshot in the transaction.
-// Migrated reads never run reconciliation or publish routing/cache state.
 func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel, error) {
+	return readChannelKeyEntriesSnapshot(ctx, channelID, true)
+}
+
+// ReadChannelKeyEntriesForAdmission is read-only, including legacy channels.
+// Allocation migration belongs to startup or explicit management, not traffic.
+func ReadChannelKeyEntriesForAdmission(ctx context.Context, channelID int) (*Channel, error) {
+	return readChannelKeyEntriesSnapshot(ctx, channelID, false)
+}
+
+func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLegacy bool) (*Channel, error) {
 	if channelID <= 0 {
 		return nil, ErrChannelKeyEntryNotFound
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	projectionContext := WithBatchedChannelKeyEntries(ctx)
+	scope := dbWithContext(projectionContext).Session(&gorm.Session{Logger: logger.Discard})
 	var channel Channel
-	err := dbWithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		projectionContext := WithBatchedChannelKeyEntries(ctx)
-		scope := tx.Session(&gorm.Session{Context: projectionContext, Logger: logger.Discard})
-		if err := lockForUpdate(scope).Where("id = ?", channelID).First(&channel).Error; err != nil {
-			return err
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// SQLite's production DSN starts GORM transactions with BEGIN IMMEDIATE.
+		// Use optimistic autocommit reads so capacity admission never queues as
+		// a writer behind a channel edit. The revision/row comparison fences an
+		// allocation edit that overlaps the projection.
+		consistent := false
+		for range 3 {
+			var before, after Channel
+			if err := scope.Where("id = ?", channelID).First(&before).Error; err != nil {
+				return nil, err
+			}
+			entries, err := loadActiveChannelKeyEntries(scope, channelID)
+			if err != nil {
+				return nil, err
+			}
+			if err := scope.Where("id = ?", channelID).First(&after).Error; err != nil {
+				return nil, err
+			}
+			if !reflect.DeepEqual(before, after) {
+				continue
+			}
+			channel = before
+			if channel.ChannelInfo.KeyEntryRevision > 0 {
+				if err := channel.applyKeyEntryProjection(entries); err != nil {
+					return nil, err
+				}
+			}
+			consistent = true
+			break
 		}
-		if channel.ChannelInfo.KeyEntryRevision == 0 {
-			return nil
+		if !consistent {
+			return nil, ErrChannelKeyEntryRevisionStale
 		}
-		return ProjectChannelKeyEntries(scope, projectionContext, []*Channel{&channel}, false)
-	})
-	if err != nil {
-		return nil, err
+	} else {
+		// MVCC snapshot isolation reads the channel and authoritative Key rows
+		// consistently without SELECT ... FOR UPDATE blocking the traffic path.
+		if err := scope.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("id = ?", channelID).First(&channel).Error; err != nil {
+				return err
+			}
+			return ProjectChannelKeyEntries(tx, projectionContext, []*Channel{&channel}, false)
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}); err != nil {
+			return nil, err
+		}
 	}
-	// Only a legacy row needs the existing migration transaction, which reloads
-	// under its own lock before creating entries. Never migrate a stale snapshot.
 	if channel.ChannelInfo.KeyEntryRevision == 0 {
+		if !migrateLegacy {
+			return nil, ErrChannelAllocationsInactive
+		}
 		if err := ensureChannelKeyEntries(ctx, &channel); err != nil {
 			return nil, err
 		}
@@ -903,6 +956,42 @@ type ChannelAllocation struct {
 	MaxConcurrentRequests *int
 	Priority              *int64
 	Weight                *uint
+	// AuthorizationFingerprint fingerprints the fields that decide which
+	// upstream credential and traffic this allocation may carry. It stays
+	// stable across presentation and capacity edits so an established
+	// WebSocket pin keeps its credential while CAS still requires Revision.
+	AuthorizationFingerprint string
+}
+
+// EffectiveKeyAuthorizationModels normalizes a stored scope the way
+// Channel.KeyServesModel routes it: a nonempty list is always restricted
+// (including legacy all+models records), an empty allowlist serves nothing, and
+// only an empty all scope is unrestricted (nil). The result is sorted.
+func EffectiveKeyAuthorizationModels(scopeMode string, models []string) []string {
+	if scopeMode != "" && scopeMode != "all" && scopeMode != "allowlist" {
+		// Channel.KeyServesModel rejects unknown modes outright.
+		return []string{}
+	}
+	if len(models) == 0 && scopeMode != "allowlist" {
+		return nil
+	}
+	sorted := slices.Clone(models)
+	slices.Sort(sorted)
+	if len(sorted) == 0 {
+		return []string{}
+	}
+	return sorted
+}
+
+func channelAllocationAuthorizationFingerprint(entryID int64, key, scopeMode string, models []string, upstreamProtocol string, userID, status int) string {
+	effective := EffectiveKeyAuthorizationModels(scopeMode, models)
+	scope := "all"
+	if effective != nil {
+		scope = "allowlist"
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d",
+		entryID, ChannelKeyFingerprint(key), scope, strings.Join(effective, ","), upstreamProtocol, userID, status)))
+	return hex.EncodeToString(sum[:16])
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -920,22 +1009,41 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		return ChannelAllocation{}, false
 	}
 	entryID := channel.KeyEntryIDs[position]
+	status := common.ChannelStatusEnabled
+	if value, set := channel.ChannelInfo.MultiKeyStatusList[position]; set {
+		status = value
+	}
+	fingerprint := channelAllocationAuthorizationFingerprint(entryID, keys[position],
+		channelKeyScopeMode(channel, position), channelKeyModels(channel, position),
+		channel.KeyUpstreamProtocol(position), channel.ChannelInfo.MultiKeyUsers[position], status)
 	return ChannelAllocation{
-		ChannelID:             channel.Id,
-		EntryID:               entryID,
-		Position:              position,
-		Key:                   keys[position],
-		CredentialRef:         credentialRefFor(keys[position]),
-		Name:                  channel.KeyEntryNames[entryID],
-		Remark:                channel.KeyEntryRemarks[entryID],
-		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
-		Revision:              channel.KeyEntryRevisions[position],
-		AuthorizationEpoch:    channel.ChannelInfo.AuthorizationEpoch,
-		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
-		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
-		Priority:              channel.KeyEntryPriorities[entryID],
-		Weight:                channel.KeyEntryWeights[entryID],
+		ChannelID:                channel.Id,
+		EntryID:                  entryID,
+		Position:                 position,
+		Key:                      keys[position],
+		CredentialRef:            credentialRefFor(keys[position]),
+		Name:                     channel.KeyEntryNames[entryID],
+		Remark:                   channel.KeyEntryRemarks[entryID],
+		UserID:                   channel.ChannelInfo.MultiKeyUsers[position],
+		Revision:                 channel.KeyEntryRevisions[position],
+		AuthorizationEpoch:       channel.ChannelInfo.AuthorizationEpoch,
+		UpstreamProtocol:         channel.KeyUpstreamProtocol(position),
+		MaxConcurrentRequests:    channel.KeyEntryConcurrentRequests[entryID],
+		Priority:                 channel.KeyEntryPriorities[entryID],
+		Weight:                   channel.KeyEntryWeights[entryID],
+		AuthorizationFingerprint: fingerprint,
 	}, true
+}
+
+func channelKeyScopeMode(channel *Channel, position int) string {
+	if mode := channel.ChannelInfo.MultiKeyScopeModes[position]; mode != "" {
+		return mode
+	}
+	return "all"
+}
+
+func channelKeyModels(channel *Channel, position int) []string {
+	return channel.ChannelInfo.MultiKeyModels[position]
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the

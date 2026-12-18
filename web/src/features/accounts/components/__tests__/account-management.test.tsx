@@ -327,12 +327,14 @@ test('Codex primary and secondary windows show percentages while unsupported acc
       />
     )
   )
-  expect(
-    screen.getByRole('progressbar', { name: 'Primary window' })
-  ).toHaveAttribute('aria-valuenow', '12.5')
-  expect(
-    screen.getByRole('progressbar', { name: 'Secondary window' })
-  ).toHaveAttribute('aria-valuenow', '98')
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '12.5'
+  )
+  expect(screen.getByRole('progressbar', { name: '7d' })).toHaveAttribute(
+    'aria-valuenow',
+    '98'
+  )
   result.unmount()
   render(
     wrapper(<AccountUsageCell account={{ ...account, platform: 'gemini' }} />)

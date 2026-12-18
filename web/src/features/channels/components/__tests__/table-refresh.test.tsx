@@ -34,15 +34,29 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
+import { useEffect } from 'react'
 import { I18nextProvider } from 'react-i18next'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { api } from '@/lib/api'
+import { useModelKeyRouteOrder } from '@/features/models/hooks/use-model-key-route-order'
+import { modelKeyRouteQueryKeys } from '@/features/models/lib/query-keys'
+import { api, type ApiRequestConfig } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
-import type { Channel } from '../../types'
+import type {
+  Channel,
+  ChannelConcurrencyEntry,
+  MultiKeyStatusResponse,
+} from '../../types'
+import { ChannelConcurrencyCell } from '../channel-concurrency-context'
+import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelsTable } from '../channels-table'
+import { MultiKeyManageDialog } from '../dialogs/multi-key-manage-dialog'
+import { ChannelConcurrencySummary } from '../drawers/channel-concurrency-summary'
 import { ChannelDetailsDrawer } from '../drawers/channel-details-drawer'
 
 const i18n = createInstance()
@@ -86,10 +100,12 @@ function channel(name: string, id = 3, status = 1, hidden?: boolean): Channel {
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   localStorage.clear()
+  useAuthStore.getState().auth.reset()
 })
 
 afterEach(() => {
   cleanup()
+  useAuthStore.getState().auth.reset()
   localStorage.clear()
   clients.splice(0).forEach((client) => client.clear())
   vi.unstubAllGlobals()
@@ -701,3 +717,782 @@ it.each([
     release()
   }
 )
+
+function ManualConcurrencyView(props: {
+  ids: number[]
+  row?: Channel
+  withModelRoute?: boolean
+}) {
+  const { setConcurrencyIds, setConcurrencyVisible, setCurrentRow } =
+    useChannels()
+  useEffect(() => {
+    setConcurrencyIds(props.ids)
+    setConcurrencyVisible(true)
+    setCurrentRow(props.row ?? null)
+  }, [
+    props.ids,
+    props.row,
+    setConcurrencyIds,
+    setConcurrencyVisible,
+    setCurrentRow,
+  ])
+  return (
+    <>
+      <ChannelConcurrencyRefreshButton />
+      <ChannelConcurrencyCell channelId={props.ids[0] ?? null} />
+      <ChannelConcurrencySummary channelId={props.ids[0] ?? 0} />
+      {props.withModelRoute && <ManualModelRouteReading />}
+      {props.row && <MultiKeyManageDialog open onOpenChange={() => {}} />}
+    </>
+  )
+}
+
+function ManualModelRouteReading() {
+  const route = useModelKeyRouteOrder({
+    model: 'gpt-4o',
+    group: 'vip',
+    identity: {
+      userId: 1,
+      role: ROLE.SUPER_ADMIN,
+      canRead: true,
+      canWrite: true,
+    },
+    expanded: true,
+    visible: true,
+    available: true,
+    refreshInterval: 30_000,
+  })
+  return (
+    <output aria-label='Model route concurrency'>
+      {route.snapshot?.items[0]?.concurrency_current ?? 'unknown'}
+    </output>
+  )
+}
+
+function mountManualConcurrency(
+  props: Parameters<typeof ManualConcurrencyView>[0]
+) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const view = (value: typeof props) => (
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <ChannelsProvider>
+          <TooltipProvider>
+            <ManualConcurrencyView {...value} />
+          </TooltipProvider>
+        </ChannelsProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const rendered = render(view(props))
+  return {
+    client,
+    rerender: (value: typeof props) => rendered.rerender(view(value)),
+  }
+}
+
+function concurrencyEntries(
+  ids: string,
+  current: number | null,
+  shared: number | null | 'omitted' = current,
+  keys: ChannelConcurrencyEntry['keys'] = []
+): ChannelConcurrencyEntry[] {
+  return ids
+    .split(',')
+    .filter(Boolean)
+    .map((id) => ({
+      id: Number(id),
+      current,
+      limit: 5,
+      scope: 'cluster',
+      sample_time: 1000,
+      ...(shared === 'omitted' ? {} : { shared }),
+      keys,
+    }))
+}
+
+it('manual refresh batches all 201 visible channels, refreshes details and active model routes, and serializes duplicate clicks', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let current = 2
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (url: string, config?: ApiRequestConfig) => {
+      if (url === '/api/channel/concurrency') {
+        return {
+          data: {
+            success: true,
+            data: {
+              items: concurrencyEntries(String(config?.params?.ids), current),
+            },
+          },
+        }
+      }
+      if (url === '/api/channel/model_key_route/order') {
+        return {
+          data: {
+            success: true,
+            data: {
+              model: 'gpt-4o',
+              group: 'vip',
+              revision: 'r1',
+              items: [{ concurrency_current: current }],
+            },
+          },
+        }
+      }
+      throw new Error(`Unexpected read ${url}`)
+    })
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    await gate
+    return {
+      data: {
+        success: true,
+        data: { expired_owners: 1, retired_boot_owners: 2 },
+      },
+    }
+  })
+  const success = vi.spyOn(toast, 'success')
+  const ids = Array.from({ length: 201 }, (_, index) => index + 1)
+  const { client } = mountManualConcurrency({ ids, withModelRoute: true })
+  client.setQueryData(
+    modelKeyRouteQueryKeys.order('closed', 'vip', {
+      userId: 1,
+      role: ROLE.SUPER_ADMIN,
+      canRead: true,
+      canWrite: true,
+    }),
+    { items: [] }
+  )
+  await screen.findByText('2/5', { exact: true })
+  const refresh = screen.getByRole('button', { name: 'Refresh concurrency' })
+  await userEvent.setup().dblClick(refresh)
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(refresh).toHaveAttribute('aria-busy', 'true')
+  expect(refresh).toBeDisabled()
+  expect(success).not.toHaveBeenCalled()
+  current = 3
+  await act(async () => {
+    finish()
+    await gate
+  })
+  await waitFor(() => expect(refresh).toBeEnabled())
+  expect(refresh).toHaveAttribute('aria-busy', 'false')
+  expect(screen.getByText('3/5', { exact: true })).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Concurrency' })).toHaveTextContent(
+    '3 / 5'
+  )
+  expect(screen.getByLabelText('Model route concurrency')).toHaveTextContent(
+    '3'
+  )
+  expect(success).toHaveBeenCalledWith('Concurrency refreshed')
+  const batches = get.mock.calls.filter(
+    ([url]) => url === '/api/channel/concurrency'
+  )
+  expect(
+    batches.map(
+      ([, config]) =>
+        String((config as ApiRequestConfig | undefined)?.params?.ids).split(',')
+          .length
+    )
+  ).toEqual([200, 1, 200, 1])
+  expect(
+    get.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(2)
+})
+
+it.each(['partial failure', 'transport failure', 'unknown sample'])(
+  'manual refresh does not announce success or manufacture zero after %s',
+  async (failure) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    let current: number | null = 2
+    const get = vi
+      .spyOn(api, 'get')
+      .mockImplementation(
+        async (_url, config: ApiRequestConfig | undefined) => ({
+          data: {
+            success: true,
+            data: {
+              items: concurrencyEntries(String(config?.params?.ids), current),
+            },
+          },
+        })
+      )
+    vi.spyOn(api, 'post').mockImplementation(async () => {
+      if (failure === 'transport failure') {
+        throw new Error('Coordinator unavailable')
+      }
+      if (failure === 'partial failure') {
+        return {
+          data: {
+            success: false,
+            message: 'Incomplete owner scan',
+            data: { expired_owners: 4, retired_boot_owners: 0 },
+          },
+        }
+      }
+      current = null
+      return {
+        data: {
+          success: true,
+          data: { expired_owners: 0, retired_boot_owners: 0 },
+        },
+      }
+    })
+    const success = vi.spyOn(toast, 'success')
+    const error = vi.spyOn(toast, 'error')
+    mountManualConcurrency({ ids: [3] })
+    await screen.findByText('2/5', { exact: true })
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Refresh concurrency' }))
+    await waitFor(() => expect(error).toHaveBeenCalled())
+    expect(success).not.toHaveBeenCalled()
+    expect(screen.queryByText('0/5', { exact: true })).not.toBeInTheDocument()
+    if (failure !== 'unknown sample') {
+      expect(screen.getByText('2/5', { exact: true })).toBeVisible()
+      expect(get).toHaveBeenCalledTimes(1)
+    } else {
+      expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
+    }
+    expect(
+      screen.getByRole('button', { name: 'Refresh concurrency' })
+    ).toBeEnabled()
+  }
+)
+
+it.each([
+  { role: ROLE.USER, operate: true },
+  { role: ROLE.ADMIN, operate: false },
+])(
+  'manual refresh cannot run with role $role and operate $operate',
+  async ({ role, operate }) => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'viewer',
+      role,
+      permissions: { admin_permissions: { channel: { operate } } },
+    })
+    const post = vi.spyOn(api, 'post')
+    mountManualConcurrency({ ids: [] })
+    const refresh = screen.getByRole('button', { name: 'Refresh concurrency' })
+    expect(refresh).toBeDisabled()
+    await userEvent.setup().click(refresh)
+    expect(post).not.toHaveBeenCalled()
+  }
+)
+
+it('late POST completion after actor change is aborted without new samples or feedback', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    await gate
+    return {
+      data: {
+        success: true,
+        data: { expired_owners: 1, retired_boot_owners: 0 },
+      },
+    }
+  })
+  const get = vi.spyOn(api, 'get')
+  const success = vi.spyOn(toast, 'success')
+  const error = vi.spyOn(toast, 'error')
+  mountManualConcurrency({ ids: [] })
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Refresh concurrency' }))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  const signal = post.mock.calls[0][2]?.signal
+  act(() => useAuthStore.getState().auth.reset())
+  expect(signal?.aborted).toBe(true)
+  await act(async () => {
+    finish()
+    await gate
+  })
+  expect(get).not.toHaveBeenCalled()
+  expect(success).not.toHaveBeenCalled()
+  expect(error).not.toHaveBeenCalled()
+})
+
+const refreshTestRow = (id = 7) => ({
+  ...channel('keys', id),
+  channel_info: {
+    is_multi_key: true,
+    multi_key_size: 2,
+    multi_key_polling_index: 0,
+    multi_key_mode: 'random' as const,
+  },
+})
+
+it.each([
+  { name: 'a null shared count with no Keys', shared: null, keys: [] },
+  {
+    name: 'Key samples without a shared count',
+    shared: 'omitted' as const,
+    keys: [{ id: '701', current: 1, limit: 3, pool: 'key' as const }],
+  },
+  {
+    name: 'an unavailable Key current count',
+    shared: 0,
+    keys: [
+      { id: '701', current: null, limit: null, pool: 'unlimited' as const },
+    ],
+  },
+])(
+  'manual refresh rejects $name rather than reporting a complete sample',
+  async ({ shared, keys }) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    const get = vi
+      .spyOn(api, 'get')
+      .mockImplementation(
+        async (_url, config: ApiRequestConfig | undefined) => ({
+          data: {
+            success: true,
+            data: {
+              items: concurrencyEntries(
+                String(config?.params?.ids),
+                1,
+                shared,
+                keys
+              ),
+            },
+          },
+        })
+      )
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { expired_owners: 0, retired_boot_owners: 0 },
+      },
+    })
+    const success = vi.spyOn(toast, 'success')
+    const error = vi.spyOn(toast, 'error')
+    mountManualConcurrency({ ids: [3] })
+    await screen.findByText('1/5', { exact: true })
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Refresh concurrency' }))
+    await waitFor(() => expect(error).toHaveBeenCalled())
+    expect(success).not.toHaveBeenCalled()
+    expect(screen.queryByText('0/5', { exact: true })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Refresh concurrency' })
+    ).toBeEnabled()
+    expect(get).toHaveBeenCalledTimes(2)
+  }
+)
+
+it('manual refresh keeps a genuine zero shared count and accepts a complete empty Key sample', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const get = vi
+    .spyOn(api, 'get')
+    .mockImplementation(async (_url, config: ApiRequestConfig | undefined) => ({
+      data: {
+        success: true,
+        data: {
+          items: concurrencyEntries(String(config?.params?.ids), 1, 0, []),
+        },
+      },
+    }))
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { expired_owners: 0, retired_boot_owners: 0 },
+    },
+  })
+  const success = vi.spyOn(toast, 'success')
+  const error = vi.spyOn(toast, 'error')
+  mountManualConcurrency({ ids: [3] })
+  await screen.findByText('1/5', { exact: true })
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Refresh concurrency' }))
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Concurrency refreshed')
+  )
+  expect(error).not.toHaveBeenCalled()
+  expect(get).toHaveBeenCalledTimes(2)
+})
+
+it('manual refresh waits for the same channel Key status and announces success after the page is reloaded', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let statusCalls = 0
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const row = refreshTestRow()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, body, config) => {
+      if (url === '/api/channel/concurrency/refresh') {
+        return {
+          data: {
+            success: true,
+            data: { expired_owners: 1, retired_boot_owners: 0 },
+          },
+        }
+      }
+      const request = body as {
+        action: string
+        page: number
+        page_size: number
+      }
+      expect(request.action).toBe('get_key_status')
+      statusCalls++
+      if (statusCalls === 2) await gate
+      expect(config?.signal).toBeInstanceOf(AbortSignal)
+      const name = statusCalls === 1 ? 'Before refresh' : 'After refresh'
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: [{ id: '701', index: 0, rev: 1, status: 1, name }],
+            total: 1,
+            total_pages: 1,
+            page: request.page,
+            page_size: request.page_size,
+            enabled_count: 1,
+          },
+        },
+      }
+    })
+  const success = vi.spyOn(toast, 'success')
+  mountManualConcurrency({ ids: [], row })
+  const dialog = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  await within(dialog).findByText('Before refresh')
+  await userEvent
+    .setup()
+    .click(within(dialog).getByRole('button', { name: 'Refresh concurrency' }))
+  await waitFor(() => expect(statusCalls).toBe(2))
+  expect(success).not.toHaveBeenCalled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Refresh concurrency' })
+  ).toBeDisabled()
+  await act(async () => {
+    finish()
+    await gate
+  })
+  expect(await within(dialog).findByText('After refresh')).toBeVisible()
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Concurrency refreshed')
+  )
+  const statusCallsMade = post.mock.calls.filter(
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
+  )
+  expect(
+    statusCallsMade.map(([, body]) => {
+      const request = body as {
+        channel_id: number
+        page: number
+        page_size: number
+      }
+      return {
+        channel_id: request.channel_id,
+        page: request.page,
+        page_size: request.page_size,
+      }
+    })
+  ).toEqual([
+    { channel_id: 7, page: 1, page_size: 10 },
+    { channel_id: 7, page: 1, page_size: 10 },
+  ])
+  expect(clients.at(-1)?.isFetching()).toBe(0)
+})
+
+it('manual refresh cancels the old channel Key status and waits for the newly selected channel', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let statusCalls = 0
+  let finish!: () => void
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (url, body, config) => {
+      if (url === '/api/channel/concurrency/refresh') {
+        return {
+          data: {
+            success: true,
+            data: { expired_owners: 1, retired_boot_owners: 0 },
+          },
+        }
+      }
+      const request = body as {
+        action: string
+        channel_id: number
+        page: number
+        page_size: number
+      }
+      expect(request.action).toBe('get_key_status')
+      statusCalls++
+      if (statusCalls === 2) await gate
+      expect(config?.signal).toBeInstanceOf(AbortSignal)
+      let name = statusCalls === 1 ? 'Before refresh' : 'Stale channel seven'
+      if (request.channel_id === 8) name = 'Channel eight'
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: [
+              {
+                id: `${request.channel_id}01`,
+                index: 0,
+                rev: 1,
+                status: 1,
+                name,
+              },
+            ],
+            total: 1,
+            total_pages: 1,
+            page: request.page,
+            page_size: request.page_size,
+            enabled_count: 1,
+          },
+        },
+      }
+    })
+  const success = vi.spyOn(toast, 'success')
+  const { rerender } = mountManualConcurrency({
+    ids: [],
+    row: refreshTestRow(7),
+  })
+  const dialog = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  await within(dialog).findByText('Before refresh')
+  await userEvent
+    .setup()
+    .click(within(dialog).getByRole('button', { name: 'Refresh concurrency' }))
+  await waitFor(() => expect(statusCalls).toBe(2))
+  const statusRequests = post.mock.calls.filter(
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
+  )
+  const supersededSignal = statusRequests[1][2]?.signal
+  expect(supersededSignal?.aborted).toBe(false)
+
+  rerender({ ids: [], row: refreshTestRow(8) })
+  await waitFor(() => expect(supersededSignal?.aborted).toBe(true))
+  await act(async () => {
+    finish()
+    await gate
+  })
+  expect(await within(dialog).findByText('Channel eight')).toBeVisible()
+  expect(
+    within(dialog).queryByText('Stale channel seven')
+  ).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Concurrency refreshed')
+  )
+  const finalStatusRequests = post.mock.calls.filter(
+    ([, body]) => (body as { action: string }).action === 'get_key_status'
+  )
+  expect(
+    finalStatusRequests.map(
+      ([, body]) => (body as { channel_id: number }).channel_id
+    )
+  ).toEqual([7, 7, 8, 8])
+})
+
+it('multi-Key status refresh after session change uses the new session and ignores the old response', async () => {
+  const user = { id: 1, username: 'root', role: ROLE.SUPER_ADMIN }
+  const session = (sid: string) => ({
+    sid,
+    current: true,
+    login_method: 'password',
+    ip: '127.0.0.1',
+    user_agent: 'test',
+    created_at: 1,
+    last_active_at: 1,
+    expires_at: 100,
+  })
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'first-token',
+    token_type: 'Bearer',
+    access_expires_at: 100,
+    user,
+    session: session('session-a'),
+  })
+  let finishOld!: (response: { data: MultiKeyStatusResponse }) => void
+  const oldResponse = new Promise<{ data: MultiKeyStatusResponse }>(
+    (resolve) => {
+      finishOld = resolve
+    }
+  )
+  let statusCalls = 0
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (_url, body, config) => {
+      expect((body as { action: string }).action).toBe('get_key_status')
+      statusCalls++
+      if (statusCalls === 1) return oldResponse
+      expect(config?.signal?.aborted).toBe(false)
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: [
+              { id: '701', index: 0, rev: 1, status: 1, name: 'Session B key' },
+            ],
+            total: 1,
+            total_pages: 1,
+            page: 1,
+            page_size: 10,
+            enabled_count: 1,
+          },
+        },
+      }
+    })
+  const { client } = mountManualConcurrency({ ids: [], row: refreshTestRow() })
+  const dialog = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  await waitFor(() => expect(statusCalls).toBe(1))
+  const oldSignal = post.mock.calls[0][2]?.signal
+  act(() =>
+    useAuthStore.getState().auth.setBundle({
+      access_token: 'second-token',
+      token_type: 'Bearer',
+      access_expires_at: 100,
+      user,
+      session: session('session-b'),
+    })
+  )
+  await waitFor(() => expect(statusCalls).toBe(2))
+  expect(oldSignal?.aborted).toBe(true)
+  expect(await within(dialog).findByText('Session B key')).toBeVisible()
+  await act(async () => {
+    finishOld({
+      data: {
+        success: true,
+        data: {
+          keys: [
+            {
+              id: '701',
+              index: 0,
+              rev: 1,
+              status: 1,
+              name: 'Stale session A key',
+            },
+          ],
+          total: 1,
+          total_pages: 1,
+          page: 1,
+          page_size: 10,
+          enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
+        },
+      },
+    })
+    await oldResponse
+  })
+  expect(
+    within(dialog).queryByText('Stale session A key')
+  ).not.toBeInTheDocument()
+  expect(within(dialog).getByText('Session B key')).toBeVisible()
+  expect(within(dialog).queryByText('Loading...')).not.toBeInTheDocument()
+  expect(client.isFetching()).toBe(0)
+})
+
+it('revoking channel operation permission cancels Key status loading', async () => {
+  const user = {
+    id: 2,
+    username: 'operator',
+    role: ROLE.ADMIN,
+    permissions: { admin_permissions: { channel: { operate: true } } },
+  }
+  const session = {
+    sid: 'operator-session',
+    current: true,
+    login_method: 'password',
+    ip: '127.0.0.1',
+    user_agent: 'test',
+    created_at: 1,
+    last_active_at: 1,
+    expires_at: 100,
+  }
+  useAuthStore.getState().auth.setBundle({
+    access_token: 'operator-token',
+    token_type: 'Bearer',
+    access_expires_at: 100,
+    user,
+    session,
+  })
+  let finish!: (response: { data: MultiKeyStatusResponse }) => void
+  const pending = new Promise<{ data: MultiKeyStatusResponse }>((resolve) => {
+    finish = resolve
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => pending)
+  const { client } = mountManualConcurrency({ ids: [], row: refreshTestRow() })
+  const dialog = await screen.findByRole('dialog', {
+    name: /Multi-Key Management/,
+  })
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  const signal = post.mock.calls[0][2]?.signal
+  act(() =>
+    useAuthStore.getState().auth.setBundle({
+      access_token: 'revoked-token',
+      token_type: 'Bearer',
+      access_expires_at: 100,
+      user: {
+        ...user,
+        permissions: { admin_permissions: { channel: { operate: false } } },
+      },
+      session,
+    })
+  )
+  await waitFor(() => expect(signal?.aborted).toBe(true))
+  expect(within(dialog).queryByText('Loading...')).not.toBeInTheDocument()
+  expect(
+    within(dialog).getByRole('button', { name: 'Refresh concurrency' })
+  ).toBeDisabled()
+  expect(post).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    finish({
+      data: {
+        success: true,
+        data: {
+          keys: [{ id: '701', index: 0, rev: 1, status: 1 }],
+          total: 1,
+          total_pages: 1,
+          page: 1,
+          page_size: 10,
+          enabled_count: 1,
+          manual_disabled_count: 0,
+          auto_disabled_count: 0,
+        },
+      },
+    })
+    await pending
+  })
+  expect(client.isFetching()).toBe(0)
+  expect(within(dialog).queryByRole('row')).not.toBeInTheDocument()
+})

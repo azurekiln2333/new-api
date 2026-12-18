@@ -28,6 +28,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -392,9 +393,15 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 						first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 						require.Nil(t, apiErr, "SQL pending is advisory even when the old boot never reported drained")
 						t.Cleanup(first.Release)
-						var participant model.ChannelCapacityParticipant
-						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).First(&participant).Error)
-						assert.True(t, participant.Active, "the admitted boot remains visible while pending")
+						// A participant row is durable policy metadata, so the traffic
+						// path must never write it: P0 admission stays off the SQL row
+						// lock and does not resurrect a drained boot.
+						var participants int64
+						require.NoError(t, database.Model(&model.ChannelCapacityParticipant{}).Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).Count(&participants).Error)
+						assert.Zero(t, participants, "admission must not create a durable participant row")
+						var pending model.ChannelCapacityParticipant
+						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, "dead-boot-hotfix").First(&pending).Error)
+						assert.True(t, pending.Active, "the retired boot row stays visible for the administrator")
 						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 						defer cancel()
 						admission := NewChannelDiagnosticAdmission(ctx, 1)
@@ -1215,6 +1222,17 @@ func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
 	return false
 }
 
+// isOwnerRemoval recognises every command that can remove a channel capacity
+// owner: a plain ZREM and the release script, which runs ZREM inside Lua. The
+// capacity files release owners with the script so the boot-scoped owner index
+// stays consistent, so a ZREM-only gate would never observe a release.
+func (h *capacityRedisFaultHook) isOwnerRemoval(cmd redis.Cmder) bool {
+	if cmd.Name() == "zrem" {
+		return true
+	}
+	return (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd)
+}
+
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
 		return ctx, errors.New("pool release before-write failure")
@@ -1225,7 +1243,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 		}
 		<-h.allowZRem
 	}
-	if cmd.Name() == "zrem" {
+	if h.isOwnerRemoval(cmd) {
 		if h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
 				h.holdZRem.Store(true)
@@ -1252,7 +1270,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 }
 
 func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
-	if cmd.Name() == "zrem" {
+	if h.isOwnerRemoval(cmd) {
 		if h.afterZRem.CompareAndSwap(true, false) {
 			if h.holdAfterZRem.Load() {
 				h.holdZRem.Store(true)
@@ -1260,7 +1278,7 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 			return context.DeadlineExceeded
 		}
 	}
-	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd) {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -2807,10 +2825,23 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	queueKey := "new-api:channel-wait:pool:91001:42"
 	globalKey := "new-api:channel-wait:active"
 
+	// Owners are boot-identified c1 members. Each owner's node fence must name
+	// its own boot, so use one node per boot.
+	bootA, bootB := uuid.NewString(), uuid.NewString()
+	const nodeA, nodeB = "aaaa0001", "aaaa0002"
+	ownerFor := func(node, boot string, entryID int) string {
+		return "c1:" + node + ":" + boot + ":" + uuid.NewString() + "|" + fmt.Sprint(entryID)
+	}
+	currentA, _, _, _ := channelCapacityNodeKeys(nodeA, bootA)
+	currentB, _, _, _ := channelCapacityNodeKeys(nodeB, bootB)
+	require.NoError(t, client.Set(ctx, currentA, bootA, 0).Err())
+	require.NoError(t, client.Set(ctx, currentB, bootB, 0).Err())
+	ownerA, ownerB := ownerFor(nodeA, bootA, 42), ownerFor(nodeB, bootB, 42)
+
 	// 1. Live unlimited lease in totalKey must NEVER cause -2 (503) when the
 	// pool switches to limited.
-	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: "old-unlimited|42"}).Err())
-	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-1|42", int64(30000)).Int()
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: ownerA}).Err())
+	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerB, int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, admitted, "active unlimited lease in totalKey must not reject limited pool admission with -2")
 
@@ -2818,19 +2849,19 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// ahead even when pool capacity is not yet full.
 	require.NoError(t, client.ZAdd(ctx, queueKey, &redis.Z{Score: 1, Member: "ticket-1"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
-	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-2|42", int64(30000)).Int()
+	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerFor(nodeB, bootB, 43), int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, cut, "newcomer must not cut ahead of a live queued waiter in KEYS[3]/KEYS[4]")
 
 	// 3. channelPoolRenewScript must check KEYS[3] (control hash), never KEYS[2]
 	// (pool ZSET), so renewal succeeds without WRONGTYPE and still stops when
 	// the boot is explicitly retired on controlKey.
-	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, renewed, "active pool lease renewal must succeed without WRONGTYPE")
 
-	require.NoError(t, client.HSet(ctx, controlKey, "retired:boot-a", "1").Err())
-	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	require.NoError(t, client.HSet(ctx, controlKey, "retired:"+bootB, "1").Err())
+	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, fenced, "retired boot in controlKey must fence renewal")
 
@@ -2843,7 +2874,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
 	res, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, res, "queued limited grant must succeed")
@@ -2851,7 +2882,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// Replay the same receipt -> must confirm {1, 0} by inspecting poolKey (KEYS[i+1]).
 	replayed, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, replayed, "limited grant receipt replay must confirm live poolKey member")
@@ -2863,17 +2894,89 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, unlimQueue, &redis.Z{Score: 2, Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
+	unlimOwner := ownerFor(nodeB, bootB, 0)
 	unlimRes, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimRes, "unlimited queued grant must succeed even when totalKey has live members")
 
 	unlimReplay, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimReplay, "unlimited grant receipt replay must confirm live totalKey member")
+}
+
+// TestChannelCapacityRedisLeaseRenewsAcrossOldTTL proves that a healthy peer
+// lease keeps its exact score while renewing across the original 30s TTL, so
+// the manual refresh never mistakes a live gateway for a dead one.
+func TestChannelCapacityRedisLeaseRenewsAcrossOldTTL(t *testing.T) {
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), DB: 14, MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	previousRedis, previousClient, previousNodeName := common.RedisEnabled, common.RDB, common.NodeName
+	common.RedisEnabled, common.RDB = true, client
+	common.NodeName = fmt.Sprintf("refresh-renewal-%d", now.UnixNano())
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB, common.NodeName = previousRedis, previousClient, previousNodeName
+	})
+	require.NoError(t, i18n.Init())
+	channelID := int(now.UnixNano()%1_000_000) + 770_000
+	require.NoError(t, InitChannelCapacityNode(t.Context()))
+	node := channelCapacityNodeHex()
+	boot := channelPoolPolicies.bootID
+	current, boots, seen, owners := channelCapacityNodeKeys(node, boot)
+	capacityKey := channelCapacityKey(channelID)
+	nodeSet := channelCapacityNodePrefix + node + ":set:" + capacityKey + ":owners"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		require.NoError(t, client.Del(ctx, current, boots, seen, owners, channelCapacityNodeSetsKey(node), nodeSet).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacityNodesKey, node).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacitySetsKey, capacityKey).Err())
+	})
+	key := channelCapacityKey(channelID)
+	settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)}
+	lease, apiErr := AcquireChannelCapacity(t.Context(), channelID, settings)
+	require.Nil(t, apiErr)
+	owner := lease.owner
+	require.NotEmpty(t, owner)
+	t.Cleanup(func() {
+		require.NoError(t, client.Del(context.Background(), key, channelCapacityMarkerKey(channelID)).Err())
+	})
+	t.Cleanup(func() {
+		lease.Release()
+		require.NoError(t, ShutdownChannelCapacityNode(context.Background()))
+	})
+	initial, err := client.ZScore(t.Context(), key, owner).Result()
+	require.NoError(t, err)
+	assert.Greater(t, initial, float64(now.UnixMilli()), "the fresh owner must expire after the simulated clock")
+	for step := range 3 {
+		elapsed := time.Duration(step+1) * channelCapacityLeaseTTL / 2
+		server.FastForward(channelCapacityLeaseTTL / 2)
+		server.SetTime(now.Add(elapsed))
+		before, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err, "step %d: the healthy owner must still exist before renewal", step)
+		require.True(t, lease.renew(), "step %d: a healthy peer renews through the old TTL boundary", step)
+		renewed, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err)
+		assert.Greater(t, renewed, before, "step %d: renewal extends the same owner score", step)
+		result, err := ReconcileChannelCapacity(t.Context())
+		require.NoError(t, err, "shared reconciliation must preserve the healthy renewed lease at step %d", step)
+		assert.Zero(t, result.ExpiredOwners)
+		assert.Zero(t, result.RetiredBootOwners)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), key, owner).Val(), "manual reconciliation does not rewrite a healthy owner score")
+		indexTuple, err := common.Marshal([]string{key, owner})
+		require.NoError(t, err)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), owners, string(indexTuple)).Val(), "the owner index renews with the live lease")
+		assert.Equal(t, renewed, client.ZScore(t.Context(), nodeSet, owner).Val(), "the node-set index renews with the live lease")
+		assert.Equal(t, boot, client.Get(t.Context(), current).Val(), "refresh keeps the current healthy boot fence")
+	}
+	limit := int64(channelCapacityLeaseTTL / time.Millisecond)
+	assert.Greater(t, client.ZScore(t.Context(), key, owner).Val(), initial+float64(limit), "the renewed score passed the original TTL")
+	assert.Equal(t, []string{owner}, client.ZRange(t.Context(), key, 0, -1).Val(), "healthy owner records stay exact")
 }

@@ -67,6 +67,7 @@ import {
   handleUpdateAllBalances,
 } from '../lib'
 import type { ChannelSortBy } from '../types'
+import { ChannelConcurrencyRefreshButton } from './channel-concurrency-refresh-button'
 import { ChannelSortControl } from './channel-priority-controls'
 import { useChannels } from './channels-provider'
 
@@ -158,6 +159,8 @@ export function ChannelsPrimaryButtons() {
             })
           }}
         />
+
+        <ChannelConcurrencyRefreshButton />
 
         {/* Create Channel */}
         <Tooltip>

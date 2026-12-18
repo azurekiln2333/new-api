@@ -2009,7 +2009,14 @@ func TestChannelCapacityFailover(t *testing.T) {
 		require.NotNil(t, lease)
 		defer lease.Release()
 		assert.Equal(t, channel.Id, got.Id)
-		assert.Equal(t, int32(1), channelReads.Load(), "only admission's authoritative policy read is needed")
+		// SQLite reads the channel before and after the Key projection because a
+		// BEGIN IMMEDIATE writer can interleave; every locking database reads it
+		// once inside the repeatable-read transaction.
+		expectedReads := int32(1)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			expectedReads = 2
+		}
+		assert.Equal(t, expectedReads, channelReads.Load(), "admission performs only its own authoritative policy read")
 		current, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		assert.Equal(t, selected, current)
 		for _, changed := range []string{"revision", "credential"} {

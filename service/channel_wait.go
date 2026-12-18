@@ -818,14 +818,17 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 	// individual Lua commands remain atomic across independent gateways.
 	ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
 	defer cancel()
+	// Waiters are a Redis-only path. Claim this boot before any acquisition so
+	// a boot-scoped rejection is a real supersession, not a missing fence.
+	claimErr := ensureChannelCapacityNodeClaimed(ctx, c.client)
 	pipe := c.client.Pipeline()
 	commands := make([]*redis.Cmd, len(c.entries))
 	owners := make([]string, len(c.entries))
 	for i, entry := range c.entries {
-		if entry.ctx.Err() != nil {
+		if entry.ctx.Err() != nil || claimErr != nil {
 			continue
 		}
-		owners[i] = uuid.NewString()
+		owners[i] = channelCapacityOwner(0)
 		keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID), channelWaitGrantKey(owners[i])}
 		args := []any{entry.id, owners[i], channelCapacityLeaseTTL.Milliseconds(), channelWaitNotifications}
 		for _, candidate := range entry.candidates {
@@ -851,10 +854,15 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 		var apiErr *types.NewAPIError
 		var result []int64
 		var err error
+		if eachClaimErr := claimErr; eachClaimErr != nil {
+			failure.errorClass = channelCapacityRedisErrorClass(eachClaimErr)
+			apiErr = channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+		}
 		if commands[i] != nil {
 			result, err = commands[i].Int64Slice()
 		}
 		switch {
+		case apiErr != nil:
 		case commands[i] == nil:
 			apiErr = channelWaitContextError(entry.ctx)
 		case err != nil || len(result) != 2:
@@ -894,18 +902,11 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 			keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
 			for _, candidate := range entry.candidates {
 				keys = append(keys, channelWaitQueueKey(candidate.ChannelID))
-			}
-			// The acquire script may have committed a pool owner, probe, receipt
-			// or queue removal before its reply was lost. Remove only this
-			// generated owner and ticket; never replay admission.
-			if err != nil {
-				for _, candidate := range entry.candidates {
-					member := owners[i]
-					if member == "" {
-						continue
-					}
-					cleanup.ZRem(context.Background(), channelCapacityKey(candidate.ChannelID), member)
-					cleanup.Eval(context.Background(), channelWaitProbeLua, []string{channelWaitBusyKey(candidate.ChannelID)}, member, "release", channelWaitNotifications)
+				if owners[i] != "" {
+					// Ambiguous pipeline writes may have granted a lease. Remove
+					// only this generated owner, including its probe handle.
+					cleanup.Eval(context.Background(), channelCapacityOwnerLua+`return capacityRemove(KEYS[1],ARGV[1])`, []string{channelCapacityKey(candidate.ChannelID)}, owners[i])
+					cleanup.Eval(context.Background(), channelWaitProbeLua, []string{channelWaitBusyKey(candidate.ChannelID)}, owners[i], "release", channelWaitNotifications)
 				}
 			}
 			cleanup.Eval(context.Background(), channelWaitRemoveLua, keys, entry.id, channelWaitNotifications)
@@ -1031,7 +1032,7 @@ func clearQueuedDispatch(ctx context.Context, client *redis.Client, keys []strin
 		return firstErr
 	}
 	for _, channelID := range channelIDs {
-		if err := client.ZRem(ctx, channelCapacityKey(channelID), owner).Err(); err != nil && firstErr == nil {
+		if err := channelCapacityReleaseScript.Run(ctx, client, []string{channelCapacityKey(channelID)}, owner).Err(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		if _, err := channelWaitProbeScript.Run(ctx, client, []string{channelWaitBusyKey(channelID)}, owner, "release", channelWaitNotifications).Result(); err != nil && firstErr == nil {
@@ -1314,9 +1315,10 @@ return 1
 
 var channelWaitRemoveScript = redis.NewScript(channelWaitRemoveLua)
 
-const channelWaitAcquireLua = `
+const channelWaitAcquireLua = channelCapacityOwnerLua + `
 local clock = redis.call('TIME')
 local now = clock[1]*1000 + math.floor(clock[2]/1000)
+if not capacityAllowed(ARGV[2]) then return {-2,0} end
 -- Pipeline retries may repeat a grant after its queue ticket was removed.
 -- The receipt only confirms that same live owner; it never renews ownership.
 local receipt = redis.call('HMGET',KEYS[3],'owner','index','probe')
@@ -1347,12 +1349,11 @@ for i=4,#KEYS,3 do
     local gate = redis.call('HMGET',KEYS[i+2],'until','probe_until')
     local busyUntil = tonumber(gate[1]) or 0
     local probeUntil = tonumber(gate[2]) or 0
-    redis.call('ZREMRANGEBYSCORE',KEYS[i+1],'-inf',now)
+    capacityReap(KEYS[i+1],now)
     local index = (i-4)/3+1
     local limit = tonumber(ARGV[index+4])
-    if now>=busyUntil and now>=probeUntil and (limit<=0 or redis.call('ZCARD',KEYS[i+1])<limit) then
-      redis.call('ZADD',KEYS[i+1],now+tonumber(ARGV[3]),ARGV[2])
-      redis.call('PEXPIRE',KEYS[i+1],ARGV[3])
+    if now>=busyUntil and now>=probeUntil and (limit<=0 or redis.call('ZCOUNT',KEYS[i+1],'('..now,'+inf')<limit) then
+      capacityAdd(KEYS[i+1],ARGV[2],now+tonumber(ARGV[3]),ARGV[3])
       local probe = 0
       if gate[1] then
         redis.call('HSET',KEYS[i+2],'probe',ARGV[2],'probe_until',now+tonumber(ARGV[3]))
