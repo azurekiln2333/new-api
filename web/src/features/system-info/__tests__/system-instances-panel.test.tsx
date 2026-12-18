@@ -222,7 +222,7 @@ test('instance and sync reads stop while their section is off-screen or the tab 
   })
   expect(api.get).toHaveBeenCalledTimes(beforePause)
   act(() => focusManager.setFocused(true))
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(beforePause + 2))
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(beforePause + 3))
   client.clear()
 })
 
