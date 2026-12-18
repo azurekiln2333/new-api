@@ -25,8 +25,8 @@ import {
   getServerErrorStatus,
 } from '@/lib/server-error-message'
 
-import type { EgressGroup } from '../egress-api'
 import {
+  type EgressGroup,
   EGRESS_PROOF_ACTIONS,
   EgressIdError,
   deleteEgressGroup,
@@ -58,7 +58,10 @@ export function DeleteEgressGroupDialog(props: {
    * `idle` when the parent abandoned the reload (dialog closed / group
    * switched), so a stale outcome never reopens the conflict.
    */
-  onConflict: () => Promise<EgressConflictState | void> | EgressConflictState | void
+  onConflict: () =>
+    | Promise<EgressConflictState | void>
+    | EgressConflictState
+    | void
 }) {
   const { t } = useTranslation()
   const session = useProxySession()
@@ -190,7 +193,12 @@ export function DeleteEgressGroupDialog(props: {
         const instanceSeq = dialogSeq.current
         const applied = props.onConflict()
         if (session.isCurrent() && seq === seqRef.current) {
-          await adoptConflict(instanceSeq, seq, applied, props.conflict !== undefined)
+          await adoptConflict(
+            instanceSeq,
+            seq,
+            applied,
+            props.conflict !== undefined
+          )
         } else if (applied instanceof Promise) {
           // The dialog already closed or switched groups: the caller discards
           // the abandoned reload outcome; swallow it so it is not unhandled.
@@ -232,7 +240,7 @@ export function DeleteEgressGroupDialog(props: {
         </p>
       )}
       {conflict.status === 'failed' && (
-        <div className='rounded-md border p-3 text-xs space-y-1' role='status'>
+        <div className='space-y-1 rounded-md border p-3 text-xs' role='status'>
           <p className='font-medium'>
             {t('This group was changed by another administrator.')}
           </p>
@@ -248,7 +256,12 @@ export function DeleteEgressGroupDialog(props: {
               const instanceSeq = dialogSeq.current
               const applied = props.onConflict()
               if (!props.conflict) {
-                void adoptConflict(instanceSeq, seq, applied, props.conflict !== undefined)
+                void adoptConflict(
+                  instanceSeq,
+                  seq,
+                  applied,
+                  props.conflict !== undefined
+                )
               }
             }}
           >
@@ -263,11 +276,13 @@ export function DeleteEgressGroupDialog(props: {
       )}
       {sameRevisionRejection && (
         <p className='text-muted-foreground text-xs' role='status'>
-          {t('This revision is still the latest. Resolve the reason above and delete again.')}
+          {t(
+            'This revision is still the latest. Resolve the reason above and delete again.'
+          )}
         </p>
       )}
       {conflict.status === 'ready' && readyGroup && (
-        <div className='rounded-md border p-3 text-xs space-y-1' role='status'>
+        <div className='space-y-1 rounded-md border p-3 text-xs' role='status'>
           <p className='font-medium'>
             {t('This group was changed by another administrator.')}
           </p>

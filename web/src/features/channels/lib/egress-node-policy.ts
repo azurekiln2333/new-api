@@ -53,9 +53,10 @@ export function normalizeEgressNodeRef(value: string): string | null {
 }
 
 /** Validates every raw ref; returns invalid entries instead of dropping them. */
-export function normalizeEgressNodeRefs(
-  values: readonly string[]
-): { refs: string[]; invalid: string[] } {
+export function normalizeEgressNodeRefs(values: readonly string[]): {
+  refs: string[]
+  invalid: string[]
+} {
   const invalid: string[] = []
   if (values.length > MAX_EGRESS_NODE_REFS) {
     return { refs: [], invalid: [...values] }
@@ -97,7 +98,11 @@ export function egressPolicyIssue(
   value: EgressPolicyValue
 ): EgressPolicyIssue | null {
   if (!EGRESS_NODE_MODES.includes(value.mode)) {
-    return { code: 'mode', key: 'Invalid egress mode', value: String(value.mode) }
+    return {
+      code: 'mode',
+      key: 'Invalid egress mode',
+      value: String(value.mode),
+    }
   }
   if (value.mode === 'direct') {
     return value.refs.length > 0
@@ -134,7 +139,10 @@ export type EgressSettingBuildResult =
   | {
       ok: true
       /** Fragment merged into the channel setting JSON. */
-      settings: { egress_node_mode?: EgressNodeMode; egress_node_refs?: string[] }
+      settings: {
+        egress_node_mode?: EgressNodeMode
+        egress_node_refs?: string[]
+      }
     }
   | { ok: false; issue: EgressPolicyIssue }
 
@@ -252,7 +260,7 @@ export interface ChannelSettingPolicy {
 }
 
 export function parseChannelSettingPolicy(
-  storedSettingRaw: string | undefined
+  storedSettingRaw: string | null | undefined
 ): ChannelSettingPolicy {
   const parsed = parseSettingObject(storedSettingRaw)
   const hasMode = parsed !== null && 'egress_node_mode' in parsed
@@ -289,7 +297,9 @@ export function parseChannelSettingPolicy(
   }
   const rawList = (rawRefs as unknown[] | undefined) ?? []
   const nonStrings = rawList.filter((item) => typeof item !== 'string')
-  const refs = rawList.filter((item): item is string => typeof item === 'string')
+  const refs = rawList.filter(
+    (item): item is string => typeof item === 'string'
+  )
   if (nonStrings.length > 0) {
     return {
       mode,
@@ -310,7 +320,9 @@ export function parseStoredEgressPolicy(
 ): RawEgressPolicy {
   const policy = parseChannelSettingPolicy(storedSettingRaw)
   const parsed = parseSettingObject(storedSettingRaw)
-  const present = parsed !== null && ('egress_node_mode' in parsed || 'egress_node_refs' in parsed)
+  const present =
+    parsed !== null &&
+    ('egress_node_mode' in parsed || 'egress_node_refs' in parsed)
   return {
     present,
     issue: policy.issue,

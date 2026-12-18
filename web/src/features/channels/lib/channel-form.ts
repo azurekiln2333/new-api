@@ -45,6 +45,10 @@ import {
 import { parseGroupModels, pruneGroupModels } from './channel-group-models'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import {
+  isValidChannelHttpUrl,
+  supportsChannelUpstreamPool,
+} from './channel-utils'
+import {
   type EgressNodeMode,
   type EgressPolicyIssue,
   MAX_EGRESS_NODE_REFS,
@@ -52,10 +56,6 @@ import {
   egressPolicyIssue,
   parseChannelSettingPolicy,
 } from './egress-node-policy'
-import {
-  isValidChannelHttpUrl,
-  supportsChannelUpstreamPool,
-} from './channel-utils'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -325,13 +325,8 @@ export const channelFormSchema = z
       .string()
       .optional()
       .refine(isOptionalProxyURL, ERROR_MESSAGES.INVALID_PROXY),
-    egress_node_mode: z
-      .enum(['direct', 'include', 'exclude'])
-      .optional(),
-    egress_node_refs: z
-      .array(z.string())
-      .max(MAX_EGRESS_NODE_REFS)
-      .optional(),
+    egress_node_mode: z.enum(['direct', 'include', 'exclude']).optional(),
+    egress_node_refs: z.array(z.string()).max(MAX_EGRESS_NODE_REFS).optional(),
     egress_policy_touched: z.boolean().optional(),
     // Raw stored policy (unmodified by form normalization) so an invalid
     // legacy record is surfaced and never rewritten as direct merely by

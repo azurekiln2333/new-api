@@ -20,33 +20,44 @@ import (
 var errAccountPoolRootRequired = errors.New("account-pool channel settings require a root browser session")
 
 type effectiveAccountPoolSettings struct {
-	Present       bool
-	Configured    bool
-	Platform      string
-	Bindings      []dto.AccountPoolBinding
-	BindingsSet   bool
-	GroupNames    []string
-	StickySeconds *int
+	Present         bool
+	Configured      bool
+	Platform        string
+	Bindings        []dto.AccountPoolBinding
+	BindingsSet     bool
+	BindingsPresent bool
+	GroupNames      []string
+	StickySeconds   *int
 }
 
 func accountPoolSettings(setting *string) (effectiveAccountPoolSettings, error) {
 	var channelSettings dto.ChannelSettings
 	poolPresent := false
+	bindingsPresent := false
 	if setting != nil && *setting != "" {
 		var fields map[string]json.RawMessage
 		if err := common.UnmarshalJsonStr(*setting, &fields); err != nil {
 			return effectiveAccountPoolSettings{}, err
 		}
-		_, poolPresent = fields["account_pool"]
+		pool, poolPresentNow := fields["account_pool"]
+		poolPresent = poolPresentNow
+		if poolPresent {
+			// A present key, including null, expresses the pool even when the
+			// effective selection is unchanged; non-root writers must not rewrite it.
+			var poolFields map[string]json.RawMessage
+			if common.GetJsonType(pool) == "object" && common.Unmarshal(pool, &poolFields) == nil {
+				_, bindingsPresent = poolFields["bindings"]
+			}
+		}
 		if err := common.UnmarshalJsonStr(*setting, &channelSettings); err != nil {
 			return effectiveAccountPoolSettings{}, err
 		}
 	}
 	config := channelSettings.AccountPool
 	if config == nil {
-		return effectiveAccountPoolSettings{Present: poolPresent}, nil
+		return effectiveAccountPoolSettings{Present: poolPresent, BindingsPresent: bindingsPresent}, nil
 	}
-	policy := effectiveAccountPoolSettings{Present: true, Configured: true, Platform: config.Platform, BindingsSet: config.Bindings != nil}
+	policy := effectiveAccountPoolSettings{Present: true, Configured: true, Platform: config.Platform, BindingsSet: config.Bindings != nil, BindingsPresent: bindingsPresent}
 	if config.Bindings != nil {
 		policy.Bindings = config.EffectiveBindings()
 	} else if len(config.AccountIDs) > 0 {

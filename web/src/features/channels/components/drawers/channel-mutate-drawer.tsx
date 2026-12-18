@@ -204,14 +204,7 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
-import { EgressNodePolicyFields } from '../egress-node-policy-fields'
 import { supportsMessagesEndpoint } from '../../lib/channel-form'
-import {
-  type EgressNodeMode,
-  egressPolicyIssue,
-  egressPolicyIssueText,
-  parseChannelSettingPolicy,
-} from '../../lib/egress-node-policy'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -219,6 +212,12 @@ import {
 } from '../../lib/channel-plugin-extensions'
 import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
+import {
+  type EgressNodeMode,
+  egressPolicyIssue,
+  egressPolicyIssueText,
+  parseChannelSettingPolicy,
+} from '../../lib/egress-node-policy'
 import {
   buildHeaderOverrideJson,
   CLIENT_HEADER_TEMPLATES,
@@ -252,6 +251,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { EgressNodePolicyFields } from '../egress-node-policy-fields'
 import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
@@ -5928,7 +5928,9 @@ export function ChannelMutateDrawer({
                       idPrefix={`channel-${currentRow?.id ?? 'new'}`}
                       modeValue={field.value}
                       refsValue={form.getValues('egress_node_refs') ?? []}
-                      touchedValue={form.getValues('egress_policy_touched') === true}
+                      touchedValue={
+                        form.getValues('egress_policy_touched') === true
+                      }
                       storedSetting={form.getValues('egress_policy_raw')}
                       disabled={sensitiveLocked}
                       onModeChange={(mode) => field.onChange(mode)}

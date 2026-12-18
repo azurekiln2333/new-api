@@ -292,7 +292,9 @@ describe('multi-select label search for legacy callers', () => {
       screen.getAllByRole('option').map((option) => option.textContent)
     ).toEqual(['ALPHA', 'Alpha', 'Add "Alpha"'])
     await user.click(screen.getByRole('option', { name: 'Add "Alpha"' }))
-    expect(screen.getByLabelText('Selected values')).toHaveTextContent(/^Alpha$/)
+    expect(screen.getByLabelText('Selected values')).toHaveTextContent(
+      /^Alpha$/
+    )
     expect(input).toHaveValue('')
     await user.type(input, 'alias-a')
     expect(

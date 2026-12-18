@@ -16,18 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { TFunction } from 'i18next'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { TFunction } from 'i18next'
+import { useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { EgressNodePolicyFields } from '@/features/channels/components/egress-node-policy-fields'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { EgressEndpoint, EgressGroup } from '../../egress-api'
-import type { EgressConflictState } from '../egress-group-mutate-dialog'
 import {
   ProxySessionContext,
   type ProxySession,
@@ -37,8 +37,10 @@ import {
   buildEgressRefOptions,
   egressRefsToOptions,
 } from '../egress-catalog-select'
-import { EgressGroupMutateDialog } from '../egress-group-mutate-dialog'
-import { EgressNodePolicyFields } from '@/features/channels/components/egress-node-policy-fields'
+import {
+  type EgressConflictState,
+  EgressGroupMutateDialog,
+} from '../egress-group-mutate-dialog'
 
 const endpoint = (overrides: Partial<EgressEndpoint> = {}): EgressEndpoint => ({
   id: '12',
@@ -184,7 +186,11 @@ test('a missing directory lets the user start from unknown refs and keep what th
   const t = ((key: string) => key) as unknown as TFunction
   const options = egressRefsToOptions(['member:99'], [], t)
   expect(options).toEqual([
-    { value: 'member:99', label: 'member:99 (Reference not found)', hint: 'Egress option' },
+    {
+      value: 'member:99',
+      label: 'member:99 (Reference not found)',
+      hint: 'Egress option',
+    },
   ])
 })
 
@@ -238,9 +244,13 @@ test('channel policy fields start empty with every directory candidate and show 
     </QueryClientProvider>
   )
   await waitFor(() =>
-    expect(screen.getByRole('combobox', { name: 'Egress node policy' })).toBeVisible()
+    expect(
+      screen.getByRole('combobox', { name: 'Egress node policy' })
+    ).toBeVisible()
   )
-  const modeTrigger = screen.getByRole('combobox', { name: 'Egress node policy' })
+  const modeTrigger = screen.getByRole('combobox', {
+    name: 'Egress node policy',
+  })
   await user.click(modeTrigger)
   const modeOptions = [...document.querySelectorAll('[role="option"]')]
   expect(modeOptions.map((item) => item.textContent).join(' ')).toContain(
@@ -270,7 +280,10 @@ test('channel policy fields start empty with every directory candidate and show 
 function sessionStub(overrides: Partial<ProxySession> = {}): ProxySession {
   return {
     queryKey: ['managed-proxies', 'stub'],
-    beginRequest: () => ({ signal: new AbortController().signal, finish: () => undefined }),
+    beginRequest: () => ({
+      signal: new AbortController().signal,
+      finish: () => undefined,
+    }),
     isCurrent: () => true,
     authorize: async () => ({
       proof: 'proof-token',
@@ -396,7 +409,10 @@ test('an unchanged refreshed revision rejects the input without locking the draf
       }
     }
     return {
-      data: { success: true, data: { ...group, revision: 4, name: 'Fixed group' } },
+      data: {
+        success: true,
+        data: { ...group, revision: 4, name: 'Fixed group' },
+      },
     }
   })
   const client = new QueryClient({
@@ -465,7 +481,12 @@ test('the directory is searchable by entity name, keeps raw IDs, and keeps same-
     source_key: 'hk-2',
     name: 'hk-1',
   })
-  const options = buildEgressRefOptions([group], [endpoint(), duplicate], t, 'en')
+  const options = buildEgressRefOptions(
+    [group],
+    [endpoint(), duplicate],
+    t,
+    'en'
+  )
   render(
     <EgressCatalogMultiSelect
       id='refs'
@@ -624,9 +645,7 @@ test('the real EgressManagement parent waits for the reload on 409 and discards 
   groupFetchGate = null
   releaseGroupFetch()
   // The abandoned reload must not reopen a conflict later.
-  await waitFor(() =>
-    expect(groupFetches).toBeGreaterThan(fetchesBeforeReload)
-  )
+  await waitFor(() => expect(groupFetches).toBeGreaterThan(fetchesBeforeReload))
   await user.click(
     screen.getByRole('button', { name: 'Edit group Hong Kong group' })
   )

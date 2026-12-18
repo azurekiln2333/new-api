@@ -107,7 +107,7 @@ export function ChannelConcurrencySummary(props: { channelId: number }) {
     )
   }
 
-  let limitValue = '-'
+  let limitValue: React.ReactNode = '-'
   if (reading) {
     limitValue =
       reading.limit === null

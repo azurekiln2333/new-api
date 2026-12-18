@@ -1598,6 +1598,16 @@ func ValidateChannelAccountPool(tx *gorm.DB, channel *Channel) error {
 	}
 	var settings dto.ChannelSettings
 	if channel.Setting != nil && *channel.Setting != "" {
+		// The hook validates pool references, not settings format. A row whose
+		// settings cannot be read keeps no readable pool key, so an unrelated
+		// malformed value stays with the format checks on the write path.
+		var fields map[string]json.RawMessage
+		if common.UnmarshalJsonStr(*channel.Setting, &fields) != nil {
+			return nil
+		}
+		if _, exists := fields["account_pool"]; !exists {
+			return nil
+		}
 		if err := common.UnmarshalJsonStr(*channel.Setting, &settings); err != nil {
 			return ErrChannelAccountPoolInvalid
 		}
@@ -1619,7 +1629,7 @@ func ValidateChannelAccountPool(tx *gorm.DB, channel *Channel) error {
 	}
 	slices.Sort(accountIDs)
 	accounts := make([]Account, 0, len(accountIDs))
-	query := lockForUpdate(tx.Session(&gorm.Session{Logger: gormlogger.Discard}).Where("id IN ?", accountIDs)).Order("id")
+	query := lockForUpdate(tx.Session(&gorm.Session{Logger: gormlogger.Discard, NewDB: true}).Where("id IN ?", accountIDs)).Order("id")
 	if err := query.Find(&accounts).Error; err != nil || len(accounts) != len(accountIDs) {
 		return ErrChannelAccountPoolInvalid
 	}

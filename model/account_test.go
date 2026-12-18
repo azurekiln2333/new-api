@@ -81,6 +81,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.NoError(t, freshDB.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
 			require.NoError(t, db.AutoMigrate(&accountQuotaMigrationLegacy{}))
 			legacyFetchedAt := time.Now().Unix() - 60
+			// A legacy account row keeps the pre-quota schema so the migration
+			// path from released versions stays covered.
 			legacy := accountQuotaMigrationLegacy{
 				Id: 1, Name: "legacy quota migration", Platform: "anthropic", Type: "oauth",
 				Credentials: "synthetic-legacy-account-envelope",
@@ -119,7 +121,10 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.NoError(t, DB.First(&migrated, legacy.Id).Error)
 			assert.False(t, migrated.QuotaPaused, "a fresh recovered balance clears only the quota pause")
 			assert.EqualValues(t, resumeAt, migrated.UsageFetchedAt)
-			assert.NoError(t, DB.Delete(&migrated).Error)
+			// Hard delete: a soft-deleted row keeps id 1 occupied while PostgreSQL's
+			// sequence still returns 1 for the next insert, so the account created
+			// below would collide on the primary key.
+			require.NoError(t, DB.Unscoped().Delete(&migrated).Error)
 			recorder.reset()
 			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
 			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))

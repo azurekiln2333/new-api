@@ -26,8 +26,9 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import type { EgressEndpoint, EgressGroup } from '../egress-api'
 import {
+  type EgressEndpoint,
+  type EgressGroup,
   EGRESS_PROOF_ACTIONS,
   EgressIdError,
   proofIds,
@@ -141,9 +142,7 @@ export function EgressManagement() {
         )
         if (!session.isCurrent()) return
         setNotice(
-          result.eligible
-            ? t('Endpoint reachable')
-            : t('Endpoint unavailable')
+          result.eligible ? t('Endpoint reachable') : t('Endpoint unavailable')
         )
         refresh()
       } finally {
@@ -311,7 +310,6 @@ function endpointKindLabel(kind: string, t: (key: string) => string) {
   }
 }
 
-
 /** Region groups list; data is supplied by EgressManagement's catalog hook. */
 export function EgressGroupsPanel(props: {
   groups: EgressGroup[]
@@ -471,9 +469,7 @@ export function EgressEndpointsPanel(props: {
         </p>
       )}
       {props.isPending && (
-        <p className='text-muted-foreground p-4 text-sm'>
-          {t('Loading...')}
-        </p>
+        <p className='text-muted-foreground p-4 text-sm'>{t('Loading...')}</p>
       )}
       {!props.isPending && (
         <table className='w-full min-w-[720px] text-left text-xs'>

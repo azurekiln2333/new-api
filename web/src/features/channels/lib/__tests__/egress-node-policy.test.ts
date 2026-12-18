@@ -57,12 +57,9 @@ test.each([
   'member:9223372036854775808',
   'member:99999999999999999999',
   '',
-])(
-  'rejects non-canonical or out-of-range egress reference %j',
-  (input) => {
-    expect(normalizeEgressNodeRef(input)).toBeNull()
-  }
-)
+])('rejects non-canonical or out-of-range egress reference %j', (input) => {
+  expect(normalizeEgressNodeRef(input)).toBeNull()
+})
 
 test('every invalid form is reported with its offending value', () => {
   expect(
@@ -70,13 +67,15 @@ test('every invalid form is reported with its offending value', () => {
       mode: 'direct',
       refs: [CANONICAL_REF],
     })
-  ).toMatchObject({ code: 'direct-refs', key: 'Direct mode cannot carry egress refs' })
-  expect(
-    egressPolicyIssue({ mode: 'include', refs: [] })
-  ).toMatchObject({ code: 'empty', key: 'Select at least one egress node or group' })
-  expect(
-    egressPolicyIssue({ mode: 'exclude', refs: [' member:12'] })
-  ).toEqual({
+  ).toMatchObject({
+    code: 'direct-refs',
+    key: 'Direct mode cannot carry egress refs',
+  })
+  expect(egressPolicyIssue({ mode: 'include', refs: [] })).toMatchObject({
+    code: 'empty',
+    key: 'Select at least one egress node or group',
+  })
+  expect(egressPolicyIssue({ mode: 'exclude', refs: [' member:12'] })).toEqual({
     code: 'invalid-refs',
     key: 'Invalid egress node or group reference',
     detail: ' member:12',
@@ -92,10 +91,12 @@ test('more than 128 raw references is rejected before de-duplication', () => {
     code: 'too-many',
     key: 'Too many egress node or group references',
   })
-  expect(buildEgressSettingJSONField('include', refs, undefined, true)).toEqual({
-    ok: false,
-    issue: expect.objectContaining({ code: 'too-many' }),
-  })
+  expect(buildEgressSettingJSONField('include', refs, undefined, true)).toEqual(
+    {
+      ok: false,
+      issue: expect.objectContaining({ code: 'too-many' }),
+    }
+  )
   expect(
     egressPolicyIssue({ mode: 'include', refs: refs.slice(0, 128) })
   ).toBeNull()
@@ -229,7 +230,10 @@ test('the form schema rejects invalid egress selections on create and edit', () 
         7
       ).setting as string
     )
-  ).toMatchObject({ egress_node_mode: 'include', egress_node_refs: ['member:12'] })
+  ).toMatchObject({
+    egress_node_mode: 'include',
+    egress_node_refs: ['member:12'],
+  })
   const valid = channelFormSchema.safeParse({
     ...base,
     egress_node_mode: 'exclude',
@@ -320,52 +324,61 @@ test('unknown stored egress modes stay visible for review instead of downgrading
 
 test.each([
   ['null mode', { egress_node_mode: null, egress_node_refs: ['member:12'] }],
-  ['mixed-type refs', { egress_node_mode: 'include', egress_node_refs: ['member:12', 12] }],
-  ['non-array refs', { egress_node_mode: 'include', egress_node_refs: 'member:12' }],
+  [
+    'mixed-type refs',
+    { egress_node_mode: 'include', egress_node_refs: ['member:12', 12] },
+  ],
+  [
+    'non-array refs',
+    { egress_node_mode: 'include', egress_node_refs: 'member:12' },
+  ],
   ['empty include', { egress_node_mode: 'include', egress_node_refs: [] }],
-])('an untouched legacy policy with %s is rejected instead of written as direct', (_label, setting) => {
-  const defaults = transformChannelToFormDefaults({
-    ...channelSchema.parse({
-      id: 7,
-      name: 'legacy',
+])(
+  'an untouched legacy policy with %s is rejected instead of written as direct',
+  (_label, setting) => {
+    const defaults = transformChannelToFormDefaults({
+      ...channelSchema.parse({
+        id: 7,
+        name: 'legacy',
+        type: 1,
+        key: 'sk-test',
+        status: 1,
+        created_time: 1,
+        test_time: 1,
+        response_time: 0,
+        balance_updated_time: 0,
+      }),
+      setting: JSON.stringify(setting),
+    })
+    const values = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      name: 'Egress channel',
       type: 1,
       key: 'sk-test',
-      status: 1,
-      created_time: 1,
-      test_time: 1,
-      response_time: 0,
-      balance_updated_time: 0,
-    }),
-    setting: JSON.stringify(setting),
-  })
-  const values = {
-    ...CHANNEL_FORM_DEFAULT_VALUES,
-    name: 'Egress channel',
-    type: 1,
-    key: 'sk-test',
-    group: ['default'],
-    models: 'custom-model',
-    egress_node_mode: defaults.egress_node_mode,
-    egress_node_refs: defaults.egress_node_refs,
-    egress_policy_touched: defaults.egress_policy_touched,
-    egress_policy_raw: defaults.egress_policy_raw,
+      group: ['default'],
+      models: 'custom-model',
+      egress_node_mode: defaults.egress_node_mode,
+      egress_node_refs: defaults.egress_node_refs,
+      egress_policy_touched: defaults.egress_policy_touched,
+      egress_policy_raw: defaults.egress_policy_raw,
+    }
+    expect(channelFormSchema.safeParse(values).success).toBe(false)
+    // Even after the admin explicitly corrects the policy, the untouched raw
+    // string must be replaced by the explicit policy; correction is only
+    // accepted through the touched path.
+    expect(() =>
+      transformFormDataToUpdatePayload(
+        channelFormSchema.parse({
+          ...values,
+          egress_node_mode: 'direct',
+          egress_node_refs: [],
+          egress_policy_touched: true,
+        }),
+        8
+      )
+    ).not.toThrow()
   }
-  expect(channelFormSchema.safeParse(values).success).toBe(false)
-  // Even after the admin explicitly corrects the policy, the untouched raw
-  // string must be replaced by the explicit policy; correction is only
-  // accepted through the touched path.
-  expect(() =>
-    transformFormDataToUpdatePayload(
-      channelFormSchema.parse({
-        ...values,
-        egress_node_mode: 'direct',
-        egress_node_refs: [],
-        egress_policy_touched: true,
-      }),
-      8
-    )
-  ).not.toThrow()
-})
+)
 
 test('an untouched valid legacy policy is saved untouched and an explicit switch to direct clears it', () => {
   const setting = JSON.stringify({
@@ -415,53 +428,59 @@ test('an untouched valid legacy policy is saved untouched and an explicit switch
 })
 
 test.each([
-  ['no egress fields, other setting content present', JSON.stringify({ tls_insecure_skip_verify: true })],
+  [
+    'no egress fields, other setting content present',
+    JSON.stringify({ tls_insecure_skip_verify: true }),
+  ],
   ['empty object setting', '{}'],
-])('a legacy channel whose setting omits both egress fields stays editable (%s)', (_label, setting) => {
-  const legacyPolicy = parseChannelSettingPolicy(setting)
-  expect(legacyPolicy).toEqual({ mode: 'direct', refs: [], issue: null })
-  const defaults = transformChannelToFormDefaults({
-    ...channelSchema.parse({
-      id: 9,
-      name: 'legacy-other',
+])(
+  'a legacy channel whose setting omits both egress fields stays editable (%s)',
+  (_label, setting) => {
+    const legacyPolicy = parseChannelSettingPolicy(setting)
+    expect(legacyPolicy).toEqual({ mode: 'direct', refs: [], issue: null })
+    const defaults = transformChannelToFormDefaults({
+      ...channelSchema.parse({
+        id: 9,
+        name: 'legacy-other',
+        type: 1,
+        key: 'sk-test',
+        status: 1,
+        created_time: 1,
+        test_time: 1,
+        response_time: 0,
+        balance_updated_time: 0,
+      }),
+      setting,
+    })
+    expect(defaults.egress_node_mode).toBe('direct')
+    expect(defaults.egress_node_refs).toEqual([])
+    expect(defaults.egress_policy_touched).toBe(false)
+    const values = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      name: 'Renamed legacy',
       type: 1,
       key: 'sk-test',
-      status: 1,
-      created_time: 1,
-      test_time: 1,
-      response_time: 0,
-      balance_updated_time: 0,
-    }),
-    setting,
-  })
-  expect(defaults.egress_node_mode).toBe('direct')
-  expect(defaults.egress_node_refs).toEqual([])
-  expect(defaults.egress_policy_touched).toBe(false)
-  const values = {
-    ...CHANNEL_FORM_DEFAULT_VALUES,
-    name: 'Renamed legacy',
-    type: 1,
-    key: 'sk-test',
-    group: ['default'],
-    models: 'custom-model',
-    tls_insecure_skip_verify: false,
-    setting,
-    egress_node_mode: defaults.egress_node_mode,
-    egress_node_refs: defaults.egress_node_refs,
-    egress_policy_touched: defaults.egress_policy_touched,
-    egress_policy_raw: defaults.egress_policy_raw,
+      group: ['default'],
+      models: 'custom-model',
+      tls_insecure_skip_verify: false,
+      setting,
+      egress_node_mode: defaults.egress_node_mode,
+      egress_node_refs: defaults.egress_node_refs,
+      egress_policy_touched: defaults.egress_policy_touched,
+      egress_policy_raw: defaults.egress_policy_raw,
+    }
+    expect(channelFormSchema.safeParse(values).success).toBe(true)
+    const payload = transformFormDataToUpdatePayload(
+      channelFormSchema.parse(values),
+      9
+    )
+    const saved = JSON.parse(payload.setting as string)
+    expect(saved).not.toHaveProperty('egress_node_mode')
+    expect(saved).not.toHaveProperty('egress_node_refs')
+    // Turning off TLS verification omits the egress fields and the TLS flag.
+    expect(saved).not.toHaveProperty('tls_insecure_skip_verify')
   }
-  expect(channelFormSchema.safeParse(values).success).toBe(true)
-  const payload = transformFormDataToUpdatePayload(
-    channelFormSchema.parse(values),
-    9
-  )
-  const saved = JSON.parse(payload.setting as string)
-  expect(saved).not.toHaveProperty('egress_node_mode')
-  expect(saved).not.toHaveProperty('egress_node_refs')
-  // Turning off TLS verification omits the egress fields and the TLS flag.
-  expect(saved).not.toHaveProperty('tls_insecure_skip_verify')
-})
+)
 
 test('valid include and exclude selections round-trip through the setting fragment', () => {
   const built = buildEgressSettingJSONField(

@@ -307,8 +307,10 @@ func ExportAccountData(ctx context.Context, ids []int) (*AccountDataPayload, err
 		item := state.Account
 		item.Name, item.Platform, item.Type = account.Name, account.Platform, account.Type
 		item.Concurrency, item.Priority = account.Concurrency, account.Priority
-		weight := account.Weight
-		item.Weight = &weight
+		if account.Weight != 0 || item.Weight != nil || account.ImportData == "" {
+			weight := account.Weight
+			item.Weight = &weight
+		}
 		item.Credentials = credentials
 		if account.Notes != "" || item.Notes != nil {
 			item.Notes = &account.Notes

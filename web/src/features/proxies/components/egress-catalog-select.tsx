@@ -16,9 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect, type Option } from '@/components/multi-select'
@@ -26,8 +26,12 @@ import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { EgressEndpoint, EgressGroup } from '../egress-api'
-import { getEgressEndpoints, getEgressGroups } from '../egress-api'
+import {
+  type EgressEndpoint,
+  type EgressGroup,
+  getEgressEndpoints,
+  getEgressGroups,
+} from '../egress-api'
 
 export interface EgressCatalogOption extends Option {
   value: string
@@ -36,7 +40,6 @@ export interface EgressCatalogOption extends Option {
 }
 
 const EGRESS_PAGE_SIZE = 100
-
 
 export function egressEndpointHint(
   endpoint: Pick<
@@ -154,7 +157,10 @@ export function useEgressCatalog(enabled: boolean): EgressCatalogState {
     queryFn: ({ signal }) =>
       loadAllEgressPages<EgressEndpoint>(
         (p, page_size, pageSignal) =>
-          getEgressEndpoints({ p, page_size, kind: 'cluster_node' }, pageSignal),
+          getEgressEndpoints(
+            { p, page_size, kind: 'cluster_node' },
+            pageSignal
+          ),
         signal
       ),
     staleTime: 30_000,
@@ -209,7 +215,6 @@ export function useEgressCatalog(enabled: boolean): EgressCatalogState {
     },
   }
 }
-
 
 function refOption(
   value: string,
@@ -298,7 +303,10 @@ export function egressNodeDirectoryOption(
   const parts = [
     endpoint.eligible
       ? t('Online')
-      : egressUnavailableReasonLabel(endpoint.unavailable_reason || 'unknown', t),
+      : egressUnavailableReasonLabel(
+          endpoint.unavailable_reason || 'unknown',
+          t
+        ),
     egressEndpointHint(endpoint, t, locale),
   ]
   return refOption(
@@ -382,9 +390,7 @@ type EgressCatalogMultiSelectProps = {
  * are not present in it, so a fresh direct channel can select from zero and an
  * existing policy still offers every other candidate.
  */
-export function EgressCatalogMultiSelect(
-  props: EgressCatalogMultiSelectProps
-) {
+export function EgressCatalogMultiSelect(props: EgressCatalogMultiSelectProps) {
   const { t } = useTranslation()
   const complete = props.complete ?? true
   const merged = useMemo(
@@ -418,6 +424,12 @@ export function EgressCatalogMultiSelect(
         .filter((hint): hint is string => Boolean(hint))
     ),
   ]
+  let emptyText = props.emptyText
+  if (props.loading) {
+    emptyText = t('Loading egress catalog...')
+  } else if (!complete) {
+    emptyText = t('Egress catalog is not loaded yet')
+  }
   return (
     <div className='min-w-0 space-y-1'>
       <MultiSelect
@@ -427,13 +439,7 @@ export function EgressCatalogMultiSelect(
         onChange={props.onChange}
         disabled={props.disabled}
         placeholder={props.placeholder}
-        emptyText={
-          props.loading
-            ? t('Loading egress catalog...')
-            : complete
-              ? props.emptyText
-              : t('Egress catalog is not loaded yet')
-        }
+        emptyText={emptyText}
         maxVisibleChips={8}
         ariaLabel={props.ariaLabel}
         itemToLabel={itemToLabel}

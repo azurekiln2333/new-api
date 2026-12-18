@@ -825,8 +825,12 @@ describe('RequestContentSection', () => {
     await userEvent.click(trigger)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
 
-    expect(await screen.findAllByText('Prompt content could not be stored')).toHaveLength(2)
-    expect(screen.queryByText('262.1 KB stored', { exact: true })).not.toBeInTheDocument()
+    expect(
+      await screen.findAllByText('Prompt content could not be stored')
+    ).toHaveLength(2)
+    expect(
+      screen.queryByText('262.1 KB stored', { exact: true })
+    ).not.toBeInTheDocument()
     expect(get).not.toHaveBeenCalled()
   })
 
@@ -852,7 +856,9 @@ describe('RequestContentSection', () => {
       await userEvent.click(screen.getByText('Original Request'))
 
       expect(await screen.findByText(`${status} content`)).toBeVisible()
-      expect(await screen.findByText('128 B stored', { exact: true })).toBeVisible()
+      expect(
+        await screen.findByText('128 B stored', { exact: true })
+      ).toBeVisible()
     }
   )
 

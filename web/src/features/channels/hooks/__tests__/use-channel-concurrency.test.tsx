@@ -41,8 +41,8 @@ import {
   ChannelConcurrencyContext,
   ChannelConcurrencyCell,
 } from '../../components/channel-concurrency-context'
-import { ChannelKeyConcurrencyList } from '../../components/drawers/channel-key-concurrency-list'
 import { ChannelConcurrencySummary } from '../../components/drawers/channel-concurrency-summary'
+import { ChannelKeyConcurrencyList } from '../../components/drawers/channel-key-concurrency-list'
 import type { ChannelConcurrencyEntry } from '../../types'
 import {
   CHANNEL_CONCURRENCY_BATCH_SIZE,
@@ -597,9 +597,9 @@ test('details list each Key against the pool that admits it', () => {
   )
 
   const summary = screen.getByRole('region', { name: 'Concurrency' })
-  expect(
-    summary.querySelector('[data-concurrency-shared]')?.textContent
-  ).toBe('1')
+  expect(summary.querySelector('[data-concurrency-shared]')?.textContent).toBe(
+    '1'
+  )
   const rows = document.querySelectorAll('[data-key-concurrency-row]')
   expect(rows).toHaveLength(3)
   expect(rows[0].textContent).toContain('Shared pool')
@@ -674,9 +674,9 @@ test('details show a real shared zero separately from an unknown sample', () => 
     </I18nextProvider>
   )
 
-  expect(
-    document.querySelector('[data-concurrency-shared]')?.textContent
-  ).toBe('0')
+  expect(document.querySelector('[data-concurrency-shared]')?.textContent).toBe(
+    '0'
+  )
   expect(
     document.querySelector('[data-key-concurrency-value]')?.textContent
   ).toBe('0 / 10')

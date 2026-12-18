@@ -159,10 +159,12 @@ func EvaluateAccountQuotaProtection(account *Account, sample AccountQuotaSample,
 		return AccountQuotaNoChange, nil
 	}
 	resetBuckets := map[string]bool(nil)
+	expiredEvidence := map[string]bool(nil)
 	if paused && sample.PreviousFetchedAt > 0 && sample.PreviousFetchedAt == account.UsageFetchedAt {
 		resetBuckets = accountQuotaWindowResets(
 			policies, sample.PreviousBuckets, sample.PreviousFetchedAt, sample.Buckets, sample.FetchedAt,
 		)
+		expiredEvidence = accountQuotaExpiredEvidence(sample.PreviousBuckets, sample.FetchedAt)
 	}
 	allRecovered := true
 	for _, policy := range policies {
@@ -207,6 +209,12 @@ func EvaluateAccountQuotaProtection(account *Account, sample AccountQuotaSample,
 			}
 			continue
 		}
+		// A prior observation whose reported expiry has already passed cannot
+		// authorize resume on its own; the next fresh sample resumes normally.
+		if expiredEvidence[policy.BucketID] {
+			allRecovered = false
+			continue
+		}
 		if !paused && *remaining < policy.PauseBelow {
 			return AccountQuotaPause, nil
 		}
@@ -237,6 +245,19 @@ func ListQuotaPausedAccountIDs(ctx context.Context, afterID, limit int) ([]int, 
 		return nil, ErrAccountStorage
 	}
 	return ids, nil
+}
+
+// accountQuotaExpiredEvidence lists buckets whose stored observation reported an
+// expiry that the current observation has already passed. Such a bucket cannot
+// prove that the remaining balance belongs to the window being resumed.
+func accountQuotaExpiredEvidence(previousBuckets []AccountQuotaBucket, currentFetchedAt int64) map[string]bool {
+	expired := make(map[string]bool, len(previousBuckets))
+	for _, bucket := range previousBuckets {
+		if bucket.ExpiresAt > 0 && bucket.ExpiresAt <= currentFetchedAt {
+			expired[bucket.ID] = true
+		}
+	}
+	return expired
 }
 
 // accountQuotaWindowResets only trusts a previously stored known sample which

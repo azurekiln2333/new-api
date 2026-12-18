@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -31,8 +31,9 @@ import {
   getServerErrorStatus,
 } from '@/lib/server-error-message'
 
-import type { EgressEndpoint, EgressGroup } from '../egress-api'
 import {
+  type EgressEndpoint,
+  type EgressGroup,
   EGRESS_PROOF_ACTIONS,
   EgressIdError,
   createEgressGroup,
@@ -85,7 +86,10 @@ export interface EgressGroupMutateDialogProps {
    * parent abandoned the reload, e.g. after the dialog closed or switched to
    * another group), so a stale reload outcome never reopens the conflict.
    */
-  onConflict: () => Promise<EgressConflictState | void> | EgressConflictState | void
+  onConflict: () =>
+    | Promise<EgressConflictState | void>
+    | EgressConflictState
+    | void
   /** Raised when the admin accepts the latest revision for a retry. */
   onExpectedRevisionChange?: (revision: number) => void
   /** Raised with the revision each submit sends, so the parent can tell a
@@ -222,7 +226,7 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
       : EGRESS_PROOF_ACTIONS.createGroup
     let ids: number[]
     try {
-      ids = proofIds(isEdit ? [props.group.id] : [])
+      ids = proofIds(isEdit && props.group ? [props.group.id] : [])
     } catch (caught: unknown) {
       setError(
         caught instanceof EgressIdError
@@ -336,13 +340,13 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
       )}
       footer={
         <div className='flex flex-wrap justify-end gap-2'>
-          <Button
-            variant='outline'
-            onClick={props.onClose}
-          >
+          <Button variant='outline' onClick={props.onClose}>
             {t('Cancel')}
           </Button>
-          <Button disabled={pending || staleRevision} onClick={() => void save()}>
+          <Button
+            disabled={pending || staleRevision}
+            onClick={() => void save()}
+          >
             {pending ? t('Saving...') : t('Save')}
           </Button>
         </div>
@@ -359,9 +363,7 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
           />
         </div>
         <div className='space-y-1.5'>
-          <Label htmlFor='egress-group-description'>
-            {t('Description')}
-          </Label>
+          <Label htmlFor='egress-group-description'>{t('Description')}</Label>
           <Textarea
             id='egress-group-description'
             rows={2}
@@ -399,7 +401,10 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
           </p>
         )}
         {conflict.status === 'failed' && (
-          <div className='rounded-md border p-3 text-xs space-y-1' role='status'>
+          <div
+            className='space-y-1 rounded-md border p-3 text-xs'
+            role='status'
+          >
             <p className='font-medium'>
               {t('This group was changed by another administrator.')}
             </p>
@@ -452,7 +457,10 @@ export function EgressGroupMutateDialog(props: EgressGroupMutateDialogProps) {
           </p>
         )}
         {conflict.status === 'ready' && readyGroup && (
-          <div className='rounded-md border p-3 text-xs space-y-1' role='status'>
+          <div
+            className='space-y-1 rounded-md border p-3 text-xs'
+            role='status'
+          >
             <p className='font-medium'>
               {t('This group was changed by another administrator.')}
             </p>

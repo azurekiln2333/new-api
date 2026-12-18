@@ -38,7 +38,7 @@ func accountPoolFixture(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { httpClient = previousClient })
 	db := useProviderPluginDatabase(t)
 	t.Setenv("CRYPTO_SECRET", "synthetic-account-pool-encryption-key")
-	require.NoError(t, db.AutoMigrate(&model.Account{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	return db
 }
 

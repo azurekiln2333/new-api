@@ -152,7 +152,9 @@ export function ClashImportDialog(props: {
                   t('Select a YAML subscription file or paste its contents.')}
               </p>
               <div className='space-y-2'>
-                <Label htmlFor='clash-yaml'>{t('Paste subscription YAML')}</Label>
+                <Label htmlFor='clash-yaml'>
+                  {t('Paste subscription YAML')}
+                </Label>
                 <Textarea
                   id='clash-yaml'
                   value={fileName ? '' : yaml}

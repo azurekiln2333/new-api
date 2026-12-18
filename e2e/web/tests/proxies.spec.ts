@@ -138,7 +138,8 @@ for (const width of [1440, 375]) {
       for (const item of fixedCopy) {
         await expect(item).not.toHaveText(/mihomo|clash/i)
       }
-      await expect(importer.locator('input')).not.toHaveValue(/mihomo|clash/i)
+      await expect(importer.getByLabel('Name', { exact: true })).not.toHaveValue(/mihomo|clash/i)
+      await expect(importer.getByLabel('Subscription file', { exact: true })).not.toHaveValue(/mihomo|clash/i)
       const subscriptionName = `synthetic-sub-${width}-${theme}`
       await importer.getByLabel('Name', { exact: true }).fill(subscriptionName)
       await importer.getByLabel('Subscription file', { exact: true }).setInputFiles({

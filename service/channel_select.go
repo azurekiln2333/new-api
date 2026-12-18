@@ -724,7 +724,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					}
 				}
 				state.RoutedGroup = boundGroup
-				return bound, boundGroup, nil
+				// A bound channel outside the token's group keeps the empty group its
+				// callers expect; the concrete group is reported by ResolvedRoutedGroup.
+				return bound, "", nil
 			}
 		}
 		if ResponsesEncryptedProducerUnavailable(c) {

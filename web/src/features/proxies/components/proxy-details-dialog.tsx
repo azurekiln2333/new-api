@@ -5,8 +5,11 @@ import { Dialog } from '@/components/dialog'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import { isManagedEngineListener, proxyEndpointLabel } from '../lib/proxy-display'
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
+import {
+  isManagedEngineListener,
+  proxyEndpointLabel,
+} from '../lib/proxy-display'
 import type { ProxyView } from '../types'
 
 export function ProxyDetailsDialog(props: {
@@ -126,7 +129,9 @@ export function ProxyDetailsDialog(props: {
       </dl>
       <p className='text-muted-foreground text-xs'>
         {managed
-          ? t('Generated from a node subscription and managed by the proxy engine.')
+          ? t(
+              'Generated from a node subscription and managed by the proxy engine.'
+            )
           : t('No credentials are returned by this page.')}
       </p>
     </Dialog>

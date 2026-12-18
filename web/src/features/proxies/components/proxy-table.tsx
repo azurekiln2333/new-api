@@ -23,8 +23,8 @@ import { formatNumber } from '@/lib/format'
 
 import { getProxies } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
-import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
 import { proxyAvailabilityLabel } from '../lib/proxy-availability'
+import { proxyDisplayTitle, proxyEndpointLabel } from '../lib/proxy-display'
 import type { ProxyView } from '../types'
 import { ProxyBulkActions } from './proxy-bulk-actions'
 

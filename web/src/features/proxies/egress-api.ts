@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 // Phase 1 egress catalog: /api/proxy/egress/* fixed contract
 // (design-proxy-mihomo-egress.md §3, §3.1). IDs stay decimal strings.
 import { api } from '@/lib/api'
-import { createServerError, requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 export type EgressEndpointKind = 'cluster_node' | 'proxy' | 'mihomo_node'
 export type EgressUnavailableReason =

@@ -86,9 +86,7 @@ export function useChannelConcurrencyReading(
 }
 
 /** Per-Key readings of one channel's shared sample, keyed by stable entry ID. */
-export function useChannelConcurrencyKeyReadings(
-  channelId: number | null
-): {
+export function useChannelConcurrencyKeyReadings(channelId: number | null): {
   shared: number | null | undefined
   keys: Record<string, ChannelConcurrencyKeyEntry>
   pending: boolean

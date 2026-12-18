@@ -16,16 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import type { TFunction } from 'i18next'
 import { beforeEach, describe, expect, test } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { EgressEndpoint, EgressGroup } from '../../egress-api'
 import {
   EGRESS_PROOF_ACTIONS,
   EgressIdError,
+  type EgressEndpoint,
+  type EgressGroup,
   proofIds,
 } from '../../egress-api'
 import {
@@ -68,7 +75,15 @@ const group: EgressGroup = {
 test('proof context IDs are exact positive safe integers only', () => {
   expect(proofIds([])).toEqual([])
   expect(proofIds(['12', '9007199254740991'])).toEqual([12, 9007199254740991])
-  for (const bad of ['0', '01', ' 12', '-1', 'abc', '9007199254740992', '99999999999999999']) {
+  for (const bad of [
+    '0',
+    '01',
+    ' 12',
+    '-1',
+    'abc',
+    '9007199254740992',
+    '99999999999999999',
+  ]) {
     expect(() => proofIds([bad])).toThrow(EgressIdError)
   }
   expect(() => proofIds(['1', '9007199254740992'])).toThrow(EgressIdError)
@@ -98,8 +113,7 @@ test('catalog options describe groups and cluster nodes only', () => {
     {
       value: 'group:7',
       label: 'Hong Kong',
-      hint:
-        'Region group · {{eligible}} / {{total}} nodes available · {{count}} channels bound',
+      hint: 'Region group · {{eligible}} / {{total}} nodes available · {{count}} channels bound',
     },
     { value: 'member:12', label: 'hk-1', hint: 'HK · Online' },
   ])
@@ -166,7 +180,9 @@ test('a reserved managed-engine endpoint kind uses the neutral node label', () =
   expect(t('Managed engine node')).not.toMatch(/mihomo/i)
   render(
     <EgressEndpointsPanel
-      endpoints={[{ ...endpoint, id: '21', kind: 'mihomo_node', name: 'engine-21' }]}
+      endpoints={[
+        { ...endpoint, id: '21', kind: 'mihomo_node', name: 'engine-21' },
+      ]}
       isPending={false}
       isError={false}
       loaded

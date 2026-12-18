@@ -52,6 +52,9 @@ func AccountPoolCandidates(accounts []model.Account, boundAccountIDs []int, plat
 		candidates = append(candidates, account)
 		delete(bound, account.Id)
 	}
+	if len(candidates) == 0 {
+		return nil
+	}
 
 	slices.SortStableFunc(candidates, func(left, right model.Account) int {
 		if order := cmp.Compare(left.Priority, right.Priority); order != 0 {

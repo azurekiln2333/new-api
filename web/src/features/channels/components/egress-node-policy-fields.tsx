@@ -70,25 +70,28 @@ export function EgressNodePolicyFields(props: {
   const mode = props.modeValue ?? 'direct'
   const refs = props.refsValue ?? []
   const touched = props.touchedValue === true
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const directoryOptions = buildEgressRefOptions(
     catalog.groups,
     catalog.endpoints,
     t,
-    toIntlLocale(i18n.resolvedLanguage || i18n.language)
+    locale
   )
   // The error shown here uses the same touched rule as the schema and the
   // drawer's pre-submit check: a touched form (any mode, direct included) is
   // validated from the visible selection; an untouched legacy record is
   // validated from its raw stored policy only when that policy is present.
-  const issue = touched ? egressPolicyIssue({ mode, refs }) : null
-  const stored = !touched && props.storedSetting
-    ? parseChannelSettingPolicy(props.storedSetting)
-    : null
-  const errorText = issue
-    ? egressPolicyIssueText(issue, t)
-    : stored?.issue
-      ? egressPolicyIssueText(stored.issue, t)
+  const stored =
+    !touched && props.storedSetting
+      ? parseChannelSettingPolicy(props.storedSetting)
       : null
+  let issue = null
+  if (stored) {
+    issue = stored.issue
+  } else if (touched) {
+    issue = egressPolicyIssue({ mode, refs })
+  }
+  const errorText = issue ? egressPolicyIssueText(issue, t) : null
 
   return (
     <div className='space-y-3' data-egress-policy>

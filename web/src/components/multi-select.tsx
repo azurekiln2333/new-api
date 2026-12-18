@@ -192,8 +192,7 @@ export function MultiSelect(props: MultiSelectProps) {
     !props.selected.includes(trimmedInput) &&
     !props.options.some(
       (option) =>
-        option.value === trimmedInput ||
-        labelOf(option.value) === trimmedInput
+        option.value === trimmedInput || labelOf(option.value) === trimmedInput
     )
 
   const displayLabel = React.useCallback(
@@ -245,11 +244,13 @@ export function MultiSelect(props: MultiSelectProps) {
     createItem !== null ? [...itemStrings, createItem] : itemStrings
   const comboboxValue =
     createItem !== null && props.selected.includes(trimmedInput)
-      ? [...props.selected.filter((value) => value !== trimmedInput), createItem]
+      ? [
+          ...props.selected.filter((value) => value !== trimmedInput),
+          createItem,
+        ]
       : props.selected
   const comboboxItemLabel = React.useCallback(
-    (item: string) =>
-      item === createItem ? trimmedInput : displayLabel(item),
+    (item: string) => (item === createItem ? trimmedInput : displayLabel(item)),
     [createItem, trimmedInput, displayLabel]
   )
   // A query matches when the displayed label contains it, or when the raw
@@ -393,7 +394,7 @@ export function MultiSelect(props: MultiSelectProps) {
       className={cn('w-full', props.className)}
     >
       <ComboboxValue>
-        {(values: string[]) => {
+        {() => {
           // Combobox items are raw values; chips always render the current
           // selection in selection order.
           const chipValues = props.selected
@@ -421,10 +422,7 @@ export function MultiSelect(props: MultiSelectProps) {
                 return (
                   <ComboboxChip key={value}>
                     {icon && (
-                      <span
-                        aria-hidden='true'
-                        className='inline-flex shrink-0'
-                      >
+                      <span aria-hidden='true' className='inline-flex shrink-0'>
                         {icon}
                       </span>
                     )}

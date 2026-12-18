@@ -887,7 +887,8 @@ describe('ChannelDetailsDrawer', () => {
     const concurrency = await screen.findByRole('region', {
       name: 'Concurrency',
     })
-    expect(within(concurrency).getByText('Unavailable')).toBeVisible()
+    const current = concurrency.querySelector('[data-concurrency-current]')
+    expect(current).toHaveTextContent('Unavailable')
     expect(within(concurrency).queryByText('…')).not.toBeInTheDocument()
   })
 
@@ -978,7 +979,8 @@ describe('ChannelDetailsDrawer', () => {
     const concurrency = await screen.findByRole('region', {
       name: 'Concurrency',
     })
-    expect(within(concurrency).getByText('Unavailable')).toBeVisible()
+    const current = concurrency.querySelector('[data-concurrency-current]')
+    expect(current).toHaveTextContent('Unavailable')
     expect(
       within(concurrency).getByText(
         'Last known sample; the latest refresh failed'
@@ -1016,7 +1018,12 @@ describe('ChannelDetailsDrawer', () => {
       const concurrency = await screen.findByRole('region', {
         name: 'Concurrency',
       })
-      const reading = within(concurrency).getByLabelText(`${label}: Stale`)
+      const currentCell = concurrency.querySelector(
+        '[data-concurrency-current]'
+      )
+      const reading = within(currentCell as HTMLElement).getByLabelText(
+        `${label}: Stale`
+      )
       expect(reading).toHaveTextContent(label)
       expect(reading).toHaveClass('text-warning')
       expect(reading).toHaveAttribute('title', 'Stale')

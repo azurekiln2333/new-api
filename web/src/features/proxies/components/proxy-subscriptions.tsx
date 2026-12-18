@@ -61,7 +61,9 @@ export function ProxySubscriptions() {
     return (
       <EmptyState
         title={t('No node subscriptions found')}
-        description={t('Select a YAML subscription file or paste its contents.')}
+        description={t(
+          'Select a YAML subscription file or paste its contents.'
+        )}
       />
     )
   }
