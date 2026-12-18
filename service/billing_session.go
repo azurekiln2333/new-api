@@ -82,9 +82,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
 		}
 	}
-	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志）
-	if s.funding.Source() == BillingSourceSubscription {
-		s.relayInfo.SubscriptionPostDelta += int64(delta)
+	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志），按实际生效的差额计
+	if sub, ok := s.funding.(*SubscriptionFunding); ok {
+		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	}
 	s.settled = true
 	return tokenErr
@@ -204,6 +204,9 @@ type TaskSubmissionCharge struct {
 	Delta int
 	// SubscriptionID is the funding subscription the delta was charged to.
 	SubscriptionID int
+	// SubscriptionDelta is the part of Delta the subscription actually accepted
+	// (capped at the plan total), the only part that changed amount_used.
+	SubscriptionDelta int
 }
 
 // CommitTaskSubmission records a submission charge committed by the caller, so
@@ -220,7 +223,7 @@ func (s *BillingSession) CommitTaskSubmission(charge TaskSubmissionCharge) {
 	s.preConsumedQuota = charge.Total
 	s.tokenConsumed = charge.Total
 	if charge.SubscriptionID > 0 {
-		s.relayInfo.SubscriptionPostDelta += int64(charge.Delta)
+		s.relayInfo.SubscriptionPostDelta += int64(charge.SubscriptionDelta)
 	}
 }
 

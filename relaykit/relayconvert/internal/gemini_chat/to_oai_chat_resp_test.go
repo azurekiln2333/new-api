@@ -324,3 +324,271 @@ func TestGeminiToChatStreamGroundingArrivingLaterMatchesVerbatimText(t *testing.
 		{start: 5, end: 6, text: "晴"},
 	}, citations)
 }
+
+func TestGeminiToChatFinalizeClosesEveryCandidateAfterOneEndedEarly(t *testing.T) {
+	finishReasons := func(chunks []*dto.ChatCompletionsStreamResponse) map[int]string {
+		t.Helper()
+		reasons := map[int]string{}
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				if choice.FinishReason != nil {
+					reasons[choice.Index] = *choice.FinishReason
+				}
+			}
+		}
+		return reasons
+	}
+	t.Run("open candidate gets stop before unclosed stream ends", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		first, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{
+			{Index: 1, FinishReason: kitutil.GetPointer("MAX_TOKENS")},
+		}}, "gemini-test", nil)
+		require.NoError(t, err)
+		assert.Equal(t, map[int]string{1: types.FinishReasonLength}, finishReasons(first))
+
+		second, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{
+			{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "still here"}}}},
+		}}, "gemini-test", nil)
+		require.NoError(t, err)
+		assert.Empty(t, finishReasons(second))
+
+		final, err := state.Finalize("gemini-test")
+		require.NoError(t, err)
+		assert.Equal(t, map[int]string{0: types.FinishReasonStop}, finishReasons(final))
+		repeated, err := state.Finalize("gemini-test")
+		require.NoError(t, err)
+		assert.Empty(t, repeated)
+	})
+	t.Run("open partial function call after another candidate ended is an error", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		_, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{
+			{Index: 1, FinishReason: kitutil.GetPointer("MAX_TOKENS")},
+		}}, "gemini-test", nil)
+		require.NoError(t, err)
+		_, err = state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{
+			{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{FunctionCall: &dto.FunctionCall{
+				ID: "call-1", FunctionName: "lookup", WillContinue: kitutil.GetPointer(true),
+			}}}}},
+		}}, "gemini-test", nil)
+		require.NoError(t, err)
+
+		_, err = state.Finalize("gemini-test")
+		require.ErrorContains(t, err, "incomplete function call")
+		_, err = state.Finalize("gemini-test")
+		require.ErrorContains(t, err, "incomplete function call")
+	})
+	t.Run("finalize without any frame still closes candidate zero once", func(t *testing.T) {
+		state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+		final, err := state.Finalize("gemini-test")
+		require.NoError(t, err)
+		assert.Equal(t, map[int]string{0: types.FinishReasonStop}, finishReasons(final))
+		repeated, err := state.Finalize("gemini-test")
+		require.NoError(t, err)
+		assert.Empty(t, repeated)
+	})
+}
+
+func TestGeminiToChatKeepsCandidateTerminalSeparateAndIndexed(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	finish := func(candidates ...dto.GeminiChatCandidate) []*dto.ChatCompletionsStreamResponse {
+		t.Helper()
+		chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: candidates}, "gemini-test", nil)
+		require.NoError(t, err)
+		return chunks
+	}
+	choiceAt := func(chunks []*dto.ChatCompletionsStreamResponse, index int) []dto.ChatCompletionsStreamResponseChoice {
+		var choices []dto.ChatCompletionsStreamResponseChoice
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				if choice.Index == index {
+					choices = append(choices, choice)
+				}
+			}
+		}
+		return choices
+	}
+
+	// candidate 1 ends with MAX_TOKENS while candidate 0 is still producing.
+	first := finish(dto.GeminiChatCandidate{Index: 1, FinishReason: kitutil.GetPointer("MAX_TOKENS")})
+	require.Len(t, first, 1)
+	require.Len(t, first[0].Choices, 1)
+	assert.Equal(t, 1, first[0].Choices[0].Index)
+	require.NotNil(t, first[0].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonLength, *first[0].Choices[0].FinishReason)
+
+	// candidate 0 keeps streaming after candidate 1 finished.
+	second := finish(dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "still here"}}}})
+	require.Len(t, second, 1)
+	assert.Equal(t, "still here", second[0].Choices[0].Delta.GetContentString())
+	assert.Nil(t, second[0].Choices[0].FinishReason)
+	for _, choice := range choiceAt(second, 0) {
+		if choice.FinishReason != nil {
+			assert.NotEqual(t, types.FinishReasonLength, *choice.FinishReason)
+		}
+	}
+
+	// a frame carrying both text and a finish reason splits text from terminal.
+	third := finish(dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "tail"}}}, FinishReason: kitutil.GetPointer("STOP")})
+	require.Len(t, third, 2)
+	assert.Equal(t, "tail", third[0].Choices[0].Delta.GetContentString())
+	assert.Nil(t, third[0].Choices[0].FinishReason)
+	require.Len(t, third[1].Choices, 1)
+	assert.Equal(t, 0, third[1].Choices[0].Index)
+	require.NotNil(t, third[1].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonStop, *third[1].Choices[0].FinishReason)
+
+	// nothing is emitted twice by ConvertChunk or Finalize once every candidate ended.
+	assert.Empty(t, finish(dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "late"}}}}))
+	final, err := state.Finalize("gemini-test")
+	require.NoError(t, err)
+	assert.Empty(t, final)
+}
+
+func TestGeminiToChatStreamFrameSplitsTextAndFinishReason(t *testing.T) {
+	// The non-stateful frame converter used by the chat relay entry splits a
+	// frame into content and terminal chunks; the terminal chunk is separate.
+	frames, isStop := StreamResponseGeminiChat2OpenAIFrames(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+		Index:        0,
+		Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "body"}}},
+		FinishReason: kitutil.GetPointer("MAX_TOKENS"),
+	}}})
+	require.True(t, isStop)
+	require.Len(t, frames, 2)
+	assert.Equal(t, "body", frames[0].Choices[0].Delta.GetContentString())
+	assert.Nil(t, frames[0].Choices[0].FinishReason)
+	require.NotNil(t, frames[1].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonLength, *frames[1].Choices[0].FinishReason)
+	assert.Empty(t, frames[1].Choices[0].Delta.GetContentString())
+
+	// raw single-frame conversion still exposes both so callers can choose.
+	raw, stop := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+		Index:        0,
+		Content:      dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "body"}}},
+		FinishReason: kitutil.GetPointer("STOP"),
+	}}})
+	require.NotNil(t, raw)
+	assert.True(t, stop)
+	assert.Equal(t, "body", raw.Choices[0].Delta.GetContentString())
+	assert.Nil(t, raw.Choices[0].FinishReason, "STOP is carried by isStop, not the content frame")
+}
+func TestGeminiToChatSkipsUnspecifiedFinishAndScopesToolCallsToCandidate(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	convert := func(candidates ...dto.GeminiChatCandidate) []*dto.ChatCompletionsStreamResponse {
+		t.Helper()
+		chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: candidates}, "gemini-test", nil)
+		require.NoError(t, err)
+		return chunks
+	}
+
+	// FINISH_REASON_UNSPECIFIED is not terminal: the next frame of the same
+	// candidate keeps streaming its text.
+	first := convert(dto.GeminiChatCandidate{Index: 0, FinishReason: kitutil.GetPointer("FINISH_REASON_UNSPECIFIED")})
+	for _, chunk := range first {
+		for _, choice := range chunk.Choices {
+			assert.Nil(t, choice.FinishReason, "unspecified finish must not close the candidate")
+		}
+	}
+	next := convert(dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "after unspecified"}}}})
+	require.NotEmpty(t, next)
+	assert.Equal(t, "after unspecified", next[0].Choices[0].Delta.GetContentString())
+
+	// Candidate 0 calls a tool; candidate 1 only emits text. Both end with STOP,
+	// and only candidate 0's terminal reason is tool_calls.
+	toolFrame := convert(dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{
+		FunctionCall: &dto.FunctionCall{ID: "call-1", FunctionName: "lookup", Arguments: map[string]any{"q": "x"}},
+	}}}})
+	require.NotEmpty(t, toolFrame)
+	textFrame := convert(dto.GeminiChatCandidate{Index: 1, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "plain"}}}})
+	require.NotEmpty(t, textFrame)
+	assert.Equal(t, "plain", textFrame[0].Choices[0].Delta.GetContentString())
+
+	finals := convert(
+		dto.GeminiChatCandidate{Index: 0, FinishReason: kitutil.GetPointer("STOP")},
+		dto.GeminiChatCandidate{Index: 1, FinishReason: kitutil.GetPointer("STOP")},
+	)
+	reasons := map[int]string{}
+	for _, chunk := range finals {
+		for _, choice := range chunk.Choices {
+			require.NotNil(t, choice.FinishReason)
+			assert.Empty(t, choice.Delta.GetContentString(), "the finish reason travels alone")
+			reasons[choice.Index] = *choice.FinishReason
+		}
+	}
+	assert.Equal(t, map[int]string{
+		0: types.FinishReasonToolCalls,
+		1: types.FinishReasonStop,
+	}, reasons)
+}
+
+// A tool-call frame is not terminal by itself: consecutive calls in the same
+// candidate all stream, an explicit length or content filter on the tool
+// frame is kept, and only a later STOP becomes tool_calls.
+func TestGeminiToChatToolCallsStayOpenUntilExplicitTerminal(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	convert := func(candidates ...dto.GeminiChatCandidate) []*dto.ChatCompletionsStreamResponse {
+		t.Helper()
+		chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: candidates}, "gemini-test", nil)
+		require.NoError(t, err)
+		return chunks
+	}
+	toolCalls := func(chunks []*dto.ChatCompletionsStreamResponse) []string {
+		names := make([]string, 0)
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				for _, call := range choice.Delta.ToolCalls {
+					names = append(names, call.Function.Name)
+				}
+				assert.Nil(t, choice.FinishReason, "a tool call must not carry a finish reason")
+			}
+		}
+		return names
+	}
+	toolCandidate := func(name string, finish string) dto.GeminiChatCandidate {
+		candidate := dto.GeminiChatCandidate{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{
+			FunctionCall: &dto.FunctionCall{ID: "call-" + name, FunctionName: name},
+		}}}}
+		if finish != "" {
+			candidate.FinishReason = kitutil.GetPointer(finish)
+		}
+		return candidate
+	}
+
+	assert.Equal(t, []string{"first"}, toolCalls(convert(toolCandidate("first", ""))))
+	assert.Equal(t, []string{"second"}, toolCalls(convert(toolCandidate("second", ""))))
+	stop := convert(dto.GeminiChatCandidate{Index: 0, FinishReason: kitutil.GetPointer("STOP")})
+	require.Len(t, stop, 1)
+	require.Len(t, stop[0].Choices, 1)
+	require.NotNil(t, stop[0].Choices[0].FinishReason)
+	assert.Equal(t, types.FinishReasonToolCalls, *stop[0].Choices[0].FinishReason)
+}
+
+func TestGeminiToChatKeepsExplicitTerminalOnToolCallFrame(t *testing.T) {
+	for _, tc := range []struct {
+		finish     string
+		wantReason string
+	}{
+		{finish: "MAX_TOKENS", wantReason: types.FinishReasonLength},
+		{finish: "SAFETY", wantReason: types.FinishReasonContentFilter},
+	} {
+		t.Run(tc.finish, func(t *testing.T) {
+			state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+			chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+				Index: 0,
+				Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{
+					FunctionCall: &dto.FunctionCall{ID: "call-1", FunctionName: "lookup"},
+				}}},
+				FinishReason: kitutil.GetPointer(tc.finish),
+			}}}, "gemini-test", nil)
+			require.NoError(t, err)
+			reasons := map[int]string{}
+			for _, chunk := range chunks {
+				for _, choice := range chunk.Choices {
+					if choice.FinishReason != nil {
+						reasons[choice.Index] = *choice.FinishReason
+					}
+				}
+			}
+			assert.Equal(t, map[int]string{0: tc.wantReason}, reasons)
+		})
+	}
+}
