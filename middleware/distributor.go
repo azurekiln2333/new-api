@@ -43,10 +43,11 @@ func Distribute() func(c *gin.Context) {
 				service.RecordRequestPolicyTermination(c, types.NewErrorWithStatusCode(errors.New("request rejected"), types.ErrorCodeInvalidRequest, c.Writer.Status(), types.ErrOptionWithSkipRetry()))
 			}
 		}()
+		requestPath := common.NormalizeRelayPath(c.Request.URL.Path)
 		constraints := service.GetChannelConstraints(c)
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
-			RequestPath: c.Request.URL.Path,
+			RequestPath: requestPath,
 		})
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
@@ -120,7 +121,7 @@ func Distribute() func(c *gin.Context) {
 				group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 				effectiveGroup, eligible := service.PlaygroundChannelModels(selected, c.GetInt("id"), userGroup, group)[modelRequest.Model]
 				if !eligible {
-					abortWithOpenAiMessage(c, http.StatusForbidden, noAvailableChannelMessage(c, group, modelRequest.Model))
+					abortWithOpenAiMessage(c, http.StatusForbidden, noAvailableChannelMessage(c, group, modelRequest.Model, i18n.MsgDistributorNoAvailableChannel))
 					return
 				}
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, effectiveGroup)
@@ -203,7 +204,7 @@ func Distribute() func(c *gin.Context) {
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  usingGroup,
-					RequestPath: c.Request.URL.Path,
+					RequestPath: requestPath,
 					Retry:       common.GetPointer(0),
 				})
 			}
@@ -213,7 +214,7 @@ func Distribute() func(c *gin.Context) {
 				}
 				message := selectErr.Message
 				if selectErr.NoAvailableChannel {
-					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model)
+					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model, selectErr.MessageID)
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
@@ -233,7 +234,7 @@ func Distribute() func(c *gin.Context) {
 			service.ResponsesEncryptedProducerRejected(c, channel.Id, setupErr, common.RetryTimes)
 		}
 		if setupErr != nil && constraints.SuppressesRetry() {
-			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model), setupErr.GetErrorCode())
+			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model, i18n.MsgDistributorNoAvailableChannel), setupErr.GetErrorCode())
 			return
 		}
 		if setupErr != nil && setupErr.GetErrorCode() == types.ErrorCodeChannelKeyScopeUnsatisfied {
@@ -247,7 +248,7 @@ func Distribute() func(c *gin.Context) {
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-					RequestPath: c.Request.URL.Path,
+					RequestPath: requestPath,
 					Retry:       common.GetPointer(attempt),
 				})
 				if nextErr != nil || next == nil {
@@ -282,10 +283,9 @@ func Distribute() func(c *gin.Context) {
 	}
 }
 
-// noAvailableChannelMessage explains a 503 for a task-plugin-claimed model.
-// The response tells the caller the model is plugin-claimed without naming the
-// plugin; the candidate plugin keys go to the server log under the request id.
-func noAvailableChannelMessage(c *gin.Context, group, modelName string) string {
+// noAvailableChannelMessage logs candidate plugin keys under the request ID.
+// A 503 also tells the caller when a task plugin claims the model.
+func noAvailableChannelMessage(c *gin.Context, group, modelName, messageID string) string {
 	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
 	pinned, ok := value.(jsplugin.PinnedPlugin)
 	if exists && ok && pinned.Plugin != nil {
@@ -299,9 +299,14 @@ func noAvailableChannelMessage(c *gin.Context, group, modelName string) string {
 			}
 		}
 		logger.LogWarn(c, common.LogText("task_plugin subsystem=distribution event=no_available_channel group=%q model=%q plugins=%q reason=no_eligible_channel", group, modelName, strings.Join(keys, ",")))
-		return i18n.T(c, i18n.MsgDistributorNoAvailableChannelTaskPlugin, map[string]any{"Group": group, "Model": modelName})
+		if messageID == i18n.MsgDistributorNoAvailableChannel {
+			messageID = i18n.MsgDistributorNoAvailableChannelTaskPlugin
+		}
 	}
-	return i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": group, "Model": modelName})
+	if messageID == "" {
+		messageID = i18n.MsgDistributorNoAvailableChannel
+	}
+	return i18n.T(c, messageID, map[string]any{"Group": group, "Model": modelName})
 }
 
 func channelMatchesExpectedTaskPlugin(c *gin.Context, channel *model.Channel, expected string) bool {
