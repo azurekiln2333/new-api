@@ -62,6 +62,12 @@ type streamConverter struct {
 	idle        *time.Timer
 	idleTimeout time.Duration
 	idleClosed  bool
+
+	// closeOnce makes closing the upstream idempotent: cancellation, the idle
+	// timer, conversion end and Close can race for the same connection.
+	closeOnce   sync.Once
+	closeErr    error
+	stopOnLeave func() bool
 }
 
 // newStreamConverter converts the stream of an upstream request whose
@@ -69,7 +75,7 @@ type streamConverter struct {
 func (a *Adaptor) newStreamConverter(c *gin.Context, info *relaycommon.RelayInfo, state json.RawMessage, upstream io.Closer, session *websocket.Conn) *streamConverter {
 	hookCtx := a.hookContext(c, info)
 	hookCtx.State = state
-	return &streamConverter{
+	converter := &streamConverter{
 		ctx:          c.Request.Context(),
 		adaptor:      a,
 		hookCtx:      hookCtx,
@@ -78,6 +84,10 @@ func (a *Adaptor) newStreamConverter(c *gin.Context, info *relaycommon.RelayInfo
 		clientStream: info.IsStream,
 		disablePing:  info.DisablePing,
 	}
+	// The owner starts before a WebSocket's first write and remains installed
+	// while the primed response body is being consumed, including later sends.
+	converter.stopOnLeave = context.AfterFunc(converter.ctx, func() { _ = converter.closeUpstream() })
+	return converter
 }
 
 // streamSource is the event source of an upstream HTTP stream: an AWS event
@@ -136,7 +146,6 @@ func (s *streamConverter) respond(c *gin.Context, header http.Header) (*http.Res
 // Like the stream handler, it closes the upstream when the client leaves or
 // no upstream data comes within the streaming timeout.
 func (s *streamConverter) prime(timeout time.Duration) (*jsplugin.UpstreamError, error) {
-	stopOnLeave := context.AfterFunc(s.ctx, s.closeIdle)
 	s.mutex.Lock()
 	s.idle, s.idleTimeout = time.AfterFunc(timeout, s.closeIdle), timeout
 	s.mutex.Unlock()
@@ -152,9 +161,6 @@ func (s *streamConverter) prime(timeout time.Duration) (*jsplugin.UpstreamError,
 		s.idle = nil
 	}
 	s.mutex.Unlock()
-	if s.clientStream {
-		stopOnLeave()
-	}
 	// A non-streaming client's chunks are read later; leaving or the idle
 	// timeout still ends them.
 	switch {
@@ -183,7 +189,7 @@ func (s *streamConverter) closeIdle() {
 	}
 	s.idleClosed = true
 	s.mutex.Unlock()
-	_ = s.upstream.Close()
+	_ = s.closeUpstream()
 }
 
 // Read serves the converted output. An error the plugin returns after the
@@ -255,7 +261,7 @@ func (s *streamConverter) convertNext() (*jsplugin.UpstreamError, error) {
 			return nil, fmt.Errorf("plugin %s convertStreamEvent result: send and close need an upstream WebSocket", plugin.Meta.Key)
 		}
 		if s.hasBody {
-			_ = s.upstream.Close()
+			_ = s.closeUpstream()
 		}
 		return nil, nil
 	}
@@ -318,7 +324,15 @@ func (s *streamConverter) queue(result jsplugin.StreamResult) error {
 
 func (s *streamConverter) Close() error {
 	s.stopIdle()
-	return s.upstream.Close()
+	if s.stopOnLeave != nil {
+		s.stopOnLeave()
+	}
+	return s.closeUpstream()
+}
+
+func (s *streamConverter) closeUpstream() error {
+	s.closeOnce.Do(func() { s.closeErr = s.upstream.Close() })
+	return s.closeErr
 }
 
 // activityReader reports every read that returns data.
@@ -447,7 +461,17 @@ func (s *webSocketSource) next() (jsplugin.StreamEvent, bool, error) {
 	return jsplugin.StreamEvent{Data: string(data)}, true, nil
 }
 
+// writeWebSocketMessage refreshes the write bound for every frame. The bound
+// follows the configured stream timeout so a long-lived session is not cut off
+// by a stale deadline taken from an earlier turn.
 func writeWebSocketMessage(session *websocket.Conn, message jsplugin.WebSocketMessage) error {
+	timeout := time.Duration(constant.StreamingTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if err := session.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
 	if message.IsBinary {
 		return session.WriteMessage(websocket.BinaryMessage, message.Binary)
 	}
