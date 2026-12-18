@@ -40,14 +40,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
-
-import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
@@ -183,9 +182,7 @@ export function ModelKeyRouteCard(props: {
           onDraggingChange={order.setDragging}
           onOpenChannel={props.onOpenChannel}
           onEditRouting={
-            canEdit
-              ? (entryId) => setRoutingEntryId(entryId)
-              : undefined
+            canEdit ? (entryId) => setRoutingEntryId(entryId) : undefined
           }
         />
         {routingEntryId !== null && snapshot && (
@@ -207,12 +204,19 @@ export function ModelKeyRouteCard(props: {
                 weight={routingEntry.weight_override ?? null}
                 priorityLabel={t('Model priority')}
                 weightLabel={t('Model weight')}
-                description={t("Blank inherits this Key's within-channel defaults; 0 remains an explicit override.")}
+                description={t(
+                  "Blank inherits this Key's within-channel defaults; 0 remains an explicit override."
+                )}
                 isSaving={order.saving}
                 onCancel={() => setRoutingEntryId(null)}
                 onSave={(priority, weight) => {
                   void order
-                    .settings(routingEntry.entry_id, snapshot.revision, priority, weight)
+                    .settings(
+                      routingEntry.entry_id,
+                      snapshot.revision,
+                      priority,
+                      weight
+                    )
                     .then((saved) => {
                       if (saved) setRoutingEntryId(null)
                     })

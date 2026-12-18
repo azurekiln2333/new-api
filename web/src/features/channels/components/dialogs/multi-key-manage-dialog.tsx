@@ -52,13 +52,13 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   getServerErrorMessage,
@@ -126,11 +126,11 @@ import type {
 import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
+import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
 import {
   MultiKeyAppendFields,
   type KeyAppendDraft,
 } from './multi-key-append-fields'
-import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
 import { MultiKeyConcurrencyEditor } from './multi-key-concurrency-editor'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
@@ -1967,11 +1967,17 @@ export function MultiKeyManageDialog({
         <dl className='flex flex-wrap gap-x-5 gap-y-2 text-sm'>
           <div>
             <dt className='text-muted-foreground'>{t('Priority')}</dt>
-            <dd className='font-mono'>{formatNumber(singleKeyStatus.priority ?? 0, locale)}{singleKeyStatus.priority == null ? ` · ${t('Default')}` : ''}</dd>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.priority ?? 0, locale)}
+              {singleKeyStatus.priority == null ? ` · ${t('Default')}` : ''}
+            </dd>
           </div>
           <div>
             <dt className='text-muted-foreground'>{t('Weight')}</dt>
-            <dd className='font-mono'>{formatNumber(singleKeyStatus.weight ?? 1, locale)}{singleKeyStatus.weight == null ? ` · ${t('Default')}` : ''}</dd>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.weight ?? 1, locale)}
+              {singleKeyStatus.weight == null ? ` · ${t('Default')}` : ''}
+            </dd>
           </div>
         </dl>
         {supportsChannelUpstreamPool(currentRow.type) && (
@@ -2117,7 +2123,9 @@ export function MultiKeyManageDialog({
               key={`${routingEditor.channelId}:${routingEditor.keyStatus.id}:${routingEditor.keyStatus.rev}`}
               priority={routingEditor.keyStatus.priority ?? null}
               weight={routingEditor.keyStatus.weight ?? null}
-              description={t('Priority and weight are scoped within this channel and do not change channel priority.')}
+              description={t(
+                'Priority and weight are scoped within this channel and do not change channel priority.'
+              )}
               isSaving={isSavingRouting}
               onCancel={() => setRoutingEditor(null)}
               onSave={(priority, weight) => void saveRouting(priority, weight)}
@@ -2599,10 +2607,14 @@ export function MultiKeyManageDialog({
                 key={`${routingEditor.channelId}:${routingEditor.keyStatus.id}:${routingEditor.keyStatus.rev}`}
                 priority={routingEditor.keyStatus.priority ?? null}
                 weight={routingEditor.keyStatus.weight ?? null}
-                description={t('Priority and weight are scoped within this channel and do not change channel priority.')}
+                description={t(
+                  'Priority and weight are scoped within this channel and do not change channel priority.'
+                )}
                 isSaving={isSavingRouting}
                 onCancel={() => setRoutingEditor(null)}
-                onSave={(priority, weight) => void saveRouting(priority, weight)}
+                onSave={(priority, weight) =>
+                  void saveRouting(priority, weight)
+                }
               />
             )}
           </Dialog>
@@ -2961,7 +2973,10 @@ export function MultiKeyManageDialog({
                       <span>
                         {formatNumber(key.priority ?? 0, locale)}
                         {key.priority == null && (
-                          <span className='text-muted-foreground'> · {t('Default')}</span>
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            · {t('Default')}
+                          </span>
                         )}
                       </span>
                     ),
@@ -2975,7 +2990,10 @@ export function MultiKeyManageDialog({
                       <span>
                         {formatNumber(key.weight ?? 1, locale)}
                         {key.weight == null && (
-                          <span className='text-muted-foreground'> · {t('Default')}</span>
+                          <span className='text-muted-foreground'>
+                            {' '}
+                            · {t('Default')}
+                          </span>
                         )}
                       </span>
                     ),

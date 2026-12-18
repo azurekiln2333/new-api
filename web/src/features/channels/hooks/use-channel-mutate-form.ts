@@ -77,7 +77,9 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
           data,
           props.currentRow.id
         )
-        if ((data.site_type ?? 'none') === (props.currentRow.site_type || 'none')) {
+        if (
+          (data.site_type ?? 'none') === (props.currentRow.site_type || 'none')
+        ) {
           delete payload.site_type
         }
         if (!data.key?.trim()) {

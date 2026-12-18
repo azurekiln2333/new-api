@@ -108,16 +108,23 @@ test.each([
   { source: 'none', expected: 'none' },
   { source: 'sub2api', expected: 'sub2api' },
   { source: 'newapi', expected: 'newapi' },
-])('channel site type $source round-trips as $expected', ({ source, expected }) => {
-  const legacyOrConfigured = channelSchema.parse({
-    ...editingChannel,
-    site_type: source,
-  })
-  const values = transformChannelToFormDefaults(legacyOrConfigured)
-  expect(values.site_type).toBe(expected)
-  expect(transformFormDataToCreatePayload(values).channel.site_type).toBe(expected)
-  expect(transformFormDataToUpdatePayload(values, legacyOrConfigured.id).site_type).toBe(expected)
-})
+])(
+  'channel site type $source round-trips as $expected',
+  ({ source, expected }) => {
+    const legacyOrConfigured = channelSchema.parse({
+      ...editingChannel,
+      site_type: source,
+    })
+    const values = transformChannelToFormDefaults(legacyOrConfigured)
+    expect(values.site_type).toBe(expected)
+    expect(transformFormDataToCreatePayload(values).channel.site_type).toBe(
+      expected
+    )
+    expect(
+      transformFormDataToUpdatePayload(values, legacyOrConfigured.id).site_type
+    ).toBe(expected)
+  }
+)
 
 test('channel site type saves from its administrator-only form field', async () => {
   pluginOptions = []
@@ -128,7 +135,7 @@ test('channel site type saves from its administrator-only form field', async () 
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('combobox', { name: 'Site type' }))
-  await user.click(screen.getByRole('option', { name: 'Sub2API', exact: true }))
+  await user.click(screen.getByRole('option', { name: 'Sub2API' }))
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
   expect(put.mock.calls[0]?.[1]).toMatchObject({
@@ -1006,7 +1013,9 @@ test('model endpoint rules block body passthrough even with an empty catalog and
     model_endpoints: rules,
     pass_through_body_enabled: true,
   })
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1082,7 +1091,7 @@ test('model endpoints round-trip independently of the channel catalog and inheri
   expect(
     getChannelConfigurationState(
       { ...values, supported_endpoints: [] },
-      { model_endpoints: { type: 'custom' } },
+      { model_endpoints: { type: 'custom', message: 'missing' } },
       true
     ).sections.connection
   ).toBe('error')
@@ -1243,7 +1252,7 @@ test('clearing the channel catalog keeps exact and wildcard rules editable and a
     await user.click(dialog.getByRole('button', { name: 'Add rule' }))
     expect(done).toBeDisabled()
     const inputs = dialog.getAllByRole('textbox', { name: 'Model or prefix' })
-    await user.type(inputs[inputs.length - 1], pattern)
+    await user.type(inputs.at(-1) ?? '', pattern)
     expect(done).toBeEnabled()
   }
   await user.click(done)

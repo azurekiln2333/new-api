@@ -704,7 +704,8 @@ function renderModelsPage(
                 ...item,
                 priority_override: request.priority,
                 weight_override: request.weight,
-                effective_priority: request.priority ?? item.entry_priority ?? 0,
+                effective_priority:
+                  request.priority ?? item.entry_priority ?? 0,
                 effective_weight: request.weight ?? item.entry_weight ?? 1,
               }
             : item
@@ -2657,7 +2658,9 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
   await user.click(
     within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
   )
-  let editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
+  let editor = await screen.findByRole('dialog', {
+    name: 'Edit Model Key routing',
+  })
   let priority = within(editor).getByRole('textbox', { name: 'Model priority' })
   let weight = within(editor).getByRole('textbox', { name: 'Model weight' })
   expect(priority).toHaveValue('5')
@@ -2666,7 +2669,9 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
   await user.type(priority, '99')
   await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Model Key routing' })
+    ).not.toBeInTheDocument()
   )
   expect(post).not.toHaveBeenCalled()
 
@@ -2696,10 +2701,14 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
     )
   )
   await waitFor(() =>
-    expect(screen.queryByRole('dialog', { name: 'Edit Model Key routing' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Model Key routing' })
+    ).not.toBeInTheDocument()
   )
-  expect(within(row).getByText('Key priority: 0')).toBeVisible()
-  expect(within(row).getByText('Key weight: 0')).toBeVisible()
+  expect(within(row).getByText('Key priority: 5')).toBeVisible()
+  expect(within(row).getByText('Key weight: 2')).toBeVisible()
+  expect(within(row).getByText('Model priority: 0')).toBeVisible()
+  expect(within(row).getByText('Model weight: 0')).toBeVisible()
   expect(within(row).getByText('Effective priority: 0')).toBeVisible()
   expect(within(row).getByText('Effective weight: 0')).toBeVisible()
   expect(within(row).getByText('Channel priority: 20')).toBeVisible()
@@ -2713,7 +2722,8 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
       {
         model: 'model-alpha',
         group: 'default',
-        revision: 'alpha-default-v2',
+        // The settings write advanced the CAS revision before the reorder.
+        revision: 'alpha-default-v1-settings',
         entry_ids: ['9007199254740995', '9007199254740993'],
       },
       expect.anything()

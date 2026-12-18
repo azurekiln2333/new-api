@@ -747,6 +747,18 @@ func requestChannelCheckin(c *gin.Context, action string) {
 			}
 		}
 	}
+	// The console submits the bound account as a query parameter; API callers
+	// may send it in the JSON body. The body wins when both are present.
+	if input.AccountID <= 0 {
+		if raw := c.Query("account_id"); raw != "" {
+			accountID, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || accountID < 0 {
+				channelCheckinError(c, http.StatusBadRequest, "Invalid account id")
+				return
+			}
+			input.AccountID = accountID
+		}
+	}
 	// Ordinary channel operators may only queue actions for the binding an
 	// authorized administrator already saved; they never choose the account.
 	// Creating or changing the binding is a sensitive channel change together

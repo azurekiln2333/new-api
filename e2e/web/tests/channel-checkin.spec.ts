@@ -57,7 +57,9 @@ for (const mobile of [false, true]) {
             type: 'apikey',
             credentials: {
               api_key: `r73-synthetic-${prefix}`,
-              user_id: '1',
+              // The account view redacts every credential value out of the
+              // display name; keep the identity label out of the name.
+              user_id: 'r73-fixture-user',
             },
             status: 'active',
           },

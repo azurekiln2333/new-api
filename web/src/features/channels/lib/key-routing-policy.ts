@@ -23,16 +23,27 @@ export function isKeyRoutingPriority(value: number | null): boolean {
 }
 
 export function isKeyRoutingWeight(value: number | null): boolean {
-  return value === null || (Number.isSafeInteger(value) && value >= 0 && value <= 1000000)
+  return (
+    value === null ||
+    (Number.isSafeInteger(value) && value >= 0 && value <= 1000000)
+  )
 }
 
 export const keyRoutingPolicySchema = z.object({
-  priority: z.string().refine(
-    (value) => value === '' || (/^-?\d+$/.test(value) && isKeyRoutingPriority(Number(value))),
-    'Priority must be a safe integer.'
-  ),
-  weight: z.string().refine(
-    (value) => value === '' || (/^\d+$/.test(value) && isKeyRoutingWeight(Number(value))),
-    'Weight must be an integer between 0 and 1000000.'
-  ),
+  priority: z
+    .string()
+    .refine(
+      (value) =>
+        value === '' ||
+        (/^-?\d+$/.test(value) && isKeyRoutingPriority(Number(value))),
+      'Priority must be a safe integer.'
+    ),
+  weight: z
+    .string()
+    .refine(
+      (value) =>
+        value === '' ||
+        (/^\d+$/.test(value) && isKeyRoutingWeight(Number(value))),
+      'Weight must be an integer between 0 and 1000000.'
+    ),
 })

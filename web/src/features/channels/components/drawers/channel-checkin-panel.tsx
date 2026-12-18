@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
@@ -87,8 +87,10 @@ export function ChannelCheckinPanel(props: ChannelCheckinPanelProps) {
     ADMIN_PERMISSION_ACTIONS.OPERATE
   )
   if (
-    !props.open || !canRead ||
-    (props.channel.site_type !== 'sub2api' && props.channel.site_type !== 'newapi')
+    !props.open ||
+    !canRead ||
+    (props.channel.site_type !== 'sub2api' &&
+      props.channel.site_type !== 'newapi')
   ) {
     return null
   }
@@ -194,7 +196,12 @@ function ChannelCheckinAccountList(props: {
       )
       const rows: BindableAccount[] = []
       for (const account of response.items) {
-        if (account.status !== 'active' || account.platform !== props.siteType) continue
+        if (
+          account.status !== 'active' ||
+          account.platform !== props.siteType
+        ) {
+          continue
+        }
         rows.push({ id: account.id, name: account.name })
       }
       return { rows, total: response.total }
@@ -212,7 +219,9 @@ function ChannelCheckinAccountList(props: {
     return (
       <div className='space-y-2'>
         <p role='alert' className='text-destructive text-xs wrap-anywhere'>
-          {t('Accounts could not be loaded. Retry after checking the account store.')}
+          {t(
+            'Accounts could not be loaded. Retry after checking the account store.'
+          )}
         </p>
         <Button
           type='button'
@@ -228,7 +237,9 @@ function ChannelCheckinAccountList(props: {
   const accounts = accountsQuery.data.rows
   const total = accountsQuery.data.total
   const pageCount = Math.max(1, Math.ceil(total / ACCOUNT_PAGE_SIZE))
-  const chosen = accounts.find((account) => String(account.id) === props.selected)
+  const chosen = accounts.find(
+    (account) => String(account.id) === props.selected
+  )
   const selectItems = accounts.map((account) => ({
     value: String(account.id),
     label: account.name || `#${account.id}`,
@@ -248,7 +259,9 @@ function ChannelCheckinAccountList(props: {
       />
       {accounts.length === 0 ? (
         <p role='status' className='text-muted-foreground text-xs'>
-          {keyword ? t('No matching accounts') : t('No active account is available for this site type.')}
+          {keyword
+            ? t('No matching accounts')
+            : t('No active account is available for this site type.')}
         </p>
       ) : (
         <Select
@@ -257,7 +270,10 @@ function ChannelCheckinAccountList(props: {
           onValueChange={(value) => props.onSelect(value ?? '')}
           disabled={props.disabled}
         >
-          <SelectTrigger className='w-full min-w-0' aria-label={t('Select an account')}>
+          <SelectTrigger
+            className='w-full min-w-0'
+            aria-label={t('Select an account')}
+          >
             <SelectValue placeholder={t('Select an account')}>
               {chosen ? chosen.name || `#${chosen.id}` : undefined}
             </SelectValue>
@@ -292,20 +308,24 @@ function ChannelCheckinAccountList(props: {
             variant='outline'
             size='sm'
             disabled={props.disabled || page >= pageCount}
-            onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+            onClick={() =>
+              setPage((current) => Math.min(pageCount, current + 1))
+            }
           >
             {t('Next page')}
           </Button>
         </div>
       ) : null}
-      <Button
-        type='button'
-        size='sm'
-        disabled={props.disabled || !chosen}
-        onClick={() => chosen && props.onBind(chosen.id)}
-      >
-        {props.bindLabel}
-      </Button>
+      {accounts.length > 0 ? (
+        <Button
+          type='button'
+          size='sm'
+          disabled={props.disabled || !chosen}
+          onClick={() => chosen && props.onBind(chosen.id)}
+        >
+          {props.bindLabel}
+        </Button>
+      ) : null}
     </div>
   )
 }
@@ -338,20 +358,22 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
     variant = 'warning'
   } else if (result === 'unavailable') {
     label = t('Check-in unavailable')
-    variant = 'destructive'
+    variant = 'danger'
   } else {
     label = t('Check-in status unknown')
     variant = 'neutral'
   }
 
   const lastChecked = summary.last_checked_at
-    ? formatTimestampToDate(summary.last_checked_at, locale)
+    ? formatTimestampToDate(summary.last_checked_at)
     : t('Not checked')
 
   return (
     <div className='space-y-2'>
       <div className='flex flex-wrap items-center gap-2'>
-        {label ? <StatusBadge label={label} variant={variant} copyable={false} /> : null}
+        {label ? (
+          <StatusBadge label={label} variant={variant} copyable={false} />
+        ) : null}
       </div>
       <dl className='grid min-w-0 grid-cols-1 gap-x-3 gap-y-1 text-xs sm:grid-cols-2'>
         <div className='min-w-0 space-y-0.5'>
@@ -362,7 +384,7 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
           <dt className='text-muted-foreground'>{t('Last confirmed')}</dt>
           <dd className='wrap-anywhere'>
             {summary.last_confirmed_at
-              ? formatTimestampToDate(summary.last_confirmed_at, locale)
+              ? formatTimestampToDate(summary.last_confirmed_at)
               : '-'}
           </dd>
         </div>
@@ -370,7 +392,7 @@ function CheckinSummary(props: { summary: ChannelCheckinSummary }) {
           <dt className='text-muted-foreground'>{t('Next scheduled run')}</dt>
           <dd className='wrap-anywhere'>
             {summary.next_run_at
-              ? formatTimestampToDate(summary.next_run_at, locale)
+              ? formatTimestampToDate(summary.next_run_at)
               : t('Not scheduled')}
           </dd>
         </div>
@@ -402,8 +424,7 @@ function ChannelCheckinContent(props: {
   canOperate: boolean
   canBind: boolean
 }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language || '')
+  const { t } = useTranslation()
   const client = useQueryClient()
   const alive = useRef(true)
   const operation = useRef<AbortController | null>(null)
@@ -413,11 +434,11 @@ function ChannelCheckinContent(props: {
   // Rerender after an operation settles so button availability re-evaluates.
   const [, setOperationSettled] = useState(0)
   const [selectedAccount, setSelectedAccount] = useState('')
-  const queryKey = [
-    ...channelsQueryKeys.detail(props.channelId),
-    'checkin',
-    props.scope,
-  ] as const
+  const { channelId, scope } = props
+  const queryKey = useMemo(
+    () => [...channelsQueryKeys.detail(channelId), 'checkin', scope] as const,
+    [channelId, scope]
+  )
   useEffect(() => {
     alive.current = true
     return () => {
@@ -466,9 +487,12 @@ function ChannelCheckinContent(props: {
     onMutate: () => client.cancelQueries({ queryKey, exact: true }),
     onSuccess: (result, input) => {
       if (
-        !alive.current || operation.current !== input.controller ||
+        !alive.current ||
+        operation.current !== input.controller ||
         input.controller.signal.aborted
-      ) return
+      ) {
+        return
+      }
       // A status POST is also the first binding: it queues a read-only check.
       // The POST receipt is authoritative only for its own immediate result;
       // queued work is read back through the GET poll.
@@ -545,13 +569,17 @@ function ChannelCheckinContent(props: {
   const summary = summaryQuery.data
   const pending = Boolean(summary?.pending_action)
   const hasSummary = Boolean(summary) && !summaryQuery.isError
-  const canSubmit = summary?.result === 'eligible' && !pending && !needsStatusCheck
+  const canSubmit =
+    summary?.result === 'eligible' && !pending && !needsStatusCheck
   // The account directory is root-only on the server; only request it when
   // the bound summary is missing and the operator may bind.
   // Only the bindable unconfigured state (409 -> null) may load accounts; a
   // 403/404 failure renders the unavailable state and never opens binding.
   const showBinder =
-    props.canBind && summary === null && !summaryQuery.isError && !summaryQuery.isPending
+    props.canBind &&
+    summary === null &&
+    !summaryQuery.isError &&
+    !summaryQuery.isPending
 
   // When a queued read settles (pending_action clears), refresh the channel
   // list and details so channel balance, derived from a check, is re-read.
@@ -571,16 +599,25 @@ function ChannelCheckinContent(props: {
       queryKey: channelsQueryKeys.detail(props.channelId),
       exact: true,
     })
-  }, [client, pending, props.channelId, queryKey, summary, summaryQuery.isError])
+  }, [
+    client,
+    pending,
+    props.channelId,
+    queryKey,
+    summary,
+    summaryQuery.isError,
+  ])
 
-  function start(
-    action: CheckinAction,
-    accountId?: number
-  ): void {
+  function start(action: CheckinAction, accountId?: number): void {
     if (
-      !props.canOperate || operation.current || request.isPending || pending ||
+      !props.canOperate ||
+      operation.current ||
+      request.isPending ||
+      pending ||
       (action === 'submit' && (!hasSummary || !canSubmit))
-    ) return
+    ) {
+      return
+    }
     const controller = new AbortController()
     operation.current = controller
     request.mutate({ action, controller, accountId })
@@ -602,14 +639,18 @@ function ChannelCheckinContent(props: {
     body = (
       <div className='space-y-2'>
         <p role='status' className='text-muted-foreground text-sm'>
-          {t('This site check-in is not configured. Bind an authorized account before using it.')}
+          {t(
+            'This site check-in is not configured. Bind an authorized account before using it.'
+          )}
         </p>
         {showBinder ? (
           <ChannelCheckinAccounts
             siteType={props.siteType}
             selected={selectedAccount}
             onSelect={setSelectedAccount}
-            disabled={request.isPending || pending || operation.current !== null}
+            disabled={
+              request.isPending || pending || operation.current !== null
+            }
             onBind={(accountId) => {
               setSelectedAccount('')
               start('status', accountId)
@@ -629,20 +670,26 @@ function ChannelCheckinContent(props: {
 
   // An unavailable summary (403/404) has no actions; its GET error is shown
   // by the ErrorState above. A failed POST keeps its own message while the
-  // summary is readable.
-  const errorMessage = request.isError && hasSummary
-    ? needsStatusCheck
-      ? t('Check-in request could not be confirmed. Check status before submitting again.')
-      : getServerErrorMessage(request.error)
-    : ''
+  // summary is readable. The lock notice stays visible while the operator
+  // still has to confirm the outcome with an explicit status read.
+  let errorMessage = ''
+  if (hasSummary) {
+    if (needsStatusCheck) {
+      errorMessage = t(
+        'Check-in request could not be confirmed. Check status before submitting again.'
+      )
+    } else if (request.isError) {
+      errorMessage = getServerErrorMessage(request.error)
+    }
+  }
 
   return (
-    <section aria-label={t('Channel check-in')} className='min-w-0 space-y-3 rounded-lg border p-3'>
+    <section
+      aria-label={t('Channel check-in')}
+      className='min-w-0 space-y-3 rounded-lg border p-3'
+    >
       <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
         <h3 className='text-sm font-medium'>{t('Channel check-in')}</h3>
-        {pending && !summaryQuery.isError ? (
-          <StatusBadge label={t('Check-in pending')} variant='info' copyable={false} />
-        ) : null}
       </div>
       {body}
       {hasSummary ? (
@@ -651,7 +698,9 @@ function ChannelCheckinContent(props: {
             type='button'
             variant='outline'
             size='sm'
-            disabled={!props.canOperate || request.isPending || pending || !hasSummary}
+            disabled={
+              !props.canOperate || request.isPending || pending || !hasSummary
+            }
             onClick={() => start('status')}
           >
             {request.isPending && request.variables?.action === 'status'
@@ -661,7 +710,14 @@ function ChannelCheckinContent(props: {
           <Button
             type='button'
             size='sm'
-            disabled={!props.canOperate || request.isPending || pending || !summary || !hasSummary || !canSubmit}
+            disabled={
+              !props.canOperate ||
+              request.isPending ||
+              pending ||
+              !summary ||
+              !hasSummary ||
+              !canSubmit
+            }
             onClick={() => start('submit')}
           >
             {request.isPending && request.variables?.action === 'submit'

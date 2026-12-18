@@ -25,12 +25,12 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
+import type { InferenceStatus } from './lib/inference-status'
 import {
   isKeyRoutingPriority,
   isKeyRoutingWeight,
 } from './lib/key-routing-policy'
-import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
-import type { InferenceStatus } from './lib/inference-status'
 import type {
   PluginCredentialSummary,
   PluginLoginInput,
@@ -155,7 +155,11 @@ export async function getChannelCheckinSummary(
   }>(`/api/channel/${channelId}/checkin`, { signal, disableDuplicate: true })
   const data = requireServerSuccess(response.data)
   const summary = channelCheckinSummarySchema.safeParse(data.data)
-  if (data.success !== true || !summary.success || summary.data.channel_id !== channelId) {
+  if (
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId
+  ) {
     throw new Error('Check-in status unavailable')
   }
   return summary.data
@@ -198,7 +202,8 @@ export async function getChannelCheckinAccounts(
       (item) =>
         item && typeof item.id === 'number' && typeof item.name === 'string'
     ),
-    total: typeof data.data?.total === 'number' ? data.data.total : items.length,
+    total:
+      typeof data.data?.total === 'number' ? data.data.total : items.length,
   }
 }
 
@@ -218,13 +223,20 @@ export async function requestChannelCheckin(
   }>(
     `/api/channel/${channelId}/checkin${path ? `/${path}` : ''}${query}`,
     {},
-    channelActionConfig({ signal: options.signal, timeout: 30_000, singleUseAuthorization: true })
+    channelActionConfig({
+      signal: options.signal,
+      timeout: 30_000,
+      singleUseAuthorization: true,
+    })
   )
   const data = requireServerSuccess(response.data)
   const summary = channelCheckinSummarySchema.safeParse(data.data?.summary)
   if (
-    data.success !== true || !summary.success || summary.data.channel_id !== channelId ||
-    typeof data.data?.pending !== 'boolean' || typeof data.data?.request_id !== 'string'
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId ||
+    typeof data.data?.pending !== 'boolean' ||
+    typeof data.data?.request_id !== 'string'
   ) {
     throw new Error('Check-in status unavailable')
   }
@@ -1097,13 +1109,16 @@ export async function setMultiKeyModelMapping(params: {
 }
 
 /** Set nullable routing defaults for one allocation, without changing channel policy. */
-export async function setMultiKeyRouting(params: {
-  channelId: number
-  keyEntryId: string
-  expectedRev: number
-  priority: number | null
-  weight: number | null
-}, signal?: AbortSignal): Promise<{
+export async function setMultiKeyRouting(
+  params: {
+    channelId: number
+    keyEntryId: string
+    expectedRev: number
+    priority: number | null
+    weight: number | null
+  },
+  signal?: AbortSignal
+): Promise<{
   success: boolean
   message?: string
   data?: {
@@ -1127,14 +1142,17 @@ export async function setMultiKeyRouting(params: {
   if (!isKeyRoutingWeight(params.weight)) {
     throw new Error('Weight must be an integer between 0 and 1000000.')
   }
-  return manageMultiKeys({
-    channel_id: params.channelId,
-    action: 'set_key_routing',
-    key_entry_id: params.keyEntryId,
-    expected_rev: params.expectedRev,
-    priority: params.priority,
-    weight: params.weight,
-  }, signal) as Promise<{
+  return manageMultiKeys(
+    {
+      channel_id: params.channelId,
+      action: 'set_key_routing',
+      key_entry_id: params.keyEntryId,
+      expected_rev: params.expectedRev,
+      priority: params.priority,
+      weight: params.weight,
+    },
+    signal
+  ) as Promise<{
     success: boolean
     message?: string
     data?: {

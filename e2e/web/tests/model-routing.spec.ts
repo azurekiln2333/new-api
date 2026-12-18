@@ -990,7 +990,8 @@ for (const mobile of [false, true]) {
       for (const width of mobile ? [390, 375, 320] : [1440]) {
         await page.setViewportSize({ width, height: mobile ? 844 : 1000 })
         for (const label of [...channelNames, ...keyNames]) {
-          await expect(keys.getByText(label, { exact: true })).toBeVisible()
+          // A multi-Key channel repeats its channel name on every Key row.
+          await expect(keys.getByText(label, { exact: true }).first()).toBeVisible()
         }
         for (const label of channelNames) {
           await expect(priorities.getByText(label, { exact: true })).toBeVisible()

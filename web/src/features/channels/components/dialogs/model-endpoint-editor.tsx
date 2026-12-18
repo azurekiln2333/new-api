@@ -87,8 +87,9 @@ export function ModelEndpointEditor(props: ModelEndpointEditorProps) {
     if (!validEndpointPattern(pattern)) {
       return t('Use an exact model name or a prefix ending in a single *.')
     }
-    if (patterns.has(pattern))
+    if (patterns.has(pattern)) {
       return t('This model or prefix is already mapped.')
+    }
     patterns.add(pattern)
     return ''
   })
@@ -157,8 +158,9 @@ export function ModelEndpointEditor(props: ModelEndpointEditorProps) {
                 value={model}
                 disabled={props.disabled}
                 onValueChange={(value) => {
-                  if (typeof value === 'string' && value)
+                  if (typeof value === 'string' && value) {
                     props.onSelectModel(value)
+                  }
                 }}
               >
                 <SelectTrigger id='model-endpoint-model' className='w-full'>

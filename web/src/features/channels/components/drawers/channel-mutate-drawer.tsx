@@ -1370,12 +1370,18 @@ export function ChannelMutateDrawer({
       const endpoint = modelUpstreamEndpoint(formValues.model_endpoints, model)
       const hints: string[] = []
       if (target) {
-        hints.push(t('Redirects to {{model}}', { model: target }))
+        hints.push(
+          t('Redirects to {{model}}', {
+            model: target,
+            interpolation: { escapeValue: false },
+          })
+        )
       }
       if (endpoint) {
         hints.push(
           t('Upstream endpoint: {{endpoint}}', {
             endpoint: t(UPSTREAM_ENDPOINT_LABEL_KEYS[endpoint]),
+            interpolation: { escapeValue: false },
           })
         )
       }
@@ -3474,11 +3480,15 @@ export function ChannelMutateDrawer({
                   </SelectContent>
                 </Select>
                 <FormDescription>
-                  {t('Choose a site type to enable site check-in for this channel.')}
+                  {t(
+                    'Choose a site type to enable site check-in for this channel.'
+                  )}
                 </FormDescription>
                 <FormMessage />
                 {field.value === 'sub2api' || field.value === 'newapi' ? (
-                  <p className='text-muted-foreground text-xs'>{t('Root binds the sign-in account in channel details.')}</p>
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Root binds the sign-in account in channel details.')}
+                  </p>
                 ) : null}
               </FormItem>
             )}

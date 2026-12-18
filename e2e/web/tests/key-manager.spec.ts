@@ -49,7 +49,7 @@ test('manager adds per-Key metadata, keeps a full second page and remembers filt
     await expect(manager.getByText('Page 1 of 2')).toBeVisible()
     await expect(manager.getByRole('columnheader')).toHaveText([
       'Key ID', 'Name', 'Key', 'Upstream protocol', 'Allowed Models', 'Remark',
-      'Quota', 'Bound User', 'Disabled Reason', 'Disabled Time', 'Status', 'Actions',
+      'Priority', 'Weight', 'Quota', 'Bound User', 'Disabled Reason', 'Disabled Time', 'Status', 'Actions',
     ])
     const target = initial.keys[0]
     const targetRow = manager.getByRole('row').filter({ has: page.getByRole('cell', { name: target.id, exact: true }) })

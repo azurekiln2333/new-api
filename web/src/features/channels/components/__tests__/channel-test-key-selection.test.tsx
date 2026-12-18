@@ -375,14 +375,16 @@ test('an inherited Key retains channel capabilities after switching from a pinne
     await screen.findByRole('option', { name: '2 · key…two · Enabled' })
   )
   await user.click(screen.getByRole('button', { name: 'Settings' }))
+  // An inherited Key keeps the chosen client entrypoint and converts it to the
+  // channel's declared upstream endpoints.
   expect(
     await screen.findByRole('combobox', { name: 'Endpoint Type' })
-  ).toHaveValue('Auto detect (default)')
+  ).toHaveValue('OpenAI Responses (/v1/responses)')
   await user.click(screen.getByRole('combobox', { name: 'Endpoint Type' }))
   const list = within(await screen.findByRole('listbox'))
   expect(
-    list.queryByRole('option', { name: 'OpenAI Responses (/v1/responses)' })
-  ).not.toBeInTheDocument()
+    list.getByRole('option', { name: 'OpenAI Responses (/v1/responses)' })
+  ).toBeVisible()
   expect(
     list.queryByRole('option', {
       name: 'OpenAI Response Compaction (/v1/responses/compact)',
@@ -464,7 +466,7 @@ test.each([
   { protocol: 'chat' as const, endpoints: ['messages'] },
   { protocol: 'responses' as const, endpoints: ['chat'] },
 ])(
-  'a $protocol Key excluded by the channel cannot start diagnostics in all-channel mode',
+  'a pinned $protocol Key is a standalone target and keeps every convertible entrypoint in all-channel mode',
   async ({ protocol, endpoints }) => {
     const { get } = renderDialog(
       makeChannel({
@@ -479,23 +481,24 @@ test.each([
     await user.click(
       await screen.findByRole('option', { name: '1 · - · Enabled' })
     )
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'This channel does not support a compatible upstream endpoint for this request'
+    // A pinned Key is an explicit target, so the channel declaration cannot
+    // exclude it and the dialog does not report an unsupported endpoint.
+    expect(
+      screen.queryByText(
+        'This channel does not support a compatible upstream endpoint for this request'
+      )
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Endpoint Type' })
     )
+    const list = within(await screen.findByRole('listbox'))
     expect(
-      screen.getByRole('button', { name: 'Test all 0 models' })
-    ).toBeDisabled()
-    await user.click(screen.getByRole('switch', { name: 'All channel models' }))
-    const batch = screen.getByRole('button', { name: 'Test all 0 models' })
-    expect(batch).toBeDisabled()
-    await user.click(batch)
+      list.getByRole('option', { name: 'OpenAI (/v1/chat/completions)' })
+    ).toBeVisible()
     expect(
-      screen.queryByRole('button', { name: 'Test Connection' })
-    ).not.toBeInTheDocument()
-    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: /Delete failed models/ })
-    ).not.toBeInTheDocument()
+      list.getByRole('option', { name: 'Anthropic (/v1/messages)' })
+    ).toBeVisible()
     expect(get).not.toHaveBeenCalled()
   }
 )

@@ -387,7 +387,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assertChannelCheckinRowsGone(t, binding.ChannelID, second.ChannelID)
 			var kept ChannelCheckinState
 			require.NoError(t, DB.Where("channel_id = ?", other.ChannelID).Take(&kept).Error)
-			assert.Equal(t, other.BindingID, kept.BindingID)
+			// CHAR(32) is blank padded on PostgreSQL, so compare the trimmed value.
+			assert.Equal(t, other.BindingID, strings.TrimRight(kept.BindingID, " "))
 			// Remove this case's rows by primary key so a shared database keeps no residue.
 			require.NoError(t, DB.Where("channel_id = ?", other.ChannelID).Delete(&ChannelCheckinState{}).Error)
 			ctx, cancel := context.WithCancel(t.Context())
