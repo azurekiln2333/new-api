@@ -143,7 +143,8 @@ export function PublicHeader(props: PublicHeaderProps) {
       </Link>
     )
   }
-  if (loading || authPending) authContent = <Skeleton className='h-8 w-20 rounded-lg' />
+  if (loading || authPending)
+    authContent = <Skeleton className='h-8 w-20 rounded-lg' />
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20)

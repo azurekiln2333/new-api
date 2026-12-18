@@ -147,10 +147,9 @@ describe('public header auth state', () => {
     useAuthStore.getState().auth.setUser(signedInUser)
     renderHeader()
 
-    expect(screen.getByRole('link', { name: 'Go to Dashboard' })).toHaveAttribute(
-      'href',
-      '/dashboard'
-    )
+    expect(
+      screen.getByRole('link', { name: 'Go to Dashboard' })
+    ).toHaveAttribute('href', '/dashboard')
     expect(screen.queryByRole('link', { name: 'Sign in' })).toBeNull()
   })
 })
