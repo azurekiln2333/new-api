@@ -83,6 +83,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/model_priority/reset", permission: authz.ChannelWrite, handler: controller.ResetModelChannelPriority},
 	{method: http.MethodGet, path: "/model_key_route/order", permission: authz.ChannelRead, handler: controller.GetModelKeyRouteOrder},
 	{method: http.MethodPost, path: "/model_key_route/order", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteOrder},
+	{method: http.MethodPost, path: "/model_key_route/settings", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteSettings},
 	{method: http.MethodPost, path: "/model_key_route/reset", permission: authz.ChannelWrite, handler: controller.ResetModelKeyRouteOrder},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},

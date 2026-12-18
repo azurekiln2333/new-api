@@ -508,7 +508,7 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	// fixture, and an empty Option table keeps channel budgeting inactive.
 	// Every flag InitDB consults is set before it runs, so an ambient value can
 	// neither activate budgeting nor skip the reserved-column setup.
-	common.SQLitePath = filepath.Join(taskDir, "admin-channel-surface.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(taskDir, "admin-channel-surface.db"))
 	t.Setenv("SQL_DSN", "local")
 	t.Setenv("LOG_SQL_DSN", "")
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")

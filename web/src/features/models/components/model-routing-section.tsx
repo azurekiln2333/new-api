@@ -54,6 +54,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useModelRoutingPreferencesStore } from '@/stores/model-routing-preferences-store'
 
 import { getVendors } from '../api'
+import { useModelConcurrency } from '../hooks/use-model-concurrency'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '../hooks/use-model-key-route-order'
 import {
   modelChannelPriorityQueryKeys,
@@ -174,6 +175,24 @@ function ModelRoutingCatalogEditor(props: {
       return next
     })
   }, [])
+  const [capacityScopes, setCapacityScopes] = useState<Set<string>>(
+    () => new Set()
+  )
+  const updateCapacityVisibility = useCallback(
+    (model: string, scopeGroup: string, active: boolean) => {
+      // A new group's cards must register their own observed visibility before
+      // sampling; the previous group's same model names are not subscriptions.
+      const scope = JSON.stringify([model, scopeGroup])
+      setCapacityScopes((previous) => {
+        if (previous.has(scope) === active) return previous
+        const next = new Set(previous)
+        if (active) next.add(scope)
+        else next.delete(scope)
+        return next
+      })
+    },
+    []
+  )
   // Target 120 periodic order reads per three minutes across active cards.
   // Up to 20 visible expanded cards keep the existing 30-second cadence.
   const refreshInterval =
@@ -281,6 +300,15 @@ function ModelRoutingCatalogEditor(props: {
           ? !knownVendorIds.has(item.vendor_id)
           : String(item.vendor_id) === effectiveVendor))
   )
+  const capacity = useModelConcurrency({
+    models: filtered
+      .filter((item) => capacityScopes.has(JSON.stringify([item.model, group])))
+      .map((item) => item.model),
+    group,
+    identity: props.identity,
+    sessionId: props.sessionId,
+    available: props.available,
+  })
   const shown = formatNumber(filtered.length, locale)
   const total = formatNumber(props.models.length, locale)
   const groupOptions = [
@@ -392,6 +420,14 @@ function ModelRoutingCatalogEditor(props: {
           onRetry={() => void vendors.refetch()}
         />
       )}
+      {props.available && capacity.isError && (
+        <ErrorState
+          className='min-h-0 shrink-0 p-3'
+          title={t('Failed to load model concurrency')}
+          description={getServerErrorMessage(capacity.error)}
+          onRetry={() => void capacity.refetch()}
+        />
+      )}
       <ScrollArea hidden={!props.available} className='min-h-0 flex-1'>
         <div className='flex min-w-0 flex-col gap-3 p-1'>
           {filtered.length ? (
@@ -408,6 +444,9 @@ function ModelRoutingCatalogEditor(props: {
                 showDisabledKeys={showDisabledKeys}
                 refreshInterval={refreshInterval}
                 onPollingChange={updatePollingModel}
+                onCapacityVisibility={updateCapacityVisibility}
+                capacityReading={capacity.readings.get(item.model)}
+                capacityPending={capacity.isPending}
                 onOpenChannel={canEditChannel ? setEditingChannelId : undefined}
               />
             ))

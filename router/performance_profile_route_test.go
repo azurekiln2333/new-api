@@ -80,7 +80,7 @@ func setupProfileRouteAuditTest(t *testing.T) (*gorm.DB, profileRouteTestTokens)
 	t.Setenv("SQL_DSN", "local")
 	t.Setenv("LOG_SQL_DSN", "")
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
-	common.SQLitePath = filepath.Join(taskDir, "profile-route.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(taskDir, "profile-route.db"))
 	common.IsMasterNode = true
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false

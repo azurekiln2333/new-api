@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Ownership replay, queue, Redis and cross-node coordination contracts; requested five-layer spec update"}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Capacity wait/admission fail-closed semantics and diagnostic error contracts"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Backend regression quality and state fixture conventions"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace capacity identity and lifecycle across admission, queue, telemetry and middleware"}
