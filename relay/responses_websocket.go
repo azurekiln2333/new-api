@@ -47,9 +47,66 @@ type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *ty
 type responsesWSErrorLogKey struct{}
 
 // This holder outlives only one middleware invocation. It carries a detached
-// diagnostic draft, never the pooled request context or writer.
+// diagnostic draft and the turn's evidence lease, never the pooled request
+// context or writer.
 type responsesWSErrorLogHolder struct {
-	draft *service.DeferredRelayErrorLog
+	draft    *service.DeferredRelayErrorLog
+	evidence *common.EvidenceOriginalHandle
+}
+
+// SetResponsesWSEvidenceOriginal hands the turn's evidence lease to the turn
+// that owns the retained original after the middleware has cleaned the
+// request body. The holder takes its own reference, so the source stays alive
+// once the middleware releases the request's reference. The turn releases it
+// with ReleaseEvidence after its retention write finished.
+func SetResponsesWSEvidenceOriginal(request *http.Request, source *common.EvidenceOriginalHandle) bool {
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		source.Retain()
+		holder.evidence = source
+		return true
+	}
+	return false
+}
+
+// EvidenceOriginalFromRequest returns the turn's evidence lease carried by a
+// WebSocket turn request.
+func ResponsesWSEvidenceOriginalFromRequest(request *http.Request) *common.EvidenceOriginalHandle {
+	if request == nil {
+		return nil
+	}
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		return holder.EvidenceOriginal()
+	}
+	return nil
+}
+
+// ResponsesWSEvidenceOriginal returns the turn's evidence lease, if any.
+func (h *responsesWSErrorLogHolder) EvidenceOriginal() *common.EvidenceOriginalHandle {
+	if h == nil {
+		return nil
+	}
+	return h.evidence
+}
+
+// ReleaseEvidence drops the holder's own reference once the turn's retention
+// write finished.
+func (h *responsesWSErrorLogHolder) ReleaseEvidence() {
+	if h == nil || h.evidence == nil {
+		return
+	}
+	h.evidence.Release()
+	h.evidence = nil
+}
+
+// ResponsesWSDraft returns the detached middleware draft carried by a turn.
+func ResponsesWSDraft(request *http.Request) *service.DeferredRelayErrorLog {
+	if request == nil {
+		return nil
+	}
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		return holder.draft
+	}
+	return nil
 }
 
 // SetResponsesWSErrorLog transfers the detached middleware draft to the turn
@@ -152,6 +209,7 @@ type responsesWSSession struct {
 	lockedKeyIndex           int
 	lockedAllocationID       int64
 	lockedAllocationRevision int64
+	lockedAuthorizationEpoch int64
 	lockedContext            map[appconstant.ContextKey]any
 	lockedRoute              dto.AdvancedCustomRoute
 	goalHeaderUsed           bool
@@ -239,7 +297,15 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 	errorLog := &responsesWSErrorLogHolder{}
 	defer func() {
 		var delivered *service.GatewayErrorResponse
-		defer func() { errorLog.draft.Write(delivered) }()
+		defer func() {
+			// Retain this turn's interception decision before the terminal
+			// client write is delivered, while its own evidence lease is still
+			// readable. The write itself may read the published original.
+			service.RetainWSTurnInterception(requestID, errorLog.draft, errorLog.EvidenceOriginal())
+			errorLog.draft.Write(delivered)
+			common.DropEvidenceOriginal(requestID)
+			errorLog.ReleaseEvidence()
+		}()
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
@@ -596,6 +662,7 @@ retryEncrypted:
 				s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 				allocation, _ := common.GetContextKeyType[appmodel.ChannelAllocation](c, appconstant.ContextKeyChannelAllocation)
 				s.lockedAllocationID, s.lockedAllocationRevision = allocation.EntryID, allocation.Revision
+				s.lockedAuthorizationEpoch = allocation.AuthorizationEpoch
 				s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 				s.lockedContext = make(map[appconstant.ContextKey]any)
 				for _, key := range []appconstant.ContextKey{
@@ -997,7 +1064,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		// only the allocation that authorized the established upstream socket.
 		keyIndex = slices.Index(channel.KeyEntryIDs, s.lockedAllocationID)
 		allocation, keyEnabled = channel.ChannelAllocationByPosition(keyIndex)
-		keyEnabled = keyEnabled && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
+		keyEnabled = keyEnabled && allocation.AuthorizationEpoch == s.lockedAuthorizationEpoch && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
 			(allocation.UserID == 0 || allocation.UserID == c.GetInt("id"))
 	} else if channel.ChannelInfo.KeyEntryRevision == 0 {
 		// Only a legacy, unmigrated channel can reuse its old credential pin
@@ -1315,7 +1382,7 @@ func (s *responsesWSSession) disconnectEncryptedTarget() {
 	// Response IDs are scoped to an upstream connection. The replacement
 	// provider may legitimately issue the same ID as the retired connection.
 	s.lastResponseID = ""
-	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision = 0, 0, 0
+	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision, s.lockedAuthorizationEpoch = 0, 0, 0, 0
 	s.lockedKey, s.lockedGroup, s.lockedContext = "", "", nil
 }
 

@@ -59,6 +59,9 @@ func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPlu
 		return nil, nil, nil
 	}
 	_, steps, record, apiErr := plan.ingress(c, format, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	if len(steps) > 0 {
+		c.Set("ingress_plugin_steps", steps)
+	}
 	return steps, record, apiErr
 }
 

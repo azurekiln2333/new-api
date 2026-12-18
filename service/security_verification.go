@@ -58,6 +58,8 @@ const (
 	VerificationScopeAuditClear     = "audit.clear"
 	VerificationScopeAuditExport    = "audit.export"
 	VerificationScopeAuditRetention = "audit.retention"
+	// Deleting retained evidence is bound to the exact request it removes.
+	VerificationScopeAuditEvidenceDelete = "audit.evidence.delete"
 	// VerificationScopeAuditUnban reverses one automatic ban. The account id is
 	// bound into the proof so a proof issued for one account cannot unban
 	// another.
@@ -167,6 +169,11 @@ type AdminUserCreateContext struct {
 // after the server normalizes the submitted value into the supported range.
 type AuditRetentionContext struct {
 	RetentionDays int `json:"retention_days"`
+}
+
+// AuditEvidenceContext names the one evidence row a deletion proof covers.
+type AuditEvidenceContext struct {
+	RequestID string `json:"request_id"`
 }
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
@@ -423,6 +430,16 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeAuditEvidenceDelete:
+		var context AuditEvidenceContext
+		if len(fields) != 1 || fields["request_id"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		// The proof binds the exact stored request_id it authorizes deleting.
+		if context.RequestID == "" || len(context.RequestID) > 64 || strings.TrimSpace(context.RequestID) != context.RequestID {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
 	case VerificationScopeAuditUnban:
 		if len(fields) != 1 || fields["user_id"] == nil {
 			return VerificationBinding{}, ErrVerificationContextInvalid
@@ -542,7 +559,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
 		VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
 		VerificationScopeNodeUpdate:
@@ -635,7 +652,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
+				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
 				VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
 				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
