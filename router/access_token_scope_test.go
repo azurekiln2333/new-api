@@ -59,6 +59,13 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 	// Public key possession lookup has its own IP/key-hash guards, not PAT auth.
 	"POST /api/key-usage/lookup",
+	// Edge node API uses node tokens issued by the handshake, never access tokens.
+	"POST /api/edge-node/handshake",
+	"GET /api/edge-node/snapshot",
+	"POST /api/edge-node/leases",
+	"POST /api/edge-node/leases/:lease_id/renew",
+	"DELETE /api/edge-node/leases/:lease_id",
+	"POST /api/edge-node/usage",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -491,7 +498,7 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	// fixture, and an empty Option table keeps channel budgeting inactive.
 	// Every flag InitDB consults is set before it runs, so an ambient value can
 	// neither activate budgeting nor skip the reserved-column setup.
-	common.SQLitePath = filepath.Join(taskDir, "admin-channel-surface.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(taskDir, "admin-channel-surface.db"))
 	t.Setenv("SQL_DSN", "local")
 	t.Setenv("LOG_SQL_DSN", "")
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")

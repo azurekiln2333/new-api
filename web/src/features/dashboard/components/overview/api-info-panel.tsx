@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { ResourceUsage } from '@/components/resource-usage'
 import { IconBadge } from '@/components/ui/icon-badge'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { useInstanceResourceSummary } from '@/features/dashboard/hooks/use-instance-resources'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
 import {
@@ -237,20 +238,24 @@ export function ApiInfoPanel() {
         empty={!list.length}
         emptyMessage={t('No API routes configured')}
         height='h-72'
-        contentClassName='grid grid-cols-1 items-start gap-3 @xl/api-info:grid-cols-2 @4xl/api-info:grid-cols-3'
+        contentClassName='p-0'
       >
-        {groups.map((group) => (
-          <ApiInfoItemComponent
-            key={group.key}
-            entries={group.entries.map((entry) => ({
-              ...entry,
-              status: pingStatus[entry.item.url] || getDefaultPingStatus(),
-            }))}
-            onTest={handleTest}
-            instance={group.instance}
-            onOpenDetail={setDetailKey}
-          />
-        ))}
+        <ScrollArea className='h-72'>
+          <div className='grid grid-cols-1 items-start gap-3 p-4 sm:p-5 @xl/api-info:grid-cols-2 @4xl/api-info:grid-cols-3'>
+            {groups.map((group) => (
+              <ApiInfoItemComponent
+                key={group.key}
+                entries={group.entries.map((entry) => ({
+                  ...entry,
+                  status: pingStatus[entry.item.url] || getDefaultPingStatus(),
+                }))}
+                onTest={handleTest}
+                instance={group.instance}
+                onOpenDetail={setDetailKey}
+              />
+            ))}
+          </div>
+        </ScrollArea>
       </PanelWrapper>
       <Dialog
         open={detailItem !== undefined}

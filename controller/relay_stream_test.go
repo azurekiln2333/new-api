@@ -494,7 +494,7 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			const upstreamBody = `{"error":{"message":"Shared free quota exhausted. Buy credits at https://pay.example.test/upgrade or join support-room-alpha sk-secret-fragment","type":"insufficient_quota","code":"insufficient_quota"}}`
 			apiError := service.RelayErrorHandler(c, &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(upstreamBody))}, false)
 			originalMessage, originalEnvelope := apiError.Error(), apiError.RelayError
-			writeRelayStreamError(c, format, apiError)
+			helper.StreamErrorData(c, format, apiError)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 			assert.Contains(t, recorder.Body.String(), "The upstream provider reported a quota restriction.")

@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -215,12 +217,18 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	return writeStreamFrame(c, resp.Type, string(jsonData))
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
+// ClaudeChunkData writes a native Claude SSE frame. It reports whether the
+// frame reached the client, so callers can distinguish a forwarded business
+// frame from a filtered or failed one.
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) bool {
 	if requestContextDone(c) {
-		return
+		return false
 	}
 
-	_ = writeStreamFrame(c, resp.Type, data+"\n")
+	// writeStreamFrame already ends the data line with a single newline; an
+	// extra terminator here would make every Claude SSE frame end in three
+	// newlines instead of the required blank-line pair.
+	return writeStreamFrame(c, resp.Type, strings.TrimRight(data, "\n")) == nil
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
@@ -295,6 +303,41 @@ func ObjectData(c *gin.Context, object any) error {
 
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
+}
+
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	if status == nil {
+		status = relaycommon.NewStreamStatus()
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+	}
+	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	clientError := service.PrepareSafeClientError(c, apiError)
+	upstreamURLs := common.UpstreamAddresses(c)
+	if format == types.RelayFormatClaude {
+		payload := gin.H{"type": "error", "error": clientError.ToClaudeError(upstreamURLs...)}
+		service.AddOutboundUpstreamStatus(payload, apiError)
+		if body, err := common.Marshal(payload); err == nil {
+			_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
+		}
+		return
+	}
+	if format == types.RelayFormatOpenAIResponses {
+		payload := gin.H{"type": "response.failed", "response": gin.H{
+			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
+		}}
+		service.AddOutboundUpstreamStatus(payload, apiError)
+		body, err := common.Marshal(payload)
+		if err == nil {
+			_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
+		}
+		return
+	}
+	payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
+	service.AddOutboundUpstreamStatus(payload, apiError)
+	if err := ObjectData(c, payload); err == nil {
+		Done(c)
+	}
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

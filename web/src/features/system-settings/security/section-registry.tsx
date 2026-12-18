@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { BotProtectionSection } from '../auth/bot-protection-section'
 import { RateLimitSection } from '../request-limits/rate-limit-section'
 import { SSRFSection } from '../request-limits/ssrf-section'
 import { TokenLimitSection } from '../request-limits/token-limit-section'
@@ -73,6 +74,21 @@ const SECURITY_SECTIONS = [
         defaultValues={{
           'token_setting.max_user_tokens':
             settings['token_setting.max_user_tokens'],
+          'token_setting.public_usage_enabled':
+            settings['token_setting.public_usage_enabled'],
+        }}
+      />
+    ),
+  },
+  {
+    id: 'bot-protection',
+    titleKey: 'Bot Protection',
+    build: (settings: SecuritySettings) => (
+      <BotProtectionSection
+        defaultValues={{
+          TurnstileCheckEnabled: settings.TurnstileCheckEnabled,
+          TurnstileSiteKey: settings.TurnstileSiteKey,
+          TurnstileSecretKey: settings.TurnstileSecretKey,
         }}
       />
     ),

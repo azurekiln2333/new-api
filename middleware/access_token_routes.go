@@ -262,11 +262,17 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/system-info/cloudflare":                     accessTokenSessionRule,
 	"POST /api/system-info/cloudflare/test":               accessTokenSessionRule,
 	"POST /api/system-info/instances/:node_name/rotation": accessTokenSessionRule,
+	// Disabling an edge-node instance revokes its node tokens and is a root-only write.
+	"POST /api/system-info/instances/:node_name/edge-disable": accessTokenSessionRule,
 
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
+	// Node updates restart production containers: root browser sessions only.
+	"GET /api/system-info/update/targets": accessTokenSessionRule,
+	"GET /api/system-info/update/status":  accessTokenSessionRule,
+	"POST /api/system-info/update":        accessTokenSessionRule,
 
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),

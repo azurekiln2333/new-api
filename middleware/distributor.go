@@ -43,10 +43,11 @@ func Distribute() func(c *gin.Context) {
 				service.RecordRequestPolicyTermination(c, types.NewErrorWithStatusCode(errors.New("request rejected"), types.ErrorCodeInvalidRequest, c.Writer.Status(), types.ErrOptionWithSkipRetry()))
 			}
 		}()
+		requestPath := common.NormalizeRelayPath(c.Request.URL.Path)
 		constraints := service.GetChannelConstraints(c)
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
-			RequestPath: c.Request.URL.Path,
+			RequestPath: requestPath,
 		})
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
@@ -120,7 +121,7 @@ func Distribute() func(c *gin.Context) {
 				group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 				effectiveGroup, eligible := service.PlaygroundChannelModels(selected, c.GetInt("id"), userGroup, group)[modelRequest.Model]
 				if !eligible {
-					abortWithOpenAiMessage(c, http.StatusForbidden, noAvailableChannelMessage(c, group, modelRequest.Model))
+					abortWithOpenAiMessage(c, http.StatusForbidden, noAvailableChannelMessage(c, group, modelRequest.Model, i18n.MsgDistributorNoAvailableChannel))
 					return
 				}
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, effectiveGroup)
@@ -203,7 +204,7 @@ func Distribute() func(c *gin.Context) {
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  usingGroup,
-					RequestPath: c.Request.URL.Path,
+					RequestPath: requestPath,
 					Retry:       common.GetPointer(0),
 				})
 			}
@@ -213,7 +214,7 @@ func Distribute() func(c *gin.Context) {
 				}
 				message := selectErr.Message
 				if selectErr.NoAvailableChannel {
-					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model)
+					message = noAvailableChannelMessage(c, usingGroup, modelRequest.Model, selectErr.MessageID)
 				} else if selectErr.MessageID != "" {
 					message = i18n.T(c, selectErr.MessageID, selectErr.Params)
 				}
@@ -233,7 +234,7 @@ func Distribute() func(c *gin.Context) {
 			service.ResponsesEncryptedProducerRejected(c, channel.Id, setupErr, common.RetryTimes)
 		}
 		if setupErr != nil && constraints.SuppressesRetry() {
-			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model), setupErr.GetErrorCode())
+			abortWithOpenAiMessage(c, setupErr.StatusCode, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model, i18n.MsgDistributorNoAvailableChannel), setupErr.GetErrorCode())
 			return
 		}
 		if setupErr != nil && setupErr.GetErrorCode() == types.ErrorCodeChannelKeyScopeUnsatisfied {
@@ -247,7 +248,7 @@ func Distribute() func(c *gin.Context) {
 					Ctx:         c,
 					ModelName:   modelRequest.Model,
 					TokenGroup:  common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
-					RequestPath: c.Request.URL.Path,
+					RequestPath: requestPath,
 					Retry:       common.GetPointer(attempt),
 				})
 				if nextErr != nil || next == nil {
@@ -282,10 +283,9 @@ func Distribute() func(c *gin.Context) {
 	}
 }
 
-// noAvailableChannelMessage explains a 503 for a task-plugin-claimed model.
-// The response tells the caller the model is plugin-claimed without naming the
-// plugin; the candidate plugin keys go to the server log under the request id.
-func noAvailableChannelMessage(c *gin.Context, group, modelName string) string {
+// noAvailableChannelMessage logs candidate plugin keys under the request ID.
+// A 503 also tells the caller when a task plugin claims the model.
+func noAvailableChannelMessage(c *gin.Context, group, modelName, messageID string) string {
 	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
 	pinned, ok := value.(jsplugin.PinnedPlugin)
 	if exists && ok && pinned.Plugin != nil {
@@ -299,9 +299,14 @@ func noAvailableChannelMessage(c *gin.Context, group, modelName string) string {
 			}
 		}
 		logger.LogWarn(c, common.LogText("task_plugin subsystem=distribution event=no_available_channel group=%q model=%q plugins=%q reason=no_eligible_channel", group, modelName, strings.Join(keys, ",")))
-		return i18n.T(c, i18n.MsgDistributorNoAvailableChannelTaskPlugin, map[string]any{"Group": group, "Model": modelName})
+		if messageID == i18n.MsgDistributorNoAvailableChannel {
+			messageID = i18n.MsgDistributorNoAvailableChannelTaskPlugin
+		}
 	}
-	return i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": group, "Model": modelName})
+	if messageID == "" {
+		messageID = i18n.MsgDistributorNoAvailableChannel
+	}
+	return i18n.T(c, messageID, map[string]any{"Group": group, "Model": modelName})
 }
 
 func channelMatchesExpectedTaskPlugin(c *gin.Context, channel *model.Channel, expected string) bool {
@@ -829,6 +834,55 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	}
 	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
+	if entryID > 0 {
+		if exactIndex := slices.Index(channel.KeyEntryIDs, entryID); exactIndex >= 0 {
+			// The route (or an encrypted producer) named this exact allocation.
+			// Direct selection keeps it even when a bound user owns none and
+			// when the channel's own random/polling policy would draw another.
+			// A failed or disabled allocation is refused so the caller can fail
+			// over to the next eligible route entry, and setup never polls or
+			// rewrites channel info for an exact selection.
+			if slices.Contains(excludedIDs, entryID) {
+				return types.NewError(model.ErrChannelKeyEntryNotFound, types.ErrorCodeChannelKeyScopeUnsatisfied)
+			}
+			if status, found := channel.ChannelInfo.MultiKeyStatusList[exactIndex]; found && status != common.ChannelStatusEnabled {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if !channel.KeyServesModel(exactIndex, modelName) {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if owner := channel.ChannelInfo.MultiKeyUsers[exactIndex]; owner != 0 && owner != c.GetInt("id") {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if len(channel.ChannelInfo.ModelUnavailable) > 0 {
+				// Reuse the model's mapped-credential availability rule restricted
+				// to this allocation, without changing the cached channel's maps.
+				candidate := *channel
+				candidate.ChannelInfo.IsMultiKey = true
+				candidate.ChannelInfo.MultiKeyStatusList = make(map[int]int, len(channel.KeyEntryIDs))
+				for position := range channel.KeyEntryIDs {
+					if position != exactIndex {
+						candidate.ChannelInfo.MultiKeyStatusList[position] = common.ChannelStatusManuallyDisabled
+					}
+				}
+				if candidate.ModelUnavailableForServingKeys(modelName, c.GetInt("id")) {
+					return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+				}
+			}
+			if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
+				return newAPIError
+			}
+			keys := channel.GetKeys()
+			if newAPIError := setSelectedChannelKey(c, channel, keys[exactIndex], exactIndex); newAPIError != nil {
+				return newAPIError
+			}
+			if !slices.Contains(state.TriedKeyEntryIDs, entryID) {
+				state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
+			}
+			service.RememberResponsesEncryptedSelection(c)
+			return nil
+		}
+	}
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
 	}
@@ -859,6 +913,38 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	return nil
 }
 
+// NextModelKeyRouteEntryID returns the saved model route entry a capacity
+// retry of channel should try next, after the entries already excluded. It
+// reads the same ordered route the distributor used, so a saturated allocation
+// is followed by the next saved or priority-ranked sibling, never a random one.
+func NextModelKeyRouteEntryID(c *gin.Context, channel *model.Channel, modelName, group string, excludedIDs []int64) (int64, bool) {
+	if c == nil || channel == nil {
+		return 0, false
+	}
+	if group == "auto" {
+		group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	}
+	state := service.RequestPolicy(c)
+	userID := c.GetInt("id")
+	for _, ref := range model.ModelKeyRouteFor(group, modelName) {
+		if ref.ChannelID != channel.Id || ref.EntryID <= 0 || slices.Contains(excludedIDs, ref.EntryID) || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) {
+			continue
+		}
+		index := slices.Index(channel.KeyEntryIDs, ref.EntryID)
+		if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
+			continue
+		}
+		if status, exists := channel.ChannelInfo.MultiKeyStatusList[index]; exists && status != common.ChannelStatusEnabled {
+			continue
+		}
+		if owner := channel.ChannelInfo.MultiKeyUsers[index]; owner != 0 && owner != userID {
+			continue
+		}
+		return ref.EntryID, true
+	}
+	return 0, false
+}
+
 // SetupContextForReservedChannelAllocation revalidates and binds the exact Key
 // already counted by a queue grant. No random Key selection follows a grant.
 func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
@@ -872,7 +958,7 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 	}
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
-	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
+	if !ok || current.ChannelID != selected.ChannelID || current.AuthorizationEpoch != selected.AuthorizationEpoch || current.Revision != selected.Revision || current.Key != selected.Key {
 		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	excluded := make([]int64, 0, len(channel.KeyEntryIDs)-1)

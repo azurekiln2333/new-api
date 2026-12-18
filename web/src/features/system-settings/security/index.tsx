@@ -25,6 +25,9 @@ import {
 } from './section-registry.tsx'
 
 const defaultSecuritySettings: SecuritySettings = {
+  TurnstileCheckEnabled: false,
+  TurnstileSiteKey: '',
+  TurnstileSecretKey: '',
   ModelRequestRateLimitEnabled: false,
   ModelRequestRateLimitCount: 0,
   ModelRequestRateLimitSuccessCount: 1000,
@@ -39,6 +42,7 @@ const defaultSecuritySettings: SecuritySettings = {
   'fetch_setting.allowed_ports': [],
   'fetch_setting.apply_ip_filter_for_domain': false,
   'token_setting.max_user_tokens': 1000,
+  'token_setting.public_usage_enabled': false,
 }
 
 export function SecuritySettings() {

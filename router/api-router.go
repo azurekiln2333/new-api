@@ -23,6 +23,19 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(middleware.AccessTokenAudit())
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.GET("/instance-health", middleware.DisableCache(), middleware.InstanceHealthRateLimit(), controller.GetInstanceHealth)
+	// Edge worker node API (R74): authenticated by short-lived node tokens bound
+	// to the instance list, never by cookies or access tokens. Body limits are
+	// enforced per endpoint (4 KiB, 1 MiB for usage ingest).
+	{
+		edgeNodeRoute := apiRouter.Group("/edge-node", middleware.DisableCache())
+		edgeNodeRoute.Use(middleware.GlobalAPIRateLimit())
+		edgeNodeRoute.POST("/handshake", controller.EdgeNodeHandshake)
+		edgeNodeRoute.GET("/snapshot", controller.EdgeNodeSnapshot)
+		edgeNodeRoute.POST("/leases", controller.EdgeNodeLeaseAcquire)
+		edgeNodeRoute.POST("/leases/:lease_id/renew", controller.EdgeNodeLeaseRenew)
+		edgeNodeRoute.DELETE("/leases/:lease_id", controller.EdgeNodeLeaseRelease)
+		edgeNodeRoute.POST("/usage", controller.EdgeNodeUsageIngest)
+	}
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
@@ -359,6 +372,7 @@ func SetApiRouter(router *gin.Engine) {
 		accountOAuthRoute.POST("/complete", middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-oauth"), controller.CompleteAccountOAuth)
 		registerChannelRoutes(apiRouter)
 		registerManagedProxyRoutes(apiRouter)
+		registerOpsMonitorRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
@@ -472,6 +486,12 @@ func SetApiRouter(router *gin.Engine) {
 			systemInfoRoute.GET("/sync", controller.GetNodeSync)
 			systemInfoRoute.DELETE("/stale-instances", controller.DeleteStaleSystemInstances)
 			systemInfoRoute.DELETE("/instances/:node_name", controller.DeleteStaleSystemInstance)
+			systemInfoRoute.GET("/update/targets", middleware.DisableCache(), controller.NodeUpdateTargets)
+			systemInfoRoute.GET("/update/status", middleware.DisableCache(), controller.NodeUpdateStatus)
+			systemInfoRoute.POST("/update", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TriggerNodeUpdate)
+			// Disabling one listed instance revokes every edge-node token of that
+			// instance immediately (the next node call reads the instance row).
+			systemInfoRoute.POST("/instances/:node_name/edge-disable", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.SetEdgeNodeInstanceDisabled)
 		}
 
 		dataRoute := apiRouter.Group("/data")
