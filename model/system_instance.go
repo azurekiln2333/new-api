@@ -32,8 +32,10 @@ type SystemInstance struct {
 
 	// Disabled blocks every edge-node call under this instance name (R74).
 	// A disabled entry stays in the list; it is only removable once disabled
-	// or offline (see CanRemoveSystemInstance).
-	Disabled bool `json:"disabled" gorm:"not null"`
+	// or offline (see CanRemoveSystemInstance). The column default keeps the
+	// upgrade safe: adding a NOT NULL column without a default is rejected by
+	// SQLite and PostgreSQL for tables that already hold rows.
+	Disabled bool `json:"disabled" gorm:"not null;default:false"`
 }
 
 type SystemInstanceResponse struct {
