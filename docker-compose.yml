@@ -17,7 +17,7 @@ services:
     image: calciumion/new-api:latest
     container_name: new-api
     restart: always
-    command: --log-dir /app/logs
+    command: ["--log-dir", "${LOG_DIR-/app/logs}"]
     ports:
       - "${HOST_PORT:-3000}:3000"
     volumes:
@@ -42,6 +42,11 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
 
   redis:
     image: redis:latest
