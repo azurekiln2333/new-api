@@ -105,7 +105,8 @@ const rows = [
   makeRow(9102, {
     admin_info: { request_plugins: [blocked] },
   }),
-  // 9103: an allowed review with an observe hit: no suspect marker.
+  // 9103: an allowed review that was released. The relay records every
+  // released review as an observe hit, so the R83 word dimension counts it.
   makeRow(9103, {
     admin_info: {
       request_plugins: [
@@ -176,7 +177,9 @@ test('administrator log list and details show the security review verdict', asyn
 
   const allowedRow = page.getByRole('row', { name: /Log Details #9103/ })
   await expect(allowedRow.getByText('AI: Allowed', { exact: true })).toBeVisible()
-  await expect(allowedRow.getByText('Suspect hit', { exact: true })).toHaveCount(0)
+  // A released review is recorded as an observe hit, so the word dimension
+  // still states a suspect hit beside the allowed verdict.
+  await expect(allowedRow.getByText('Suspect hit', { exact: true })).toBeVisible()
 
   const failedRow = page.getByRole('row', { name: /Log Details #9105/ })
   await expect(failedRow.getByText('Review failed', { exact: true })).toBeVisible()
