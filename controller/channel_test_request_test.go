@@ -2045,8 +2045,9 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			var reloads atomic.Int32
 			require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
 				// Participant policy reads run inside a transaction before admission.
-				// Only the post-grant reload uses the ordinary pool and lease context.
-				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.ConnPool == model.DB.Statement.ConnPool && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && reloads.Add(1) == 1 {
+				// The pre-admission bulk projection read is not the lease reload, so
+				// only the ordinary pool read under the lease context is observed.
+				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.ConnPool == model.DB.Statement.ConnPool && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && !model.IsBatchedChannelKeyEntries(tx.Statement.Context) && reloads.Add(1) == 1 {
 					select {
 					case reads <- tx.Statement.Context:
 					case <-tx.Statement.Context.Done():

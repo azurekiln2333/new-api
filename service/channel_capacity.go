@@ -742,7 +742,11 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityTelemetryTimeout)
 	var counted int
 	var err error
-	if lease.poolPolicy != nil {
+	if claimErr := ensureChannelCapacityNodeClaimed(commandCtx, common.RDB); claimErr != nil {
+		// The attempt itself is never rejected; it stays outside the shared
+		// count with a local lost-owner signal until release.
+		err = claimErr
+	} else if lease.poolPolicy != nil {
 		counted, err = channelPoolTelemetryScript.Run(commandCtx, common.RDB, []string{key, channelCapacityControlKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds(), channelPoolPolicies.bootID).Int()
 	} else {
 		counted, err = channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
@@ -986,7 +990,13 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 		member = attributed
 	}
 	registrationStarted := time.Now()
-	counted, err := channelCapacityCountAdmitScript.Run(ctx, l.client, []string{l.key}, member, channelCapacityLeaseTTL.Milliseconds()).Int()
+	var counted int
+	var err error
+	if ensureChannelCapacityNodeClaimed(ctx, l.client) == nil {
+		counted, err = channelCapacityCountAdmitScript.Run(ctx, l.client, []string{l.key}, member, channelCapacityLeaseTTL.Milliseconds()).Int()
+	} else {
+		err = errors.New("channel capacity node boot was superseded")
+	}
 	if err == nil && counted == 1 {
 		l.leaseExpiry.Store(registrationStarted.Add(channelCapacityLeaseTTL).UnixNano())
 		l.telemetryMu.Lock()
@@ -1054,6 +1064,16 @@ func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Clie
 	owner := channelCapacityOwner(entryID)
 	acquireStarted := time.Now()
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
+	claimErr := ensureChannelCapacityNodeClaimed(commandCtx, client)
+	if claimErr != nil {
+		cancel()
+		// A superseded boot must fail closed instead of clearing another
+		// generation's identical-looking owner token.
+		if ctx.Err() == nil {
+			logChannelCapacityRedisError(ctx, channelID, channelCapacityAdmissionPhase, channelCapacityRedisErrorClass(claimErr))
+		}
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	admitted, err := channelCapacityAcquireScript.Run(commandCtx, client, []string{key, channelWaitQueueKey(channelID), channelWaitGlobalKey}, limit, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	cancel()
 	if err != nil {

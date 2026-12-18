@@ -177,3 +177,44 @@ func TestChannelCapacityRedisNodeIsolation(t *testing.T) {
 		})
 	}
 }
+
+// Every c1 owner carries an optional |entryID suffix. Parsing it must not break
+// the identity, or every Key-attributed admission fails closed.
+func TestChannelCapacityOwnerSuffixKeepsIdentity(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := t.Context()
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	previousName, previousNode, previousReady := common.NodeName, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.ready
+	common.RedisEnabled, common.RDB = true, client
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB, common.NodeName = previousRedis, previousClient, previousName
+		channelCapacityNodeRuntime.Lock()
+		channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.ready = previousNode, previousReady
+		channelCapacityNodeRuntime.Unlock()
+	})
+	common.NodeName = "suffix-" + uuid.NewString()
+	owner := channelCapacityOwner(42)
+	key := channelCapacityKey(int(time.Now().UnixNano()))
+
+	// Without a claimed boot fence the owner must not be admitted.
+	missing, err := channelCapacityCountAdmitScript.Run(ctx, client, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+	require.NoError(t, err)
+	assert.Equal(t, -1, missing, "an unclaimed boot fails closed instead of counting an unattributable owner")
+
+	require.NoError(t, ensureChannelCapacityNodeClaimed(ctx, client))
+	counted, err := channelCapacityCountAdmitScript.Run(ctx, client, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 1, counted, "a |entryID suffix keeps the owner identity recognizable")
+	assert.Equal(t, int64(1), client.ZCard(ctx, key).Val())
+
+	// A superseded boot never re-claims and its owners stay unusable.
+	node, _ := channelCapacityNodeHex(), channelPoolPolicies.bootID
+	current, _, _, _ := channelCapacityNodeKeys(node, "")
+	require.NoError(t, client.Set(ctx, current, uuid.NewString(), 0).Err())
+	channelCapacityNodeRuntime.Lock()
+	channelCapacityNodeRuntime.ready = false
+	channelCapacityNodeRuntime.Unlock()
+	assert.Error(t, ensureChannelCapacityNodeClaimed(ctx, client), "a superseded boot is not re-claimed")
+}

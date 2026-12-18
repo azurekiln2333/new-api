@@ -745,11 +745,14 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 	// individual Lua commands remain atomic across independent gateways.
 	ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
 	defer cancel()
+	// Waiters are a Redis-only path. Claim this boot before any acquisition so
+	// a boot-scoped rejection is a real supersession, not a missing fence.
+	claimErr := ensureChannelCapacityNodeClaimed(ctx, c.client)
 	pipe := c.client.Pipeline()
 	commands := make([]*redis.Cmd, len(c.entries))
 	owners := make([]string, len(c.entries))
 	for i, entry := range c.entries {
-		if entry.ctx.Err() != nil {
+		if entry.ctx.Err() != nil || claimErr != nil {
 			continue
 		}
 		owners[i] = channelCapacityOwner(0)
@@ -778,10 +781,15 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 		var apiErr *types.NewAPIError
 		var result []int64
 		var err error
+		if eachClaimErr := claimErr; eachClaimErr != nil {
+			failure.errorClass = channelCapacityRedisErrorClass(eachClaimErr)
+			apiErr = channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+		}
 		if commands[i] != nil {
 			result, err = commands[i].Int64Slice()
 		}
 		switch {
+		case apiErr != nil:
 		case commands[i] == nil:
 			apiErr = channelWaitContextError(entry.ctx)
 		case err != nil || len(result) != 2:

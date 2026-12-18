@@ -207,6 +207,14 @@ func acquireAllocationChannelCapacity(ctx context.Context, allocation model.Chan
 	poolKey := channelCapacityPoolKey(allocation.ChannelID, poolEntryID)
 	started := time.Now()
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
+	if err := ensureChannelCapacityNodeClaimed(commandCtx, common.RDB); err != nil {
+		cancel()
+		releasePolicy()
+		if ctx.Err() == nil {
+			logChannelCapacityRedisError(ctx, allocation.ChannelID, channelCapacityAdmissionPhase, channelCapacityRedisErrorClass(err))
+		}
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	queueKey := fmt.Sprintf("new-api:channel-wait:pool:%d:%d", allocation.ChannelID, poolEntryID)
 	admitted, err := channelPoolAcquireScript.Run(commandCtx, common.RDB, []string{totalKey, poolKey, queueKey, channelWaitGlobalKey}, limit, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	cancel()

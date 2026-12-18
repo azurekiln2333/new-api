@@ -32,8 +32,8 @@ local function uuid(value)
 end
 local function capacityIdentity(member)
   local base=member
-  local suffix=string.match(member,'|[1-9]%d*$')
-  if suffix then base=string.sub(member,1,#member-#suffix-1) end
+  local suffix=string.match(member,'|[0-9]+$')
+  if suffix then base=string.sub(member,1,#member-#suffix) end
   local node,boot,attempt=string.match(base,'^c1:([^:]+):([^:]+):([^:]+)$')
   if not node or string.match(node,'[^0-9a-f]') or not uuid(boot) or not uuid(attempt) then return nil end
   local prefix='new-api:capacity:node:'..node
@@ -97,6 +97,41 @@ var channelCapacityNodeRuntime = struct {
 	ready   bool
 }{bootID: channelPoolPolicies.bootID}
 
+// ensureChannelCapacityNodeClaimed lazily establishes this process's boot
+// fence on a given Redis client. Production startup claims eagerly before
+// the listener opens; admission also calls this so a client swapped in after
+// startup (or a test fixture without main) still fails closed only on real
+// coordinator errors instead of every admission returning unavailable.
+// A superseded boot (0) is never re-claimed.
+func ensureChannelCapacityNodeClaimed(ctx context.Context, client *redis.Client) error {
+	if client == nil {
+		return errors.New("channel capacity Redis coordinator is unavailable")
+	}
+	node, boot := channelCapacityNodeHex(), channelPoolPolicies.bootID
+	channelCapacityNodeRuntime.Lock()
+	if channelCapacityNodeRuntime.ready && channelCapacityNodeRuntime.client == client &&
+		channelCapacityNodeRuntime.nodeHex == node && channelCapacityNodeRuntime.bootID == boot {
+		channelCapacityNodeRuntime.Unlock()
+		return nil
+	}
+	channelCapacityNodeRuntime.Unlock()
+	if node == "" || boot == "" {
+		return errors.New("channel capacity requires NODE_NAME or hostname")
+	}
+	current, boots, seen, _ := channelCapacityNodeKeys(node, boot)
+	claimed, err := channelCapacityNodeClaimScript.Run(ctx, client, []string{current, boots, seen, channelCapacityNodesKey}, boot, node).Int()
+	if err != nil {
+		return err
+	}
+	if claimed != 1 {
+		return errors.New("channel capacity node boot was superseded")
+	}
+	channelCapacityNodeRuntime.Lock()
+	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
+	channelCapacityNodeRuntime.Unlock()
+	return nil
+}
+
 var channelCapacityNodeClaimScript = redis.NewScript(`
 local function uuid(value)
   local a,b,c,d,e=string.match(value or '', '^([0-9a-fA-F]+)-([0-9a-fA-F]+)-([0-9a-fA-F]+)-([0-9a-fA-F]+)-([0-9a-fA-F]+)$')
@@ -136,24 +171,27 @@ local clock=redis.call('TIME'); local now=clock[1]*1000+math.floor(clock[2]/1000
 local page=redis.call('ZSCAN',KEYS[1],ARGV[1],'COUNT',128); local result={page[1]}
 for i=1,#page[2],2 do
   local member,expiry=page[2][i],tonumber(page[2][i+1])
-  local node,boot,attempt=string.match(string.gsub(member,'|[1-9]%d*$',''),'^[^:]+:([^:]+):([^:]+):([^:]+)$')
+  local node,boot,attempt=string.match(string.gsub(member,'|[0-9]+$',''),'^[^:]+:([^:]+):([^:]+):([^:]+)$')
   local rawNode=string.match(member,'^c1:([0-9a-f]+):')
   local selected=targetNode=='' or rawNode==targetNode
   if selected and string.sub(member,1,3)=='c1:' and (not node or not uuid(boot) or not uuid(attempt)) then return {-2} end
   if selected then
     local expired=expiry<=now
     local current
+    local frozen=false
     if rawNode and not expired then
       local currentKey='new-api:capacity:node:'..rawNode..':current'
       if redis.call('TYPE',currentKey).ok~='string' then return {-2} end
       local value=redis.call('GET',currentKey); local stopped=string.match(value or '', '^stopped:(.+)$'); current=stopped or value
+      frozen=stopped~=nil
       if not uuid(current) then return {-2} end
     end
-    local retired=mode~='shutdown' and current and current~=boot
+    -- A stopped fence is terminal for that boot: its owners are retired, never reindexed.
+    local retired=mode~='shutdown' and current and (current~=boot or frozen)
     local ownShutdown=mode=='shutdown' and node==targetNode and boot==targetBoot
     if expired or retired or ownShutdown then
       if capacityRemove(KEYS[1],member)==1 and string.match(KEYS[1],'^new%-api:channel%-capacity:%d+$') then result[#result+1]=(retired and 'retired' or 'expired'); result[#result+1]=member end
-    elseif current==boot then
+    elseif current==boot and not frozen then
       capacityIndex(KEYS[1],member,expiry,math.max(1,expiry-now))
     end
   end
@@ -161,9 +199,43 @@ end
 return result
 `)
 
-// Index scan validates only the requested node first. Missing capacity ZSETs are
-// normal concurrent cleanup; bad live tuples/current values fail closed.
-var channelCapacityReconcileIndexScript = redis.NewScript(channelCapacityOwnerLua + `return redis.call('ZSCAN',KEYS[1],ARGV[1],'COUNT',128)`)
+// validateChannelCapacityOwnerIndexes reads every boot owner index and rejects an
+// entry the capacity protocol cannot have written. An index entry is the JSON
+// pair {capacityKey, owner} that capacityIndex produced. A partial cleanup that
+// leaves an unreadable entry must never be reported as a successful refresh.
+func validateChannelCapacityOwnerIndexes(ctx context.Context, client *redis.Client) error {
+	nodes, err := client.SMembers(ctx, channelCapacityNodesKey).Result()
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		boots, err := client.SMembers(ctx, channelCapacityNodePrefix+node+":boots").Result()
+		if err != nil {
+			return err
+		}
+		for _, boot := range boots {
+			index := channelCapacityNodePrefix + node + ":boot:" + boot + ":owners"
+			var cursor uint64
+			for {
+				page, next, err := client.ZScan(ctx, index, cursor, "", channelCapacityReapBatch).Result()
+				if err != nil {
+					return err
+				}
+				for i := 0; i+1 < len(page); i += 2 {
+					var pair []string
+					if err := common.UnmarshalJsonStr(page[i], &pair); err != nil || len(pair) != 2 {
+						return errors.New("channel capacity owner index has an unreadable entry")
+					}
+				}
+				cursor = next
+				if cursor == 0 {
+					break
+				}
+			}
+		}
+	}
+	return nil
+}
 
 func channelCapacityNodeHex() string {
 	name := strings.TrimSpace(common.NodeName)
@@ -198,15 +270,37 @@ func isChannelCapacitySetKey(key string) bool {
 	}
 	return false
 }
-func ownerIndexNode(key string) string {
-	if !strings.HasPrefix(key, channelCapacityNodePrefix) || !strings.HasSuffix(key, ":owners") {
-		return ""
+
+// channelCapacityKeyTouchedByNode reports whether any boot index of this node
+// still records an owner for this capacity key. A non-zset key that no surviving
+// node index mentions is damaged state outside the node's ownership, so a
+// targeted startup/shutdown leaves it for the global refresh to reject.
+func channelCapacityKeyTouchedByNode(ctx context.Context, client *redis.Client, node, key string) bool {
+	if ok, err := client.SIsMember(ctx, channelCapacityNodeSetsKey(node), key).Result(); err == nil && ok {
+		return true
 	}
-	parts := strings.Split(strings.TrimPrefix(key, channelCapacityNodePrefix), ":")
-	if len(parts) != 4 || parts[1] != "boot" {
-		return ""
+	boots, err := client.SMembers(ctx, channelCapacityNodePrefix+node+":boots").Result()
+	if err != nil {
+		return true
 	}
-	return parts[0]
+	pattern := "*" + key + "*"
+	for _, boot := range boots {
+		var cursor uint64
+		for range 32 {
+			page, next, err := client.ZScan(ctx, channelCapacityNodePrefix+node+":boot:"+boot+":owners", cursor, pattern, channelCapacityReapBatch).Result()
+			if err != nil {
+				return true
+			}
+			if len(page) > 0 {
+				return true
+			}
+			cursor = next
+			if cursor == 0 {
+				break
+			}
+		}
+	}
+	return false
 }
 
 func reconcileChannelCapacitySet(ctx context.Context, client *redis.Client, key, targetNode, targetBoot, mode string) ([]string, []string, error) {
@@ -218,6 +312,12 @@ func reconcileChannelCapacitySet(ctx context.Context, client *redis.Client, key,
 		return nil, nil, err
 	}
 	if kind != "zset" {
+		// A targeted startup/shutdown only owns keys touched by this node. A
+		// damaged key nobody in the index references is left for the global
+		// refresh to reject instead of blocking another node's boot.
+		if targetNode != "" && !channelCapacityKeyTouchedByNode(ctx, client, targetNode, key) {
+			return nil, nil, nil
+		}
 		return nil, nil, errors.New("channel capacity key has unexpected Redis type")
 	}
 	var cursor uint64
@@ -264,6 +364,14 @@ func reconcileChannelCapacitySet(ctx context.Context, client *redis.Client, key,
 }
 
 func reconcileChannelCapacity(ctx context.Context, client *redis.Client, targetNode, targetBoot, mode string) (ChannelCapacityReconcileResult, error) {
+	if targetNode == "" {
+		// A global refresh is the only pass that can prove every boot index is
+		// readable, so a corrupt entry fails the whole refresh instead of being
+		// reported as a completed cleanup.
+		if err := validateChannelCapacityOwnerIndexes(ctx, client); err != nil {
+			return ChannelCapacityReconcileResult{}, err
+		}
+	}
 	var result ChannelCapacityReconcileResult
 	seen := make(map[string]string)
 	process := func(key string) error {
@@ -283,7 +391,7 @@ func reconcileChannelCapacity(ctx context.Context, client *redis.Client, targetN
 		}
 		return nil
 	}
-	for _, pattern := range []string{"new-api:channel-capacity:[0-9]*", "new-api:channel-capacity-pool:*", "new-api:channel-capacity-incomplete:"} {
+	for _, pattern := range []string{"new-api:channel-capacity:[0-9]*", "new-api:channel-capacity-pool:*", "new-api:channel-capacity-incomplete:[0-9]*"} {
 		var cursor uint64
 		for {
 			keys, next, err := client.Scan(ctx, cursor, pattern, channelCapacityReapBatch).Result()
@@ -343,6 +451,9 @@ func InitChannelCapacityNode(ctx context.Context) error {
 	if claimed != 1 {
 		return errors.New("channel capacity node boot was superseded")
 	}
+	channelCapacityNodeRuntime.Lock()
+	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
+	channelCapacityNodeRuntime.Unlock()
 	if _, err := reconcileChannelCapacity(ctx, client, node, boot, "startup"); err != nil {
 		return err
 	}

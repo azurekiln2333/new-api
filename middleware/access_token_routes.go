@@ -264,6 +264,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/system-info/instances/:node_name/rotation": accessTokenSessionRule,
 	// Disabling an edge-node instance revokes its node tokens and is a root-only write.
 	"POST /api/system-info/instances/:node_name/edge-disable": accessTokenSessionRule,
+	// The secret-box status reveals which nodes still run under a rotated key.
+	"GET /api/system-info/secret-box/status": accessTokenSessionRule,
 
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),

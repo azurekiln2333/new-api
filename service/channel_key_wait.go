@@ -48,6 +48,7 @@ type channelPoolWaitAttempt struct {
 	owner        string
 	started      time.Time
 	command      *redis.Cmd
+	claimErr     error
 }
 
 func (l *ChannelCapacityLease) waitBusyRedisKey() string {
@@ -64,21 +65,30 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 	var pending, legacy []*channelWaitEntry
 	blocked := make(map[channelCapacityPool]bool)
 	attempts := make(map[*channelWaitEntry]*channelPoolWaitAttempt)
+	var claimErr error
 	if c.client != nil {
-		pipe := c.client.Pipeline()
-		for _, entry := range c.entries {
-			if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
-				attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+		claimCtx, claimCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+		claimErr = ensureChannelCapacityNodeClaimed(claimCtx, c.client)
+		claimCancel()
+		if claimErr == nil {
+			pipe := c.client.Pipeline()
+			for _, entry := range c.entries {
+				if entry.ctx.Err() == nil && slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+					attempts[entry] = c.prepareRedisPoolWait(entry, pipe, context.Background())
+				}
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
+			_, _ = pipe.Exec(ctx)
+			cancel()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), channelCapacityAdmissionTimeout())
-		_, _ = pipe.Exec(ctx)
-		cancel()
 	}
 	for _, entry := range c.entries {
 		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
 			continue
+		}
+		if claimErr != nil && entry.ctx.Err() == nil {
+			attempts[entry] = &channelPoolWaitAttempt{claimErr: claimErr}
 		}
 		if entry.ctx.Err() != nil {
 			if attempt := attempts[entry]; attempt != nil {
@@ -220,6 +230,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 func (c *channelWaitCoordinator) finishRedisPoolWait(entry *channelWaitEntry, attempt *channelPoolWaitAttempt) (*ChannelWaitGrant, *types.NewAPIError) {
 	if attempt == nil {
 		return nil, nil
+	}
+	if attempt.claimErr != nil {
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
 	reservations, owner, started := attempt.reservations, attempt.owner, attempt.started
 	result, err := attempt.command.Int64Slice()

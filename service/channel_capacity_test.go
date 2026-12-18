@@ -28,6 +28,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -382,9 +383,15 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 						first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 						require.Nil(t, apiErr, "SQL pending is advisory even when the old boot never reported drained")
 						t.Cleanup(first.Release)
-						var participant model.ChannelCapacityParticipant
-						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).First(&participant).Error)
-						assert.True(t, participant.Active, "the admitted boot remains visible while pending")
+						// A participant row is durable policy metadata, so the traffic
+						// path must never write it: P0 admission stays off the SQL row
+						// lock and does not resurrect a drained boot.
+						var participants int64
+						require.NoError(t, database.Model(&model.ChannelCapacityParticipant{}).Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).Count(&participants).Error)
+						assert.Zero(t, participants, "admission must not create a durable participant row")
+						var pending model.ChannelCapacityParticipant
+						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, "dead-boot-hotfix").First(&pending).Error)
+						assert.True(t, pending.Active, "the retired boot row stays visible for the administrator")
 						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 						defer cancel()
 						admission := NewChannelDiagnosticAdmission(ctx, 1)
@@ -2739,10 +2746,23 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	queueKey := "new-api:channel-wait:pool:91001:42"
 	globalKey := "new-api:channel-wait:active"
 
+	// Owners are boot-identified c1 members. Each owner's node fence must name
+	// its own boot, so use one node per boot.
+	bootA, bootB := uuid.NewString(), uuid.NewString()
+	const nodeA, nodeB = "aaaa0001", "aaaa0002"
+	ownerFor := func(node, boot string, entryID int) string {
+		return "c1:" + node + ":" + boot + ":" + uuid.NewString() + "|" + fmt.Sprint(entryID)
+	}
+	currentA, _, _, _ := channelCapacityNodeKeys(nodeA, bootA)
+	currentB, _, _, _ := channelCapacityNodeKeys(nodeB, bootB)
+	require.NoError(t, client.Set(ctx, currentA, bootA, 0).Err())
+	require.NoError(t, client.Set(ctx, currentB, bootB, 0).Err())
+	ownerA, ownerB := ownerFor(nodeA, bootA, 42), ownerFor(nodeB, bootB, 42)
+
 	// 1. Live unlimited lease in totalKey must NEVER cause -2 (503) when the
 	// pool switches to limited.
-	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: "old-unlimited|42"}).Err())
-	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-1|42", int64(30000)).Int()
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: ownerA}).Err())
+	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerB, int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, admitted, "active unlimited lease in totalKey must not reject limited pool admission with -2")
 
@@ -2750,19 +2770,19 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// ahead even when pool capacity is not yet full.
 	require.NoError(t, client.ZAdd(ctx, queueKey, &redis.Z{Score: 1, Member: "ticket-1"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
-	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-2|42", int64(30000)).Int()
+	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerFor(nodeB, bootB, 43), int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, cut, "newcomer must not cut ahead of a live queued waiter in KEYS[3]/KEYS[4]")
 
 	// 3. channelPoolRenewScript must check KEYS[3] (control hash), never KEYS[2]
 	// (pool ZSET), so renewal succeeds without WRONGTYPE and still stops when
 	// the boot is explicitly retired on controlKey.
-	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, renewed, "active pool lease renewal must succeed without WRONGTYPE")
 
-	require.NoError(t, client.HSet(ctx, controlKey, "retired:boot-a", "1").Err())
-	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	require.NoError(t, client.HSet(ctx, controlKey, "retired:"+bootB, "1").Err())
+	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, fenced, "retired boot in controlKey must fence renewal")
 
@@ -2775,7 +2795,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
 	res, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, res, "queued limited grant must succeed")
@@ -2783,7 +2803,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// Replay the same receipt -> must confirm {1, 0} by inspecting poolKey (KEYS[i+1]).
 	replayed, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, replayed, "limited grant receipt replay must confirm live poolKey member")
@@ -2795,16 +2815,17 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, unlimQueue, &redis.Z{Score: 2, Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
+	unlimOwner := ownerFor(nodeB, bootB, 0)
 	unlimRes, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimRes, "unlimited queued grant must succeed even when totalKey has live members")
 
 	unlimReplay, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimReplay, "unlimited grant receipt replay must confirm live totalKey member")
