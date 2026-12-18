@@ -13,6 +13,12 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { ResourceUsage } from '@/components/resource-usage'
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -68,6 +74,7 @@ import { cn } from '@/lib/utils'
 import {
   deleteStaleSystemInstance,
   deleteStaleSystemInstances,
+  getSecretBoxStatus,
   listSystemInstances,
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
@@ -77,10 +84,16 @@ import {
   syncTopicLabel,
   type NodeSyncState,
 } from '../lib/node-sync'
-import type { NodeSync, SystemInstance, SystemInstanceStatus } from '../types'
+import type {
+  NodeSync,
+  SecretBoxStatusResponse,
+  SystemInstance,
+  SystemInstanceStatus,
+} from '../types'
 import { InstanceRotationControls } from './instance-rotation-controls'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
+const SECRET_BOX_QUERY_KEY = ['system-info', 'secret-box-status'] as const
 const INSTANCE_SKELETON_KEYS = [
   'system-instance-skeleton-1',
   'system-instance-skeleton-2',
@@ -225,6 +238,83 @@ function SyncCell(props: SyncCellProps) {
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+  )
+}
+
+type SecretBoxStatusAlertProps = {
+  status?: SecretBoxStatusResponse
+  error: unknown
+  isPending: boolean
+  onRetry: () => void
+}
+
+/**
+ * Tells the root user when live nodes encrypt with a different secret-box key
+ * or have not reported a key fingerprint yet.
+ */
+function SecretBoxStatusAlert(props: SecretBoxStatusAlertProps) {
+  const { t } = useTranslation()
+
+  if (props.error) {
+    return (
+      <Alert variant='destructive'>
+        <AlertTriangle aria-hidden='true' />
+        <AlertTitle>
+          {t('We could not load the secret-box key status.')}
+        </AlertTitle>
+        <AlertDescription>
+          {t(
+            'Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.'
+          )}
+        </AlertDescription>
+        <AlertAction>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={props.onRetry}
+          >
+            {t('Retry')}
+          </Button>
+        </AlertAction>
+      </Alert>
+    )
+  }
+  if (props.isPending || !props.status?.configured) return null
+
+  const mismatched = props.status.mismatched_nodes
+  const unreported = props.status.unreported_nodes
+  if (mismatched.length === 0 && unreported.length === 0) return null
+
+  const showList = (label: string, nodes: string[]) => (
+    <div className='flex flex-wrap items-baseline gap-x-2 gap-y-0.5'>
+      <span className='font-medium'>{label}</span>
+      <span className='min-w-0 break-all'>{nodes.join(', ')}</span>
+    </div>
+  )
+
+  return (
+    <Alert variant='destructive'>
+      <AlertTriangle aria-hidden='true' />
+      <AlertTitle>{t('Instance secret-box keys need attention')}</AlertTitle>
+      <AlertDescription className='space-y-1.5'>
+        <p>
+          {t(
+            'Nodes encrypt account credentials with this master node\u2019s secret-box key. Restart a mismatched node with the same key or re-save its credentials.'
+          )}
+        </p>
+        {mismatched.length > 0 &&
+          showList(
+            t('Key mismatch ({{count}})', { count: mismatched.length }),
+            mismatched
+          )}
+        {unreported.length > 0 &&
+          showList(
+            t('Not reported ({{count}})', { count: unreported.length }),
+            unreported
+          )}
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -701,6 +791,17 @@ export function SystemInstancesPanel() {
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
   const syncQuery = useNodeSync(undefined, visibility.visible)
+  const secretBoxQuery = useQuery({
+    queryKey: SECRET_BOX_QUERY_KEY,
+    queryFn: getSecretBoxStatus,
+    enabled: visibility.visible,
+    refetchIntervalInBackground: false,
+    staleTime: INSTANCE_POLL_INTERVAL_MS,
+    retry: false,
+    meta: { errorToast: false },
+    refetchOnWindowFocus: true,
+    refetchInterval: INSTANCE_POLL_INTERVAL_MS,
+  })
 
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
@@ -823,6 +924,14 @@ export function SystemInstancesPanel() {
 
   return (
     <>
+      <SecretBoxStatusAlert
+        status={secretBoxQuery.data}
+        error={secretBoxQuery.isError ? secretBoxQuery.error : null}
+        isPending={secretBoxQuery.isPending}
+        onRetry={() => {
+          void secretBoxQuery.refetch()
+        }}
+      />
       <section
         ref={visibility.ref}
         className='bg-card overflow-hidden rounded-lg border shadow-none'
@@ -882,6 +991,7 @@ export function SystemInstancesPanel() {
               onClick={() => {
                 void instancesQuery.refetch()
                 void syncQuery.refetch()
+                void secretBoxQuery.refetch()
               }}
               disabled={instancesQuery.isFetching}
               aria-label={t('Refresh')}
