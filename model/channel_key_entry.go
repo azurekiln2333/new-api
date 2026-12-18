@@ -98,7 +98,7 @@ type ChannelKeyEntry struct {
 	Remark                string `json:"remark" gorm:"type:text"`
 	MaxConcurrentRequests *int   `json:"max_concurrent_requests"`
 	Priority              *int64 `json:"priority" gorm:"type:bigint"`
-	Weight                *uint  `json:"weight"`
+	Weight                *uint  `json:"weight" gorm:"type:bigint"`
 	Status                int    `json:"status" gorm:"not null;default:1"`
 	DisabledReason        string `json:"disabled_reason,omitempty" gorm:"type:text"`
 	DisabledTime          int64  `json:"disabled_time,omitempty" gorm:"not null;default:0"`
