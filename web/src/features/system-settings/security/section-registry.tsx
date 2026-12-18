@@ -74,6 +74,8 @@ const SECURITY_SECTIONS = [
         defaultValues={{
           'token_setting.max_user_tokens':
             settings['token_setting.max_user_tokens'],
+          'token_setting.public_usage_enabled':
+            settings['token_setting.public_usage_enabled'],
         }}
       />
     ),

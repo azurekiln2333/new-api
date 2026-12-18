@@ -37,6 +37,15 @@ func IsRequestBodyTooLargeError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
+// NormalizeRelayPath maps Playground relay paths (/pg/...) onto their canonical
+// API path (/v1/...) for route matching while leaving other paths unchanged.
+func NormalizeRelayPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/pg/"); ok {
+		return "/v1/" + rest
+	}
+	return path
+}
+
 // RequestBodyReadAttempted distinguishes early admission rejections from
 // parse failures even when capture is disabled or storage was already closed.
 func RequestBodyReadAttempted(c *gin.Context) bool {

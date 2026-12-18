@@ -128,19 +128,21 @@ services:
     image: nickfedor/watchtower:latest # 维护中的分支；原版 containrrr/watchtower 已归档，不兼容 Docker 29+ (Maintained fork; the original containrrr/watchtower is archived and incompatible with Docker 29+)
     container_name: watchtower
     restart: always
+    # 仅在显式启用 watchtower profile 时启动，默认 up -d 不会重复启动 (Only started with the watchtower profile; default up -d skips it)
+    # 首次部署全局 watchtower：docker compose --profile watchtower up -d (First-time global watchtower: docker compose --profile watchtower up -d)
+    profiles: ["watchtower"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - TZ=Asia/Shanghai
-      - WATCHTOWER_LABEL_ENABLE=true # 只更新带 watchtower.enable=true 标签的容器 (Only update containers labeled watchtower.enable=true)
-      - WATCHTOWER_CLEANUP=true # 更新后删除旧镜像 (Remove old images after updating)
+      - WATCHTOWER_LABEL_ENABLE=true # 只更新带 watchtower.enable=true 标签的容器；new-api 已带该标签 (Only update containers labeled watchtower.enable=true; new-api carries the label)
+      - WATCHTOWER_CLEANUP=true # 更新后删除旧镜像；与上一项一并开启，避免旧镜像堆积 (Remove old images after updating; keep enabled with the option above to avoid image buildup)
       - WATCHTOWER_HTTP_API_UPDATE=true # 仅手动触发：由 new-api 控制台按需调用 HTTP API 更新 (Manual trigger only: the new-api console calls the HTTP API on demand)
       - WATCHTOWER_HTTP_API_PERIODIC_POLLS=false # 关闭定时轮询，绝不自作主张自动更新 (Disable periodic polling; never auto-update on a schedule)
       - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_HTTP_API_TOKEN:-} # 必填：与各 new-api 节点的 NODE_UPDATE_WEBHOOK_TOKEN 一致 (Required: must match NODE_UPDATE_WEBHOOK_TOKEN on each new-api node)
 #      - WATCHTOWER_HTTP_API_HOST=0.0.0.0  # 可选：监听地址；仅内网/回环可达，不要把 8080 暴露到公网 (Optional bind address; keep it reachable only from loopback/internal networks)
 #    ports:
 #      - "127.0.0.1:8080:8080"  # 按需仅绑定回环；new-api 与服务同网时无需发布端口 (Bind loopback only if needed; omit when new-api reaches it over the shared network)
-    profiles: ["watchtower"] # 普通 docker compose up -d 不拉起；每台机首次手动执行一次 docker compose --profile watchtower up -d watchtower (Not started by plain docker compose up -d; run once per host with --profile watchtower)
     networks:
       - new-api-network
 

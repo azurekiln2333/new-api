@@ -262,6 +262,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/system-info/cloudflare":                     accessTokenSessionRule,
 	"POST /api/system-info/cloudflare/test":               accessTokenSessionRule,
 	"POST /api/system-info/instances/:node_name/rotation": accessTokenSessionRule,
+	// Disabling an edge-node instance revokes its node tokens and is a root-only write.
+	"POST /api/system-info/instances/:node_name/edge-disable": accessTokenSessionRule,
 
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),

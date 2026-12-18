@@ -33,6 +33,13 @@ type SystemInstance struct {
 	// SessionSigningKey and its timestamp are written only by the durable auth heartbeat.
 	SessionSigningKey            string `json:"-" gorm:"type:varchar(64);column:session_signing_key"`
 	SessionSigningKeyHeartbeatAt int64  `json:"-" gorm:"type:bigint;not null;default:0;column:session_signing_key_heartbeat_at"`
+
+	// Disabled blocks every edge-node call under this instance name (R74).
+	// A disabled entry stays in the list; it is only removable once disabled
+	// or offline (see CanRemoveSystemInstance). The column default keeps the
+	// upgrade safe: adding a NOT NULL column without a default is rejected by
+	// SQLite and PostgreSQL for tables that already hold rows.
+	Disabled bool `json:"disabled" gorm:"not null;default:false"`
 }
 
 type SystemInstanceResponse struct {
@@ -43,6 +50,7 @@ type SystemInstanceResponse struct {
 	StartedAt         int64             `json:"started_at"`
 	LastSeenAt        int64             `json:"last_seen_at"`
 	UpdateCapable     bool              `json:"update_capable"`
+	Disabled          bool              `json:"disabled"`
 	Info              any               `json:"info"`
 }
 
@@ -249,6 +257,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,
+		Disabled:          instance.Disabled,
 		Status:            status,
 		StaleAfterSeconds: SystemInstanceStaleAfterSeconds,
 		StartedAt:         instance.StartedAt,
