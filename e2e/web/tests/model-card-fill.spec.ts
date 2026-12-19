@@ -186,8 +186,10 @@ for (const width of [1440, 375]) {
       expect(await viewer.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 
       // Success-rate sort runs across the whole filtered set before pagination:
-      // the worst model (names[22]) is pushed off the first page and lands
-      // last in the 23-model sorted list.
+      // return to page 1 so the worst model (names[22]) is verified off page 1
+      // and last on page 2 in the 23-model sorted list.
+      await viewer.getByRole('button', { name: 'Previous page', exact: true }).click()
+      await expect(cards[0]).toBeVisible()
       await viewer.getByRole('button', { name: 'Name', exact: true }).click()
       await viewer.getByRole('menuitem', { name: 'Success rate: High to Low', exact: true }).click()
       await expect(cards[22]).not.toBeVisible()
