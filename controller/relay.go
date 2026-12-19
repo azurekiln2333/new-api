@@ -575,7 +575,7 @@ func channelCapacitySnapshot(c *gin.Context, channel *model.Channel) (*model.Cha
 	if selected.ChannelID != channel.Id || selected.EntryID <= 0 || selected.Revision <= 0 || slices.Contains(channel.KeyEntryIDs, selected.EntryID) {
 		return channel, nil
 	}
-	snapshot, err := model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), channel.Id)
+	snapshot, err := model.ReadChannelKeyEntriesForAdmission(c.Request.Context(), channel.Id)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}

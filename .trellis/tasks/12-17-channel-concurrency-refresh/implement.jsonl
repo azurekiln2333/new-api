@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/node-coordination.md", "reason": "Canonical Redis lease ownership, server-time expiry, publication and safe replay contract"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "No hot-path SQL lock/drain gate and authoritative allocation/cache boundaries"}
+{"file": ".trellis/spec/frontend/channel-card-interactions.md", "reason": "Existing channel card/concurrency display and shared interaction contract"}
+{"file": "web/AGENTS.md", "reason": "Frontend reuse, i18n, query, accessibility and test rules"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer data-flow and race review checklist"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Shared component and helper reuse review"}
+{"file": "E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/plan-concurrency-restart-precision.md", "reason": "User-mandated node-scoped restart purge and safe manual refresh semantics"}
+{"file": "E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/team6-lead-guidance.md", "reason": "Team 6 ownership, permission and projection integration gates"}

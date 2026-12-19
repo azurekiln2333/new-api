@@ -681,11 +681,14 @@ type LogFilter struct {
 
 // logTextFilter is one text column the search filters on. legacyPattern keeps
 // the historical exact-mode rule where a % in the model or username field is a
-// wildcard pattern instead of literal text.
+// wildcard pattern instead of literal text. identifier marks a column that
+// stores a unique request id, so a complete id can be matched by equality on
+// its B-Tree index instead of a leading-wildcard LIKE.
 type logTextFilter struct {
 	column        string
 	value         string
 	legacyPattern bool
+	identifier    bool
 }
 
 func (f LogFilter) textFilters() []logTextFilter {
@@ -693,10 +696,21 @@ func (f LogFilter) textFilters() []logTextFilter {
 		{column: "logs.model_name", value: f.ModelName, legacyPattern: true},
 		{column: "logs.username", value: f.Username, legacyPattern: true},
 		{column: "logs.token_name", value: f.TokenName},
-		{column: "logs.request_id", value: f.RequestId},
-		{column: "logs.upstream_request_id", value: f.UpstreamRequestId},
+		{column: "logs.request_id", value: f.RequestId, identifier: true},
+		{column: "logs.upstream_request_id", value: f.UpstreamRequestId, identifier: true},
 		{column: "logs." + logGroupCol, value: f.Group},
 	}
+}
+
+// isStoredLogIdentifier reports whether value is already a whole stored request
+// id. It is one indexed equality probe, so a caller pasting a complete id
+// filters by equality and keeps the B-Tree index; only a fragment falls back to
+// the contained LIKE, which no B-Tree can serve.
+func isStoredLogIdentifier(tx *gorm.DB, column string, value string) (bool, error) {
+	var id int
+	result := tx.Session(&gorm.Session{NewDB: true}).Model(&Log{}).
+		Where(column+" = ?", value).Limit(1).Pluck("id", &id)
+	return id != 0, result.Error
 }
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
@@ -733,6 +747,18 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 			continue
 		}
 		if f.MatchMode != LogMatchExact {
+			// A complete request id is an index seek; a fragment still needs
+			// the contained LIKE, which no B-Tree can serve.
+			if textFilter.identifier {
+				wholeID, err := isStoredLogIdentifier(tx, textFilter.column, textFilter.value)
+				if err != nil {
+					return nil, err
+				}
+				if wholeID {
+					tx = tx.Where(textFilter.column+" = ?", textFilter.value)
+					continue
+				}
+			}
 			condition, pattern := buildLogContainsCondition(textFilter.column, textFilter.value)
 			tx = tx.Where(condition, pattern)
 			continue
@@ -854,13 +880,25 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 			return nil, 0, err
 		}
 	} else {
-		err = tx.Model(&Log{}).Count(&total).Error
+		// The page is read on a clone so the filtered query keeps no page
+		// window for the count below. When the page requested a full window
+		// and the previous rows already fill part of it, the rows beyond the
+		// page are unknown, so the count is still needed; only a short page
+		// proves the total on its own. Either way a COUNT that runs is bounded
+		// by logSearchCountLimit so a huge unfiltered table never aggregates
+		// every stored row.
+		page := tx.Session(&gorm.Session{})
+		err = page.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
 		if err != nil {
 			return nil, 0, err
 		}
-		err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
-		if err != nil {
-			return nil, 0, err
+		if startIdx == 0 && len(logs) < num {
+			total = int64(len(logs))
+		} else {
+			total, _, err = countBoundedLogRows(tx, startIdx+num)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
@@ -947,6 +985,28 @@ func hydrateLogUserAvatars(logs []*Log) {
 }
 
 const logSearchCountLimit = 10000
+
+// countBoundedLogRows returns how many matching logs exist, capped at at least
+// windowEnd (never below logSearchCountLimit). The bound is pushed into a
+// subquery so the database stops scanning once the cap is reached instead of
+// aggregating an unbounded table; a count above the cap is reported as the cap
+// and reported as capped. Filtered predicates (for example a whole request id
+// matched by equality) keep their own index access inside the subquery.
+func countBoundedLogRows(tx *gorm.DB, windowEnd int) (total int64, capped bool, err error) {
+	limit := logSearchCountLimit
+	if windowEnd > limit {
+		limit = windowEnd
+	}
+	bounded := tx.Session(&gorm.Session{}).Model(&Log{}).
+		Select("1").Limit(limit + 1)
+	if err := LOG_DB.Table("(?) AS bounded_logs", bounded).Count(&total).Error; err != nil {
+		return 0, false, err
+	}
+	if total > int64(limit) {
+		return int64(limit), true, nil
+	}
+	return total, false, nil
+}
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
 	filter.UserId = userId

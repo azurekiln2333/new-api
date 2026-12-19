@@ -24,7 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-var instanceBootID = rand.Text()
+var instanceBootID = channelPoolPolicies.bootID
 var instanceRotationEnabled atomic.Bool
 
 // The challenge has a fixed width and boot IDs are generated once per process.

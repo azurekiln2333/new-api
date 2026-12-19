@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -393,6 +394,17 @@ type projectChannelKeyEntriesKey struct{}
 // ProjectChannelKeyEntries for a bulk channel read.
 func WithBatchedChannelKeyEntries(ctx context.Context) context.Context {
 	return context.WithValue(ctx, projectChannelKeyEntriesKey{}, true)
+}
+
+// BatchedChannelKeyEntries reports whether ctx was produced by
+// WithBatchedChannelKeyEntries. It lets callers tell an allocation-projected
+// read apart from a plain channel row load.
+func BatchedChannelKeyEntries(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	marked, _ := ctx.Value(projectChannelKeyEntriesKey{}).(bool)
+	return marked
 }
 func ChannelKeyEntryByID(channelID int, id int64) (*ChannelKeyEntry, error) {
 	var entry ChannelKeyEntry
@@ -800,35 +812,75 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 	return persistKeyEntries(tx, channel, entries, nil)
 }
 
-// ReadChannelKeyEntriesSnapshot reads current channel configuration and its
-// authoritative allocations together. The owning row lock fences allocation
-// writers on MySQL/PostgreSQL; SQLite keeps one read snapshot in the transaction.
-// Migrated reads never run reconciliation or publish routing/cache state.
 func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel, error) {
+	return readChannelKeyEntriesSnapshot(ctx, channelID, true)
+}
+
+// ReadChannelKeyEntriesForAdmission is read-only, including legacy channels.
+// Allocation migration belongs to startup or explicit management, not traffic.
+func ReadChannelKeyEntriesForAdmission(ctx context.Context, channelID int) (*Channel, error) {
+	return readChannelKeyEntriesSnapshot(ctx, channelID, false)
+}
+
+func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLegacy bool) (*Channel, error) {
 	if channelID <= 0 {
 		return nil, ErrChannelKeyEntryNotFound
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	projectionContext := WithBatchedChannelKeyEntries(ctx)
+	scope := dbWithContext(projectionContext).Session(&gorm.Session{Logger: logger.Discard})
 	var channel Channel
-	err := dbWithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		projectionContext := WithBatchedChannelKeyEntries(ctx)
-		scope := tx.Session(&gorm.Session{Context: projectionContext, Logger: logger.Discard})
-		if err := lockForUpdate(scope).Where("id = ?", channelID).First(&channel).Error; err != nil {
-			return err
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// SQLite's production DSN starts GORM transactions with BEGIN IMMEDIATE.
+		// Use optimistic autocommit reads so capacity admission never queues as
+		// a writer behind a channel edit. The revision/row comparison fences an
+		// allocation edit that overlaps the projection.
+		consistent := false
+		for range 3 {
+			var before, after Channel
+			if err := scope.Where("id = ?", channelID).First(&before).Error; err != nil {
+				return nil, err
+			}
+			entries, err := loadActiveChannelKeyEntries(scope, channelID)
+			if err != nil {
+				return nil, err
+			}
+			if err := scope.Where("id = ?", channelID).First(&after).Error; err != nil {
+				return nil, err
+			}
+			if !reflect.DeepEqual(before, after) {
+				continue
+			}
+			channel = before
+			if channel.ChannelInfo.KeyEntryRevision > 0 {
+				if err := channel.applyKeyEntryProjection(entries); err != nil {
+					return nil, err
+				}
+			}
+			consistent = true
+			break
 		}
-		if channel.ChannelInfo.KeyEntryRevision == 0 {
-			return nil
+		if !consistent {
+			return nil, ErrChannelKeyEntryRevisionStale
 		}
-		return ProjectChannelKeyEntries(scope, projectionContext, []*Channel{&channel}, false)
-	})
-	if err != nil {
-		return nil, err
+	} else {
+		// MVCC snapshot isolation reads the channel and authoritative Key rows
+		// consistently without SELECT ... FOR UPDATE blocking the traffic path.
+		if err := scope.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("id = ?", channelID).First(&channel).Error; err != nil {
+				return err
+			}
+			return ProjectChannelKeyEntries(tx, projectionContext, []*Channel{&channel}, false)
+		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}); err != nil {
+			return nil, err
+		}
 	}
-	// Only a legacy row needs the existing migration transaction, which reloads
-	// under its own lock before creating entries. Never migrate a stale snapshot.
 	if channel.ChannelInfo.KeyEntryRevision == 0 {
+		if !migrateLegacy {
+			return nil, ErrChannelAllocationsInactive
+		}
 		if err := ensureChannelKeyEntries(ctx, &channel); err != nil {
 			return nil, err
 		}
