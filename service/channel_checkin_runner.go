@@ -138,6 +138,94 @@ func toggleChannelCheckinBinding(ctx context.Context, channel *model.Channel, ac
 	return state, changed, nil
 }
 
+// queueExistingOrBindCheckinTx writes one manual action inside the caller's
+// transaction. bindAccountID is the account the caller authorized outside this
+// transaction, or zero when the binding was already valid then. The binding is
+// re-checked here; a binding that changed between the authorization read and
+// this transaction without a pre-authorized account fails closed with
+// ErrChannelCheckinForbidden instead of writing an unauthorized binding.
+func queueExistingOrBindCheckinTx(tx *gorm.DB, channel *model.Channel, action string, siteType, siteURL string, bindAccountID, requestedBy int, now time.Time, meta model.CheckinAuditMeta) (model.ChannelCheckinState, bool, error) {
+	var result model.ChannelCheckinState
+	created := false
+	projection, ok, err := model.LockedChannelCheckinProjection(tx, channel.Id)
+	if err != nil {
+		return result, false, err
+	}
+	if !ok || projection.SiteType != siteType || projection.SiteURL != siteURL {
+		return result, false, ErrChannelCheckinNotConfigured
+	}
+	var existing model.ChannelCheckinState
+	err = tx.Where("channel_id = ?", channel.Id).Take(&existing).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, false, err
+	}
+	bound := existing.ChannelID != 0 && existing.AccountID > 0 && existing.BindingID != "" &&
+		existing.IsCanonicalChannelCheckinSite() && existing.SiteURL == siteURL
+	if !bound {
+		if bindAccountID <= 0 {
+			// The binding this transaction must write was not authorized by the
+			// caller: another writer removed or repointed it after the check.
+			return result, false, ErrChannelCheckinForbidden
+		}
+		input := model.CheckinScheduleInput{TimeZone: existing.TimeZone, DailyTime: existing.DailyTime, JitterSeconds: existing.JitterSeconds}
+		if input.TimeZone == "" {
+			input.TimeZone = "UTC"
+		}
+		if input.DailyTime == "" {
+			input.DailyTime = "08:00"
+		}
+		if _, _, err := model.SaveChannelCheckinBinding(tx, channel.Id, bindAccountID, siteType, siteURL, now.Unix(), input, func(next *model.ChannelCheckinState) error {
+			draft := *next
+			draft.LastConfirmedAt = 0
+			day, runAt, calcErr := NextChannelCheckinRun(draft, now, rand.Float64)
+			if calcErr != nil {
+				return calcErr
+			}
+			next.ScheduledDay, next.NextRunAt, next.PlanVersion = day, runAt, 1
+			return nil
+		}, meta); err != nil {
+			if errors.Is(err, model.ErrChannelCheckinBindingInvalid) {
+				return result, false, ErrChannelCheckinNotConfigured
+			}
+			return result, false, err
+		}
+		if err := tx.Where("channel_id = ?", channel.Id).Take(&existing).Error; err != nil {
+			return result, false, err
+		}
+	}
+	result, created, err = model.QueueChannelCheckinTx(tx, model.CheckinQueueInput{
+		ChannelID: channel.Id, AccountID: existing.AccountID, SiteType: siteType, BindingID: existing.BindingID,
+		RequestID: common.NewRequestId(), RequestedBy: requestedBy, Action: action, Now: now.Unix(), Meta: meta,
+	})
+	if err != nil {
+		if errors.Is(err, model.ErrChannelCheckinBindingInvalid) {
+			return result, false, ErrChannelCheckinNotConfigured
+		}
+		return result, false, err
+	}
+	return result, created, nil
+}
+
+// channelCheckinBindingNeedsAuthorization reports whether the channel currently
+// has no valid binding for the given canonical site, and returns the account a
+// pending binding row already names (zero when there is none).
+func channelCheckinBindingNeedsAuthorization(ctx context.Context, channelID int, siteURL string) (bool, int, error) {
+	var existing model.ChannelCheckinState
+	err := model.DB.WithContext(ctx).Where("channel_id = ?", channelID).Take(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return true, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	bound := existing.ChannelID != 0 && existing.AccountID > 0 && existing.BindingID != "" &&
+		existing.IsCanonicalChannelCheckinSite() && existing.SiteURL == siteURL
+	if bound {
+		return false, existing.AccountID, nil
+	}
+	return true, existing.AccountID, nil
+}
+
 // QueueExistingOrBindChannelCheckin queues a manual action for one channel in
 // a single transaction. An existing valid binding for the channel is used as
 // is and only needs the channel action permission the route already enforces.
@@ -145,6 +233,11 @@ func toggleChannelCheckinBinding(ctx context.Context, channel *model.Channel, ac
 // persisted site), accountID selects a new binding and authorizeBind must
 // approve it; an unauthorized attempt returns ErrChannelCheckinForbidden and
 // persists nothing.
+//
+// authorizeBind runs outside the database transaction. It may consume a
+// step-up proof, which writes its own transaction, and a nested write while
+// this transaction holds the connection's write lock deadlocks on SQLite and
+// stalls writers on every dialect.
 func QueueExistingOrBindChannelCheckin(ctx context.Context, channel *model.Channel, action string, accountID, requestedBy int, now time.Time, meta model.CheckinAuditMeta, authorizeBind func(accountID int) bool) (model.ChannelCheckinState, bool, error) {
 	if channel == nil || channel.Id <= 0 || (action != string(ChannelCheckinActionCheck) && action != string(ChannelCheckinActionSubmit)) {
 		return model.ChannelCheckinState{}, false, ErrChannelCheckinNotConfigured
@@ -157,70 +250,29 @@ func QueueExistingOrBindChannelCheckin(ctx context.Context, channel *model.Chann
 	if meta.AuthMethod == "" {
 		meta.AuthMethod = "session"
 	}
+	needsAuth, boundAccountID, err := channelCheckinBindingNeedsAuthorization(ctx, channel.Id, siteURL)
+	if err != nil {
+		return model.ChannelCheckinState{}, false, err
+	}
+	bindAccountID := 0
+	if needsAuth {
+		if accountID <= 0 {
+			accountID = boundAccountID
+		}
+		if accountID <= 0 {
+			return model.ChannelCheckinState{}, false, ErrChannelCheckinNotConfigured
+		}
+		if authorizeBind == nil || !authorizeBind(accountID) {
+			return model.ChannelCheckinState{}, false, ErrChannelCheckinForbidden
+		}
+		bindAccountID = accountID
+	}
 	var result model.ChannelCheckinState
 	created := false
-	err := model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		projection, ok, err := model.LockedChannelCheckinProjection(tx, channel.Id)
-		if err != nil {
-			return err
-		}
-		if !ok || projection.SiteType != siteType || projection.SiteURL != siteURL {
-			return ErrChannelCheckinNotConfigured
-		}
-		var existing model.ChannelCheckinState
-		err = tx.Where("channel_id = ?", channel.Id).Take(&existing).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		bound := existing.ChannelID != 0 && existing.AccountID > 0 && existing.BindingID != "" &&
-			existing.IsCanonicalChannelCheckinSite() && existing.SiteURL == siteURL
-		if !bound {
-			if accountID <= 0 {
-				accountID = existing.AccountID
-			}
-			if accountID <= 0 {
-				return ErrChannelCheckinNotConfigured
-			}
-			if authorizeBind == nil || !authorizeBind(accountID) {
-				return ErrChannelCheckinForbidden
-			}
-			input := model.CheckinScheduleInput{TimeZone: existing.TimeZone, DailyTime: existing.DailyTime, JitterSeconds: existing.JitterSeconds}
-			if input.TimeZone == "" {
-				input.TimeZone = "UTC"
-			}
-			if input.DailyTime == "" {
-				input.DailyTime = "08:00"
-			}
-			if _, _, err := model.SaveChannelCheckinBinding(tx, channel.Id, accountID, siteType, siteURL, now.Unix(), input, func(next *model.ChannelCheckinState) error {
-				draft := *next
-				draft.LastConfirmedAt = 0
-				day, runAt, calcErr := NextChannelCheckinRun(draft, now, rand.Float64)
-				if calcErr != nil {
-					return calcErr
-				}
-				next.ScheduledDay, next.NextRunAt, next.PlanVersion = day, runAt, 1
-				return nil
-			}, meta); err != nil {
-				if errors.Is(err, model.ErrChannelCheckinBindingInvalid) {
-					return ErrChannelCheckinNotConfigured
-				}
-				return err
-			}
-			if err := tx.Where("channel_id = ?", channel.Id).Take(&existing).Error; err != nil {
-				return err
-			}
-		}
-		result, created, err = model.QueueChannelCheckinTx(tx, model.CheckinQueueInput{
-			ChannelID: channel.Id, AccountID: existing.AccountID, SiteType: siteType, BindingID: existing.BindingID,
-			RequestID: common.NewRequestId(), RequestedBy: requestedBy, Action: action, Now: now.Unix(), Meta: meta,
-		})
-		if err != nil {
-			if errors.Is(err, model.ErrChannelCheckinBindingInvalid) {
-				return ErrChannelCheckinNotConfigured
-			}
-			return err
-		}
-		return nil
+	err = model.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		result, created, txErr = queueExistingOrBindCheckinTx(tx, channel, action, siteType, siteURL, bindAccountID, requestedBy, now, meta)
+		return txErr
 	})
 	if err != nil {
 		return model.ChannelCheckinState{}, false, err

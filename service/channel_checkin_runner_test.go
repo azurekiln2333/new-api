@@ -60,7 +60,7 @@ func setupChannelCheckinRunnerTest(t *testing.T) (*model.Channel, *model.Channel
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "checkin-runner.db")), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Account{}, &model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}, &model.AuditEventOutbox{}, &model.AuditLog{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Account{}, &model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}, &model.AuditEventOutbox{}, &model.AuditLog{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.AuthFlow{}))
 	previous, previousType := model.DB, common.MainDatabaseType()
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -79,6 +79,9 @@ func setupChannelCheckinRunnerTest(t *testing.T) (*model.Channel, *model.Channel
 		Status: common.ChannelStatusEnabled, BaseURL: &base, SiteType: common.GetPointer("newapi"),
 	}
 	require.NoError(t, db.Create(channel).Error)
+	// GORM writes the column default back into the struct; read the stored row so
+	// the fixture matches what the runner will re-read inside its transaction.
+	require.NoError(t, db.Where("id = ?", channel.Id).Take(channel).Error)
 	account := &model.Account{Name: "runner-account", Platform: "newapi", Type: "upstream", Status: "active"}
 	require.NoError(t, db.Create(account).Error)
 	state := &model.ChannelCheckinState{
@@ -87,6 +90,93 @@ func setupChannelCheckinRunnerTest(t *testing.T) (*model.Channel, *model.Channel
 	}
 	require.NoError(t, db.Create(state).Error)
 	return channel, state
+}
+
+// The binding authorization consumes a step-up proof, which writes its own
+// transaction. Running that write while the queue transaction holds the same
+// SQLite write lock deadlocks for the whole busy timeout and starves every
+// other writer, so the authorization must run before the transaction opens.
+func TestQueueExistingOrBindChannelCheckinAuthorizesOutsideTheTransaction(t *testing.T) {
+	channel, state := setupChannelCheckinRunnerTest(t)
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Delete(&model.ChannelCheckinState{}).Error)
+
+	authorized := false
+	_, created, err := QueueExistingOrBindChannelCheckin(t.Context(), channel, string(ChannelCheckinActionCheck), state.AccountID, 1, time.Now(), model.CheckinAuditMeta{}, func(accountID int) bool {
+		authorized = true
+		require.Equal(t, state.AccountID, accountID)
+		// The authorization's own write must complete while the queue is queued.
+		proof := &model.AuthFlow{
+			TokenHash: common.GetUUID(), Purpose: "security_proof", UserId: 1,
+			ExpiresAt: time.Now().Add(time.Minute),
+		}
+		require.NoError(t, model.DB.Create(proof).Error)
+		require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("id = ?", proof.Id).Update("consumed_at", time.Now()).Error)
+		return true
+	})
+	require.NoError(t, err)
+	assert.True(t, authorized, "a channel without a binding must be authorized")
+	assert.True(t, created)
+
+	var stored model.ChannelCheckinState
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Take(&stored).Error)
+	assert.Equal(t, state.AccountID, stored.AccountID)
+	assert.Equal(t, string(ChannelCheckinActionCheck), stored.PendingAction)
+}
+
+func TestQueueExistingOrBindChannelCheckinKeepsAValidBindingUnauthorized(t *testing.T) {
+	channel, state := setupChannelCheckinRunnerTest(t)
+
+	_, created, err := QueueExistingOrBindChannelCheckin(t.Context(), channel, string(ChannelCheckinActionCheck), 0, 1, time.Now(), model.CheckinAuditMeta{}, func(int) bool {
+		t.Fatal("an existing valid binding must not re-authorize the account")
+		return false
+	})
+	require.NoError(t, err)
+	assert.True(t, created)
+
+	var stored model.ChannelCheckinState
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Take(&stored).Error)
+	assert.Equal(t, state.AccountID, stored.AccountID, "the existing binding must be kept")
+	assert.Equal(t, string(ChannelCheckinActionCheck), stored.PendingAction)
+}
+
+func TestQueueExistingOrBindChannelCheckinWritesNothingWhenUnauthorized(t *testing.T) {
+	channel, state := setupChannelCheckinRunnerTest(t)
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Delete(&model.ChannelCheckinState{}).Error)
+
+	_, created, err := QueueExistingOrBindChannelCheckin(t.Context(), channel, string(ChannelCheckinActionCheck), state.AccountID, 1, time.Now(), model.CheckinAuditMeta{}, func(int) bool { return false })
+	require.ErrorIs(t, err, ErrChannelCheckinForbidden)
+	assert.False(t, created)
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.ChannelCheckinState{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+	assert.Zero(t, count, "a rejected binding must persist nothing")
+}
+
+// The binding may be removed or repointed after the outer read saw it as valid.
+// The transaction must then refuse to write a new binding the caller never
+// authorized.
+func TestQueueExistingOrBindChannelCheckinRejectsBindingChangedBeforeTransaction(t *testing.T) {
+	channel, state := setupChannelCheckinRunnerTest(t)
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Delete(&model.ChannelCheckinState{}).Error)
+
+	_, created, err := queueExistingOrBindCheckinTx(model.DB, channel, string(ChannelCheckinActionCheck), channel.SiteTypeValue(), ChannelSiteURL(channel), 0, 1, time.Now(), model.CheckinAuditMeta{})
+	require.ErrorIs(t, err, ErrChannelCheckinForbidden)
+	assert.False(t, created)
+
+	var count int64
+	require.NoError(t, model.DB.Model(&model.ChannelCheckinState{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+	assert.Zero(t, count, "an unauthorized binding change must persist nothing")
+
+	require.NoError(t, model.DB.Create(&model.ChannelCheckinState{
+		ChannelID: channel.Id, AccountID: state.AccountID, BindingID: "binding-stale", SiteURL: "https://other.example.invalid/api",
+	}).Error)
+	_, created, err = queueExistingOrBindCheckinTx(model.DB, channel, string(ChannelCheckinActionCheck), channel.SiteTypeValue(), ChannelSiteURL(channel), 0, 1, time.Now(), model.CheckinAuditMeta{})
+	require.ErrorIs(t, err, ErrChannelCheckinForbidden)
+	assert.False(t, created)
+
+	var stored model.ChannelCheckinState
+	require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Take(&stored).Error)
+	assert.Equal(t, "binding-stale", stored.BindingID, "the stale binding must not be replaced without authorization")
 }
 
 func TestRunDueChannelCheckinsExecutesPendingCheckinWithSingleSubmit(t *testing.T) {
