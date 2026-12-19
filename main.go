@@ -177,6 +177,11 @@ func main() {
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
 
+	// Renew the session signing-key read lease in the background so request
+	// paths never take the authority head lock. Must start before the server
+	// begins serving requests; reads fail closed until the first lease exists.
+	model.StartUserSessionSigningKeyRenewer()
+
 	// Revoke login sessions the active SESSION_SECRET can no longer verify. A
 	// rotated secret leaves every already-issued session unusable while its row
 	// still counts as active in the session list. This never touches audit_logs.
