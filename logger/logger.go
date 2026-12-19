@@ -7,6 +7,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +28,15 @@ const (
 )
 
 const maxLogCount = 1000000
+
+const (
+	logFileMaxAgeEnv         = "LOG_FILE_MAX_AGE_DAYS"
+	logFileMaxBackupsEnv     = "LOG_FILE_MAX_BACKUPS"
+	defaultLogFileMaxAgeDays = 7
+	defaultLogFileMaxBackups = 10
+	logFilePrefix            = "oneapi-"
+	logFileSuffix            = ".log"
+)
 
 var logCount atomic.Int64
 var setupLogLock sync.Mutex
@@ -71,7 +82,72 @@ func SetupLogger() {
 			_ = oldFile.Close()
 		}
 		common.LogWriterMu.Unlock()
+
+		// The new file is already open and active, so it survives every rule below.
+		cleanupLogFiles(*common.LogDir, logPath)
 	}
+}
+
+// cleanupLogFiles removes expired oneapi-*.log files in dir while keeping the
+// active logPath. LOG_FILE_MAX_AGE_DAYS drops files older than that many days
+// and LOG_FILE_MAX_BACKUPS keeps only that many most recently modified files;
+// a value of zero or below disables its rule. Failures stay silent on purpose:
+// a log rotation must never stop the gateway.
+func cleanupLogFiles(dir string, activePath string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	maxAgeDays := common.GetEnvOrDefault(logFileMaxAgeEnv, defaultLogFileMaxAgeDays)
+	maxBackups := common.GetEnvOrDefault(logFileMaxBackupsEnv, defaultLogFileMaxBackups)
+	if maxAgeDays <= 0 && maxBackups <= 0 {
+		return
+	}
+	type logFile struct {
+		path    string
+		modTime time.Time
+	}
+	files := make([]logFile, 0, len(entries))
+	for _, entry := range entries {
+		// Only the rotation files this package writes are candidates; a
+		// directory or an unrelated file in LOG_DIR keeps its data.
+		if entry.IsDir() || !isRotatedLogFileName(entry.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if path == activePath {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		files = append(files, logFile{path: path, modTime: info.ModTime()})
+	}
+	slices.SortFunc(files, func(a, b logFile) int {
+		return b.modTime.Compare(a.modTime)
+	})
+	cutoff := time.Now().AddDate(0, 0, -maxAgeDays)
+	for i, file := range files {
+		expiredByAge := maxAgeDays > 0 && file.modTime.Before(cutoff)
+		expiredByCount := maxBackups > 0 && i >= maxBackups
+		if !expiredByAge && !expiredByCount {
+			continue
+		}
+		_ = os.Remove(file.path)
+	}
+}
+
+// isRotatedLogFileName reports whether name matches the oneapi-<timestamp>.log
+// shape SetupLogger writes. The timestamp check keeps a partially written or
+// user-created name out of the deletion set.
+func isRotatedLogFileName(name string) bool {
+	if !strings.HasPrefix(name, logFilePrefix) || !strings.HasSuffix(name, logFileSuffix) {
+		return false
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(name, logFilePrefix), logFileSuffix)
+	_, err := time.Parse("20060102150405", stamp)
+	return err == nil
 }
 
 func LogInfo(ctx context.Context, msg string) {

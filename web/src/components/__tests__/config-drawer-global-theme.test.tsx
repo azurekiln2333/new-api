@@ -22,6 +22,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfigDrawer } from '@/components/config-drawer'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { DirectionProvider } from '@/context/direction-provider'
 import { LayoutProvider } from '@/context/layout-provider'
@@ -46,7 +47,11 @@ const mockedUpdateSystemOption = vi.mocked(updateSystemOption)
  * The drawer owns the visibility rule itself, so rendering it directly is what
  * the header does too — a non-root user gets nothing back.
  */
-function renderDrawer(props: { role: number; themeSettings?: string }) {
+function renderDrawer(props: {
+  role: number
+  themeSettings?: string
+  withThemeSwitch?: boolean
+}) {
   useAuthStore.getState().auth.setUser({
     id: 1,
     username: 'alice',
@@ -70,6 +75,7 @@ function renderDrawer(props: { role: number; themeSettings?: string }) {
               <LayoutProvider>
                 <SidebarProvider>
                   <ConfigDrawer />
+                  {props.withThemeSwitch && <ThemeSwitch />}
                 </SidebarProvider>
               </LayoutProvider>
             </DirectionProvider>
@@ -93,6 +99,10 @@ afterEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   useAuthStore.getState().auth.setUser(null)
+  document.documentElement.classList.remove('light', 'dark')
+  for (const name of document.body.getAttributeNames()) {
+    if (name.startsWith('data-theme-')) document.body.removeAttribute(name)
+  }
 })
 
 describe('global theme drawer access', () => {
@@ -110,6 +120,36 @@ describe('global theme drawer access', () => {
     expect(
       screen.getByRole('button', { name: 'Open theme settings' })
     ).toBeInTheDocument()
+  })
+})
+
+describe('regular user theme mode vs administrator theme', () => {
+  it('lets a regular user switch to dark while root set the global mode to light', async () => {
+    const user = userEvent.setup()
+    renderDrawer({
+      role: ROLE.USER,
+      themeSettings: JSON.stringify({ mode: 'light', preset: 'ocean-breeze' }),
+      withThemeSwitch: true,
+    })
+
+    expect(
+      screen.queryByRole('button', { name: 'Open theme settings' })
+    ).not.toBeInTheDocument()
+    // Administrator set light: it applies until the user picks a mode.
+    expect(document.documentElement).toHaveClass('light')
+    expect(document.body).toHaveAttribute('data-theme-preset', 'ocean-breeze')
+
+    await user.click(screen.getByRole('button', { name: 'Toggle theme' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Dark/ }))
+
+    expect(document.documentElement).toHaveClass('dark')
+    expect(localStorage.getItem('newapi:theme:v1:mode')).toBe('dark')
+    // The global style preset still applies; only the mode is the user's own.
+    expect(document.body).toHaveAttribute('data-theme-preset', 'ocean-breeze')
+    expect(
+      screen.queryByRole('button', { name: 'Open theme settings' })
+    ).not.toBeInTheDocument()
+    expect(mockedUpdateSystemOption).not.toHaveBeenCalled()
   })
 })
 
@@ -151,8 +191,9 @@ describe('global theme drawer persistence', () => {
     })
   })
 
-  it('clears the stored theme when a root user resets', async () => {
+  it('clears the global theme and root local mode when a root user resets all settings', async () => {
     const user = userEvent.setup()
+    localStorage.setItem('newapi:theme:v1:mode', 'dark')
     renderDrawer({
       role: ROLE.SUPER_ADMIN,
       themeSettings: JSON.stringify({ mode: 'dark', preset: 'anthropic' }),
@@ -173,5 +214,50 @@ describe('global theme drawer persistence', () => {
         value: '',
       })
     })
+    expect(localStorage.getItem('newapi:theme:v1:mode')).toBeNull()
+  })
+
+  it('edits the global mode without changing the root browser local mode', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('newapi:theme:v1:mode', 'dark')
+    renderDrawer({
+      role: ROLE.SUPER_ADMIN,
+      themeSettings: JSON.stringify({ mode: 'light', preset: 'anthropic' }),
+      withThemeSwitch: true,
+    })
+
+    await user.click(
+      screen.getByRole('button', { name: 'Open theme settings' })
+    )
+    // The drawer edits the global mode, so it shows Light even though this
+    // root user's browser saved Dark locally.
+    expect(screen.getByRole('radio', { name: 'Select light' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+
+    await user.click(screen.getByRole('radio', { name: 'Select system' }))
+    await waitFor(() => {
+      expect(mockedUpdateSystemOption).toHaveBeenCalledWith({
+        key: 'ThemeSettings',
+        value: JSON.stringify({ preset: 'anthropic' }),
+      })
+    })
+    expect(localStorage.getItem('newapi:theme:v1:mode')).toBe('dark')
+    expect(document.documentElement).toHaveClass('dark')
+  })
+
+  it('shows the local mode to a regular user with the same saved mode and global theme', () => {
+    localStorage.setItem('newapi:theme:v1:mode', 'dark')
+    renderDrawer({
+      role: ROLE.USER,
+      themeSettings: JSON.stringify({ mode: 'light' }),
+      withThemeSwitch: true,
+    })
+
+    expect(document.documentElement).toHaveClass('dark')
+    expect(
+      screen.queryByRole('button', { name: 'Open theme settings' })
+    ).not.toBeInTheDocument()
   })
 })

@@ -27,6 +27,7 @@ import {
 } from '@/context/theme-customization-provider'
 import { ThemeProvider, useTheme } from '@/context/theme-provider'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
+import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -60,6 +61,9 @@ function ThemeControls() {
       </button>
       <button type='button' onClick={() => customization.setPreset('default')}>
         Default preset
+      </button>
+      <button type='button' onClick={() => theme.setTheme('dark')}>
+        Dark mode
       </button>
       <button
         type='button'
@@ -268,9 +272,11 @@ describe('theme preference persistence', () => {
 })
 
 describe('global theme settings', () => {
-  it('applies the administrator theme over saved local preferences', () => {
+  it('applies the administrator mode until the user picks their own mode', async () => {
+    const user = userEvent.setup()
     for (const [key, value] of Object.entries(savedPreferences)) {
-      localStorage.setItem(key, value)
+      // Keep the style preferences but start without an explicit local mode.
+      if (key !== 'newapi:theme:v1:mode') localStorage.setItem(key, value)
     }
 
     render(
@@ -288,6 +294,8 @@ describe('global theme settings', () => {
       />
     )
 
+    // No local mode yet: the administrator default applies, and the style
+    // fields (preset/font/radius/scale/layout) still come from the global theme.
     expect(screen.getByLabelText('Theme mode')).toHaveTextContent('light')
     expect(document.documentElement).toHaveClass('light')
     expect(document.body).toHaveAttribute('data-theme-preset', 'ocean-breeze')
@@ -296,6 +304,56 @@ describe('global theme settings', () => {
     // Radius/scale of 'none'/'xl' are non-default, so both land on the body.
     expect(document.body).toHaveAttribute('data-theme-radius', 'none')
     expect(document.body).toHaveAttribute('data-theme-scale', 'xl')
+
+    // A regular user toggles dark: the personal choice beats the global mode
+    // immediately while the global styles stay untouched.
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'bob', role: ROLE.USER })
+    await user.click(screen.getByRole('button', { name: 'Dark mode' }))
+
+    expect(screen.getByLabelText('Theme mode')).toHaveTextContent('dark')
+    expect(document.documentElement).toHaveClass('dark')
+    expect(document.body).toHaveAttribute('data-theme-preset', 'ocean-breeze')
+  })
+
+  it('keeps an explicit saved local mode over the administrator mode', () => {
+    for (const [key, value] of Object.entries(savedPreferences)) {
+      localStorage.setItem(key, value)
+    }
+
+    render(
+      <ThemeFixture
+        status={{ ThemeSettings: JSON.stringify({ mode: 'light' }) }}
+      />
+    )
+
+    expect(screen.getByLabelText('Theme mode')).toHaveTextContent('dark')
+    expect(document.documentElement).toHaveClass('dark')
+  })
+
+  it('falls back to the administrator mode after resetting local mode', async () => {
+    const user = userEvent.setup()
+    render(
+      <ThemeFixture
+        status={{ ThemeSettings: JSON.stringify({ mode: 'light' }) }}
+      />
+    )
+
+    expect(screen.getByLabelText('Theme mode')).toHaveTextContent('light')
+
+    // Pick a personal mode first so the reset has a local choice to clear.
+    await user.click(screen.getByRole('button', { name: 'Dark mode' }))
+    expect(screen.getByLabelText('Theme mode')).toHaveTextContent('dark')
+    expect(document.documentElement).toHaveClass('dark')
+    expect(localStorage.getItem('newapi:theme:v1:mode')).toBe('dark')
+
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+
+    // Reset removes the local mode, so the administrator default applies again.
+    expect(screen.getByLabelText('Theme mode')).toHaveTextContent('light')
+    expect(document.documentElement).toHaveClass('light')
+    expect(localStorage.getItem('newapi:theme:v1:mode')).toBeNull()
   })
 
   it('uses the default instead of local preferences for fields an active global theme leaves unset', () => {

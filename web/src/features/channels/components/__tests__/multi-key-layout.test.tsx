@@ -201,7 +201,6 @@ test('R35 displays Key ID, Name and Key first, preserves the other columns and k
     'Key ID',
     'Name',
     'Key',
-    'Upstream protocol',
     'Allowed Models',
     'Remark',
     'Priority',
@@ -281,11 +280,42 @@ test('disabled Key rows and sticky actions stay gray on hover and menu expansion
 test('opening the models editor keeps it outside the scrolling key list', async () => {
   const keyList = await findKeyList()
   const user = userEvent.setup()
+  const editableKeys = manyKeys.map((key, index) =>
+    index === 0 ? { ...key, id: '1001', rev: 2 } : key
+  )
+  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel/multi_key/manage') {
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: editableKeys,
+            total: 40,
+            page: 1,
+            page_size: 10,
+            total_pages: 4,
+            revision: 10,
+            enabled_count: 38,
+            manual_disabled_count: 1,
+            auto_disabled_count: 1,
+          },
+        },
+      }
+    }
+    return { data: { success: true } }
+  })
 
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() =>
+    expect(screen.getByRole('row', { name: /1001/ })).toBeVisible()
+  )
   await user.click(screen.getAllByRole('button', { name: 'Open menu' })[0])
-  await user.click(await screen.findByRole('menuitem', { name: 'Set Models' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
 
-  const modelsSelect = screen.getByRole('combobox', { name: 'All models' })
+  const editor = await screen.findByRole('dialog', { name: 'Edit Key' })
+  const modelsSelect = within(editor).getByRole('switch', {
+    name: 'All models',
+  })
   expect(keyList).not.toContainElement(modelsSelect)
-  expect(screen.getByRole('button', { name: 'Save' })).toBeVisible()
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeVisible()
 })

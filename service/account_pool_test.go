@@ -120,7 +120,7 @@ func TestAccountPoolRefreshBeforeExpiryAndAfter401(t *testing.T) {
 					assert.EqualValues(t, 100, updated.UsageFetchedAt)
 				}
 				assert.Equal(t, wantAccess, string(values["access_token"]))
-				assert.True(t, strings.HasPrefix(updated.Credentials, "v1:"))
+				assert.True(t, strings.HasPrefix(updated.Credentials, "v2:"))
 				assert.NotContains(t, updated.Credentials, "synthetic-pool-new-access")
 				stored, err := model.GetAccount(t.Context(), account.Id)
 				require.NoError(t, err)

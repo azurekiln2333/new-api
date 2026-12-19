@@ -444,7 +444,7 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.NotContains(t, string(encoded), "synthetic-mihomo-controller-key")
 	var option model.Option
 	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
-	assert.True(t, strings.HasPrefix(option.Value, "v1:"))
+	assert.True(t, strings.HasPrefix(option.Value, "v2:"))
 	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
 	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}, udp: true}]")})
 	require.NoError(t, err)
@@ -1689,7 +1689,7 @@ func TestManagedProxySub2APIDataPayloadLinksAccountsAndRoundTrips(t *testing.T) 
 	for i := range proxies {
 		byName[proxies[i].Name] = proxies[i]
 		assert.NotEqual(t, "synthetic-edge-password", proxies[i].Password, "password is stored sealed")
-		assert.True(t, strings.HasPrefix(proxies[i].Password, "v1:") || proxies[i].Password == "")
+		assert.True(t, strings.HasPrefix(proxies[i].Password, "v1:") || strings.HasPrefix(proxies[i].Password, "v2:") || proxies[i].Password == "")
 	}
 	edge, backup := byName["Edge"], byName["Backup"]
 	require.NotZero(t, edge.Id)
