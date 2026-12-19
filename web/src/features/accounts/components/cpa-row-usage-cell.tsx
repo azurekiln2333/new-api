@@ -100,7 +100,7 @@ export function CpaRowUsageCell(props: {
   }
 
   return (
-    <div className='flex min-w-0 max-w-full items-start gap-1 text-xs'>
+    <div className='flex max-w-full min-w-0 items-start gap-1 text-xs'>
       <div className='min-w-0 flex-1 overflow-hidden'>
         <AccountUsageDisplay
           provider={canonicalPlatform(provider)}

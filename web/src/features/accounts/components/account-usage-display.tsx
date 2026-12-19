@@ -167,10 +167,7 @@ function usageMessage(rawMessage: string): string {
         ) {
           return parsed.error.message.trim()
         }
-        if (
-          typeof parsed.error.type === 'string' &&
-          parsed.error.type.trim()
-        ) {
+        if (typeof parsed.error.type === 'string' && parsed.error.type.trim()) {
           return parsed.error.type.trim()
         }
       }
@@ -181,7 +178,7 @@ function usageMessage(rawMessage: string): string {
       // Not JSON: fall through below.
     }
   }
-  return text.replace(/\s+/g, ' ').trim()
+  return text.replaceAll(/\s+/g, ' ').trim()
 }
 
 function QuotaBucket(props: { bucket: AccountQuotaBucket }) {
@@ -360,11 +357,12 @@ export function AccountUsageDisplay(props: AccountUsageDisplayProps) {
   const message = shown ? t(shown) : undefined
   // The tooltip carries the original upstream text when the inline summary
   // differs from it; a known gateway sentence is shown localized as-is.
-  const detailMessage = rawMessage && shown !== rawMessage ? rawMessage : undefined
+  const detailMessage =
+    rawMessage && shown !== rawMessage ? rawMessage : undefined
   const supported = props.supported ?? true
 
   return (
-    <div className='min-w-0 max-w-full space-y-2 overflow-hidden text-xs'>
+    <div className='max-w-full min-w-0 space-y-2 overflow-hidden text-xs'>
       {buckets.map((bucket) => (
         <QuotaBucket key={bucket.id} bucket={bucket} />
       ))}
@@ -375,7 +373,7 @@ export function AccountUsageDisplay(props: AccountUsageDisplayProps) {
               render={
                 <p
                   role='alert'
-                  className='text-destructive flex min-w-0 max-w-full items-start gap-1'
+                  className='text-destructive flex max-w-full min-w-0 items-start gap-1'
                 >
                   <AlertTriangle
                     className='mt-0.5 size-3 shrink-0'
@@ -394,7 +392,7 @@ export function AccountUsageDisplay(props: AccountUsageDisplayProps) {
         ) : (
           <p
             role='alert'
-            className='text-destructive flex min-w-0 max-w-full items-start gap-1'
+            className='text-destructive flex max-w-full min-w-0 items-start gap-1'
           >
             <AlertTriangle
               className='mt-0.5 size-3 shrink-0'

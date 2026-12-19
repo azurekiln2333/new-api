@@ -1,7 +1,4 @@
-import type {
-  AccountCredentialIdentity,
-  UnifiedAccountRow,
-} from '../types'
+import type { AccountCredentialIdentity, UnifiedAccountRow } from '../types'
 
 export const TAG_MAX_LENGTH = 64
 export const TAGS_MAX_COUNT = 20
@@ -44,14 +41,15 @@ export function validateTagItems(
   const values = items.map((value) => value.trim()).filter(Boolean)
   const seen = new Set<string>()
   for (const value of values) {
-    if ([...value].length > TAG_MAX_LENGTH) return { ok: false, reason: 'too_long' }
+    if ([...value].length > TAG_MAX_LENGTH) {
+      return { ok: false, reason: 'too_long' }
+    }
     if (seen.has(value)) return { ok: false, reason: 'duplicate' }
     seen.add(value)
   }
   if (values.length > TAGS_MAX_COUNT) return { ok: false, reason: 'too_many' }
   return { ok: true, tags: values }
 }
-
 
 export function normalizeGroupName(raw: string): string | null {
   const value = raw.trim()

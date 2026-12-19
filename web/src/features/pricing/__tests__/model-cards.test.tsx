@@ -1361,7 +1361,9 @@ describe('model cards', () => {
         'md:[&>*]:basis-[calc((100%_-_1rem)/2)]',
         'xl:[&>*]:basis-[calc((100%_-_2rem)/3)]'
       )
-      expect(grid?.className).not.toMatch(/\bgrid-cols-|md:grid-cols-|xl:grid-cols-/)
+      expect(grid?.className).not.toMatch(
+        /\bgrid-cols-|md:grid-cols-|xl:grid-cols-/
+      )
       for (const card of cards) {
         expect(card?.parentElement).toBe(grid)
         // Fixed height per breakpoint, never min-h, so no content can grow it.

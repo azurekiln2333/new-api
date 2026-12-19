@@ -183,6 +183,11 @@ function AccountsTableContent() {
 
   const pageIndex = state.pagination.pageIndex
   const pageSize = Math.min(state.pagination.pageSize, 100)
+  // Three-state filter: an unset pin filter stays `undefined` so the server
+  // does not narrow the list to either pinned or unpinned rows.
+  let pinnedParam: boolean | undefined
+  if (pinnedFilter === 'true') pinnedParam = true
+  else if (pinnedFilter === 'false') pinnedParam = false
   const params = {
     p: pageIndex + 1,
     page_size: pageSize,
@@ -191,12 +196,7 @@ function AccountsTableContent() {
     type: filters.type,
     status: filters.status,
     group_name: groupNameFilter || undefined,
-    pinned:
-      pinnedFilter === 'true'
-        ? true
-        : pinnedFilter === 'false'
-          ? false
-          : undefined,
+    pinned: pinnedParam,
     visibility: visibilityFilter as 'visible' | 'all' | 'hidden',
     sort: sortFilter as
       | 'priority'
@@ -367,7 +367,12 @@ function AccountsTableContent() {
   currentAccounts.current = accounts
   const details = useRowDetails(accounts, selectionScope)
 
-  const cpaErrors = credentials?.errors ?? []
+  // The credentials response is re-created per fetch; memoize the error list so
+  // the derived memos below keep stable identities between unrelated renders.
+  const cpaErrors = useMemo(
+    () => credentials?.errors ?? [],
+    [credentials?.errors]
+  )
   const rawCpaItems = useMemo(
     () =>
       unifiedRows.flatMap((row) =>

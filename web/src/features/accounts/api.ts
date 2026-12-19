@@ -34,9 +34,15 @@ export async function getAccountCredentials(
   )
 }
 
-export async function getAccountGroups(source: string | undefined, signal?: AbortSignal) {
+export async function getAccountGroups(
+  source: string | undefined,
+  signal?: AbortSignal
+) {
   return authResult<{ items: AccountGroupOption[] }>(
-    api.get('/api/account/groups', { params: source ? { source } : undefined, signal })
+    api.get('/api/account/groups', {
+      params: source ? { source } : undefined,
+      signal,
+    })
   )
 }
 

@@ -116,7 +116,13 @@ export interface AccountCredentialListResponse {
   page: number
   page_size: number
   groups: string[]
-  errors: { source_id?: number; source_name?: string; code?: string; error_class?: string; message?: string }[]
+  errors: {
+    source_id?: number
+    source_name?: string
+    code?: string
+    error_class?: string
+    message?: string
+  }[]
 }
 
 export interface AccountMetadataPatchResponse {

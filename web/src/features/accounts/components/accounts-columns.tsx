@@ -2,8 +2,8 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { EyeOff, Pin, PinOff, Tags } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { ProviderBadge } from '@/components/provider-badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -382,10 +382,7 @@ export function useAccountsColumns(props: {
                       props.onEditGroup(row.original)
                     }}
                   >
-                    <span
-                      className='text-xs font-semibold'
-                      aria-hidden
-                    >
+                    <span className='text-xs font-semibold' aria-hidden>
                       #
                     </span>
                   </Button>

@@ -18,6 +18,22 @@ import type { AccountMetadataPatch } from '../types'
 
 export type MetadataEditMode = 'group' | 'tags'
 
+let tagKeySeed = 0
+
+function makeTagItem(value: string): TagItem {
+  tagKeySeed += 1
+  return { key: `tag-${tagKeySeed}`, value }
+}
+
+interface TagItem {
+  key: string
+  value: string
+}
+
+function toTagItems(values: string[]): TagItem[] {
+  return values.map((value) => makeTagItem(value))
+}
+
 export interface AccountsMetadataDialogProps {
   mode: MetadataEditMode
   /** Number of rows the change applies to. */
@@ -37,7 +53,9 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
   const [group, setGroup] = useState(props.initialGroup ?? '')
   // Tags are edited as individual items so a tag containing a comma or a
   // newline round-trips unchanged; there is no delimiter splitting.
-  const [tagItems, setTagItems] = useState<string[]>(props.initialTags ?? [])
+  const [tagItems, setTagItems] = useState<TagItem[]>(() =>
+    toTagItems(props.initialTags ?? [])
+  )
   const [error, setError] = useState('')
   // Removing a tag keeps keyboard focus on the button that now occupies the
   // vacated slot, or on Add tag when the list became empty.
@@ -45,7 +63,7 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
 
   useEffect(() => {
     if (props.mode === 'group') setGroup(props.initialGroup ?? '')
-    if (props.mode === 'tags') setTagItems(props.initialTags ?? [])
+    if (props.mode === 'tags') setTagItems(toTagItems(props.initialTags ?? []))
   }, [props.initialGroup, props.initialTags, props.mode])
 
   useEffect(() => {
@@ -75,6 +93,10 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
     setTagItems(next)
   }
 
+  const handleAddTag = () => {
+    setTagItems([...tagItems, makeTagItem('')])
+  }
+
   const submit = () => {
     if (props.mode === 'group') {
       const value = group.trim()
@@ -91,7 +113,7 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
       props.onSubmit({ group_name: value })
       return
     }
-    const parsed = validateTagItems(tagItems)
+    const parsed = validateTagItems(tagItems.map((item) => item.value))
     if (!parsed.ok) {
       if (parsed.reason === 'too_many') {
         setError(
@@ -164,18 +186,21 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
           <>
             <Label htmlFor={tagsId}>{t('Tags')}</Label>
             <div id={tagsId} className='space-y-2'>
-              {tagItems.map((tag, index) => (
-                <div key={index} className='flex items-start gap-1'>
+              {tagItems.map((item, index) => (
+                <div key={item.key} className='flex items-start gap-1'>
                   <Textarea
                     aria-label={t('Tag item {{index}}', { index: index + 1 })}
                     placeholder={t('Tag')}
                     autoComplete='off'
                     rows={1}
                     disabled={props.isPending}
-                    value={tag}
+                    value={item.value}
                     onChange={(event) => {
                       const next = [...tagItems]
-                      next[index] = event.target.value
+                      next[index] = {
+                        ...next[index],
+                        value: event.target.value,
+                      }
                       setTagItems(next)
                     }}
                   />
@@ -198,7 +223,7 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
                 variant='outline'
                 data-tag-add
                 disabled={props.isPending || tagItems.length >= TAGS_MAX_COUNT}
-                onClick={() => setTagItems([...tagItems, ''])}
+                onClick={handleAddTag}
               >
                 <Plus className='size-4' aria-hidden />
                 {t('Add tag')}
