@@ -87,10 +87,16 @@ func TestGetStatusDoesNotExposePasskeyOrigins(t *testing.T) {
 }
 
 func passkeyDomainRequest(t *testing.T, path string, payload any, identity service.AuthIdentity, origin string, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	return passkeyDomainRequestAsRole(t, path, payload, identity, origin, common.RoleCommonUser, handler)
+}
+
+// passkeyDomainRequestAsRole drives a passkey handler with an explicit system
+// role so Root-only option writes can be exercised directly.
+func passkeyDomainRequestAsRole(t *testing.T, path string, payload any, identity service.AuthIdentity, origin string, role int, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := common.Marshal(payload)
 	require.NoError(t, err)
-	return securityEnrollmentRequest(http.MethodPost, path, string(body), "", identity, func(c *gin.Context) {
+	return securityEnrollmentRequestAsRole(http.MethodPost, path, string(body), "", identity, role, func(c *gin.Context) {
 		c.Request.Header.Set("Origin", origin)
 		handler(c)
 	})
@@ -386,7 +392,7 @@ func TestPasskeyDomainPreviewConfirmationAndAudit(t *testing.T) {
 	assert.Empty(t, options, "preview must not materialize default rows")
 	assert.Equal(t, "www.example.com,WWW.example.com", settings.LegacyRPIDs)
 	assert.ErrorIs(t, model.UpdateOptionsBulk(map[string]string{"passkey.legacy_rp_ids": upper, "Notice": "must roll back"}), model.ErrPasskeyDomainRemovalConfirmation)
-	blocked := passkeyDomainRequest(t, "/api/option/", map[string]string{"key": "passkey.legacy_rp_ids", "value": upper}, identity, "https://example.com", UpdateOption)
+	blocked := passkeyDomainRequestAsRole(t, "/api/option/", map[string]string{"key": "passkey.legacy_rp_ids", "value": upper}, identity, "https://example.com", common.RoleRootUser, UpdateOption)
 	assert.Equal(t, http.StatusConflict, blocked.Code)
 	assert.Contains(t, blocked.Body.String(), "PASSKEY_RP_ID_REMOVAL_CONFIRMATION_REQUIRED")
 	request["preview"] = false

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -135,12 +136,26 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
-	tokens, err := model.GetAllUserTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	// An administrator tier holding api_token.read lists every user's tokens;
+	// everyone else keeps seeing only their own rows.
+	all := common.IsAdminRole(c.GetInt("role")) && authz.Can(userId, c.GetInt("role"), authz.APITokenRead)
+	if all && !middleware.RequireAccessTokenScope(c, authz.APITokenRead) {
+		return
+	}
+	tokens, err := model.GetAllUserTokensFor(userId, all, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	total, _ := model.CountUserTokens(userId)
+	if all {
+		var err error
+		total, err = model.CountAllTokens()
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -152,8 +167,8 @@ func SearchTokens(c *gin.Context) {
 	token := c.Query("token")
 
 	pageInfo := common.GetPageQuery(c)
-
-	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	all := common.IsAdminRole(c.GetInt("role")) && authz.Can(userId, c.GetInt("role"), authz.APITokenRead)
+	tokens, total, err := model.SearchTokensFor(userId, all, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -469,10 +484,38 @@ func AddToken(c *gin.Context) {
 	})
 }
 
+// tokenDeletionWithinScope keeps administrator token deletion within the same
+// rank rule as user management: a non-root tier only manages tokens of users
+// ranked below it, and a token whose owner cannot be loaded is refused.
+func tokenDeletionWithinScope(c *gin.Context, token *model.Token) bool {
+	myRole := common.NormalizeRole(c.GetInt("role"))
+	if myRole == common.RoleRootUser {
+		return true
+	}
+	owner, err := model.GetUserById(token.UserId, false)
+	if err != nil {
+		return false
+	}
+	return canManageTargetRole(myRole, owner.Role)
+}
+
 func DeleteToken(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(id, userId)
+	administrator := common.IsAdminRole(c.GetInt("role")) && authz.Can(userId, c.GetInt("role"), authz.APITokenWrite)
+	var token *model.Token
+	var err error
+	if administrator {
+		if !middleware.RequireAccessTokenScope(c, authz.APITokenWrite) {
+			return
+		}
+		token, err = model.GetTokenById(id)
+		if err == nil && token.UserId != userId && !tokenDeletionWithinScope(c, token) {
+			err = errors.New("No permission to delete tokens of same or higher permission level")
+		}
+	} else {
+		token, err = model.GetTokenByIds(id, userId)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

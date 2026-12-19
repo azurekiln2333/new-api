@@ -185,8 +185,11 @@ type InterceptionCategory struct {
 }
 
 func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (InterceptionPage, error) {
-	page := InterceptionPage{Items: []InterceptionEntry{}, Counts: map[string]int64{}, Page: max(query.Page, 1), PageSize: query.PageSize}
-	if query.ViewerRole < common.RoleAdminUser {
+	page := InterceptionPage{Items: []InterceptionEntry{}, Counts: map[string]int64{},
+		Page: max(query.Page, 1), PageSize: query.PageSize}
+	if !common.IsAdminRole(query.ViewerRole) {
+		// The interception log is an administrator surface; a common user's own
+		// usage logs must never reveal which filter matched.
 		return page, nil
 	}
 	if DB == nil || !ValidInterceptionKind(query.Kind) {

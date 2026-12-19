@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,7 +26,9 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -586,6 +589,312 @@ func TestOaiResponsesStreamHandlerRewritesSGLangCreatedAtToInt(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"created_at":1786588600`)
 	assert.NotContains(t, w.Body.String(), `1.7865886E9`)
 	assert.NotContains(t, w.Body.String(), `1786588600.0`)
+}
+
+type realtimeCumulativeReservation struct {
+	targets []int
+	failAt  int
+	err     error
+}
+
+func (reservation *realtimeCumulativeReservation) Settle(int) error { return nil }
+func (*realtimeCumulativeReservation) Refund(*gin.Context)          {}
+func (*realtimeCumulativeReservation) NeedsRefund() bool            { return false }
+func (reservation *realtimeCumulativeReservation) GetPreConsumedQuota() int {
+	if len(reservation.targets) == 0 {
+		return 0
+	}
+	return reservation.targets[len(reservation.targets)-1]
+}
+func (*realtimeCumulativeReservation) Reserve(int) error { return nil }
+func (reservation *realtimeCumulativeReservation) ReserveBeforeSubmit(target int) error {
+	reservation.targets = append(reservation.targets, target)
+	if len(reservation.targets) == reservation.failAt {
+		return reservation.err
+	}
+	return nil
+}
+
+func TestRealtimeAccountingReservesCumulativeResponsesAndFinalizesOnce(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	reservation := &realtimeCumulativeReservation{}
+	info := &relaycommon.RelayInfo{
+		Billing: reservation, OriginModelName: "client-name", BillingModelName: "frozen-billing-model",
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "upstream-name"},
+		PriceData: hosttypes.PriceData{
+			ModelRatio: 1, CompletionRatio: 2, AudioRatio: 1, AudioCompletionRatio: 1,
+			GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1},
+		},
+	}
+	var accounting realtimeAccounting
+	for _, tc := range []struct {
+		input, output int
+	}{
+		{input: 10, output: 5},
+		{input: 20, output: 5},
+	} {
+		part := &dto.RealtimeUsage{TotalTokens: tc.input + tc.output, InputTokens: tc.input, OutputTokens: tc.output,
+			InputTokenDetails:  dto.InputTokenDetails{TextTokens: tc.input},
+			OutputTokenDetails: dto.OutputTokenDetails{TextTokens: tc.output}}
+		event := &dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone, Response: &dto.RealtimeResponse{Usage: part}}
+		quota, err := accounting.serverEvent(ctx, info, event)
+		require.NoError(t, err)
+		if len(reservation.targets) == 1 {
+			assert.Equal(t, 20, quota)
+		} else {
+			assert.Equal(t, 30, quota, "reserve only the increase over the first response")
+		}
+	}
+	assert.Equal(t, []int{20, 50}, reservation.targets)
+	duplicate := &dto.RealtimeEvent{EventId: "event_response_2", Type: dto.RealtimeEventTypeResponseDone,
+		Response: &dto.RealtimeResponse{Usage: &dto.RealtimeUsage{TotalTokens: 25, InputTokens: 25,
+			InputTokenDetails: dto.InputTokenDetails{TextTokens: 25}}}}
+	_, err := accounting.serverEvent(ctx, info, duplicate, "response_2")
+	require.NoError(t, err)
+	_, err = accounting.serverEvent(ctx, info, duplicate, "response_2")
+	require.NoError(t, err)
+	assert.Equal(t, 65, accounting.billing.Usage.TotalTokens, "replayed response.done usage is committed only once")
+	usage := accounting.finish(ctx, info)
+	require.NotNil(t, usage)
+	assert.Equal(t, 55, usage.InputTokens)
+	assert.Equal(t, 10, usage.OutputTokens)
+	assert.Equal(t, 65, usage.TotalTokens)
+	assert.Same(t, usage, accounting.finish(ctx, info))
+	_, err = accounting.serverEvent(ctx, info, &dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone})
+	require.Error(t, err, "events arriving after finalization cannot reserve")
+	assert.Equal(t, []int{20, 50, 75}, reservation.targets)
+}
+
+func TestRealtimeAccountingKeepsAuthoritativeUsageWhenCumulativeReservationFails(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	fundingErr := errors.New("insufficient quota")
+	reservation := &realtimeCumulativeReservation{failAt: 2, err: fundingErr}
+	info := &relaycommon.RelayInfo{Billing: reservation, OriginModelName: "gpt-test"}
+	info.PriceData.ModelRatio, info.PriceData.GroupRatioInfo.GroupRatio = 1, 1
+	info.PriceData.CompletionRatio, info.PriceData.AudioRatio, info.PriceData.AudioCompletionRatio = 1, 1, 1
+	var accounting realtimeAccounting
+	part := &dto.RealtimeUsage{TotalTokens: 10, InputTokens: 10, InputTokenDetails: dto.InputTokenDetails{TextTokens: 10}}
+	event := &dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone, Response: &dto.RealtimeResponse{Usage: part}}
+	_, err := accounting.serverEvent(ctx, info, event)
+	require.NoError(t, err)
+	accounting.pending = dto.RealtimeUsage{TotalTokens: 500, InputTokens: 500, InputTokenDetails: dto.InputTokenDetails{TextTokens: 500}}
+	part = &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}
+	event.Response.Usage = part
+	_, err = accounting.serverEvent(ctx, info, event)
+	require.ErrorIs(t, err, fundingErr)
+	usage := accounting.finish(ctx, info)
+	require.NotNil(t, usage)
+	assert.Equal(t, 30, usage.TotalTokens, "upstream usage is retained and local estimates are discarded")
+	assert.Equal(t, 30, usage.InputTokenDetails.TextTokens)
+	assert.Equal(t, []int{10, 30}, reservation.targets)
+	assert.Same(t, usage, accounting.finish(ctx, info))
+}
+
+func TestRealtimeBillingRejectsOverflowWithoutAliasingUsageDetails(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reservation := &realtimeCumulativeReservation{}
+	info := &relaycommon.RelayInfo{Billing: reservation, OriginModelName: "gpt-test"}
+	info.PriceData.ModelRatio, info.PriceData.GroupRatioInfo.GroupRatio = 1, 1
+	info.PriceData.CompletionRatio, info.PriceData.AudioRatio, info.PriceData.AudioCompletionRatio = 1, 1, 1
+	var billing service.RealtimeBilling
+	cachedImage := 3
+	part := &dto.RealtimeUsage{TotalTokens: 8, InputTokens: 8,
+		InputTokenDetails: dto.InputTokenDetails{TextTokens: 8, CachedTokensDetails: &dto.CachedTokenDetails{ImageTokens: &cachedImage}}}
+	_, err := billing.AddResponse(ctx, info, part)
+	require.NoError(t, err)
+	cachedImage = 99
+	require.NotNil(t, billing.Usage.InputTokenDetails.CachedTokensDetails.ImageTokens)
+	assert.Equal(t, 3, *billing.Usage.InputTokenDetails.CachedTokensDetails.ImageTokens)
+	badPart := &dto.RealtimeUsage{TotalTokens: math.MaxInt, InputTokens: math.MaxInt}
+	before := billing.Usage
+	_, err = billing.AddResponse(ctx, info, badPart)
+	require.Error(t, err)
+	assert.Equal(t, before, billing.Usage, "invalid accumulation is atomic")
+}
+
+func TestRealtimeAccountingEstimatesPendingUsageAtDisconnectOnce(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	reservation := &realtimeCumulativeReservation{}
+	info := &relaycommon.RelayInfo{Billing: reservation, OriginModelName: "billing-test",
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}, IsFirstRequest: true}
+	info.PriceData.ModelRatio, info.PriceData.GroupRatioInfo.GroupRatio = 1, 1
+	info.PriceData.CompletionRatio = 1
+	var accounting realtimeAccounting
+	input := &dto.RealtimeEvent{Type: dto.RealtimeEventTypeSessionUpdate, Session: &dto.RealtimeSession{Instructions: "hello"}}
+	output := &dto.RealtimeEvent{Type: dto.RealtimeEventResponseAudioTranscriptionDelta, Delta: "hello"}
+	require.NoError(t, accounting.clientEvent(info, input))
+	_, err := accounting.serverEvent(ctx, info, output)
+	require.NoError(t, err)
+	quota, err := accounting.serverEvent(ctx, info, &dto.RealtimeEvent{Type: dto.RealtimeEventTypeResponseDone})
+	require.NoError(t, err)
+	assert.Equal(t, 2, quota, "a response without usage commits its pending input and output once")
+	require.NoError(t, accounting.clientEvent(info, input))
+	_, err = accounting.serverEvent(ctx, info, output)
+	require.NoError(t, err)
+	usage := accounting.finish(ctx, info)
+	assert.Equal(t, 4, usage.TotalTokens)
+	assert.Equal(t, 2, usage.InputTokens)
+	assert.Equal(t, 2, usage.OutputTokens)
+	assert.Same(t, usage, accounting.finish(ctx, info))
+	assert.Equal(t, []int{2, 4}, reservation.targets)
+	require.Error(t, accounting.clientEvent(info, input))
+	assert.Equal(t, []int{2, 4}, reservation.targets)
+
+	var orphan realtimeAccounting
+	require.NoError(t, orphan.clientEvent(info, input))
+	assert.Equal(t, 1, orphan.finish(nil, nil).TotalTokens)
+	assert.Equal(t, 1, orphan.finish(nil, nil).TotalTokens)
+	var absent *realtimeAccounting
+	assert.Zero(t, absent.finish(nil, nil).TotalTokens)
+}
+
+func TestRealtimeAccountingRejectsPendingOverflowBeforeAddition(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+	for _, input := range []bool{true, false} {
+		accounting := realtimeAccounting{pending: dto.RealtimeUsage{TotalTokens: math.MaxInt}}
+		before := accounting.pending
+		if input {
+			require.Error(t, accounting.clientEvent(info, &dto.RealtimeEvent{
+				Type: dto.RealtimeEventTypeSessionUpdate, Session: &dto.RealtimeSession{Instructions: "hello"},
+			}))
+		} else {
+			_, err := accounting.serverEvent(ctx, info, &dto.RealtimeEvent{
+				Type: dto.RealtimeEventResponseAudioTranscriptionDelta, Delta: "hello",
+			})
+			require.Error(t, err)
+		}
+		assert.Equal(t, before, accounting.pending, "overflow never wraps or partially updates the estimate")
+	}
+}
+
+func TestOpenaiRealtimeHandlerAccountsSocketCompletionAndDisconnect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upgrade := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	for _, tc := range []struct {
+		name   string
+		events []string
+		check  func(*testing.T, *dto.RealtimeUsage)
+	}{
+		{
+			name: "duplicate completed response reserves once",
+			events: []string{
+				`{"event_id":"evt_done_1","type":"response.done","response":{"id":"resp_1","usage":{"total_tokens":15,"input_tokens":10,"output_tokens":5,"input_token_details":{"text_tokens":10},"output_token_details":{"text_tokens":5}}}}`,
+				`{"event_id":"evt_done_1","type":"response.done","response":{"id":"resp_1","usage":{"total_tokens":15,"input_tokens":10,"output_tokens":5,"input_token_details":{"text_tokens":10},"output_token_details":{"text_tokens":5}}}}`,
+			},
+			check: func(t *testing.T, usage *dto.RealtimeUsage) {
+				assert.Equal(t, 10, usage.InputTokens)
+				assert.Equal(t, 5, usage.OutputTokens)
+				assert.Equal(t, 15, usage.TotalTokens)
+			},
+		},
+		{
+			name: "server item and text delta settle on disconnect",
+			events: []string{
+				`{"event_id":"evt_item_1","type":"conversation.item.created","item":{"id":"item_1","type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}`,
+				`{"event_id":"evt_text_1","type":"response.output_text.delta","delta":"world"}`,
+			},
+			check: func(t *testing.T, usage *dto.RealtimeUsage) {
+				assert.Positive(t, usage.InputTokenDetails.TextTokens, "conversation.item.created input_text is billed as input")
+				assert.Positive(t, usage.OutputTokenDetails.TextTokens, "response.output_text.delta is included in fallback usage")
+				assert.Equal(t, usage.InputTokens+usage.OutputTokens, usage.TotalTokens)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstreamStarted := make(chan struct{})
+			releaseUpstream := make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(releaseUpstream) }) })
+			targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrade.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+				for _, event := range tc.events {
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+						return
+					}
+				}
+				close(upstreamStarted)
+				<-releaseUpstream
+			}))
+			t.Cleanup(targetServer.Close)
+
+			reservation := &realtimeCumulativeReservation{}
+			handlerDone := make(chan struct {
+				usage *dto.RealtimeUsage
+				err   *types.NewAPIError
+			}, 1)
+			gatewayServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				clientConn, err := upgrade.Upgrade(w, r, nil)
+				if err != nil {
+					handlerDone <- struct {
+						usage *dto.RealtimeUsage
+						err   *types.NewAPIError
+					}{err: types.NewError(err, types.ErrorCodeBadResponse)}
+					return
+				}
+				targetURL := "ws" + strings.TrimPrefix(targetServer.URL, "http")
+				targetConn, _, err := websocket.DefaultDialer.Dial(targetURL, nil)
+				if err != nil {
+					_ = clientConn.Close()
+					handlerDone <- struct {
+						usage *dto.RealtimeUsage
+						err   *types.NewAPIError
+					}{err: types.NewError(err, types.ErrorCodeBadResponse)}
+					return
+				}
+				ctx, _ := gin.CreateTestContext(w)
+				ctx.Request = r
+				info := &relaycommon.RelayInfo{
+					ClientWs: clientConn, TargetWs: targetConn, Billing: reservation,
+					OriginModelName: "gpt-4o", BillingModelName: "frozen-gpt-4o",
+					ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "upstream-gpt"},
+					PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, AudioRatio: 1, AudioCompletionRatio: 1,
+						GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+				}
+				apiErr, usage := OpenaiRealtimeHandler(ctx, info)
+				handlerDone <- struct {
+					usage *dto.RealtimeUsage
+					err   *types.NewAPIError
+				}{usage: usage, err: apiErr}
+			}))
+			t.Cleanup(gatewayServer.Close)
+
+			clientConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gatewayServer.URL, "http"), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = clientConn.Close() })
+			require.NoError(t, clientConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create"}`)))
+			for range tc.events {
+				_, _, err := clientConn.ReadMessage()
+				require.NoError(t, err)
+			}
+			select {
+			case <-upstreamStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream did not deliver its realtime events")
+			}
+			releaseOnce.Do(func() { close(releaseUpstream) })
+			select {
+			case result := <-handlerDone:
+				require.Nil(t, result.err)
+				require.NotNil(t, result.usage)
+				tc.check(t, result.usage)
+				assert.Len(t, reservation.targets, 1, "the host lifecycle reserves cumulative usage once")
+				assert.Equal(t, result.usage.TotalTokens, reservation.targets[0])
+			case <-time.After(5 * time.Second):
+				t.Fatal("Realtime handler did not finish after upstream disconnect")
+			}
+		})
+	}
 }
 
 func TestOaiResponsesStreamHandlerKeepsNonSGLangCreatedAt(t *testing.T) {

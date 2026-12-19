@@ -26,7 +26,6 @@ import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { hasPermission } from '@/lib/admin-permissions'
-import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -72,8 +71,7 @@ function ModelsContent() {
   const { tabCategory, setTabCategory, setOpen, setCurrentVendor } = useModels()
   const params = route.useParams()
   const user = useAuthStore((state) => state.auth.user)
-  const canReadRouting =
-    (user?.role ?? 0) >= ROLE.ADMIN && hasPermission(user, 'channel', 'read')
+  const canReadRouting = hasPermission(user, 'channel', 'read')
   const requestedSection = (params.section ??
     MODELS_DEFAULT_SECTION) as ModelsSectionId
   const activeSection =

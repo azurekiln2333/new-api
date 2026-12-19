@@ -539,7 +539,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 	var stored model.Option
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(&model.Option{Key: "cpa.management_key"}).Take(&stored).Error)
-	require.True(t, strings.HasPrefix(stored.Value, "v1:"))
+	require.True(t, strings.HasPrefix(stored.Value, "v2:"))
 	opened, err := common.OpenSecret(stored.Value, "options/cpa.management_key")
 	require.NoError(t, err)
 	assert.Equal(t, syntheticKey, string(opened))
@@ -2093,8 +2093,8 @@ func TestCPACredentialServerImportEncryptsExactFilesWithRootSession(t *testing.T
 	assert.Equal(t, "anthropic", rows[0].Platform)
 	assert.Equal(t, "future-provider", rows[1].Platform)
 	for _, row := range rows {
-		assert.True(t, strings.HasPrefix(row.Credentials, "v1:"))
-		assert.True(t, strings.HasPrefix(row.ImportData, "v1:"))
+		assert.True(t, strings.HasPrefix(row.Credentials, "v2:"))
+		assert.True(t, strings.HasPrefix(row.ImportData, "v2:"))
 		assert.NotContains(t, row.Name, key)
 	}
 	credentials, err := rows[0].OpenCredentials()
@@ -2491,7 +2491,7 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 
 		var storedRow model.CPASource
 		require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).First(&storedRow, srcOne.Id).Error)
-		assert.True(t, strings.HasPrefix(storedRow.SealedKey, "v1:"))
+		assert.True(t, strings.HasPrefix(storedRow.SealedKey, "v2:"))
 
 		// 3. Aggregated credentials return items from both sources tagged with source_id/source_name.
 		response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)

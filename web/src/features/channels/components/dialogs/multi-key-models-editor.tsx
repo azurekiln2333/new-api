@@ -41,7 +41,7 @@ import { ModelListEditor } from '../model-list-editor'
 
 type MultiKeyModelsEditorProps = {
   channelId: number
-  keyIndex: number
+  keyIndex?: number
   keyEntryId?: string
   expectedRev?: number
   initialScopeMode?: 'all' | 'allowlist'
@@ -57,6 +57,9 @@ type MultiKeyModelsEditorProps = {
   isSaving: boolean
   onCancel: () => void
   onConflict: () => void
+  onInvalidChange?: (invalid: boolean) => void
+  onDraftChange?: (models: string[], scopeMode: 'all' | 'allowlist') => void
+  hideSaveActions?: boolean
   onUpstreamModelsChange?: (models: string[]) => void
   onEditMapping?: (models: string[]) => void
   onHintClick?: (value: string, target: string, models: string[]) => void
@@ -77,6 +80,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   } | null>(null)
   const [isFetching, setIsFetching] = useState(false)
   const discoveryRequest = useRef(0)
+  const { onInvalidChange, onDraftChange } = props
 
   useLayoutEffect(() => {
     const additions = props.mappingModelAdditions
@@ -94,6 +98,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     }
   }, [props.channelId, props.keyEntryId, props.keyIndex, props.expectedRev])
 
+  useLayoutEffect(() => {
+    onInvalidChange?.(modelListInvalid)
+  }, [modelListInvalid, onInvalidChange])
+
+  useLayoutEffect(() => {
+    onDraftChange?.(allModels ? [] : models, allModels ? 'all' : 'allowlist')
+  }, [allModels, models, onDraftChange])
+
   const fetchUpstreamModels = async () => {
     if (isFetching || props.isSaving) return
     const requestId = ++discoveryRequest.current
@@ -102,7 +114,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     try {
       const response = await fetchMultiKeyModels(
         props.channelId,
-        props.keyIndex,
+        props.keyIndex ?? 0,
         props.keyEntryId,
         props.expectedRev
       )
@@ -195,7 +207,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>
       <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
         <p className='text-sm font-medium'>
-          {t('Allowed Models')} #{props.keyEntryId ?? props.keyIndex + 1}
+          {t('Allowed Models')} #{props.keyEntryId ?? (props.keyIndex ?? 0) + 1}
         </p>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
           {props.onEditMapping && (
@@ -290,32 +302,36 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           >
             {t('Remove mapped targets')}
           </Button>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            disabled={props.isSaving}
-            onClick={props.onCancel}
-          >
-            {t('Cancel')}
-          </Button>
-          <Button
-            type='button'
-            size='sm'
-            disabled={props.isSaving || isFetching || modelListInvalid}
-            onClick={() => {
-              if (props.isSaving || isFetching || modelListInvalid) return
-              props.onSave(
-                allModels ? [] : models,
-                allModels ? 'all' : 'allowlist'
-              )
-            }}
-          >
-            {props.isSaving && (
-              <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
-            )}
-            {t('Save')}
-          </Button>
+          {!props.hideSaveActions && (
+            <>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={props.isSaving}
+                onClick={props.onCancel}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                disabled={props.isSaving || isFetching || modelListInvalid}
+                onClick={() => {
+                  if (props.isSaving || isFetching || modelListInvalid) return
+                  props.onSave(
+                    allModels ? [] : models,
+                    allModels ? 'all' : 'allowlist'
+                  )
+                }}
+              >
+                {props.isSaving && (
+                  <Loader2 className='mr-2 h-4 w-4 animate-spin' aria-hidden />
+                )}
+                {t('Save')}
+              </Button>
+            </>
+          )}
         </div>
       </div>
 

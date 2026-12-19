@@ -454,7 +454,23 @@ test.each([
       useAuthStore.setState({
         auth: {
           ...originalAuth,
-          user: { id: 2, username: 'admin', role: ROLE.ADMIN },
+          user: {
+            id: 2,
+            username: 'admin',
+            role: ROLE.ADMIN,
+            // The Senior Admin preset over channel operations.
+            permissions: {
+              admin_permissions: {
+                channel: {
+                  read: true,
+                  operate: true,
+                  write: true,
+                  sensitive_write: true,
+                  delete: true,
+                },
+              },
+            },
+          },
         },
       })
     }
@@ -559,7 +575,7 @@ test.each([
             },
           }
         }
-        if (request.action !== 'set_key_name') {
+        if (request.action !== 'set_key_configuration') {
           throw new Error(`Unexpected action ${request.action}`)
         }
         allocation = { ...allocation, name: request.name, rev: 5 }
@@ -571,6 +587,7 @@ test.each([
               rev: allocation.rev,
               revision: 11,
               name: allocation.name,
+              channel_models: [],
             },
           },
         }
@@ -617,7 +634,7 @@ test.each([
       within(manager).queryByRole('button', { name: /^Add$/ })
     ).not.toBeInTheDocument()
     await user.click(within(manager).getByRole('button', { name: 'Edit' }))
-    const editor = await screen.findByRole('dialog', { name: 'Name' })
+    const editor = await screen.findByRole('dialog', { name: 'Edit Key' })
     await user.clear(within(editor).getByRole('textbox', { name: 'Name' }))
     await user.type(
       within(editor).getByRole('textbox', { name: 'Name' }),
@@ -627,19 +644,19 @@ test.each([
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith(
         '/api/channel/multi_key/manage',
-        {
+        expect.objectContaining({
           channel_id: 3,
-          action: 'set_key_name',
+          action: 'set_key_configuration',
           key_entry_id: '9007199254740995',
           expected_rev: 4,
           name: 'Renamed account',
-        },
+        }),
         expect.objectContaining({ singleUseAuthorization: true })
       )
     )
     await waitFor(() =>
       expect(
-        screen.queryByRole('dialog', { name: 'Name' })
+        screen.queryByRole('dialog', { name: 'Edit Key' })
       ).not.toBeInTheDocument()
     )
     expect(await within(manager).findByText('Renamed account')).toBeVisible()
@@ -747,13 +764,13 @@ test.each([
     expect(await within(manager).findByText('Read-only name')).toBeVisible()
     const edit = within(manager).getByRole('button', { name: 'Edit' })
     expect(edit).toBeDisabled()
-    expect(within(manager).getByRole('combobox')).toBeDisabled()
+    expect(within(manager).queryByRole('combobox')).toBeNull()
     expect(within(manager).queryByLabelText('Upstream Key')).toBeNull()
     expect(
       within(manager).queryByRole('button', { name: /^Add$/ })
     ).not.toBeInTheDocument()
     await user.click(edit)
-    expect(screen.queryByRole('dialog', { name: 'Name' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Edit Key' })).toBeNull()
     expect(
       post.mock.calls.every(
         ([, body]) => (body as { action: string }).action === 'get_key_status'

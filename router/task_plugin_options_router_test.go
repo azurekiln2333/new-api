@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestGetTaskPluginOptionsAdminForbiddenRootAllowed(t *testing.T) {
+func TestGetTaskPluginOptionsRequiresBindPermission(t *testing.T) {
 	wasMaster := common.IsMasterNode
 	common.IsMasterNode = true
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -36,7 +36,10 @@ func TestGetTaskPluginOptionsAdminForbiddenRootAllowed(t *testing.T) {
 		role       int
 		wantStatus int
 	}{
-		{name: "admin", id: 2, role: common.RoleAdminUser, wantStatus: http.StatusForbidden},
+		// The senior-admin preset binds task plugins, so listing them is allowed;
+		// the support tier has no bind permission and is rejected by the middleware.
+		{name: "support", id: 3, role: common.RoleSupport, wantStatus: http.StatusForbidden},
+		{name: "admin", id: 2, role: common.RoleAdminUser, wantStatus: http.StatusOK},
 		{name: "root", id: 1, role: common.RoleRootUser, wantStatus: http.StatusOK},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

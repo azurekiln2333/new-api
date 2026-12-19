@@ -117,6 +117,36 @@ it('presents an API 429 once in the toast and friendly inline ErrorState without
   }
 })
 
+it('keeps a handled query failure on its page when its meta opts out of the 500 page', async () => {
+  const onInternalServerError = vi.fn()
+  const client = createAppQueryClient(onInternalServerError)
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+  api.defaults.adapter = async (config) => {
+    throw new AxiosError('HTTP 500', 'ERR_BAD_RESPONSE', config, undefined, {
+      data: { success: false, message: 'status unavailable', data: null },
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: {},
+      config,
+    })
+  }
+  try {
+    const failure = await client
+      .fetchQuery({
+        queryKey: ['handled-500'],
+        queryFn: () => api.get('/api/handled'),
+        retry: false,
+        meta: { errorToast: false, handleInternalServerError: true },
+      })
+      .catch((error: unknown) => error)
+    expect(failure).toMatchObject({ response: { status: 500 } })
+    expect(onInternalServerError).not.toHaveBeenCalled()
+    expect(notify).not.toHaveBeenCalled()
+  } finally {
+    client.clear()
+  }
+})
+
 it('uses an ordinary Error message and reports identical independent failures separately', () => {
   const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
   handleServerError(new Error('The expression is invalid'))

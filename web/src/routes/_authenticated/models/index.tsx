@@ -20,14 +20,17 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { MODELS_ROUTE_SEARCH_SCHEMA } from '@/features/models/lib/route-search'
 import { MODELS_DEFAULT_SECTION } from '@/features/models/section-registry'
-import { ROLE } from '@/lib/roles'
+import { hasPermission } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/models/')({
   beforeLoad: ({ search }) => {
     const { auth } = useAuthStore.getState()
 
-    if (!auth.user || auth.user.role < ROLE.ADMIN) {
+    if (
+      !hasPermission(auth.user, 'model', 'read') &&
+      !hasPermission(auth.user, 'account_key', 'read')
+    ) {
       throw redirect({
         to: '/403',
       })

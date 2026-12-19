@@ -10,22 +10,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 )
 
-// Keep this resource registration with its controllers; startup registers it
-// before the authorization catalog is seeded.
+// Register stable audit action descriptions.
 func init() {
 	auditContentTemplates["invitation.create"] = "Created invitation codes"
 	auditContentTemplates["invitation.update"] = "Updated an invitation code"
 	auditContentTemplates["invitation.delete"] = "Deleted an invitation code"
 	auditContentTemplates["invitation.delete_batch"] = "Batch deleted invitation codes"
 	auditContentTemplates["invitation.delete_invalid"] = "Deleted invalid invitation codes"
-	authz.RegisterResource(authz.ResourceDefinition{Resource: "invitation", LabelKey: "Invitation codes", Actions: []authz.ActionDefinition{
-		{Action: authz.ActionRead, LabelKey: "View invitation codes", DescriptionKey: "View and export invitation codes", DefaultRoles: []string{authz.BuiltInRoleAdmin}},
-		{Action: authz.ActionWrite, LabelKey: "Manage invitation codes", DescriptionKey: "Create, edit and delete invitation codes", DefaultRoles: []string{authz.BuiltInRoleAdmin}},
-	}})
 }
 
 func ListInvitations(c *gin.Context) {

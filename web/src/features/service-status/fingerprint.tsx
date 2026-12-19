@@ -58,7 +58,6 @@ import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
-import { ROLE } from '@/lib/roles'
 import {
   getServerErrorMessage,
   requireServerSuccess,
@@ -455,7 +454,7 @@ function fingerprintAccessKey(
   user: ReturnType<typeof useAuthStore.getState>['auth']['user'],
   sessionID?: string
 ) {
-  if (!user || user.role < ROLE.ADMIN) return null
+  if (!user) return null
   if (!hasPermission(user, 'channel', 'operate')) return null
   const channelGrants = JSON.stringify(
     user.permissions?.admin_permissions?.channel ?? null

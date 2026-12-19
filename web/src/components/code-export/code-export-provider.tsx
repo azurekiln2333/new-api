@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import React, { useState } from 'react'
 
 import { hasPermission } from '@/lib/admin-permissions'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CodeBatchHistoryDialog } from './code-batch-history-dialog'
@@ -54,8 +53,9 @@ export function CodeExportProvider(props: CodeExportProviderProps) {
   const user = useAuthStore((state) => state.auth.user)
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const canExport =
-    (user?.role ?? 0) >= ROLE.ADMIN &&
-    (props.scope === 'redemption' || hasPermission(user, 'invitation', 'read'))
+    props.scope === 'redemption'
+      ? hasPermission(user, 'redemption', 'read')
+      : hasPermission(user, 'invitation', 'read')
 
   return (
     <CodeExportHost

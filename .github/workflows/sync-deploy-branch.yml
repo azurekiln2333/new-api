@@ -1,0 +1,56 @@
+name: Sync deploy branch
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docker-compose.yml
+      - .env.example
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-deploy-branch
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Sync docker-compose.yml and .env.example to deploy
+        run: |
+          set -euo pipefail
+          SRC_SHA="$(git rev-parse --short HEAD)"
+          mkdir -p /tmp/deploy-files
+          cp docker-compose.yml .env.example /tmp/deploy-files/
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin deploy >/dev/null 2>&1; then
+            git fetch origin deploy:refs/remotes/origin/deploy --depth=1
+            git checkout -B deploy origin/deploy
+          else
+            git checkout --orphan deploy
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          cp /tmp/deploy-files/docker-compose.yml /tmp/deploy-files/.env.example ./
+          git add docker-compose.yml .env.example
+
+          if git diff --cached --quiet; then
+            echo "deploy branch is already up to date with main (${SRC_SHA})."
+            exit 0
+          fi
+
+          git commit -m "chore(deploy): sync docker-compose.yml and .env.example from main@${SRC_SHA}"
+          git push origin deploy

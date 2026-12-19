@@ -496,6 +496,7 @@ func migrateDB() error {
 		&ProxySubscription{},
 		&ChannelAffinityBinding{},
 		&Account{},
+		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
@@ -514,6 +515,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
+		return err
+	}
+	if err := MigrateSecurityAuditRisk(DB); err != nil {
 		return err
 	}
 	if err := MigrateOpsMonitor(DB); err != nil {
@@ -546,6 +550,9 @@ func migrateDB() error {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
+		return err
+	}
+	if err := MigrateAdminRoles(); err != nil {
 		return err
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
