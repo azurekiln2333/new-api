@@ -27,11 +27,21 @@ import {
 
 export async function getRankings(
   period: RankingPeriod,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { skipErrorHandler?: boolean }
 ): Promise<RankingsResponse> {
   const res = await api.get<RankingsResponse>('/api/rankings', {
     params: { period: normalizeRankingPeriod(period) },
     signal,
+    // Rankings are a global aggregate, not viewer-scoped, so a 401 here never
+    // means this viewer's session expired and must not trigger a refresh.
+    skipAuthRefresh: true,
+    ...(options?.skipErrorHandler ? { skipErrorHandler: true } : {}),
+    // See getNotice in @/lib/api: the client's global `no-store` forbids the
+    // browser from keeping the response at all, so it would never hold the
+    // server ETag and every revisit would refetch the whole snapshot. The
+    // server sends `private, no-cache` with a strong payload ETag.
+    headers: { 'Cache-Control': null },
   })
   return res.data
 }

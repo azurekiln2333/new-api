@@ -20,6 +20,7 @@ const (
 	rankingMoverLimit       = 6
 	rankingOthersLabel      = "Others"
 	rankingUnknownVendor    = "Unknown"
+	rankingRefreshTimeout   = 20 * time.Second
 )
 
 type RankingsResponse struct {
@@ -151,21 +152,27 @@ type vendorAggregate struct {
 var (
 	rankingCacheMu sync.Mutex
 	rankingCache   = map[string]rankingCacheItem{}
+	// rankingRefreshFlight holds the background rebuild of an expired entry
+	// (stale-while-revalidate), so foreground readers and the prewarm tick
+	// never stack duplicate rebuilds for one key.
+	rankingRefreshMu     sync.Mutex
+	rankingRefreshFlight = map[string]*rankingRefresh{}
 )
 
-func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse, error) {
-	config, err := rankingConfig(period)
-	if err != nil {
-		return nil, err
-	}
-	// The reader source changes only after an explicit lineage installation.
-	// Include that immutable digest in the cache key so a verified cutover
-	// cannot serve the pre-cutover quota_data snapshot for the full TTL.
+type rankingRefresh struct {
+	done chan struct{}
+	data *RankingsResponse
+	err  error
+}
+
+// rankingRefreshKey builds the cache identity for one period. The installed
+// reader lineage digest is part of the key so a verified cutover cannot serve
+// the pre-cutover quota_data snapshot for the full TTL.
+func rankingRefreshKey(ctx context.Context, config rankingPeriodConfig, now time.Time) (string, error) {
 	lineage, err := model.GetUsageReadLineage(ctx)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	now := time.Now()
 	startTime, _ := rankingTimeRange(config, now)
 	location := config.location
 	if location == nil {
@@ -175,28 +182,163 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 	if config.calendar {
 		cacheRange = fmt.Sprintf(":%d", startTime)
 	}
-	cacheKey := fmt.Sprintf("%s:%s%s:%s", config.id, location.String(), cacheRange, lineage.LineageDigest)
+	return fmt.Sprintf("%s:%s%s:%s", config.id, location.String(), cacheRange, lineage.LineageDigest), nil
+}
 
-	rankingCacheMu.Lock()
-	if item, ok := rankingCache[cacheKey]; ok && now.Before(item.expiresAt) {
-		rankingCacheMu.Unlock()
-		return item.data, nil
+// startRankingRefresh joins an active build for cacheKey or launches a single
+// detached rebuild with a bounded timeout. Detaching from the first caller's
+// request context prevents one cancelled browser navigation from aborting the
+// shared rebuild for concurrent visitors and the cache itself. When
+// skipEmptyCache is true (background startup prewarm), an empty snapshot is not
+// cached so a brand-new server shows its first recorded usage immediately.
+func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.Time, skipEmptyCache bool) *rankingRefresh {
+	rankingRefreshMu.Lock()
+	if flight, running := rankingRefreshFlight[cacheKey]; running {
+		rankingRefreshMu.Unlock()
+		return flight
 	}
-	rankingCacheMu.Unlock()
+	flight := &rankingRefresh{done: make(chan struct{})}
+	rankingRefreshFlight[cacheKey] = flight
+	rankingRefreshMu.Unlock()
 
-	data, err := buildRankingsSnapshot(ctx, config, now)
+	go func() {
+		defer func() {
+			rankingRefreshMu.Lock()
+			if rankingRefreshFlight[cacheKey] == flight {
+				delete(rankingRefreshFlight, cacheKey)
+			}
+			rankingRefreshMu.Unlock()
+			close(flight.done)
+		}()
+		refreshCtx, cancel := context.WithTimeout(context.Background(), rankingRefreshTimeout)
+		defer cancel()
+		data, err := rankingSnapshotBuilder(refreshCtx, config, now)
+		flight.data = data
+		flight.err = err
+		if err == nil && (!skipEmptyCache || data.Totals.TotalTokens > 0 || len(data.Models) > 0) {
+			publishRankingSnapshot(cacheKey, data)
+		}
+	}()
+
+	return flight
+}
+
+// publishRankingSnapshot stores one finished snapshot in memory.
+func publishRankingSnapshot(cacheKey string, data *RankingsResponse) {
+	rankingCacheMu.Lock()
+	rankingCache[cacheKey] = rankingCacheItem{expiresAt: time.Now().Add(rankingCacheTTL), data: data}
+	rankingCacheMu.Unlock()
+}
+
+// rankingSnapshotBuilder is the data loader behind one snapshot. Tests replace
+// it to control latency without a database; production reads the model.
+var rankingSnapshotBuilder = buildRankingsSnapshot
+
+// The default period is refreshed ahead of demand. It is a cache warmer, not
+// a database poller: one tick refreshes at most that single period, and a
+// still-fresh snapshot skips the rebuild entirely.
+const (
+	rankingPrewarmPeriod   = "rolling_7d"
+	rankingPrewarmInterval = 4 * time.Minute
+	rankingPrewarmLead     = 90 * time.Second
+	rankingPrewarmDelay    = time.Second
+)
+
+var rankingPrewarmOnce sync.Once
+
+// StartRankingsPrewarm warms the default rolling_7d snapshot shortly after
+// startup when historical data already exists, and then keeps an already-warm
+// snapshot fresh on one low-frequency tick without pre-populating an unread
+// cache on a brand-new server. Failures leave the previous snapshot in place.
+func StartRankingsPrewarm() {
+	rankingPrewarmOnce.Do(func() {
+		go func() {
+			timer := time.NewTimer(rankingPrewarmDelay)
+			defer timer.Stop()
+			<-timer.C
+			prewarmRankingsSnapshot(false)
+
+			ticker := time.NewTicker(rankingPrewarmInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				prewarmRankingsSnapshot(true)
+			}
+		}()
+	})
+}
+
+func prewarmRankingsSnapshot(onlyIfCached bool) {
+	if model.DB == nil {
+		return
+	}
+	config, err := rankingConfig(rankingPrewarmPeriod)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), rankingRefreshTimeout)
+	defer cancel()
+	now := time.Now()
+	cacheKey, err := rankingRefreshKey(ctx, config, now)
+	if err != nil {
+		return
+	}
+	rankingCacheMu.Lock()
+	item, cached := rankingCache[cacheKey]
+	rankingCacheMu.Unlock()
+	if onlyIfCached && !cached {
+		return
+	}
+	if cached && item.expiresAt.Sub(now) > rankingPrewarmLead {
+		return
+	}
+	flight := startRankingRefresh(config, cacheKey, now, true)
+	select {
+	case <-flight.done:
+	case <-ctx.Done():
+	}
+}
+
+// GetRankingsSnapshot returns the cached snapshot for a period. A warm entry
+// is served directly; an expired entry is served immediately while one
+// background rebuild runs; a cold entry is built once per key and shared by
+// concurrent callers, so a slow refresh never causes duplicate work.
+func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse, error) {
+	config, err := rankingConfig(period)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	cacheKey, err := rankingRefreshKey(ctx, config, now)
 	if err != nil {
 		return nil, err
 	}
 
 	rankingCacheMu.Lock()
-	rankingCache[cacheKey] = rankingCacheItem{
-		expiresAt: now.Add(rankingCacheTTL),
-		data:      data,
-	}
+	item, cached := rankingCache[cacheKey]
 	rankingCacheMu.Unlock()
+	if cached {
+		if now.Before(item.expiresAt) {
+			return item.data, nil
+		}
+		// Stale-while-revalidate: return the previous snapshot immediately and
+		// rebuild it in the background, so a TTL boundary never blocks the page.
+		startRankingRefresh(config, cacheKey, now, false)
+		return item.data, nil
+	}
 
-	return data, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Concurrent cold callers share one detached build so one cancelled
+	// browser request cannot abort the rebuild for other waiting visitors.
+	flight := startRankingRefresh(config, cacheKey, now, false)
+	select {
+	case <-flight.done:
+		return flight.data, flight.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // RankingTimeRange is the resolved [start, end] window for a ranking period.
@@ -248,14 +390,6 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 
 func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 	startTime, endTime := rankingTimeRange(config, now)
-	coverage, err := model.GetRankingUsageCoverage(ctx, startTime, endTime)
-	if err != nil {
-		return nil, err
-	}
-	currentTotals, err := model.GetRankingQuotaTotals(startTime, endTime)
-	if err != nil {
-		return nil, err
-	}
 	var bucketStarts []int64
 	switch config.id {
 	case "calendar_today":
@@ -289,26 +423,34 @@ func buildRankingsSnapshot(ctx context.Context, config rankingPeriodConfig, now 
 			}
 		}
 	}
-	currentBuckets, err := model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, bucketStarts...)
-	if err != nil {
-		return nil, err
-	}
 
-	var previousTotals []model.RankingQuotaTotal
-	var previousCoverage model.UsageStatisticsCoverageView
+	// Every part below reads the same immutable period window independently, so
+	// they run together: one request costs the slowest query instead of the sum.
+	// Errors are collected in a fixed order, so the reported failure never
+	// depends on goroutine scheduling.
+	var (
+		coverage         model.UsageStatisticsCoverageView
+		currentTotals    []model.RankingQuotaTotal
+		currentBuckets   []model.RankingQuotaBucket
+		previousTotals   []model.RankingQuotaTotal
+		previousCoverage model.UsageStatisticsCoverageView
+		errs             [5]error
+	)
+	previousStart, previousEnd := previousRankingTimeRange(config, startTime)
+	var wg sync.WaitGroup
+	wg.Go(func() { coverage, errs[0] = model.GetRankingUsageCoverage(ctx, startTime, endTime) })
+	wg.Go(func() { currentTotals, errs[1] = model.GetRankingQuotaTotals(startTime, endTime) })
+	wg.Go(func() {
+		currentBuckets, errs[2] = model.GetRankingQuotaBuckets(startTime, endTime, config.bucketSize, bucketStarts...)
+	})
 	if config.hasPrevious {
-		previousCoverage = model.UsageStatisticsCoverageView{
-			Coverage: model.UsageCoveragePartial, HistoricalCoverage: model.UsageCoverageUnknown,
-			LiveCoverage: model.UsageCoveragePartial,
-		}
-		previousStart, previousEnd := previousRankingTimeRange(config, startTime)
-		previousCoverage, err = model.GetRankingUsageCoverage(ctx, previousStart, previousEnd)
-		if err != nil {
-			return nil, err
-		}
-		previousTotals, err = model.GetRankingQuotaTotals(previousStart, previousEnd)
-		if err != nil {
-			return nil, err
+		wg.Go(func() { previousCoverage, errs[3] = model.GetRankingUsageCoverage(ctx, previousStart, previousEnd) })
+		wg.Go(func() { previousTotals, errs[4] = model.GetRankingQuotaTotals(previousStart, previousEnd) })
+	}
+	wg.Wait()
+	for _, partErr := range errs {
+		if partErr != nil {
+			return nil, partErr
 		}
 	}
 

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
 
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -24,16 +24,52 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getRankingModelUsage, getRankings } from '../api'
 import { normalizeRankingPeriod, type RankingPeriod } from '../types'
 
-export function useRankings(period: RankingPeriod) {
+export const rankingsQueryPrefix = ['rankings'] as const
+
+export function rankingsQueryOptions(
+  period: RankingPeriod,
+  options?: { skipErrorHandler?: boolean }
+) {
   const canonicalPeriod = normalizeRankingPeriod(period)
   const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
-  return useQuery({
-    queryKey: ['rankings', canonicalPeriod],
-    queryFn: async ({ signal }) =>
-      requireServerSuccess(await getRankings(canonicalPeriod, signal)),
+  return {
+    queryKey: [...rankingsQueryPrefix, canonicalPeriod] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }) =>
+      requireServerSuccess(await getRankings(canonicalPeriod, signal, options)),
     // Calendar boundaries can move while another window or route is open.
     staleTime: isCalendarPeriod ? 0 : 5 * 60 * 1000,
     ...(isCalendarPeriod ? { gcTime: 0 } : {}),
+  }
+}
+
+/**
+ * Prefetch the page's default snapshot before the route finishes loading.
+ *
+ * The rankings endpoint is anonymous/global (no viewer scoping), so warming it
+ * from the route guard costs no extra request once the component mounts and it
+ * runs in parallel with the `/api/status` gate instead of after it.
+ *
+ * A calendar window keeps `gcTime: 0`, so prefetching it would drop the entry as
+ * soon as nothing observes it; only the stable windows are prefetched and the
+ * calendar selection fetches its own fresh boundary.
+ */
+export function prefetchRankings(
+  queryClient: QueryClient,
+  period: RankingPeriod
+) {
+  const canonicalPeriod = normalizeRankingPeriod(period)
+  if (canonicalPeriod.startsWith('calendar_')) return Promise.resolve()
+  return queryClient.prefetchQuery(
+    rankingsQueryOptions(canonicalPeriod, { skipErrorHandler: true })
+  )
+}
+
+export function useRankings(period: RankingPeriod) {
+  return useQuery({
+    ...rankingsQueryOptions(period),
+    // Keep the previous window's numbers on screen while a new period loads
+    // instead of blanking the whole page into the grey skeleton.
+    placeholderData: (previous) => previous,
   })
 }
 
