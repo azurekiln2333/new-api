@@ -22,21 +22,20 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getRankingModelUsage, getRankings } from '../api'
-import {
-  normalizeRankingPeriod,
-  type RankingPeriod,
-  type RankingsResponse,
-} from '../types'
+import { normalizeRankingPeriod, type RankingPeriod } from '../types'
 
 export const rankingsQueryPrefix = ['rankings'] as const
 
-export function rankingsQueryOptions(period: RankingPeriod) {
+export function rankingsQueryOptions(
+  period: RankingPeriod,
+  options?: { skipErrorHandler?: boolean }
+) {
   const canonicalPeriod = normalizeRankingPeriod(period)
   const isCalendarPeriod = canonicalPeriod.startsWith('calendar_')
   return {
     queryKey: [...rankingsQueryPrefix, canonicalPeriod] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      requireServerSuccess(await getRankings(canonicalPeriod, signal)),
+      requireServerSuccess(await getRankings(canonicalPeriod, signal, options)),
     // Calendar boundaries can move while another window or route is open.
     staleTime: isCalendarPeriod ? 0 : 5 * 60 * 1000,
     ...(isCalendarPeriod ? { gcTime: 0 } : {}),
@@ -54,24 +53,15 @@ export function rankingsQueryOptions(period: RankingPeriod) {
  * soon as nothing observes it; only the stable windows are prefetched and the
  * calendar selection fetches its own fresh boundary.
  */
-export function prefetchRankings(queryClient: QueryClient, period: RankingPeriod) {
-  const canonicalPeriod = normalizeRankingPeriod(period)
-  if (canonicalPeriod.startsWith('calendar_')) return Promise.resolve()
-  return queryClient
-    .fetchQuery(rankingsQueryOptions(canonicalPeriod))
-    .then(() => undefined)
-    .catch(() => undefined)
-}
-
-/** Seed a previously seen snapshot so a re-entry renders instantly. */
-export function readRankingsSnapshot(
+export function prefetchRankings(
   queryClient: QueryClient,
   period: RankingPeriod
-): RankingsResponse | undefined {
-  return queryClient.getQueryData<RankingsResponse>([
-    ...rankingsQueryPrefix,
-    normalizeRankingPeriod(period),
-  ])
+) {
+  const canonicalPeriod = normalizeRankingPeriod(period)
+  if (canonicalPeriod.startsWith('calendar_')) return Promise.resolve()
+  return queryClient.prefetchQuery(
+    rankingsQueryOptions(canonicalPeriod, { skipErrorHandler: true })
+  )
 }
 
 export function useRankings(period: RankingPeriod) {

@@ -25,7 +25,7 @@ import {
   normalizeRankingPeriod,
   RANKING_PERIOD_VALUES,
 } from '@/features/rankings/types'
-import { getModuleAccessForGuard } from '@/lib/nav-modules'
+import { getModuleAccess, getModuleAccessForGuard } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
 const rankingsSearchSchema = z.object({
@@ -34,15 +34,18 @@ const rankingsSearchSchema = z.object({
 
 export const Route = createFileRoute('/rankings/')({
   validateSearch: rankingsSearchSchema,
-  beforeLoad: async ({ context, location }) => {
-    // Start the public rankings read immediately. The page payload is global
-    // and not viewer-scoped, and the guard below still enforces module access
-    // and auth before the route renders; prefetching only removes the idle
-    // wait between the status gate and the component mount.
-    void prefetchRankings(
-      context.queryClient,
-      normalizeRankingPeriod(location.search?.period as string | undefined)
-    )
+  beforeLoad: async ({ context, location, search }) => {
+    const period = normalizeRankingPeriod(search.period)
+    const cachedAccess = getModuleAccess('rankings')
+    const hasUser = Boolean(useAuthStore.getState().auth.user)
+    const canPrefetchEarly =
+      cachedAccess.enabled && (!cachedAccess.requireAuth || hasUser)
+    // Start the rankings read in parallel with the status guard only when the
+    // cached site access policy already permits this visitor, avoiding spurious
+    // 401/403 traffic when rankings are disabled or require sign-in.
+    if (canPrefetchEarly) {
+      void prefetchRankings(context.queryClient, period)
+    }
     const access = await getModuleAccessForGuard(
       context.queryClient,
       'rankings'
@@ -58,6 +61,9 @@ export const Route = createFileRoute('/rankings/')({
           search: { redirect: location.href },
         })
       }
+    }
+    if (!canPrefetchEarly) {
+      void prefetchRankings(context.queryClient, period)
     }
   },
   component: Rankings,

@@ -1,21 +1,29 @@
 package controller
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
 // Rankings are global aggregates with no viewer scoping: one cached snapshot
-// serves every visitor. A short revalidating lifetime plus a payload ETag lets
-// a repeat visit or a period switch re-render from the browser cache without
-// waiting for the gateway to serialize and transfer the snapshot again.
-const rankingsCacheControl = "private, max-age=15, stale-while-revalidate=120"
+// serves every visitor. Sending private, no-cache with a content-derived ETag
+// lets browsers revalidate on repeat visits and receive 304 Not Modified while
+// ensuring fresh snapshots appear immediately after any change.
+const (
+	rankingsCacheControl = "private, no-cache"
+	etagVersionRankings  = "rankings:v1"
+)
+
+type rankingsAPIResponse struct {
+	Success          bool                              `json:"success"`
+	Data             *service.RankingsResponse         `json:"data"`
+	Coverage         model.UsageStatisticsCoverageView `json:"coverage"`
+	PreviousCoverage model.UsageStatisticsCoverageView `json:"previous_coverage"`
+}
 
 func GetRankings(c *gin.Context) {
 	result, err := service.GetRankingsSnapshot(c.Request.Context(), c.DefaultQuery("period", "week"))
@@ -27,36 +35,27 @@ func GetRankings(c *gin.Context) {
 		return
 	}
 
-	// Marshal once: the ETag hashes exactly the bytes that will be sent.
-	payload, err := common.Marshal(gin.H{
-		"success":           true,
-		"data":              result,
-		"coverage":          result.Coverage,
-		"previous_coverage": result.PreviousCoverage,
+	// Marshal a typed struct so the field order and derived ETag stay
+	// deterministic across calls and replicas.
+	payload, err := common.Marshal(rankingsAPIResponse{
+		Success:          true,
+		Data:             result,
+		Coverage:         result.Coverage,
+		PreviousCoverage: result.PreviousCoverage,
 	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	sum := sha256.Sum256(payload)
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	etag := common.ETagFor(etagVersionRankings, string(payload))
 
 	c.Header("Cache-Control", rankingsCacheControl)
 	c.Header("ETag", etag)
-	if etagMatches(c.GetHeader("If-None-Match"), etag) {
+	c.Header("Vary", "Accept-Encoding")
+	if common.ETagMatches(c.GetHeader("If-None-Match"), etag) {
 		c.Status(http.StatusNotModified)
+		c.Writer.WriteHeaderNow()
 		return
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
-}
-
-// etagMatches applies the weak comparison an If-None-Match header allows, so a
-// proxy-added W/ prefix still revalidates the same payload.
-func etagMatches(header string, etag string) bool {
-	for candidate := range strings.SplitSeq(header, ",") {
-		if strings.TrimPrefix(strings.TrimSpace(candidate), "W/") == etag {
-			return true
-		}
-	}
-	return false
 }
