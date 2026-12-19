@@ -182,6 +182,21 @@ function mockDetailApi(
       }
       return { data: { success: true, data: summary } }
     }
+    if (url === '/api/verify/methods') {
+      // Binding an account asks for a step-up proof. A live root session in
+      // these fixtures answers it without an interactive dialog.
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'admin.account.manage',
+            methods: [{ method: 'session', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
+      }
+    }
     if (url === '/api/channel/test/7') {
       return { data: { success: true, data: { response_time: 24 } } }
     }
@@ -666,6 +681,23 @@ describe('ChannelDetailsDrawer', () => {
     }
   }
 
+  // The one-time proof the server issues for binding this channel's account.
+  const bindProofToken = 'channel-checkin-bind-proof'
+
+  function verificationProof() {
+    return {
+      data: {
+        success: true,
+        data: {
+          proof_token: bindProofToken,
+          scope: 'admin.account.manage',
+          method: 'session',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        },
+      },
+    }
+  }
+
   function httpError(status: number, message: string) {
     return Object.assign(new Error(message), { response: { status } })
   }
@@ -867,7 +899,8 @@ describe('ChannelDetailsDrawer', () => {
       { id: 42, name: 'other-site', platform: 'sub2api', status: 'active' },
       { id: 43, name: 'disabled-site', platform: 'newapi', status: 'disabled' },
     ])
-    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
       bound = true
       summary = checkinSummary({ pending_action: 'check', result: '' })
       return checkinReceipt(summary, true)
@@ -899,10 +932,12 @@ describe('ChannelDetailsDrawer', () => {
       expect(post).toHaveBeenCalledWith(
         '/api/channel/7/checkin/status?account_id=41',
         {},
-        expect.any(Object)
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': bindProofToken },
+        })
       )
     )
-    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(2)
     expect(await within(panel).findByText('Check-in pending')).toBeVisible()
 
     // The bound summary (queued) replaced the binder; the actions stay locked
@@ -914,7 +949,7 @@ describe('ChannelDetailsDrawer', () => {
         ).toHaveLength(2),
       { timeout: 8_000 }
     )
-    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledTimes(2)
     expect(await within(panel).findByText('Check-in pending')).toBeVisible()
     expect(
       within(panel).getByRole('button', { name: 'Check status' })
@@ -1007,9 +1042,10 @@ describe('ChannelDetailsDrawer', () => {
     mockAccounts([
       { id: 41, name: 'site-account', platform: 'sub2api', status: 'active' },
     ])
-    const post = vi
-      .spyOn(api, 'post')
-      .mockRejectedValue(httpError(409, 'Channel check-in binding is invalid'))
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
+      throw httpError(409, 'Channel check-in binding is invalid')
+    })
     renderDrawer({ channel: { ...channel, site_type: 'sub2api' } })
     const panel = await screen.findByRole('region', {
       name: 'Channel check-in',
@@ -1026,11 +1062,19 @@ describe('ChannelDetailsDrawer', () => {
       await screen.findByRole('option', { name: 'site-account' })
     )
     await user.click(bind)
-    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(
+        post.mock.calls.some(
+          ([url]) => url === '/api/channel/7/checkin/status?account_id=41'
+        )
+      ).toBe(true)
+    )
     expect(post).toHaveBeenCalledWith(
       '/api/channel/7/checkin/status?account_id=41',
       {},
-      expect.any(Object)
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': bindProofToken },
+      })
     )
     await waitFor(() =>
       expect(
@@ -1108,7 +1152,8 @@ describe('ChannelDetailsDrawer', () => {
     }
     mockDetailApi(usageWithModels, () => channel, { status: 409 })
     const calls = mockAccounts([], all.length, { paged })
-    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
       const summary = checkinSummary({ pending_action: 'check', result: '' })
       return checkinReceipt(summary, true)
     })
@@ -1157,10 +1202,16 @@ describe('ChannelDetailsDrawer', () => {
       expect(post).toHaveBeenCalledWith(
         '/api/channel/7/checkin/status?account_id=101',
         {},
-        expect.any(Object)
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': bindProofToken },
+        })
       )
     )
-    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      post.mock.calls.filter(
+        ([url]) => url === '/api/channel/7/checkin/status?account_id=101'
+      )
+    ).toHaveLength(1)
 
     // The server-side keyword filter reaches accounts on any page without
     // manual paging; page 2 of the unfiltered list is not reachable.

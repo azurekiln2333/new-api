@@ -153,6 +153,10 @@ for (const mobile of [false, true]) {
           request.method() === 'POST'
         )
       })
+      // A later assertion can fail before this request is awaited; without a
+      // rejection handler it becomes an unhandled rejection, which closes the
+      // browser context and breaks the fixture cleanup in `finally`.
+      bound.catch(() => undefined)
       await checkin.getByRole('button', { name: 'Bind account and continue', exact: true }).click()
       // Binding is a sensitive change: the panel asks for step-up proof for the
       // exact account before it sends the status request.
@@ -161,12 +165,22 @@ for (const mobile of [false, true]) {
         exact: true,
       })
       await expect(verification).toBeVisible()
-      await expect(trigger).toHaveCount(1)
+      // A modal marks the rest of the page `aria-hidden`, and every ARIA role
+      // locator then resolves to nothing, including this panel's own `region`.
+      // Assert the binder through plain DOM anchors so the check stays valid.
+      await expect(
+        page
+          .locator('section[aria-label="Channel check-in"]')
+          .locator('[data-slot="select-trigger"]')
+      ).toHaveCount(1)
       await verification
         .locator('input[type="password"]')
         .fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
       await verification.getByRole('button', { name: 'Verify', exact: true }).click()
       await bound
+      // The proof returns before the binding POST settles: wait for the modal
+      // to be gone so the role locators resolve against the page again.
+      await expect(verification).toHaveCount(0)
       // Once the binding POST returns a summary the binder is replaced by the
       // summary panel; the action buttons stay locked while queued.
       await expect(trigger).toHaveCount(0)
@@ -220,13 +234,19 @@ for (const mobile of [false, true]) {
         }
       }
       if (accountId > 0) {
-        const proof = await accountProof(page, 'delete', [accountId])
-        const removed = await apiRequest<number>(page, '/api/account/batch/delete', {
-          method: 'POST',
-          headers: { 'X-Security-Proof': proof },
-          data: { ids: [accountId] },
-        })
-        expect(removed.data).toBe(1)
+        try {
+          const proof = await accountProof(page, 'delete', [accountId])
+          const removed = await apiRequest<number>(page, '/api/account/batch/delete', {
+            method: 'POST',
+            headers: { 'X-Security-Proof': proof },
+            data: { ids: [accountId] },
+          })
+          expect(removed.data).toBe(1)
+        } catch (error) {
+          // A closed context cannot run fixture cleanup; the failure that is
+          // already being reported explains why. Anything else still fails.
+          if (!page.isClosed()) throw error
+        }
       }
     }
   })

@@ -648,7 +648,12 @@ function ChannelCheckinContent(props: {
   // server requires a fresh step-up proof for the exact account. Ask for it
   // before the status request, and only send the request once it is issued.
   async function bindAccount(accountId: number): Promise<void> {
-    if (!props.canOperate || operation.current || request.isPending || pending) {
+    if (
+      !props.canOperate ||
+      operation.current ||
+      request.isPending ||
+      pending
+    ) {
       return
     }
     try {
@@ -692,7 +697,9 @@ function ChannelCheckinContent(props: {
             siteType={props.siteType}
             selected={selectedAccount}
             onSelect={setSelectedAccount}
-            disabled={request.isPending || pending || operating || verification.isActive}
+            disabled={
+              request.isPending || pending || operating || verification.isActive
+            }
             onBind={(accountId) => {
               setSelectedAccount('')
               void bindAccount(accountId)

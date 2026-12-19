@@ -6182,7 +6182,8 @@ const channelCheckinBindTranslations = {
       'このアカウントをチャネルに紐付ける前に、Passkey または 2FA で本人確認を行ってください。',
   },
   ru: {
-    'Verify to bind the site account': 'Подтвердить для привязки аккаунта сайта',
+    'Verify to bind the site account':
+      'Подтвердить для привязки аккаунта сайта',
     'Use Passkey or 2FA to confirm your identity before binding this account to the channel.':
       'Подтвердите личность с помощью Passkey или 2FA перед привязкой этого аккаунта к каналу.',
   },
