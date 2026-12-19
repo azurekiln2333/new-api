@@ -237,7 +237,9 @@ test('review dry-run omits the unsaved key and shows matched rules, keywords and
     { ...plugin, key: 'request-filter', transform_hooks: ['ingress', 'egress'] }
   )
   expect(
-    within(panel).queryByText('Dry runs do not call or charge the review model.')
+    within(panel).queryByText(
+      'Dry runs do not call or charge the review model.'
+    )
   ).toBeNull()
   await user.click(within(panel).getByRole('button', { name: 'Run' }))
   await within(panel).findByText('This request would be refused')

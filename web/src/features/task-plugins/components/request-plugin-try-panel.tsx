@@ -378,9 +378,9 @@ function TryResult(props: {
   const adminSteps = (result.steps ?? []).filter((step) =>
     Boolean(
       step.review ||
-        step.judgment ||
-        step.rule ||
-        (step.findings && step.findings.length > 0)
+      step.judgment ||
+      step.rule ||
+      (step.findings && step.findings.length > 0)
     )
   )
   const duration = (result.steps ?? []).reduce(

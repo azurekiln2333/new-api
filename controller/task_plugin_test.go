@@ -2238,6 +2238,7 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/request_plugin/dry_run", strings.NewReader(payload))
+		c.Set("id", 1)
 		c.Set("role", common.RoleRootUser)
 		DryRunRequestPlugins(c)
 		require.Equal(t, http.StatusOK, recorder.Code)
