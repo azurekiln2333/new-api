@@ -22,13 +22,11 @@ type channelPoolTarget struct {
 }
 
 type channelPoolPolicy struct {
-	mu         sync.Mutex
-	database   *gorm.DB
-	channelID  int
-	owners     int
-	retired    bool
-	registered bool
-	leases     map[*ChannelCapacityLease]struct{}
+	mu        sync.Mutex
+	database  *gorm.DB
+	channelID int
+	retired   bool
+	leases    map[*ChannelCapacityLease]struct{}
 	// targets caches the latest authoritative snapshot for this channel. Every
 	// admission re-reads the snapshot; the cache only serves the queue and
 	// allocation lookups that follow it.
@@ -58,34 +56,12 @@ func beginChannelPoolPolicy(ctx context.Context, channelID int) (*channelPoolPol
 	}
 	channelPoolPolicies.Unlock()
 	policy.mu.Lock()
-	if policy.retired {
-		policy.mu.Unlock()
+	retired := policy.retired
+	policy.mu.Unlock()
+	if retired {
 		return nil, nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
-	policy.owners++
-	register := !policy.registered && !policy.retired
-	policy.registered = true
-	policy.mu.Unlock()
-	if register {
-		// Durable participant metadata is visibility only. It runs once per boot
-		// outside the process lock and never gates admission: a timeout or dead
-		// peer cannot block or reject this request. The insert never reads or
-		// locks the channel row, so an admin edit holding that row cannot stall
-		// admission either.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelCapacityAdmissionTimeout())
-		_ = model.EnsureChannelCapacityParticipant(ctx, channelID, channelPoolPolicies.bootID, policy.database)
-		cancel()
-	}
-	var once sync.Once
-	return policy, func() { once.Do(policy.release) }, nil
-}
-
-func (p *channelPoolPolicy) release() {
-	p.mu.Lock()
-	if p.owners > 0 {
-		p.owners--
-	}
-	p.mu.Unlock()
+	return policy, func() {}, nil
 }
 
 // FlushChannelCapacityDrains is retained for shutdown callers and existing
@@ -147,7 +123,7 @@ func (p *channelPoolPolicy) resolveTarget(ctx context.Context, allocation model.
 		// Unsaved previews have no durable allocation identity.
 		return channelPoolTarget{allocation: allocation}, nil
 	}
-	snapshot, err := model.ReadChannelKeyEntriesSnapshot(ctx, allocation.ChannelID)
+	snapshot, err := model.ReadChannelKeyEntriesForAdmission(ctx, allocation.ChannelID)
 	if err != nil {
 		return channelPoolTarget{}, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}

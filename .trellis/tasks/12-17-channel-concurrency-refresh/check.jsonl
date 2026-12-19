@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/node-coordination.md", "reason": "Verify service ownership uses the same canonical Redis owner/index protocol and rejects incomplete coordinator reads"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify the implementation adds no DB admission locks, drain state, or schema changes"}
+{"file": ".trellis/spec/frontend/channel-card-interactions.md", "reason": "Verify shared card/details sample projection remains one source with no per-card query"}
+{"file": "web/AGENTS.md", "reason": "Verify seven-language UI, shared component reuse, query cancellation and E2E rules"}
+{"file": "E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/plan-concurrency-restart-precision.md", "reason": "Verify no refresh path can delete active lease owners or relax node-scoped restart cleanup"}
+{"file": "E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/team6-lead-guidance.md", "reason": "Verify ChannelOperate auth, >200 batching, unknown/error behavior and p42 projection integration"}

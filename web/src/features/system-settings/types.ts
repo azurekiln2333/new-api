@@ -432,6 +432,8 @@ export type OperationsSettings = {
   'log_setting.user_export_enabled': boolean
   'log_setting.max_range_days': number
   'log_setting.retention_days': number
+  'log_setting.usage_event_retention_days': number
+  'log_setting.usage_event_cleanup_batch': number
   'log_setting.request_content_retention_days': number
   'log_setting.request_content_enabled': boolean
   'log_setting.request_content_max_bytes': number
@@ -473,6 +475,21 @@ export type LogRequestCapacityStatus = {
     | 'unsupported'
 }
 
+export type UsageEventRetentionData = {
+  retained_events: number
+  oldest_occurred_at: number
+  archive_rows: number
+  legacy_acknowledgements: number
+  stale_legacy_acknowledgements: number
+  retention_days: number
+  cleanup_batch: number
+  // archive_boundary is the current hour boundary, used before any raw row has
+  // been archived. raw_boundary is the real archive watermark, so it stays 0
+  // until the first archived hour.
+  archive_boundary: number
+  raw_boundary: number
+}
+
 export type LogStorageSummaryData = {
   tables: {
     name: string
@@ -485,6 +502,7 @@ export type LogStorageSummaryData = {
   capture_enabled_override: boolean
   capture_max_bytes_override: boolean
   request_content_capacity: LogRequestCapacityStatus
+  usage_event_retention: UsageEventRetentionData | null
 }
 
 export type SecuritySettings = {
