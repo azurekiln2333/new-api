@@ -75,7 +75,6 @@ import {
   getMultiKeyStatus,
   manageMultiKeys,
   setMultiKeyConfiguration,
-  setMultiKeyProtocol,
   enableMultiKey,
   disableMultiKey,
   deleteMultiKey,
@@ -104,7 +103,6 @@ import {
   getMultiKeyConfirmMessage,
   isDestructiveAction,
   parseModelsList,
-  supportsChannelUpstreamPool,
 } from '../../lib'
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
 import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
@@ -119,7 +117,6 @@ import {
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict, newQuotaOperationId } from '../../lib/quota-operation'
 import type {
-  ChannelUpstreamProtocol,
   KeyStatus,
   MultiKeyConfirmAction,
   MultiKeyDedupResult,
@@ -280,8 +277,6 @@ export function MultiKeyManageDialog({
   const routingWrite = useRef(false)
   const [isSavingMapping, setIsSavingMapping] = useState(false)
   const mappingRequest = useRef(0)
-  const [isSavingProtocol, setIsSavingProtocol] = useState(false)
-  const protocolWrite = useRef(false)
   const [userEditor, setUserEditor] = useState<{
     keyStatus: KeyStatus
     userId: string
@@ -371,7 +366,6 @@ export function MultiKeyManageDialog({
     isResettingQuota ||
     isApplyingSync ||
     isDedupApplying ||
-    isSavingProtocol ||
     isAppending
   const parsedUserId = Number(userEditor?.userId ?? '')
   const userIdValid =
@@ -421,8 +415,6 @@ export function MultiKeyManageDialog({
     setIsApplyingSync(false)
     setSyncPreview(null)
     setSyncError(null)
-    setIsSavingProtocol(false)
-    protocolWrite.current = false
     if (open && currentRow) {
       setKeys([])
       setTotal(0)
@@ -684,94 +676,6 @@ export function MultiKeyManageDialog({
       }
     } finally {
       if (session === editorSession.current) setIsSavingAssignment(false)
-    }
-  }
-
-  const saveProtocol = async (
-    key: KeyStatus,
-    protocol: ChannelUpstreamProtocol
-  ) => {
-    if (
-      !open ||
-      !currentRow ||
-      !supportsChannelUpstreamPool(currentRow.type) ||
-      !canEditSensitive ||
-      mutationInProgress ||
-      protocolWrite.current ||
-      isLoading ||
-      statusError ||
-      !key.id ||
-      !/^[1-9]\d*$/.test(key.id) ||
-      key.rev == null ||
-      !Number.isSafeInteger(key.rev) ||
-      key.rev < 1 ||
-      protocol === (key.upstream_protocol || 'inherit')
-    ) {
-      return
-    }
-    const session = editorSession.current
-    protocolWrite.current = true
-    setIsSavingProtocol(true)
-    try {
-      const response = await setMultiKeyProtocol({
-        channelId: currentRow.id,
-        keyEntryId: key.id,
-        expectedRev: key.rev,
-        upstreamProtocol: protocol,
-      })
-      if (session !== editorSession.current) return
-      if (isQuotaConflict(response)) {
-        await reloadAfterConflict()
-        return
-      }
-      const data = requireServerSuccess(response).data
-      const keyRevision = data?.key_revision ?? data?.rev
-      if (
-        !data ||
-        data.key_entry_id !== key.id ||
-        !Number.isSafeInteger(data.revision) ||
-        data.revision < 1 ||
-        keyRevision == null ||
-        !Number.isSafeInteger(keyRevision) ||
-        keyRevision < 1 ||
-        !['inherit', 'messages', 'chat', 'responses', 'gemini'].includes(
-          data.upstream_protocol
-        )
-      ) {
-        await loadKeyStatus()
-        if (session === editorSession.current) {
-          toast.error(t('Operation failed'))
-        }
-        return
-      }
-      setRevision(data.revision)
-      setKeys((current) =>
-        current.map((entry) =>
-          entry.id === data.key_entry_id && entry.rev === key.rev
-            ? {
-                ...entry,
-                rev: keyRevision,
-                upstream_protocol: data.upstream_protocol,
-              }
-            : entry
-        )
-      )
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.lists(),
-      })
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.multiKeyStatus(currentRow.id),
-      })
-      toast.success(t('Operation successful'))
-    } catch (error: unknown) {
-      if (session !== editorSession.current) return
-      if (isQuotaConflict(error)) await reloadAfterConflict()
-      else handleServerError(error, t('Operation failed'))
-    } finally {
-      if (session === editorSession.current) {
-        protocolWrite.current = false
-        setIsSavingProtocol(false)
-      }
     }
   }
 
@@ -1638,65 +1542,6 @@ export function MultiKeyManageDialog({
     </div>
   )
 
-  const protocolOptions = [
-    { value: 'inherit', label: t('Inherit existing routing') },
-    { value: 'messages', label: t('Anthropic Messages (/v1/messages)') },
-    { value: 'chat', label: t('Chat Completions only') },
-    { value: 'responses', label: t('Responses only') },
-    ...(currentRow.type === 1
-      ? [
-          {
-            value: 'gemini',
-            label: t('Gemini generateContent (:generateContent)'),
-          },
-        ]
-      : []),
-  ]
-  const renderProtocolSelect = (key: KeyStatus) => (
-    <Select
-      items={protocolOptions}
-      value={key.upstream_protocol || 'inherit'}
-      disabled={
-        !canEditSensitive ||
-        mutationInProgress ||
-        isLoading ||
-        !!statusError ||
-        !key.id ||
-        !/^[1-9]\d*$/.test(key.id) ||
-        !Number.isSafeInteger(key.rev) ||
-        (key.rev ?? 0) < 1
-      }
-      onValueChange={(value) => {
-        if (
-          value === 'inherit' ||
-          value === 'messages' ||
-          value === 'chat' ||
-          value === 'responses' ||
-          value === 'gemini'
-        ) {
-          void saveProtocol(key, value)
-        }
-      }}
-    >
-      <SelectTrigger
-        aria-label={t('Upstream protocol for Key {{id}}', {
-          id: key.id ?? '-',
-        })}
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false}>
-        <SelectGroup>
-          {protocolOptions.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  )
-
   const mappingEditorContent = mappingEditor &&
     mappingEditor.channelId === currentRow.id && (
       <>
@@ -1950,17 +1795,6 @@ export function MultiKeyManageDialog({
             </dd>
           </div>
         </dl>
-        {supportsChannelUpstreamPool(currentRow.type) && (
-          <div className='grid gap-2'>
-            <Label>{t('Upstream protocol')}</Label>
-            {renderProtocolSelect(singleKeyStatus)}
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Keys inherit channel mappings. A selected protocol overrides them and converts compatible requests automatically.'
-              )}
-            </p>
-          </div>
-        )}
         {canEditSensitive ? (
           <div className='grid gap-3'>
             {canAppend && (
@@ -2629,13 +2463,6 @@ export function MultiKeyManageDialog({
                 {t('No keys found')}
               </div>
             )}
-            {supportsChannelUpstreamPool(currentRow.type) && (
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Keys inherit channel mappings. A selected protocol overrides them and converts compatible requests automatically.'
-                )}
-              </p>
-            )}
             {!isLoading && !statusError && keys.length > 0 && (
               <StaticDataTable
                 className='overflow-visible rounded-none border-0'
@@ -2690,16 +2517,6 @@ export function MultiKeyManageDialog({
                       </>
                     ),
                   },
-                  ...(supportsChannelUpstreamPool(currentRow.type)
-                    ? [
-                        {
-                          id: 'upstream-protocol',
-                          header: t('Upstream protocol'),
-                          className: `${stickyHeadClassName} min-w-[180px]`,
-                          cell: renderProtocolSelect,
-                        },
-                      ]
-                    : []),
                   {
                     id: 'models',
                     header: t('Allowed Models'),
