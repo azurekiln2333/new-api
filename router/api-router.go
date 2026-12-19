@@ -490,6 +490,9 @@ func SetApiRouter(router *gin.Engine) {
 		systemTaskRoute := apiRouter.Group("/system-task", middleware.RootAuth())
 		{
 			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/log-cleanup", authz.SystemSettingWrite, controller.CreateLogCleanupSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/usage-event-archive", authz.SystemSettingWrite, controller.CreateUsageEventArchiveSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodPost, "/legacy-acknowledgement-cleanup", authz.SystemSettingWrite, controller.CreateLegacyAckCleanupSystemTask)
+			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/usage-event-retention", authz.SystemSettingRead, controller.GetUsageEventRetentionStats)
 			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/list", authz.SystemSettingRead, controller.ListSystemTasks)
 			handlePermissionRoute(systemTaskRoute, http.MethodDelete, "/history", authz.SystemSettingWrite, controller.DeleteSystemTaskHistory)
 			handlePermissionRoute(systemTaskRoute, http.MethodGet, "/current", authz.SystemSettingRead, controller.GetCurrentSystemTask)
