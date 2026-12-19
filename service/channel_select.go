@@ -926,15 +926,15 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					}
 				}
 				state.RoutedGroup = boundGroup
-				// A bound channel outside the token's group keeps the empty group its
-				// callers expect; the concrete group is reported by ResolvedRoutedGroup.
-				// Its first attempt also starts on the saved model route's first
-				// eligible allocation when the channel has one.
+				// The bound channel may sit outside the token's group, but the group
+				// it actually routed from still owns its pricing, waiting and saved
+				// Key route. Its first attempt also starts on the saved model route's
+				// first eligible allocation when the channel has one.
 				if ref, ok := fixedChannelKeyRouteAllocation(c, bound, boundGroup, modelName); ok {
 					state.KeyRouteEntryID = ref.EntryID
 					state.AddEvent(PolicyEvent{ChannelID: bound.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 				}
-				return bound, "", nil
+				return bound, boundGroup, nil
 			}
 		}
 		if ResponsesEncryptedProducerUnavailable(c) {

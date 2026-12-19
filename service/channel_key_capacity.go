@@ -380,6 +380,10 @@ func (l *ChannelCapacityLease) releasePool() {
 		publishCtx, publishCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
 		_ = l.client.Publish(publishCtx, channelWaitNotifications, "release").Err()
 		publishCancel()
+		// The shared owner is gone; the local shadow slots this lease published
+		// for this process must go with it, or a later local sample reports a
+		// holder that no longer exists.
+		l.releaseLocalMemory()
 	} else {
 		l.releaseLocalMemory()
 	}

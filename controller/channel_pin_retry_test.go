@@ -3018,8 +3018,11 @@ func TestModelKeyRouteUnlimitedHTTP(t *testing.T) {
 					assert.Equal(t, 0, call.channel)
 					switch mode {
 					case "pin", "explicit-zero":
-						assert.Equal(t, "Bearer r46-A1", call.authorization)
-						assert.Equal(t, a.KeyEntryIDs[0], dispatchedID)
+						// A pinned or explicitly bound Key keeps its channel but, like
+						// ordinary routing, starts at the allocation the channel's saved
+						// model route ranks first.
+						assert.Equal(t, first.EntryID, dispatchedID)
+						assert.Equal(t, "Bearer r46-A2", call.authorization)
 					default:
 						assert.Equal(t, first.EntryID, dispatchedID)
 						assert.Equal(t, "Bearer r46-A2", call.authorization)
@@ -3335,10 +3338,11 @@ func TestModelKeyRouteUnlimitedFirstAttemptHTTP(t *testing.T) {
 				assert.Equal(t, 0, call.channel)
 				switch mode {
 				case "pin", "explicit-zero":
-					// RouteKeyOrder does not drive a pinned or explicitly bound Key:
-					// the constrained channel's own first serving Key is used.
-					assert.Equal(t, "Bearer r46-A1", call.authorization)
-					assert.Equal(t, a.KeyEntryIDs[0], dispatchedID)
+					// A pinned or explicitly bound Key keeps its channel but, like
+					// ordinary routing, starts at the allocation the channel's saved
+					// model route ranks first.
+					assert.Equal(t, first.EntryID, dispatchedID)
+					assert.Equal(t, "Bearer r46-A2", call.authorization)
 				default:
 					assert.Equal(t, "Bearer r46-A2", call.authorization)
 					assert.Equal(t, first.EntryID, dispatchedID)
