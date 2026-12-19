@@ -1020,7 +1020,9 @@ it('manual refresh cancels the old channel Key status and waits for the newly se
     statusCalls++
     if (statusCalls === 2) await gate
     expect(config?.signal).toBeInstanceOf(AbortSignal)
-    const name = request.channel_id === 8 ? 'Channel eight' : statusCalls === 1 ? 'Before refresh' : 'Stale channel seven'
+    let name = 'Stale channel seven'
+    if (request.channel_id === 8) name = 'Channel eight'
+    else if (statusCalls === 1) name = 'Before refresh'
     return { data: { success: true, data: { keys: [{ id: `${request.channel_id}01`, index: 0, rev: 1, status: 1, name }], total: 1, total_pages: 1, page: request.page, page_size: request.page_size, enabled_count: 1, manual_disabled_count: 0, auto_disabled_count: 0 } } }
   })
   const success = vi.spyOn(toast, 'success')
