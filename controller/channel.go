@@ -2573,6 +2573,9 @@ type MultiKeyManageRequest struct {
 	ExpectedRev                *int64                   `json:"expected_rev,omitempty"`
 	ExpectedRevision           *int64                   `json:"expected_revision,omitempty"`
 	KeyEntryIDs                []string                 `json:"key_entry_ids,omitempty"`
+	GroupID                    string                   `json:"group_id,omitempty"`
+	ConcurrencyGroupID         *string                  `json:"concurrency_group_id,omitempty"`
+	ConfirmAssigned            bool                     `json:"confirm_assigned,omitempty"`
 	ScopeMode                  *string                  `json:"scope_mode,omitempty"`
 	UpstreamProtocol           *string                  `json:"upstream_protocol,omitempty"`
 	ExpectedConfigVersion      *int64                   `json:"expected_config_version,omitempty"`
@@ -2617,6 +2620,9 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 	singleKeyChannel.ChannelInfo.MultiKeyUsers = nil
 	singleKeyChannel.ChannelInfo.MultiKeyScopeModes = nil
 	singleKeyChannel.ChannelInfo.MultiKeyModelMappingModes = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = nil
+	singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = 0
 	singleKeyChannel.KeyEntryNames = nil
 	singleKeyChannel.KeyEntryRemarks = nil
 	singleKeyChannel.KeyEntryConcurrentRequests = nil
@@ -2633,6 +2639,16 @@ func newSingleKeyChannel(channel *model.Channel, key string, sourceIndex ...int)
 			if limit := channel.KeyEntryConcurrentRequests[entryID]; limit != nil {
 				value := *limit
 				singleKeyChannel.KeyEntryConcurrentRequests = map[int64]*int{entryID: &value}
+			}
+			// A single-Key discovery or probe keeps the shared group the Key
+			// belongs to so its capacity identity is preserved without leaking
+			// unrelated groups or members of the source channel.
+			if groupID := channel.ChannelInfo.KeyConcurrencyGroups[strconv.FormatInt(entryID, 10)]; groupID > 0 {
+				if group, exists := channel.ConcurrencyGroup(groupID); exists {
+					singleKeyChannel.ChannelInfo.ConcurrencyGroups = []model.ChannelConcurrencyGroup{group}
+					singleKeyChannel.ChannelInfo.KeyConcurrencyGroups = map[string]int64{strconv.FormatInt(entryID, 10): groupID}
+					singleKeyChannel.ChannelInfo.ConcurrencyGroupSequence = channel.ChannelInfo.ConcurrencyGroupSequence
+				}
 			}
 			if mapping := channel.ChannelInfo.MultiKeyModelMappings[index]; mapping != "" {
 				singleKeyChannel.ChannelInfo.MultiKeyModelMappings = map[int]string{0: mapping}
@@ -2688,6 +2704,7 @@ type KeyStatus struct {
 	EffectiveModelMapping string                   `json:"effective_model_mapping"`
 	Remark                string                   `json:"remark"`
 	MaxConcurrentRequests *int                     `json:"max_concurrent_requests"`
+	ConcurrencyGroupID    string                   `json:"concurrency_group_id,omitempty"`
 	Priority              *int64                   `json:"priority"`
 	Weight                *uint                    `json:"weight"`
 	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
@@ -2784,7 +2801,8 @@ func ManageMultiKeys(c *gin.Context) {
 	// Mutations retain the polling lock. Status reads use a fresh database
 	// snapshot and must not hold this mutex through budget/name enrichment.
 	lock := model.GetChannelPollingLock(request.ChannelId)
-	locked := request.Action != "get_key_status"
+	readOnly := request.Action == "get_key_status" || request.Action == "get_concurrency_groups"
+	locked := !readOnly
 	if locked {
 		lock.Lock()
 	}
@@ -2795,17 +2813,22 @@ func ManageMultiKeys(c *gin.Context) {
 	}()
 
 	var channel *model.Channel
-	if request.Action == "get_key_status" {
+	if readOnly {
 		channel, err = model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), request.ChannelId)
 	} else {
 		channel, err = model.GetChannelById(request.ChannelId, true)
 	}
 	if err != nil {
-		if request.Action == "get_key_status" && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
+		if readOnly && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, model.ErrChannelKeyEntryNotFound) {
 			channelKeyManageError(c, err)
 		} else {
 			common.ApiErrorT(c, "Channel does not exist")
 		}
+		return
+	}
+	if request.Action == "get_concurrency_groups" {
+		markAuditLogged(c)
+		common.ApiSuccess(c, gin.H{"revision": channel.ChannelInfo.KeyEntryRevision, "concurrency_groups": channelConcurrencyGroupViews(c, channel)})
 		return
 	}
 
@@ -2814,11 +2837,21 @@ func ManageMultiKeys(c *gin.Context) {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
-	if request.Action != "get_key_status" && request.Action != "set_key_configuration" {
+	if request.Action != "get_key_status" && request.Action != "set_key_configuration" && !isChannelConcurrencyGroupAction(request.Action) {
 		if err := model.EnsureChannelKeyEntries(channel); err != nil {
 			channelKeyManageError(c, err)
 			return
 		}
+	}
+	if isChannelConcurrencyGroupAction(request.Action) {
+		// Group writes own their CAS transaction and audit event; the management
+		// lock is not needed because the transaction re-reads the locked row.
+		if locked {
+			lock.Unlock()
+			locked = false
+		}
+		handleChannelConcurrencyGroupAction(c, request)
+		return
 	}
 	if isChannelKeyAllocationAction(request.Action) {
 		// Authoritative admin mutations take publication before polling locks,
@@ -2910,6 +2943,7 @@ func ManageMultiKeys(c *gin.Context) {
 				Name:                  channel.KeyEntryNames[channel.ChannelKeyEntryID(i)],
 				Remark:                channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)],
+				ConcurrencyGroupID:    channelConcurrencyGroupID(channel, channel.ChannelKeyEntryID(i)),
 				Priority:              channel.KeyEntryPriorities[channel.ChannelKeyEntryID(i)],
 				Weight:                channel.KeyEntryWeights[channel.ChannelKeyEntryID(i)],
 				Index:                 i,
@@ -3463,7 +3497,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 		return true
 	case "set_key_configuration", "set_key_routing":
 		return true
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys", "create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group":
 		return true
 	default:
 		return false

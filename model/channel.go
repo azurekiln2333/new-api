@@ -133,6 +133,14 @@ type ChannelInfo struct {
 	// AuthorizationEpoch fences channel-level authorization/transport ABA.
 	// It never partitions occupancy or invalidates an admitted Redis owner.
 	AuthorizationEpoch int64 `json:"authorization_epoch,string,omitempty"`
+	// ConcurrencyGroups are named shared pools inside one multi-key channel: the
+	// Keys assigned to a group share a single Redis pool keyed by -groupID.
+	ConcurrencyGroups        []ChannelConcurrencyGroup `json:"concurrency_groups,omitempty"`
+	ConcurrencyGroupSequence int64                     `json:"concurrency_group_sequence,string,omitempty"`
+	// KeyConcurrencyGroups maps a stable Key entry ID (decimal string) to the
+	// group whose limit it shares. A Key in a group cannot also hold an
+	// independent MaxConcurrentRequests pool.
+	KeyConcurrencyGroups map[string]int64 `json:"key_concurrency_groups,omitempty"`
 }
 
 // ChannelModelUnavailability is one observation that a credential of the
