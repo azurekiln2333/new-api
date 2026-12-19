@@ -286,15 +286,17 @@ capacityAdd(KEYS[1], owner, now + tonumber(ARGV[2]), ARGV[2])
 return 1
 `)
 
-// channelCapacityReleaseScript removes every listed owner member from every
+// channelCapacityReleaseLua removes every listed owner member from every
 // listed key through the shared index-aware remove, so the node owner index
 // never keeps a pointer to a member the ZSET no longer holds.
-var channelCapacityReleaseScript = redis.NewScript(channelCapacityOwnerLua + `
+const channelCapacityReleaseLua = channelCapacityOwnerLua + `
 for _,key in ipairs(KEYS) do
   for _,owner in ipairs(ARGV) do capacityRemove(key,owner) end
 end
 return 1
-`)
+`
+
+var channelCapacityReleaseScript = redis.NewScript(channelCapacityReleaseLua)
 
 var localChannelCapacity = struct {
 	sync.Mutex
