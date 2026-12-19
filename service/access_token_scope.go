@@ -281,6 +281,10 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAuditExport:         "",
 	VerificationScopeAuditRetention:      "",
 	VerificationScopeAuditEvidenceDelete: "",
+	VerificationScopeAuditUnban:          "",
+	VerificationScopePrehashDelete:       "",
+	VerificationScopePrehashClear:        "",
+	VerificationScopePrehashAdmit:        "",
 	VerificationScopeAccountManage:       "",
 	// Managed proxy writes are root-only browser actions. A personal access
 	// token must never obtain their proof, because the same token could then

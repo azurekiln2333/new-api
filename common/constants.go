@@ -265,6 +265,9 @@ var RateLimitKeyExpirationDuration = 20 * time.Minute
 const (
 	UserStatusEnabled  = 1 // don't use 0, 0 is the default value!
 	UserStatusDisabled = 2 // also don't use 0
+	// UserStatusBanned is a disable an automatic review applied. It is separate
+	// from an administrator's disable so unban only ever reverses this one.
+	UserStatusBanned = 3
 )
 
 const (
