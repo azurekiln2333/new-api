@@ -12,6 +12,7 @@ import { AccountUsageDisplay } from './account-usage-display'
 
 export function CpaRowUsageCell(props: {
   credential: CpaCredential
+  displayName: string
   sourceId: number
   sourceRevision: string
   stopped: boolean
@@ -103,7 +104,7 @@ export function CpaRowUsageCell(props: {
       supported={supported}
       errorMessage={errorMessage}
       refreshLabel={t('Refresh usage for {{name}}', {
-        name: props.credential.name || props.credential.auth_index,
+        name: props.displayName,
       })}
       refreshDisabled={props.stopped}
       refreshPending={usage.isFetching}

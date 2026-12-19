@@ -280,6 +280,34 @@ test('unified accounts table merges local and multiple CPA sources without tabs 
   ])
 })
 
+test('CPA rows show the account above the searchable credential filename', async () => {
+  const filename = 'credential-0123.json'
+  const email = 'primary@example.test'
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  if (!originalGet) throw new Error('api.get mock is not configured')
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (url !== '/api/cpa/sources/credentials') return originalGet(url, options)
+    return {
+      data: {
+        success: true,
+        data: {
+          items: [{ ...credTwo, email, name: filename, account: 'secondary' }],
+          errors: [],
+          fetched_at: 100,
+        },
+      },
+    }
+  })
+  await mountAccounts(`/accounts?filter=${filename}`)
+  const row = await screen.findByRole('row', { name: email })
+  expect(within(row).getByText(email)).toBeVisible()
+  expect(within(row).getByText(filename)).toBeVisible()
+  expect(within(row).getByText('plus')).toBeVisible()
+  expect(
+    within(row).getByRole('button', { name: `Refresh usage for ${email}` })
+  ).toBeEnabled()
+})
+
 test.each([20, 21])(
   'mixed pagination shows each of %i local and 20 CPA rows once, local first',
   async (localCount) => {

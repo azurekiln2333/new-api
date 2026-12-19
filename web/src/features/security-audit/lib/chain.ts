@@ -43,6 +43,18 @@ const UNVERIFIABLE_REASONS: ReadonlySet<string> = new Set([
   'secret_changed',
 ])
 
+const DAMAGED_REASONS: ReadonlySet<string> = new Set([
+  'anchor_behind',
+  'broken',
+  'checkpoint_invalid',
+  'hash_mismatch',
+  'link_mismatch',
+  'missing_anchor',
+  'missing_row',
+  'missing_tail',
+  'sequence_gap',
+])
+
 /**
  * Derive the display state from the verifier report. `supported` never implies
  * `verified`: only `verifiable` without a break and without a capped scan does.
@@ -54,21 +66,29 @@ export function resolveChainStatus(
   if (!chain || !chain.supported) {
     return { state: 'unsupported', reason: chain?.reason }
   }
-  if (chain.reason && UNVERIFIABLE_REASONS.has(chain.reason)) {
-    return { state: 'unverified', reason: chain.reason }
-  }
   const firstBrokenSeq = chain.first_broken_seq ?? 0
   const missingToSeq = chain.missing_to_seq ?? 0
-  if (chain.broken_at_event_id || firstBrokenSeq > 0 || missingToSeq > 0) {
+  if (
+    chain.broken_at_event_id ||
+    firstBrokenSeq > 0 ||
+    missingToSeq > 0 ||
+    (chain.reason !== undefined && DAMAGED_REASONS.has(chain.reason))
+  ) {
     return {
       state: 'broken',
-      reason: chain.reason,
+      reason:
+        chain.reason && !UNVERIFIABLE_REASONS.has(chain.reason)
+          ? chain.reason
+          : 'broken',
       firstBrokenSeq,
       missingToSeq,
     }
   }
   if (chain.partial) {
     return { state: 'partial', reason: chain.reason }
+  }
+  if (chain.reason && UNVERIFIABLE_REASONS.has(chain.reason)) {
+    return { state: 'unverified', reason: chain.reason }
   }
   if (!chain.verifiable) {
     return { state: 'unverified', reason: chain.reason }

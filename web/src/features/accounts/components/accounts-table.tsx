@@ -291,7 +291,12 @@ function AccountsTableContent() {
       )
       const type = cpaRowType(credential)
       const status = cpaRowStatus(credential)
-      const displayName = credential.name || credential.auth_index
+      const displayName =
+        credential.email?.trim() ||
+        credential.account?.trim() ||
+        credential.label?.trim() ||
+        credential.name ||
+        credential.auth_index
 
       if (platformFilter && platform !== platformFilter) continue
       if (typeFilter && type !== typeFilter) continue
@@ -299,6 +304,7 @@ function AccountsTableContent() {
       if (keyword) {
         const haystack = [
           displayName,
+          credential.name,
           credential.email,
           credential.account,
           credential.auth_index,

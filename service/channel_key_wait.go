@@ -221,7 +221,14 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		}
 	}
 	for _, entry := range c.entries {
-		if !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
+		}
+		if attempts[entry] == nil && !slices.ContainsFunc(entry.candidates, func(candidate ChannelWaitCandidate) bool { return candidate.Allocation.EntryID > 0 }) {
 			legacy = append(legacy, entry)
 			continue
 		}
@@ -244,13 +251,23 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 		var grant *ChannelWaitGrant
 		var apiErr *types.NewAPIError
 		if c.client != nil {
+			// Candidate revisions were refreshed before the atomic acquisition.
+			// A Redis ownership mismatch must fail this attempt, even after draining.
 			grant, apiErr = c.finishRedisPoolWait(entry, attempts[entry])
 		} else {
+			if len(entry.candidates) == 0 {
+				pending = append(pending, entry)
+				continue
+			}
 			start := entry.candidateOffset
 			end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 			entry.candidateOffset = end % len(entry.candidates)
+			deleted := make(map[int]bool)
 			for index := start; index < end; index++ {
 				candidate := entry.candidates[index]
+				if candidate.Allocation.EntryID <= 0 {
+					continue
+				}
 				policy, release, policyErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 				if policyErr != nil {
 					continue
@@ -258,6 +275,11 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				target, apiErr := policy.resolveTarget(entry.ctx, candidate.Allocation, true)
 				release()
 				if apiErr != nil {
+					// resolveTarget confirms the Key's identity and its current state, so
+					// a failed resolution reports a removed Key instead of a storage error.
+					if errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) {
+						deleted[index] = true
+					}
 					continue
 				}
 				candidate.Allocation = target.allocation
@@ -276,10 +298,32 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				}
 				lease, err := acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 				if err != nil {
-					if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
-						apiErr = err
+					if errors.Is(err, model.ErrChannelKeyEntryRevisionStale) {
+						// This Key can be removed between the snapshot read above and
+						// its guarded re-read. Only a confirmed removal drops the
+						// candidate; a revision change keeps it with the fresh identity.
+						fresh, releaseFresh, freshErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
+						if freshErr != nil {
+							apiErr = freshErr
+							break
+						}
+						current, exists := fresh.allocation(candidate.Allocation.EntryID)
+						releaseFresh()
+						if !exists {
+							deleted[index] = true
+							continue
+						}
+						candidate.Allocation = current
+						entry.candidates[index] = candidate
+						lease, err = acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
 					}
-					continue
+					if err != nil {
+						if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
+							apiErr = err
+							break
+						}
+						continue
+					}
 				}
 				lease.waitCoordinator = c
 				if gate != nil {
@@ -289,6 +333,25 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 				grant = &ChannelWaitGrant{ChannelID: candidate.ChannelID, Lease: lease, Allocation: candidate.Allocation}
 				break
 			}
+			if len(deleted) > 0 {
+				kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+				for index, candidate := range entry.candidates {
+					if !deleted[index] {
+						kept = append(kept, candidate)
+					}
+				}
+				// A removed Key must not keep blocking its shared pool for the
+				// surviving siblings, and every survivor shifted position.
+				entry.candidates = kept
+				entry.candidateOffset = 0
+			}
+		}
+		if entry.ctx.Err() == nil && len(entry.candidates) == 0 {
+			if c.client != nil {
+				c.removeRedis(entry)
+			}
+			entry.result <- channelWaitResult{err: types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())}
+			continue
 		}
 		if grant != nil || apiErr != nil {
 			if c.client != nil {
@@ -309,6 +372,9 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time) []*cha
 func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, pipe redis.Pipeliner, ctx context.Context) *channelPoolWaitAttempt {
 	// Every pool retains this ticket's FIFO membership. Only admission probes
 	// rotate, so a large candidate set cannot starve its tail or lose its place.
+	if len(entry.candidates) == 0 {
+		return nil
+	}
 	start := entry.candidateOffset
 	end := min(start+channelWaitCandidateBatch, len(entry.candidates))
 	entry.candidateOffset = end % len(entry.candidates)
@@ -316,10 +382,18 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 	entry.queueMu.Lock()
 	queuesByCandidate := slices.Clone(entry.candidateQueues)
 	entry.queueMu.Unlock()
+	oldQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		oldQueueSet[candidate.queueKey()] = true
+	}
+	deleted := make(map[int]bool)
 	seen := make(map[channelCapacityPool]bool)
 	for index := start; index < end; index++ {
 		candidate := entry.candidates[index]
 		queuesByCandidate[index] = ""
+		if candidate.Allocation.EntryID <= 0 {
+			continue
+		}
 		policy, release, apiErr := beginChannelPoolPolicy(entry.ctx, candidate.ChannelID)
 		if apiErr != nil {
 			queuesByCandidate[index] = candidate.queueKey()
@@ -331,6 +405,9 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 			// A storage error is not evidence that this candidate disappeared.
 			if !errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) && !errors.Is(apiErr, gorm.ErrRecordNotFound) {
 				queuesByCandidate[index] = candidate.queueKey()
+			}
+			if errors.Is(apiErr, model.ErrChannelKeyEntryRevisionStale) || errors.Is(apiErr, gorm.ErrRecordNotFound) {
+				deleted[index] = true
 			}
 			continue
 		}
@@ -348,17 +425,51 @@ func (c *channelWaitCoordinator) prepareRedisPoolWait(entry *channelWaitEntry, p
 		resolved := ChannelWaitCandidate{ChannelID: target.allocation.ChannelID, Allocation: target.allocation}
 		reservations = append(reservations, channelPoolWaitReservation{allocation: target.allocation, pool: resolved.poolIdentity(), limit: target.limit, policy: policy, release: release})
 	}
+	if len(deleted) > 0 {
+		kept := make([]ChannelWaitCandidate, 0, len(entry.candidates)-len(deleted))
+		keptQueues := make([]string, 0, len(entry.candidates)-len(deleted))
+		for index, candidate := range entry.candidates {
+			if deleted[index] {
+				continue
+			}
+			kept = append(kept, candidate)
+			keptQueues = append(keptQueues, queuesByCandidate[index])
+		}
+		// A removed Key must not keep blocking its shared pool for the surviving
+		// siblings, and every survivor shifted position.
+		entry.candidates = kept
+		entry.candidateOffset = 0
+		queuesByCandidate = keptQueues
+	}
 	newQueues := make([]string, 0, len(queuesByCandidate))
 	for _, key := range queuesByCandidate {
 		if key != "" && !slices.Contains(newQueues, key) {
 			newQueues = append(newQueues, key)
 		}
 	}
+	retainedQueueSet := make(map[string]bool, len(entry.candidates))
+	for _, candidate := range entry.candidates {
+		retainedQueueSet[candidate.queueKey()] = true
+	}
+	removeQueues := make([]string, 0, len(oldQueueSet))
+	for queue := range oldQueueSet {
+		if !retainedQueueSet[queue] {
+			removeQueues = append(removeQueues, queue)
+		}
+	}
 	attempt := &channelPoolWaitAttempt{reservations: reservations, queues: newQueues}
 	entry.queueMu.Lock()
 	entry.candidateQueues = queuesByCandidate
 	entry.queueMu.Unlock()
-	attempt.move = entry.prepareRedisQueueMove(ctx, pipe, newQueues)
+	if len(removeQueues) > 0 {
+		// Queues that only held removed Keys are dropped by the same acknowledged
+		// move that keeps the surviving FIFO membership in place.
+		keys := append([]string{channelWaitGlobalKey}, removeQueues...)
+		keys = append(keys, newQueues...)
+		attempt.move = pipe.Eval(ctx, channelPoolWaitMoveLua, keys, entry.id, entry.sequence, len(removeQueues))
+	} else {
+		attempt.move = entry.prepareRedisQueueMove(ctx, pipe, newQueues)
+	}
 	if len(reservations) == 0 && len(newQueues) == 0 {
 		attempt.apiErr = types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
