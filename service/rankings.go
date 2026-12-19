@@ -188,8 +188,10 @@ func rankingRefreshKey(ctx context.Context, config rankingPeriodConfig, now time
 // startRankingRefresh joins an active build for cacheKey or launches a single
 // detached rebuild with a bounded timeout. Detaching from the first caller's
 // request context prevents one cancelled browser navigation from aborting the
-// shared rebuild for concurrent visitors and the cache itself.
-func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.Time) *rankingRefresh {
+// shared rebuild for concurrent visitors and the cache itself. When
+// skipEmptyCache is true (background startup prewarm), an empty snapshot is not
+// cached so a brand-new server shows its first recorded usage immediately.
+func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.Time, skipEmptyCache bool) *rankingRefresh {
 	rankingRefreshMu.Lock()
 	if flight, running := rankingRefreshFlight[cacheKey]; running {
 		rankingRefreshMu.Unlock()
@@ -213,7 +215,7 @@ func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.T
 		data, err := rankingSnapshotBuilder(refreshCtx, config, now)
 		flight.data = data
 		flight.err = err
-		if err == nil {
+		if err == nil && (!skipEmptyCache || data.Totals.TotalTokens > 0 || len(data.Models) > 0) {
 			publishRankingSnapshot(cacheKey, data)
 		}
 	}()
@@ -282,7 +284,7 @@ func prewarmRankingsSnapshot() {
 	if cached && item.expiresAt.Sub(now) > rankingPrewarmLead {
 		return
 	}
-	flight := startRankingRefresh(config, cacheKey, now)
+	flight := startRankingRefresh(config, cacheKey, now, true)
 	select {
 	case <-flight.done:
 	case <-ctx.Done():
@@ -313,7 +315,7 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 		}
 		// Stale-while-revalidate: return the previous snapshot immediately and
 		// rebuild it in the background, so a TTL boundary never blocks the page.
-		startRankingRefresh(config, cacheKey, now)
+		startRankingRefresh(config, cacheKey, now, false)
 		return item.data, nil
 	}
 
@@ -323,7 +325,7 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 
 	// Concurrent cold callers share one detached build so one cancelled
 	// browser request cannot abort the rebuild for other waiting visitors.
-	flight := startRankingRefresh(config, cacheKey, now)
+	flight := startRankingRefresh(config, cacheKey, now, false)
 	select {
 	case <-flight.done:
 		return flight.data, flight.err

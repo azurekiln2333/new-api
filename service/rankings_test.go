@@ -948,4 +948,15 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 		return getErr == nil && fresh.Totals.TotalTokens == 200
 	}, 2*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, 2, builds.Load())
+
+	// 3. Startup prewarm must not cache an empty snapshot, so newly recorded
+	// usage appears on the first read without waiting for the cache TTL.
+	resetCache()
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		return &RankingsResponse{}, nil
+	}
+	prewarmRankingsSnapshot()
+	rankingCacheMu.Lock()
+	assert.Empty(t, rankingCache, "prewarm skips caching an empty snapshot")
+	rankingCacheMu.Unlock()
 }
