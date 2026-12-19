@@ -875,6 +875,13 @@ func setupDistributorModelKeyRoute(t *testing.T, cached, custom bool) (*gorm.DB,
 			require.NoError(t, err)
 			_, err = model.SaveModelKeyRouteOrder("key-route-model", group, order.Revision, ids)
 			require.NoError(t, err)
+			for i, entryID := range ids {
+				order, err = model.GetModelKeyRouteOrder("key-route-model", group)
+				require.NoError(t, err)
+				priority := int64((len(ids) - i) * 10)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", group, order.Revision, entryID, &priority, nil)
+				require.NoError(t, err)
+			}
 		}
 	}
 	return db, channels[0], channels[1]
@@ -910,7 +917,7 @@ func seedDistributorModelKeyRouteAffinity(t *testing.T, mode, group string, chan
 }
 
 func TestModelKeyRouteKeyPriorityWeight(t *testing.T) {
-	t.Run("unweighted saved order keeps position order and Key default priority wins", func(t *testing.T) {
+	t.Run("equal-priority positive-weight keys draw across the tier and Key default priority wins", func(t *testing.T) {
 		for _, cached := range []bool{false, true} {
 			t.Run(fmt.Sprintf("cache=%t", cached), func(t *testing.T) {
 				db, first, second := setupDistributorModelKeyRoute(t, cached, false)
@@ -919,19 +926,21 @@ func TestModelKeyRouteKeyPriorityWeight(t *testing.T) {
 				dbOrder := []int64{second.KeyEntryIDs[1], first.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0]}
 				_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, dbOrder)
 				require.NoError(t, err)
-				for i := 0; i < 4; i++ {
+				seen := make(map[int64]bool, len(dbOrder))
+				for range 64 {
 					c := newDistributorModelKeyRouteContext()
 					state := service.RequestPolicy(c)
 					selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
 					require.Nil(t, selectErr)
 					require.NotNil(t, selected)
-					assert.Equal(t, second.KeyEntryIDs[1], state.KeyRouteEntryID)
+					assert.Contains(t, dbOrder, state.KeyRouteEntryID)
+					seen[state.KeyRouteEntryID] = true
 					require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
-					assert.Equal(t, second.GetKeys()[1], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
 					cacheChannel, cacheErr := model.CacheGetChannel(selected.Id)
 					require.NoError(t, cacheErr)
 					assert.Zero(t, cacheChannel.ChannelInfo.MultiKeyPollingIndex, "exact route selection must not advance the polling cursor")
 				}
+				assert.Greater(t, len(seen), 1, "equal-priority default-weight keys must distribute across the tier rather than locking onto the first entry")
 				require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id = ?", first.KeyEntryIDs[0]).Update("priority", int64(5)).Error)
 				require.NoError(t, model.ReloadChannelCache(t.Context()))
 				c := newDistributorModelKeyRouteContext()
@@ -1013,6 +1022,11 @@ func TestModelKeyRouteKeyPriorityWeight(t *testing.T) {
 		order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
 		require.NoError(t, err)
 		_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, []int64{second.KeyEntryIDs[1], first.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0]})
+		require.NoError(t, err)
+		order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+		require.NoError(t, err)
+		topPriority := int64(10)
+		_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, second.KeyEntryIDs[1], &topPriority, nil)
 		require.NoError(t, err)
 		c := newDistributorModelKeyRouteContext()
 		service.GetChannelConstraints(c).AddPin(filterdto.ChannelPin{ChannelId: second.Id, Source: filterdto.PinSourceToken, Rank: filterdto.PinRankToken})
@@ -1228,9 +1242,16 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 					if !tc.noCustom {
 						order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
 						require.NoError(t, err)
-						_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision,
-							[]int64{second.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1]})
+						affIDs := []int64{second.KeyEntryIDs[1], second.KeyEntryIDs[0], first.KeyEntryIDs[0], first.KeyEntryIDs[1]}
+						_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, affIDs)
 						require.NoError(t, err)
+						for i, entryID := range affIDs {
+							order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+							require.NoError(t, err)
+							priority := int64((len(affIDs) - i) * 10)
+							_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, entryID, &priority, nil)
+							require.NoError(t, err)
+						}
 					}
 					var newKey *model.ChannelKeyEntry
 					if tc.unusable {
@@ -1359,9 +1380,16 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 						// An administrator reorders the same session back to channel A.
 						order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
 						require.NoError(t, err)
-						_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision,
-							[]int64{first.KeyEntryIDs[1], first.KeyEntryIDs[0], second.KeyEntryIDs[0], second.KeyEntryIDs[1]})
+						reordered := []int64{first.KeyEntryIDs[1], first.KeyEntryIDs[0], second.KeyEntryIDs[0], second.KeyEntryIDs[1]}
+						_, err = model.SaveModelKeyRouteOrder("key-route-model", "default", order.Revision, reordered)
 						require.NoError(t, err)
+						for i, entryID := range reordered {
+							order, err = model.GetModelKeyRouteOrder("key-route-model", "default")
+							require.NoError(t, err)
+							priority := int64((len(reordered) - i) * 10)
+							_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, entryID, &priority, nil)
+							require.NoError(t, err)
+						}
 						next := newDistributorModelKeyRouteContext()
 						next.Request.Header.Set("X-Session", t.Name())
 						selected, _, selectErr = service.SelectChannelForRequest(next, "key-route-model", &service.RetryParam{Ctx: next, TokenGroup: "default", ModelName: "key-route-model"})

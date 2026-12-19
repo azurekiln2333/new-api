@@ -357,14 +357,13 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 // selectModelKeyRoute resolves a saved allocation order without redrawing a Key
 // or mutating polling state. Setup still rechecks the selected allocation.
 //
-// A custom plan is ordered by effective Priority descending. Within one Priority
-// tier, each eligible channel holds one draw share and a Key is drawn only from
-// the chosen channel's keys in that tier, weighted by that Key's effective
-// weight. Explicit zero weight stays out of the first draw; when no key in the
-// tier has a positive weight (or every weight equals the same value) the tier
-// keeps the saved position order so an unweighted plan never drifts to another
-// Key. Tried or ineligible entries are removed before each draw; a Key's weight
-// never multiplies its channel's share.
+// A custom plan is ordered by effective Priority descending. Within the highest
+// Priority tier, all eligible positive-weight Keys across all eligible channels
+// participate in a single weighted draw by each Key's effective weight (even
+// when every Key shares the same weight, such as default weight 1). Explicit
+// zero-weight Keys stay out of the weighted draw and are only selected in saved
+// position order once all positive-weight Keys in that tier are exhausted.
+// Tried or ineligible entries are removed before each draw.
 type keyRouteCandidate struct {
 	ref      model.KeyRouteRef
 	channel  *model.Channel
@@ -373,10 +372,10 @@ type keyRouteCandidate struct {
 	order    int
 }
 
-// pickKeyRouteCandidate sorts candidates by effective Priority descending and,
-// when the highest Priority tier has distinct positive Key weights, draws a
-// channel share then a Key inside it by weight. Ties and unweighted tiers keep
-// the saved order (order ascending).
+// pickKeyRouteCandidate sorts candidates by effective Priority descending and
+// draws one Key from the highest Priority tier by effective weight across all
+// positive-weight Keys in that tier. Zero-weight Keys are only used in saved
+// order when no positive-weight Key remains in the tier.
 func pickKeyRouteCandidate(candidates []keyRouteCandidate) keyRouteCandidate {
 	slices.SortStableFunc(candidates, func(a, b keyRouteCandidate) int {
 		if a.priority != b.priority {
@@ -395,62 +394,19 @@ func pickKeyRouteCandidate(candidates []keyRouteCandidate) keyRouteCandidate {
 	if tierSize <= 1 {
 		return chosen
 	}
-	// A tier holds one draw share per eligible channel; the Key is drawn
-	// inside the chosen channel by its own effective weight. A custom plan
-	// carries no saved channel share, so channels split the tier equally.
-	type channelTier struct {
-		channel  int
-		members  []keyRouteCandidate
-		weighted bool
-	}
-	var order []int
-	tiers := make(map[int]*channelTier)
-	for _, candidate := range candidates[:tierSize] {
-		entry, exists := tiers[candidate.channel.Id]
-		if !exists {
-			entry = &channelTier{channel: candidate.channel.Id}
-			tiers[candidate.channel.Id] = entry
-			order = append(order, candidate.channel.Id)
-		}
-		entry.members = append(entry.members, candidate)
-	}
-	weightedKeys := false
-	for _, id := range order {
-		entry := tiers[id]
-		first := entry.members[0].weight
-		for _, member := range entry.members {
-			if member.weight > maxKeyRoutingWeights {
-				continue
-			}
-			if member.weight != first {
-				entry.weighted = true
-			}
-		}
-		if entry.weighted {
-			weightedKeys = true
-		}
-	}
-	if !weightedKeys {
-		return chosen
-	}
-	chosenChannel := order[int(keyRouteDraw(uint64(len(order))))]
-	chosenTier := tiers[chosenChannel]
-	if !chosenTier.weighted {
-		return chosenTier.members[0]
-	}
 	var total uint64
-	for _, member := range chosenTier.members {
-		if member.weight <= maxKeyRoutingWeights {
+	for _, member := range candidates[:tierSize] {
+		if member.weight > 0 && member.weight <= maxKeyRoutingWeights {
 			total += uint64(member.weight)
 		}
 	}
 	if total == 0 {
-		return chosenTier.members[0]
+		return chosen
 	}
 	draw := keyRouteDraw(total)
 	var running uint64
-	for _, member := range chosenTier.members {
-		if member.weight > maxKeyRoutingWeights {
+	for _, member := range candidates[:tierSize] {
+		if member.weight == 0 || member.weight > maxKeyRoutingWeights {
 			continue
 		}
 		running += uint64(member.weight)
@@ -458,7 +414,7 @@ func pickKeyRouteCandidate(candidates []keyRouteCandidate) keyRouteCandidate {
 			return member
 		}
 	}
-	return chosenTier.members[0]
+	return chosen
 }
 
 func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.ChannelFilter, selection *channel429Selection) *model.Channel {

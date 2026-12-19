@@ -443,7 +443,7 @@ func TestChannel429AvoidPinsAffinityAndSavedRoutesKeepTheirPrecedence(t *testing
 					}))
 				}
 				if mode == "saved route" {
-					assert.Equal(t, second.KeyEntryIDs[1], RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and keep the healthy channel's saved Key ordering")
+					assert.Contains(t, second.KeyEntryIDs, RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and pick an eligible Key on the healthy channel")
 				}
 				if affinityKey != "" {
 					bound, found, err := getChannelAffinityCache().Get(affinityKey)
