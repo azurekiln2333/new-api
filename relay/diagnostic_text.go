@@ -18,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -118,7 +117,7 @@ func RunChannelDiagnostic(c *gin.Context, info *relaycommon.RelayInfo, adaptor c
 	}
 	// Passthrough has no browser body to replay. Use only the synthetic DTO,
 	// without system prompt, disabled-field filtering or outbound mutation.
-	if isText && (model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled) {
+	if isText && passthroughTextRequest(info, target) {
 		data, err := common.Marshal(request)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeJsonMarshalFailed, types.ErrOptionWithSkipRetry())
@@ -154,6 +153,9 @@ func RunChannelDiagnostic(c *gin.Context, info *relaycommon.RelayInfo, adaptor c
 		converted, err = adaptor.ConvertClaudeRequest(c, info, req)
 	case *dto.GeminiChatRequest:
 		applyGeminiSystemPrompt(c, info, req)
+		if target == types.RelayFormatOpenAIResponses {
+			return textRequestViaResponses(c, info, adaptor, req)
+		}
 		converted, err = adaptor.ConvertGeminiRequest(c, info, req)
 	case *dto.OpenAIResponsesRequest:
 		converted, err = convertDiagnosticResponses(c, info, adaptor, *req)
@@ -241,7 +243,7 @@ func prepareConvertedTextBody(c *gin.Context, info *relaycommon.RelayInfo, conve
 		return nil, nil, types.NewError(err, code, types.ErrOptionWithSkipRetry())
 	}
 	if filter {
-		data, err = relaycommon.RemoveDisabledFields(data, info.ChannelOtherSettings, info.ChannelSetting.PassThroughBodyEnabled)
+		data, err = relaycommon.RemoveDisabledFieldsWithPassthrough(data, info.ChannelOtherSettings, info.IsTextPassthrough())
 		if err != nil {
 			return nil, nil, newConvertRequestFailedError(c, info, err)
 		}

@@ -23,6 +23,9 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 	if _, ok := requestData["key"]; ok && channel.Key != "" && channel.Key != origin.Key {
 		return true
 	}
+	if channel.SiteType != nil && !equalStringPtr(channel.SiteType, origin.SiteType) {
+		return true
+	}
 	if _, ok := requestData["base_url"]; ok && !equalStringPtr(channel.BaseURL, origin.BaseURL) {
 		return true
 	}
@@ -82,6 +85,7 @@ func channelHasSensitiveChanges(channel *PatchChannel, origin *model.Channel, re
 var channelSensitiveFields = map[string]struct{}{
 	"type":                {},
 	"key":                 {},
+	"site_type":           {},
 	"base_url":            {},
 	"openai_organization": {},
 	"header_override":     {},

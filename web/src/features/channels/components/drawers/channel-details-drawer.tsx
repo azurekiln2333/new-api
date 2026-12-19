@@ -55,6 +55,7 @@ import { ChannelActions } from '../channel-actions'
 import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
+import { ChannelCheckinPanel } from './channel-checkin-panel'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelModelAvailability } from './channel-model-availability'
@@ -210,6 +211,12 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 <ChannelModelAvailability
                   key={props.channel.id}
                   channel={props.channel}
+                />
+              ) : null}
+              {props.open ? (
+                <ChannelCheckinPanel
+                  channel={props.channel}
+                  open={props.open}
                 />
               ) : null}
               {body}

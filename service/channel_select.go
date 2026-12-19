@@ -889,6 +889,8 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					state.KeyRouteEntryID = ref.EntryID
 					state.AddEvent(PolicyEvent{ChannelID: bound.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
 				}
+				// A fixed-channel selection still resolves the group its saved Key
+				// route is declared in, so report that group back to the caller.
 				return bound, boundGroup, nil
 			}
 		}
