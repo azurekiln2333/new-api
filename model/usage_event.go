@@ -300,7 +300,7 @@ func MigrateUsageStatistics(db *gorm.DB) error {
 	}
 	switch db.Dialector.Name() {
 	case "sqlite", "mysql", "postgres":
-		return db.AutoMigrate(&UsageEvent{}, &UsageHour{}, &UsageChannel{}, &UsageChannelModel{})
+		return db.AutoMigrate(&UsageEvent{}, &UsageHour{}, &UsageChannel{}, &UsageChannelModel{}, &UsageEventArchiveHour{}, &UsageEventArchiveState{})
 	default:
 		return ErrUsageEventInvalid
 	}

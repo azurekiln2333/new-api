@@ -1,0 +1,7 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend spec discovery and pre-development checklist"}
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Redis ownership, replay, and node synchronization boundaries"}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Backend quality and test conventions"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace lease ownership and display across layers"}
+{"file":".trellis/tasks/12-08-agent-work-takeover/prd.md","reason":"Inherited parent request, including concurrency audit and production incident contracts"}
+{"file":".trellis/tasks/12-15-logic-audit/prd.md","reason":"R96 concurrent admission/queue audit requirements"}
+{"file":"E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/plan-concurrency-restart-precision.md","reason":"User-approved exact node restart purge and WS idle requirements"}

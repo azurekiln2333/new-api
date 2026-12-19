@@ -42,8 +42,9 @@ export const channelsQueryKeys = {
   // this single sample, so there is no per-card query and no per-card timer.
   // The id set is part of the key so a page change resamples instead of
   // serving another page's numbers.
+  concurrencyFamily: () => [...channelsQueryKeys.all, 'concurrency'] as const,
   concurrency: (ids: number[]) =>
-    [...channelsQueryKeys.all, 'concurrency', ids] as const,
+    [...channelsQueryKeys.concurrencyFamily(), ids] as const,
   pluginCredentials: (id: number) =>
     [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
   /**

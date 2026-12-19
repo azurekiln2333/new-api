@@ -18,16 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Loader2,
-  RefreshCw,
-  Trash2,
-  Power,
-  PowerOff,
   CloudDownload,
   Layers,
+  Loader2,
   Plus,
+  Power,
+  PowerOff,
+  RefreshCw,
+  Trash2,
 } from 'lucide-react'
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -38,6 +38,7 @@ import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -72,6 +73,7 @@ import { useKeyManagerPreferencesStore } from '@/stores/key-manager-preferences-
 import {
   getChannel,
   getAllModels,
+  getKeyConcurrencyGroups,
   getMultiKeyStatus,
   manageMultiKeys,
   setMultiKeyConfiguration,
@@ -117,6 +119,7 @@ import {
 } from '../../lib/model-mapping-validation'
 import { isQuotaConflict, newQuotaOperationId } from '../../lib/quota-operation'
 import type {
+  KeyConcurrencyGroup,
   KeyStatus,
   MultiKeyConfirmAction,
   MultiKeyDedupResult,
@@ -124,6 +127,7 @@ import type {
   MultiKeyModelSyncResult,
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
+import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
@@ -131,6 +135,10 @@ import {
   MultiKeyAppendFields,
   type KeyAppendDraft,
 } from './multi-key-append-fields'
+import {
+  MultiKeyConcurrencyGroups,
+  type ConcurrencyGroupChange,
+} from './multi-key-concurrency-groups'
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import {
   MultiKeyKeyEditor,
@@ -161,7 +169,11 @@ export function MultiKeyManageDialog({
   onOpenChange,
 }: MultiKeyManageDialogProps) {
   const { t, i18n } = useTranslation()
-  const { currentRow, setCurrentRow } = useChannels()
+  const {
+    currentRow,
+    setCurrentRow,
+    refreshChannelConcurrency: { registerProjection },
+  } = useChannels()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // A plugin channel queries the balance of each key.
   const keyBalances =
@@ -171,6 +183,7 @@ export function MultiKeyManageDialog({
   const queryClient = useQueryClient()
   const singleKey = currentRow?.channel_info?.is_multi_key !== true
   const currentUser = useAuthStore((s) => s.auth.user)
+  const sessionId = useAuthStore((s) => s.auth.session?.sid)
   const canOperate = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
@@ -225,6 +238,7 @@ export function MultiKeyManageDialog({
   const confirmOpenerRef = useRef<HTMLElement | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const statusRequest = useRef(0)
+  const statusController = useRef<AbortController | null>(null)
   const editorSession = useRef(0)
 
   const openConfirm = (action: MultiKeyConfirmAction) => {
@@ -267,6 +281,17 @@ export function MultiKeyManageDialog({
   } | null>(null)
   const [isSavingConfiguration, setIsSavingConfiguration] = useState(false)
   const configurationWrite = useRef(false)
+  // A group sample is accepted only for the revision it was read with: a
+  // slower response can never describe a newer Key table; the previous copy
+  // stays visible and is marked stale instead.
+  const [savedGroups, setSavedGroups] = useState<KeyConcurrencyGroup[]>([])
+  const [groupsStale, setGroupsStale] = useState(false)
+  const [concurrencyGroupsOpen, setConcurrencyGroupsOpen] = useState(false)
+  const [isSavingConcurrencyGroup, setIsSavingConcurrencyGroup] =
+    useState(false)
+  const groupsReceivedAt = useRef<number | undefined>(undefined)
+  const groupsRequest = useRef(0)
+  const concurrencyGroupWrite = useRef(false)
   const [configurationErrorField, setConfigurationErrorField] =
     useState<KeyConfigurationField | null>(null)
   const [routingEditor, setRoutingEditor] = useState<{
@@ -360,6 +385,7 @@ export function MultiKeyManageDialog({
     isPerformingAction ||
     isSavingMapping ||
     isSavingConfiguration ||
+    isSavingConcurrencyGroup ||
     isSavingRouting ||
     isSavingAssignment ||
     isSavingQuota ||
@@ -402,6 +428,9 @@ export function MultiKeyManageDialog({
     setIsSavingConfiguration(false)
     configurationWrite.current = false
     setConfigurationErrorField(null)
+    setConcurrencyGroupsOpen(false)
+    setIsSavingConcurrencyGroup(false)
+    concurrencyGroupWrite.current = false
     setRoutingEditor(null)
     setIsSavingRouting(false)
     routingWrite.current = false
@@ -435,65 +464,210 @@ export function MultiKeyManageDialog({
       setKeyEditor(null)
       setIsSavingConfiguration(false)
       configurationWrite.current = false
+      setSavedGroups([])
+      setGroupsStale(false)
+      groupsReceivedAt.current = undefined
       void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
+    } else {
+      setIsLoading(false)
     }
     return () => {
       statusRequest.current += 1
+      statusController.current?.abort()
+      statusController.current = null
       editorSession.current += 1
       mappingRequest.current += 1
+      groupsRequest.current += 1
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, currentRow?.id, singleKey, currentUser?.id, canEditSensitive])
+  }, [
+    open,
+    currentRow?.id,
+    singleKey,
+    currentUser?.id,
+    currentUser?.role,
+    sessionId,
+    canEditSensitive,
+  ])
 
-  const loadKeyStatus = async (
-    page: number = currentPage,
-    size: number = pageSize,
-    status: number | null = singleKey ? null : statusFilter
-  ) => {
-    if (!currentRow) return
-
-    const requestId = ++statusRequest.current
-    setIsLoading(true)
-    setStatusError(null)
-    try {
-      const response = requireServerSuccess(
-        await getMultiKeyStatus(
-          currentRow.id,
-          page,
-          size,
-          status === null ? undefined : status
-        )
-      )
-
-      if (requestId !== statusRequest.current) return
-      if (response.data) {
-        const rows = response.data.keys ?? []
-        setRevision(response.data.revision)
-        setQuotaSupported(
-          response.data.quota_supported ??
-            rows.some((key) => key.quota?.ledger_enabled === true)
-        )
-        setKeys(rows)
-        setTotal(response.data.total || 0)
-        setCurrentPage(response.data.page || 1)
-        setPageSize(response.data.page_size || 10)
-        setTotalPages(response.data.total_pages || 0)
-        setEnabledCount(response.data.enabled_count || 0)
-        setManualDisabledCount(response.data.manual_disabled_count || 0)
-        setAutoDisabledCount(response.data.auto_disabled_count || 0)
-      } else {
-        setStatusError(t('Failed to load key status'))
+  // Groups travel with the Key table revision: a response is accepted only when
+  // its own revision matches the table the operator is looking at. A slower or
+  // failed read keeps the last saved copy and marks it stale.
+  const loadConcurrencyGroups = useCallback(
+    async (
+      channelId: number,
+      tableRevision: number | undefined,
+      stillCurrent: () => boolean
+    ) => {
+      const requestId = ++groupsRequest.current
+      try {
+        const data = await getKeyConcurrencyGroups(channelId)
+        if (
+          requestId !== groupsRequest.current ||
+          !stillCurrent() ||
+          tableRevision == null ||
+          data.revision !== tableRevision
+        ) {
+          return
+        }
+        groupsReceivedAt.current = tableRevision
+        setSavedGroups(data.concurrency_groups ?? [])
+        setGroupsStale(false)
+      } catch {
+        if (requestId === groupsRequest.current && stillCurrent()) {
+          setGroupsStale(true)
+        }
       }
-    } catch (error: unknown) {
-      if (requestId === statusRequest.current) {
-        setStatusError(
-          getServerErrorMessage(error, t('Failed to load key status'))
+    },
+    []
+  )
+
+  // A group sample is shared by the Key list badge, the Key editor selector and
+  // the manager. It is read once per revision, and only when a caller needs it,
+  // so a channel that uses no groups never pays for a second request.
+  // groupsRequest is bumped whenever this dialog closes, so a late response for
+  // a previous channel cannot land in the new one.
+  const ensureConcurrencyGroups = useCallback(
+    (channelId: number, tableRevision: number | undefined) => {
+      if (tableRevision == null || groupsReceivedAt.current === tableRevision) {
+        return
+      }
+      groupsReceivedAt.current = tableRevision
+      void loadConcurrencyGroups(channelId, tableRevision, () => true)
+    },
+    [loadConcurrencyGroups]
+  )
+
+  const loadKeyStatus = useCallback(
+    async (
+      page: number = currentPage,
+      size: number = pageSize,
+      status: number | null = singleKey ? null : statusFilter,
+      options?: { signal?: AbortSignal; propagate?: boolean }
+    ) => {
+      if (!currentRow) {
+        setIsLoading(false)
+        return
+      }
+      const externalSignal = options?.signal
+      const propagate = options?.propagate ?? false
+      externalSignal?.throwIfAborted()
+
+      statusController.current?.abort()
+      const requestController = new AbortController()
+      statusController.current = requestController
+      const abortFromRefresh = () =>
+        requestController.abort(externalSignal?.reason)
+      externalSignal?.addEventListener('abort', abortFromRefresh, {
+        once: true,
+      })
+      if (externalSignal?.aborted) abortFromRefresh()
+
+      const requestId = ++statusRequest.current
+      const editorGeneration = editorSession.current
+      const channelId = currentRow.id
+      const actorId = currentUser?.id
+      const actorRole = currentUser?.role
+      const requestIsCurrent = () => {
+        const auth = useAuthStore.getState().auth
+        return (
+          requestId === statusRequest.current &&
+          editorGeneration === editorSession.current &&
+          currentRow?.id === channelId &&
+          auth.user?.id === actorId &&
+          auth.user?.role === actorRole &&
+          auth.session?.sid === sessionId
         )
       }
-    } finally {
-      if (requestId === statusRequest.current) setIsLoading(false)
-    }
-  }
+      setIsLoading(true)
+      setStatusError(null)
+      try {
+        const response = requireServerSuccess(
+          await getMultiKeyStatus(
+            channelId,
+            page,
+            size,
+            status === null ? undefined : status,
+            requestController.signal
+          )
+        )
+
+        requestController.signal.throwIfAborted()
+        if (!requestIsCurrent()) {
+          if (propagate) throw new DOMException('Aborted', 'AbortError')
+          return
+        }
+        if (response.data) {
+          const rows = response.data.keys ?? []
+          setRevision(response.data.revision)
+          setQuotaSupported(
+            response.data.quota_supported ??
+              rows.some((key) => key.quota?.ledger_enabled === true)
+          )
+          setKeys(rows)
+          setTotal(response.data.total || 0)
+          setCurrentPage(response.data.page || 1)
+          setPageSize(response.data.page_size || 10)
+          setTotalPages(response.data.total_pages || 0)
+          setEnabledCount(response.data.enabled_count || 0)
+          setManualDisabledCount(response.data.manual_disabled_count || 0)
+          setAutoDisabledCount(response.data.auto_disabled_count || 0)
+          // Only a Key that already belongs to a group needs its name and live
+          // sample for the list badge; the manager and the editor load on open.
+          if (rows.some((key) => key.concurrency_group_id)) {
+            ensureConcurrencyGroups(channelId, response.data.revision)
+          }
+        } else {
+          throw new Error(t('Failed to load key status'))
+        }
+      } catch (error: unknown) {
+        if (!requestController.signal.aborted && requestIsCurrent()) {
+          setStatusError(
+            getServerErrorMessage(error, t('Failed to load key status'))
+          )
+        }
+        if (!requestController.signal.aborted && propagate) throw error
+      } finally {
+        externalSignal?.removeEventListener('abort', abortFromRefresh)
+        if (statusController.current === requestController) {
+          statusController.current = null
+        }
+        if (!requestController.signal.aborted && requestIsCurrent()) {
+          setIsLoading(false)
+        }
+      }
+    },
+    [
+      currentRow,
+      currentPage,
+      pageSize,
+      singleKey,
+      statusFilter,
+      currentUser?.id,
+      currentUser?.role,
+      sessionId,
+      t,
+      ensureConcurrencyGroups,
+    ]
+  )
+  useEffect(() => {
+    if (!open || !currentRow) return
+    return registerProjection((signal) =>
+      loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter, {
+        signal,
+        propagate: true,
+      })
+    )
+  }, [
+    open,
+    currentRow,
+    registerProjection,
+    loadKeyStatus,
+    currentPage,
+    pageSize,
+    singleKey,
+    statusFilter,
+  ])
 
   const reloadAfterConflict = async () => {
     setKeyEditor(null)
@@ -504,8 +678,71 @@ export function MultiKeyManageDialog({
     setUserEditor(null)
     setQuotaEditor(null)
     setResetQuotaTarget(null)
+    setConcurrencyGroupsOpen(false)
     await loadKeyStatus()
     toast.error(t('Channel key configuration changed, reload and retry'))
+  }
+
+  // Every group write runs inside the server's Key-entry CAS transaction. A
+  // stale revision reloads the authoritative list and closes the manager so
+  // the operator never edits a group ID that no longer exists.
+  const saveGroupChange = async (
+    change: ConcurrencyGroupChange
+  ): Promise<boolean> => {
+    if (
+      !open ||
+      !currentRow ||
+      !canEditSensitive ||
+      revision == null ||
+      concurrencyGroupWrite.current ||
+      isLoading ||
+      statusError
+    ) {
+      return false
+    }
+    const session = editorSession.current
+    concurrencyGroupWrite.current = true
+    setIsSavingConcurrencyGroup(true)
+    try {
+      const response = await manageMultiKeys({
+        channel_id: currentRow.id,
+        action: change.action,
+        expected_revision: revision,
+        ...(change.group_id !== undefined ? { group_id: change.group_id } : {}),
+        ...(change.name !== undefined ? { name: change.name } : {}),
+        ...(change.max_concurrent_requests !== undefined
+          ? { max_concurrent_requests: change.max_concurrent_requests }
+          : {}),
+        ...(change.confirm_assigned ? { confirm_assigned: true } : {}),
+      })
+      if (session !== editorSession.current) return false
+      if (isQuotaConflict(response)) {
+        setConcurrencyGroupsOpen(false)
+        await reloadAfterConflict()
+        return false
+      }
+      if (!response.success) {
+        handleServerError(response, t('Operation failed'))
+        return false
+      }
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      await loadKeyStatus()
+      return true
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return false
+      if (isQuotaConflict(error)) {
+        setConcurrencyGroupsOpen(false)
+        await reloadAfterConflict()
+      } else {
+        handleServerError(error, t('Operation failed'))
+      }
+      return false
+    } finally {
+      if (session === editorSession.current) {
+        concurrencyGroupWrite.current = false
+        setIsSavingConcurrencyGroup(false)
+      }
+    }
   }
 
   const handleStatusFilterChange = (value: string) => {
@@ -1602,6 +1839,39 @@ export function MultiKeyManageDialog({
       </>
     )
 
+  const renderConcurrencyGroupsDialog = () => (
+    <MultiKeyConcurrencyGroups
+      open={
+        open &&
+        canEditSensitive &&
+        concurrencyGroupsOpen &&
+        currentRow.channel_info?.is_multi_key === true
+      }
+      groups={savedGroups}
+      canEdit={
+        canEditSensitive &&
+        revision != null &&
+        !isLoading &&
+        !statusError &&
+        !mutationInProgress
+      }
+      busy={isSavingConcurrencyGroup}
+      stale={groupsStale}
+      onOpenChange={(next) => {
+        if (!next && isSavingConcurrencyGroup) return
+        setConcurrencyGroupsOpen(next)
+        if (next) ensureConcurrencyGroups(currentRow.id, revision)
+      }}
+      onSave={saveGroupChange}
+      onRefresh={() => {
+        if (revision != null) {
+          groupsReceivedAt.current = undefined
+          ensureConcurrencyGroups(currentRow.id, revision)
+        }
+      }}
+    />
+  )
+
   const renderKeyEditorDialog = () => (
     <Dialog
       open={
@@ -1657,6 +1927,15 @@ export function MultiKeyManageDialog({
             channelModelMapping={currentRow.model_mapping ?? ''}
             keyStatus={keyEditor.keyStatus}
             initialModels={keyEditor.models}
+            concurrencyGroups={savedGroups}
+            onManageConcurrencyGroups={
+              canEditSensitive && !mutationInProgress
+                ? () => {
+                    ensureConcurrencyGroups(currentRow.id, revision)
+                    setConcurrencyGroupsOpen(true)
+                  }
+                : undefined
+            }
             isSaving={
               isSavingConfiguration ||
               isSavingMapping ||
@@ -1742,10 +2021,33 @@ export function MultiKeyManageDialog({
     }
     const singleKeyContent = (
       <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
+        <div className='flex flex-wrap justify-end'>
+          <ChannelConcurrencyRefreshButton />
+        </div>
         <div className='grid gap-1'>
           <Label>{t('Key ID')}</Label>
           <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
         </div>
+        {(() => {
+          const group = savedGroups.find(
+            (item) => item.id === singleKeyStatus.concurrency_group_id
+          )
+          if (!singleKeyStatus.concurrency_group_id) return null
+          return (
+            <div className='grid gap-1'>
+              <Label>{t('Concurrency group')}</Label>
+              <div className='flex items-center gap-2'>
+                <Badge variant='secondary'>
+                  {group
+                    ? group.name
+                    : `#${singleKeyStatus.concurrency_group_id}`}
+                  {group &&
+                    ` · ${formatNumber(group.current, locale)} / ${formatNumber(group.max_concurrent_requests, locale)} · ${group.scope === 'cluster' ? t('Cluster') : t('Instance')}`}
+                </Badge>
+              </div>
+            </div>
+          )
+        })()}
         <div className='grid gap-2'>
           <Label>{t('Name')}</Label>
           <div className='flex items-center gap-2'>
@@ -1905,6 +2207,7 @@ export function MultiKeyManageDialog({
             {singleKeyContent}
           </Dialog>
         )}
+        {renderConcurrencyGroupsDialog()}
         {renderKeyEditorDialog()}
         <Dialog
           open={
@@ -2030,6 +2333,7 @@ export function MultiKeyManageDialog({
             </Select>
 
             <div className='flex flex-wrap items-center gap-2'>
+              <ChannelConcurrencyRefreshButton />
               {canAppend && (
                 <Button
                   variant='outline'
@@ -2064,6 +2368,33 @@ export function MultiKeyManageDialog({
                   {t('Batch Add')}
                 </Button>
               )}
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => {
+                  ensureConcurrencyGroups(currentRow.id, revision)
+                  setConcurrencyGroupsOpen(true)
+                }}
+                disabled={
+                  isLoading ||
+                  !canEditSensitive ||
+                  revision == null ||
+                  !!statusError ||
+                  mutationInProgress ||
+                  currentRow.channel_info?.is_multi_key !== true
+                }
+                title={
+                  canEditSensitive
+                    ? t(
+                        'Share one concurrency limit between named groups of Keys'
+                      )
+                    : t('No permission to perform this action')
+                }
+              >
+                <Layers className='mr-2 h-4 w-4' />
+                {t('Concurrency groups')}
+              </Button>
+
               <Button
                 variant='outline'
                 size='sm'
@@ -2316,6 +2647,7 @@ export function MultiKeyManageDialog({
             {!modelsEditor && !keyEditor && mappingEditorContent}
           </Dialog>
 
+          {renderConcurrencyGroupsDialog()}
           {renderKeyEditorDialog()}
           <Dialog
             open={
@@ -2466,7 +2798,7 @@ export function MultiKeyManageDialog({
             {!isLoading && !statusError && keys.length > 0 && (
               <StaticDataTable
                 className='overflow-visible rounded-none border-0'
-                tableClassName='min-w-[1040px]'
+                tableClassName='min-w-[1200px]'
                 tableProps={{ withContainer: false }}
                 data={keys}
                 getRowKey={(key) => key.id ?? key.index}
@@ -2541,6 +2873,48 @@ export function MultiKeyManageDialog({
                         {key.remark || '-'}
                       </span>
                     ),
+                  },
+                  {
+                    id: 'concurrency-group',
+                    header: t('Concurrency group'),
+                    className: `${stickyHeadClassName} min-w-[160px]`,
+                    cellClassName: 'text-xs',
+                    cell: (key) => {
+                      if (!key.concurrency_group_id) {
+                        return <span className='text-muted-foreground'>-</span>
+                      }
+                      const group = savedGroups.find(
+                        (item) => item.id === key.concurrency_group_id
+                      )
+                      if (!group) {
+                        return (
+                          <Badge variant='outline'>
+                            #{key.concurrency_group_id}
+                          </Badge>
+                        )
+                      }
+                      return (
+                        <Badge
+                          variant='secondary'
+                          title={`${group.name} · ${formatNumber(group.current, locale)} / ${formatNumber(group.max_concurrent_requests, locale)} · ${group.scope === 'cluster' ? t('Cluster') : t('Instance')}`}
+                          className='max-w-56 gap-1'
+                        >
+                          <span className='truncate'>{group.name}</span>
+                          <span className='font-mono tabular-nums'>
+                            {formatNumber(group.current, locale)} /
+                            {formatNumber(
+                              group.max_concurrent_requests,
+                              locale
+                            )}
+                          </span>
+                          <span className='text-muted-foreground'>
+                            {group.scope === 'cluster'
+                              ? t('Cluster')
+                              : t('Instance')}
+                          </span>
+                        </Badge>
+                      )
+                    },
                   },
                   {
                     id: 'priority',
