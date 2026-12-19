@@ -37,7 +37,6 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatBytes, formatNumber, formatTimestamp } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -108,8 +107,7 @@ export function RequestContentDialog(props: {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const viewerSession = useAuthStore((state) => state.auth.session?.sid)
-  const canRead =
-    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const canRead = hasPermission(user, 'log', 'read')
   const viewerKey = [
     user?.id,
     user?.role,

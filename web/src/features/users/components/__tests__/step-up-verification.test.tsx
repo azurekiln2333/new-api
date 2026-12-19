@@ -28,7 +28,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { AUTH_REQUEST_TIMEOUT_MS } from '@/lib/auth-session'
@@ -63,6 +63,39 @@ function mockVerification(scope: string, proofToken: string) {
             methods: [{ method: '2fa', available: true }],
             oauth_providers: [],
             password_encryption_enabled: false,
+          },
+        },
+      }
+    }
+    if (url === '/api/user/roles') {
+      // The drawer lists assignable tiers from the server role catalog.
+      return {
+        data: {
+          success: true,
+          data: {
+            roles: [
+              {
+                role: 1,
+                level: 'user',
+                key: 'common_user',
+                name: 'Common User',
+                rank: 10,
+                builtin: true,
+                assignable: true,
+              },
+              {
+                role: 90,
+                level: 'admin',
+                key: 'senior_admin',
+                name: 'Senior Admin',
+                rank: 30,
+                builtin: true,
+                assignable: true,
+              },
+            ],
+            resources: [],
+            grants: {},
+            sensitive_actions: [],
           },
         },
       }
@@ -117,6 +150,16 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+})
+
+// Row actions and drawers gate on the signed-in operator's role and capability
+// matrix; these flows are driven by a Root administrator.
+beforeEach(() => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root-operator',
+    role: 100,
+  })
 })
 
 it('deleting a user sends the request only with a single-use proof for that user', async () => {
@@ -356,7 +399,9 @@ it('creating an administrator waits for a proof bound to the granted role', asyn
     'Fixture-Password-123!'
   )
   await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
-  await userEvent.click(await screen.findByRole('option', { name: /^Admin$/ }))
+  await userEvent.click(
+    await screen.findByRole('option', { name: /Senior Admin$/ })
+  )
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await screen.findByLabelText('Authenticator code or backup code')
   expect(post).not.toHaveBeenCalled()
@@ -364,7 +409,7 @@ it('creating an administrator waits for a proof bound to the granted role', asyn
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/user/',
-      expect.objectContaining({ role: 10, username: 'new-admin' }),
+      expect.objectContaining({ role: 90, username: 'new-admin' }),
       expect.objectContaining({
         headers: { 'X-Security-Proof': 'create-admin-proof' },
         singleUseAuthorization: true,
@@ -375,7 +420,7 @@ it('creating an administrator waits for a proof bound to the granted role', asyn
     '/api/verify',
     expect.objectContaining({
       scope: 'admin.user.create',
-      context: { role: 10 },
+      context: { role: 90 },
     }),
     expect.anything()
   )

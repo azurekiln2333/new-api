@@ -1,6 +1,9 @@
 package authz
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // ActionDefinition describes a single action exposed by a resource. DefaultRoles
 // lists the role keys that receive this action as part of their baseline grants.
@@ -35,6 +38,10 @@ func Catalog() []ResourceDefinition {
 			Actions:  append([]ActionDefinition(nil), resource.Actions...),
 		})
 	}
+	order := []string{ResourceChannel, ResourceUpstreamAccount, ResourceAccountKey, ResourceModel, ResourcePricing, ResourceProxy, ResourceUserAdmin, ResourceAPIToken, ResourceRedemption, ResourceInvitation, ResourceSubscription, ResourceLog, ResourceAudit, ResourceRequestPlugin, ResourceTaskPlugin, ResourceContent, ResourceInstance, ResourceSystemSetting, ResourceSecretRotation, ResourceAdminRole}
+	slices.SortStableFunc(result, func(a, b ResourceDefinition) int {
+		return cmp.Compare(slices.Index(order, a.Resource), slices.Index(order, b.Resource))
+	})
 	return result
 }
 

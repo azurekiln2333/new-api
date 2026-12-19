@@ -173,9 +173,7 @@ func snapshotAuditLog(c *gin.Context, entry AuditLog) (context.Context, AuditLog
 	if entry.EventId == "" {
 		entry.EventId = common.NewRequestId()
 	}
-	switch entry.ActorRole {
-	case common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser:
-	default:
+	if entry.ActorRole != common.RoleGuestUser && !common.IsAdminRole(entry.ActorRole) && entry.ActorRole != common.RoleCommonUser {
 		logger.LogError(ctx, common.LogText("audit actor role unavailable (request_id=%s, actor_role=%d)", entry.RequestId, entry.ActorRole))
 		entry.ActorRole = 0 // Unknown actors remain visible to root only.
 	}
@@ -291,7 +289,7 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 		})))
 	}
 	if viewerRole < common.RoleRootUser {
-		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+		query = query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 	}
 	if filter.UserId > 0 {
 		query = query.Where("user_id = ?", filter.UserId)
@@ -331,7 +329,7 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 	visibility := logOtherVisibilityUser
 	if !filter.SelfView && viewerRole >= common.RoleRootUser {
 		visibility = logOtherVisibilityRoot
-	} else if !filter.SelfView && viewerRole >= common.RoleAdminUser {
+	} else if !filter.SelfView && common.IsAdminRole(viewerRole) {
 		visibility = logOtherVisibilityAdmin
 	}
 	for _, entry := range logs {
@@ -377,7 +375,7 @@ func GetUserAccessTokenStatus(userId int) (*UserAccessTokenStatus, error) {
 	query := LOG_DB.Select("created_at", "ip").
 		Where("user_id = ? AND token_ref = ? AND category = ? AND event_id <> ?", userId, status.TokenRef, AuditCategoryAccessToken, AuditChainCheckpointEventId)
 	if user.Role < common.RoleRootUser {
-		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+		query = query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 	}
 	err := query.Order("created_at DESC").Order("event_id DESC").Take(&latest).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

@@ -21,7 +21,7 @@ import type { TFunction } from 'i18next'
 import { loginMethodLabel } from '@/features/security/components/login-session-utils'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import dayjs from '@/lib/dayjs'
-import { ROLE } from '@/lib/roles'
+import { ROLE, normalizeRole } from '@/lib/roles'
 
 import { renderAuditContent } from '../../lib/format'
 import { buildQuotaAuditOperation } from '../../lib/quota-audit-operation'
@@ -31,6 +31,9 @@ import type { AuditLog } from '../api'
 const AUDIT_ROLE_NAMES: Record<number, string> = {
   [ROLE.GUEST]: 'guest',
   [ROLE.USER]: 'user',
+  [ROLE.AUDITOR]: 'auditor',
+  [ROLE.SUPPORT]: 'support',
+  [ROLE.CHANNEL_OPERATOR]: 'channel operator',
   [ROLE.ADMIN]: 'admin',
   [ROLE.SUPER_ADMIN]: 'root',
 }
@@ -431,9 +434,9 @@ export function buildAuditDetails(
   }
   if (
     typeof summaryParams.role === 'number' &&
-    [0, 1, 10, 100].includes(summaryParams.role)
+    normalizeRole(summaryParams.role) in AUDIT_ROLE_NAMES
   ) {
-    summaryParams.role = AUDIT_ROLE_NAMES[summaryParams.role]
+    summaryParams.role = AUDIT_ROLE_NAMES[normalizeRole(summaryParams.role)]
   }
 
   let fallback = t('Operation audit')
@@ -470,8 +473,12 @@ export function buildAuditDetails(
     actor = actorName ? `${actorName} (ID: ${actorId})` : `ID: ${actorId}`
   }
   let actorRole = ''
-  if ([1, 10, 100].includes(entry.actor_role)) {
-    actorRole = AUDIT_ROLE_NAMES[entry.actor_role]
+  if (
+    typeof entry.actor_role === 'number' &&
+    entry.actor_role !== ROLE.GUEST &&
+    normalizeRole(entry.actor_role) in AUDIT_ROLE_NAMES
+  ) {
+    actorRole = AUDIT_ROLE_NAMES[normalizeRole(entry.actor_role)]
   }
   const authMethod =
     entry.auth_method ||
@@ -522,9 +529,9 @@ export function buildAuditDetails(
   }
   if (
     typeof params.role === 'number' &&
-    [0, 1, 10, 100].includes(params.role)
+    normalizeRole(params.role) in AUDIT_ROLE_NAMES
   ) {
-    params.role = AUDIT_ROLE_NAMES[params.role]
+    params.role = AUDIT_ROLE_NAMES[normalizeRole(params.role)]
   }
   if (typeof params.method === 'string') {
     params.method = loginMethodLabel(params.method, t)

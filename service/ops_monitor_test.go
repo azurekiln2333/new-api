@@ -238,7 +238,12 @@ func TestOpsErrorTotalsIncludeEveryGroupBeyondFirstPage(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	totals := readOpsWindowTotals(ctx, f.now-60, f.now)
+	// The monitor stamps occurrences with the wall clock, so the window is
+	// read against the clock at read time. Reusing the fixture's f.now fails
+	// whenever the insertion loop crosses a second boundary: the first rows
+	// stay inside the window and the later ones land one second past it.
+	end := time.Now().Unix()
+	totals := readOpsWindowTotals(ctx, end-60, end)
 	assert.EqualValues(t, groups, totals.ErrorCount, "the total must not be limited to the first page of groups")
 
 	dashboard := BuildOpsDashboard(ctx, 300)
@@ -249,7 +254,7 @@ func TestOpsErrorTotalsIncludeEveryGroupBeyondFirstPage(t *testing.T) {
 	}
 
 	rule := model.OpsAlertRule{Kind: model.OpsAlertRuleKindErrorRate, Threshold: 1, WindowSeconds: 300}
-	observed, valid, _ := EvaluateOpsAlertRule(ctx, rule, f.now)
+	observed, valid, _ := EvaluateOpsAlertRule(ctx, rule, end)
 	require.True(t, valid)
 	assert.InDelta(t, 100.0*float64(groups)/float64(groups+1), observed, 0.001, "the alert and dashboard must agree on the failure count")
 }

@@ -18,7 +18,7 @@ import (
 // use an administrator's compact correlation evidence through another mount.
 func GetRequestErrorMonitorGroups(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if _, ok := middleware.GetSessionAuthIdentity(c); !ok || c.GetInt("role") < common.RoleAdminUser || c.GetBool("use_access_token") {
+	if _, ok := middleware.GetSessionAuthIdentity(c); !ok || !common.IsAdminRole(c.GetInt("role")) || c.GetBool("use_access_token") {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
@@ -43,7 +43,7 @@ func GetRequestErrorMonitorGroups(c *gin.Context) {
 
 func GetRequestErrorMonitorSamples(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if _, ok := middleware.GetSessionAuthIdentity(c); !ok || c.GetInt("role") < common.RoleAdminUser || c.GetBool("use_access_token") {
+	if _, ok := middleware.GetSessionAuthIdentity(c); !ok || !common.IsAdminRole(c.GetInt("role")) || c.GetBool("use_access_token") {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
