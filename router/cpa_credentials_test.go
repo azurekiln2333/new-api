@@ -28,8 +28,10 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	sqlmysql "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -267,11 +269,16 @@ func (fixture *cpaFixture) proof(t *testing.T, operation service.VerificationOpe
 	require.NoError(t, common.Unmarshal(methods.Body.Bytes(), &available))
 	require.True(t, available.Success, methods.Body.String())
 	require.Equal(t, operation.Scope, available.Data.Scope)
-	require.Contains(t, available.Data.Methods, service.VerificationMethodOption{Method: service.VerificationMethodPassword, Available: true})
-	response := fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{
-		Scope: operation.Scope, Context: operation.Context, Method: service.VerificationMethodPassword,
-		Password: "synthetic-cpa-root-password!",
-	})
+	input := service.VerificationInput{Scope: operation.Scope, Context: operation.Context}
+	if len(available.Data.Methods) == 1 && available.Data.Methods[0].Method == service.VerificationMethodSession {
+		require.True(t, available.Data.Methods[0].Available)
+		input.Method = service.VerificationMethodSession
+	} else {
+		require.Contains(t, available.Data.Methods, service.VerificationMethodOption{Method: service.VerificationMethodPassword, Available: true})
+		input.Method = service.VerificationMethodPassword
+		input.Password = "synthetic-cpa-root-password!"
+	}
+	response := fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", input)
 	var result struct {
 		Success bool                  `json:"success"`
 		Data    service.SecurityProof `json:"data"`
@@ -301,7 +308,7 @@ func saveCPASettings(t *testing.T, fixture *cpaFixture, baseURL, managementKey s
 	current, err := model.GetCPASettings(t.Context())
 	require.NoError(t, err)
 	input := model.CPASettingsUpdate{BaseURL: baseURL, ManagementKey: managementKey, Revision: current.Revision}
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -312,11 +319,211 @@ func saveCPASettings(t *testing.T, fixture *cpaFixture, baseURL, managementKey s
 	return result.Data
 }
 
+func TestR90RoutineWritesDoNotSpendCriticalBuckets(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			previousRDB := common.RDB
+			previousNum, previousDuration := common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+			t.Cleanup(func() {
+				common.RDB = previousRDB
+				common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousNum, previousDuration
+			})
+			common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 1, 71
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				common.RDB = client
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			}
+			fixture.engine = gin.New()
+			require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+			SetApiRouter(fixture.engine)
+			ip := fmt.Sprintf("198.19.6.%d", panelRateLimitTestIPs.Add(1))
+			// Spend the entire panel allowance first. Routine requests must still
+			// reach their existing validation instead of an unrelated 429.
+			panelRateLimitRequest(fixture.engine, http.MethodGet, "/api/ratio_config", ip, "")
+			require.Equal(t, http.StatusTooManyRequests, panelRateLimitRequest(fixture.engine, http.MethodGet, "/api/ratio_config", ip, "").Code)
+			created := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/", ip, fixture.browser,
+				`{"name":"R90 account","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-r90-account-token"}}`)
+			require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+			var account struct {
+				Data struct {
+					ID int `json:"id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(created.Body.Bytes(), &account))
+			require.Positive(t, account.Data.ID, created.Body.String())
+			for attempt := range 30 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPut, fmt.Sprintf("/api/account/%d", account.Data.ID), ip, fixture.browser, fmt.Sprintf(`{"notes":"save %d"}`, attempt))
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`)
+			}
+			for _, route := range []struct{ method, path string }{
+				{http.MethodPost, "/api/account/"}, {http.MethodPut, "/api/account/1"},
+				{http.MethodPost, "/api/account/import"}, {http.MethodPost, "/api/account/import/credentials"},
+				{http.MethodPost, "/api/account/batch/clear-error"}, {http.MethodPost, "/api/account/batch/update-credentials"},
+				{http.MethodPost, "/api/account/batch/refresh-usage"}, {http.MethodPost, "/api/account/1/usage"}, {http.MethodPost, "/api/account/1/test"},
+				{http.MethodPut, "/api/cpa/settings"}, {http.MethodPost, "/api/cpa/test"},
+				{http.MethodPost, "/api/cpa/credentials/import"}, {http.MethodPost, "/api/cpa/credentials/row/usage"},
+				{http.MethodPost, "/api/cpa/sources"}, {http.MethodPut, "/api/cpa/sources/1"},
+				{http.MethodPost, "/api/cpa/sources/test"}, {http.MethodPost, "/api/cpa/sources/1/credentials/row/usage"},
+				{http.MethodPost, "/api/verify"},
+				{http.MethodPost, "/api/user/passkey/verify/begin"}, {http.MethodPost, "/api/user/passkey/verify/finish"},
+			} {
+				for range 3 {
+					response := accountOAuthRateLimitRequest(fixture.engine, route.method, route.path, ip, fixture.browser, `{`)
+					require.NotEqual(t, http.StatusTooManyRequests, response.Code, route.path+": "+response.Body.String())
+					require.Contains(t, []int{http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable}, response.Code, route.path+": "+response.Body.String())
+				}
+			}
+			// Console administrators and root are exempt from every bucket (P0
+			// red line): destructive console actions also never return 429.
+			for _, route := range []struct{ method, path string }{
+				{http.MethodDelete, "/api/account/1"}, {http.MethodPost, "/api/account/batch/delete"},
+				{http.MethodGet, "/api/account/export"}, {http.MethodGet, "/api/account/export/credentials"},
+				{http.MethodDelete, "/api/cpa/sources/1"},
+			} {
+				response := accountOAuthRateLimitRequest(fixture.engine, route.method, route.path, ip, fixture.browser, `{}`)
+				assert.NotEqual(t, http.StatusTooManyRequests, response.Code, route.path+": "+response.Body.String())
+			}
+		})
+	}
+}
+
+func TestR90VerifySuccessAndFactorRejectionThroughRouter(t *testing.T) {
+	fixture := newCPAFixture(t)
+	previousNum, previousDuration := common.CriticalRateLimitNum, common.CriticalRateLimitDuration
+	t.Cleanup(func() { common.CriticalRateLimitNum, common.CriticalRateLimitDuration = previousNum, previousDuration })
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 71
+	fixture.engine = gin.New()
+	require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+	SetApiRouter(fixture.engine)
+	ip := fmt.Sprintf("198.19.7.%d", panelRateLimitTestIPs.Add(1))
+	const valid = `{"method":"password","scope":"audit.clear","password":"synthetic-cpa-root-password!"}`
+	const rejected = `{"method":"password","scope":"audit.clear","password":"wrong-password"}`
+	// Signed-in console administrators and root are exempt from rate limits
+	// (P0 red line): successful proofs and rejected factor attempts alike.
+	for range 30 {
+		response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, valid)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), `"success":true`)
+	}
+	for range 2 {
+		response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, rejected)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), "SECURITY_VERIFICATION_FAILED")
+	}
+	response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ip, fixture.browser, valid)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func TestR90VerifyRoleBranchesThroughRouter(t *testing.T) {
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			fixture := newCPAFixture(t)
+			previousNum, previousDuration, previousRDB := common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RDB
+			t.Cleanup(func() {
+				common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RDB = previousNum, previousDuration, previousRDB
+			})
+			common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 73
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				common.RDB = client
+				t.Cleanup(func() { assert.NoError(t, client.Close()) })
+			}
+			fixture.engine = gin.New()
+			require.NoError(t, fixture.engine.SetTrustedProxies(nil))
+			SetApiRouter(fixture.engine)
+			password, err := common.Password2Hash("synthetic-role-password!")
+			require.NoError(t, err)
+			createSession := func(username string, role int) string {
+				user := &model.User{Username: username, Password: password, Role: role, Status: common.UserStatusEnabled,
+					Group: "default", AuthVersion: 1, AffCode: username}
+				require.NoError(t, fixture.database.Create(user).Error)
+				bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", username+"-session")
+				require.NoError(t, err)
+				return bundle.AccessToken
+			}
+			adminBrowser := createSession("r90-rate-admin", common.RoleAdminUser)
+			ordinaryBrowser := createSession("r90-rate-ordinary", common.RoleCommonUser)
+			const valid = `{"method":"password","scope":"account.password.change","password":"synthetic-role-password!"}`
+			const validRoot = `{"method":"password","scope":"audit.clear","password":"synthetic-cpa-root-password!"}`
+			const rejectedAdmin = `{"method":"password","scope":"admin.user.manage","context":{"user_id":1,"action":"promote"},"password":"wrong-password"}`
+			const rejectedOrdinary = `{"method":"password","scope":"account.password.change","password":"wrong-password"}`
+
+			// Root and signed-in administrators are exempt from every console
+			// rate limit (P0 red line): successful and rejected factors alike.
+			rootIP := fmt.Sprintf("198.19.8.%d", panelRateLimitTestIPs.Add(1))
+			for range 20 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", rootIP, fixture.browser, validRoot)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`)
+			}
+			for range 5 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", rootIP, fixture.browser, `{"method":"password","scope":"audit.clear","password":"wrong-password"}`)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), "SECURITY_VERIFICATION_FAILED")
+			}
+			adminIP := fmt.Sprintf("198.19.8.%d", panelRateLimitTestIPs.Add(1))
+			for range 5 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", adminIP, adminBrowser, rejectedAdmin)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), "SECURITY_VERIFICATION_FAILED")
+			}
+			for range 20 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", adminIP, adminBrowser, valid)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`)
+			}
+
+			// An ordinary user's successful factor never counts against the
+			// critical allowance; real failed factors from the controller do.
+			ordinaryIP := fmt.Sprintf("198.19.8.%d", panelRateLimitTestIPs.Add(1))
+			for range 30 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ordinaryIP, ordinaryBrowser, valid)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"success":true`)
+			}
+			for range 3 {
+				response := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ordinaryIP, ordinaryBrowser, rejectedOrdinary)
+				if response.Code == http.StatusTooManyRequests {
+					assert.Equal(t, "73", response.Header().Get("Retry-After"))
+					break
+				}
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), "SECURITY_VERIFICATION_FAILED")
+			}
+			limited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", ordinaryIP, ordinaryBrowser, valid)
+			require.Equal(t, http.StatusTooManyRequests, limited.Code, limited.Body.String())
+			assert.Equal(t, "73", limited.Header().Get("Retry-After"))
+
+			// Locking the verification bucket must not block ordinary routes,
+			// including the signed-in administrator's unrelated verification.
+			otherIP := fmt.Sprintf("198.19.8.%d", panelRateLimitTestIPs.Add(1))
+			other := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/verify", otherIP, adminBrowser, valid)
+			require.Equal(t, http.StatusOK, other.Code, other.Body.String())
+			require.Contains(t, other.Body.String(), `"success":true`)
+			// An unrelated guard route from the locked IP still reaches its own
+			// handler instead of the verification limiter's 429.
+			ordinary := accountOAuthRateLimitRequest(fixture.engine, http.MethodGet, "/api/cpa/settings", ordinaryIP, ordinaryBrowser, "")
+			require.Equal(t, http.StatusForbidden, ordinary.Code, ordinary.Body.String())
+			assert.NotEqual(t, http.StatusTooManyRequests, ordinary.Code)
+			page := accountOAuthRateLimitRequest(fixture.engine, http.MethodGet, "/api/user/self", ordinaryIP, ordinaryBrowser, "")
+			require.Equal(t, http.StatusOK, page.Code, page.Body.String())
+			assert.NotEqual(t, http.StatusTooManyRequests, page.Code)
+		})
+	}
+}
+
 func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	fixture := newCPAFixture(t)
 	const syntheticKey = "synthetic-cpa-management-key-not-for-production"
 	input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: syntheticKey}
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result struct {
 		Success bool              `json:"success"`
@@ -332,7 +539,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
 	var stored model.Option
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(&model.Option{Key: "cpa.management_key"}).Take(&stored).Error)
-	require.True(t, strings.HasPrefix(stored.Value, "v1:"))
+	require.True(t, strings.HasPrefix(stored.Value, "v2:"))
 	opened, err := common.OpenSecret(stored.Value, "options/cpa.management_key")
 	require.NoError(t, err)
 	assert.Equal(t, syntheticKey, string(opened))
@@ -396,7 +603,7 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 	require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).Where(&model.Option{Key: stored.Key}).Take(&retained).Error)
 	assert.Equal(t, stored.Value, retained.Value, "blank is not a re-encryption or circuit reset")
 	input.ClearKey, input.Revision = true, result.Data.Revision
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	assert.False(t, result.Data.KeyConfigured)
@@ -426,7 +633,11 @@ func TestCPASettingsSecretStorageAndOrdinaryOptionsIsolation(t *testing.T) {
 		require.NoError(t, common.UnmarshalJsonStr(mutations[index].ParamsJson, &params))
 		assert.Equal(t, "cpa", params.Key)
 		assert.Equal(t, action, params.KeyAction)
-		assert.Equal(t, "session", params.Method)
+		if action == "keep" {
+			assert.Equal(t, "session", params.Method)
+		} else {
+			assert.Equal(t, service.VerificationMethodPassword, params.Method)
+		}
 	}
 }
 
@@ -478,10 +689,15 @@ func TestCPASettingsRequireRootBrowserAndScopedSingleUseProof(t *testing.T) {
 		}
 	}
 	assert.Zero(t, upstreamCalls.Load(), "all CPA routes reject unauthorized identities before dispatch")
-	// Active root browser session can update CPA settings directly without a 2FA popup.
 	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), `"success":true`)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, proof, input)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
 	// A revoked root browser session must be rejected immediately.
 	revokedSession, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "revoked-cpa-root")
 	require.NoError(t, err)
@@ -524,7 +740,7 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 			_ = tx.AddError(fmt.Errorf("synthetic-atomic-key private database details"))
 		}
 	}))
-	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response := fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	require.NoError(t, fixture.database.Callback().Create().Remove(callback))
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
@@ -534,7 +750,7 @@ func TestCPASettingsValidationAndAtomicAuditFailure(t *testing.T) {
 	assert.Zero(t, count, "settings and their audit roll back together")
 	t.Setenv("CRYPTO_SECRET", "")
 	t.Setenv("SESSION_SECRET", "")
-	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, "", input)
+	response = fixture.request(t, http.MethodPut, "/api/cpa/settings", fixture.browser, fixture.settingsProof(t, input), input)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 	assert.NotContains(t, response.Body.String(), input.ManagementKey)
 }
@@ -1810,14 +2026,7 @@ func TestCPACredentialDisplayRedactsControlObfuscatedManagementKey(t *testing.T)
 	assert.NotContains(t, fixture.logs.String()+fixture.appLogs.String(), key)
 }
 
-func (fixture *cpaFixture) importProof(t *testing.T, revision string, indexes []string) string {
-	t.Helper()
-	encoded, err := common.Marshal(map[string]any{"revision": revision, "auth_indexes": indexes})
-	require.NoError(t, err)
-	return fixture.proof(t, service.VerificationOperation{Scope: "cpa.credentials.import", Context: encoded})
-}
-
-func TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof(t *testing.T) {
+func TestCPACredentialServerImportEncryptsExactFilesWithRootSession(t *testing.T) {
 	fixture := newCPAFixture(t)
 	const key = "synthetic-cpa-import-management-key"
 	const token = "synthetic-cpa-import-access-token"
@@ -1867,8 +2076,7 @@ func TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof(t *testi
 	require.NoError(t, err)
 	assert.NotContains(t, listed.Items[0].Name, key)
 	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"z", "alias", "a", "a"}}
-	proof := fixture.importProof(t, settings.Revision, []string{"a", "alias", "z"})
-	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result cpaHTTPResult[service.AccountCredentialImportResult]
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -1885,8 +2093,8 @@ func TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof(t *testi
 	assert.Equal(t, "anthropic", rows[0].Platform)
 	assert.Equal(t, "future-provider", rows[1].Platform)
 	for _, row := range rows {
-		assert.True(t, strings.HasPrefix(row.Credentials, "v1:"))
-		assert.True(t, strings.HasPrefix(row.ImportData, "v1:"))
+		assert.True(t, strings.HasPrefix(row.Credentials, "v2:"))
+		assert.True(t, strings.HasPrefix(row.ImportData, "v2:"))
 		assert.NotContains(t, row.Name, key)
 	}
 	credentials, err := rows[0].OpenCredentials()
@@ -1901,15 +2109,19 @@ func TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof(t *testi
 	require.Len(t, events, 1, "local writes share one durable mutation audit")
 	encoded, err := common.Marshal(events)
 	require.NoError(t, err)
-	for _, secret := range []string{key, token, proof, raw, name, "synthetic-other-refresh-token"} {
+	for _, secret := range []string{key, token, raw, name, "synthetic-other-refresh-token"} {
 		assert.NotContains(t, response.Body.String()+string(encoded)+fixture.logs.String()+fixture.appLogs.String(), secret)
 	}
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	var audit struct {
+		Method string `json:"verification_method"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(events[0].ParamsJson, &audit))
+	assert.Equal(t, "session", audit.Method)
+
 	assert.EqualValues(t, 2, downloads.Load())
 }
 
-func TestCPACredentialServerImportRequiresExactFreshBrowserProof(t *testing.T) {
+func TestCPACredentialServerImportRequiresRootSessionAndCurrentRevision(t *testing.T) {
 	fixture := newCPAFixture(t)
 	settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-import-proof-key")
 	var calls atomic.Int32
@@ -1918,37 +2130,14 @@ func TestCPACredentialServerImportRequiresExactFreshBrowserProof(t *testing.T) {
 		return nil, io.ErrUnexpectedEOF
 	})}
 	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"row"}}
-	proof := fixture.importProof(t, settings.Revision, []string{"row"})
-	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
-	wrong := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"other"}}
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, wrong)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
-	other, err := service.CreateLoginSession(fixture.root.Id, "password", "127.0.0.1", "other-import-browser")
-	require.NoError(t, err)
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", other.AccessToken, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_INVALID")
-	probeJSON, err := common.Marshal(service.CPAProbeContext{Revision: settings.Revision})
-	require.NoError(t, err)
-	probe := fixture.proof(t, service.VerificationOperation{Scope: service.VerificationScopeCPAProbe, Context: probeJSON})
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, probe, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_SCOPE_MISMATCH")
-	stale := map[string]any{"revision": "stale-revision", "auth_indexes": []string{"row"}}
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, "stale-revision", []string{"row"}), stale)
-	assert.Contains(t, response.Body.String(), "CPA_SETTINGS_CHANGED")
-	require.NoError(t, fixture.database.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
-	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, input)
-	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_EXPIRED")
 	pat := createAdminSurfacePAT(t, fixture.root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
-	response = fixture.request(t, http.MethodGet, "/api/verify/methods?scope=cpa.credentials.import", pat, "", nil)
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", pat, "", input)
 	assert.Equal(t, http.StatusForbidden, response.Code)
-	contextJSON, err := common.Marshal(input)
-	require.NoError(t, err)
-	response = fixture.request(t, http.MethodPost, "/api/verify", pat, "", service.VerificationInput{Scope: "cpa.credentials.import", Context: contextJSON, Method: "password", Password: "synthetic-cpa-root-password!"})
-	assert.Equal(t, http.StatusForbidden, response.Code)
-	assert.NotContains(t, response.Body.String(), "proof_token")
+	stale := map[string]any{"revision": "stale-revision", "auth_indexes": []string{"row"}}
+	response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", stale)
+	assert.Contains(t, response.Body.String(), "CPA_SETTINGS_CHANGED")
 	for _, raw := range []string{`{"revision":"","auth_indexes":["row"]}`, `{"revision":"revision","auth_indexes":null}`, `{"revision":"revision","auth_indexes":[]}`, `{"revision":"revision","auth_indexes":[" "]}`, `{"revision":"revision","auth_indexes":["../row"]}`, `{"revision":"revision","auth_indexes":["row\u0001"]}`, `{"revision":"revision","auth_indexes":["row"],"name":"secret.json"}`} {
-		response = fixture.request(t, http.MethodPost, "/api/verify", fixture.browser, "", service.VerificationInput{Scope: "cpa.credentials.import", Context: []byte(raw), Method: "password", Password: "synthetic-cpa-root-password!"})
+		response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", common.RawMessage(raw))
 		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		assert.NotContains(t, response.Body.String(), "proof_token")
 	}
@@ -1985,7 +2174,7 @@ func TestCPACredentialServerImportPreflightsEverySelectedFile(t *testing.T) {
 	} {
 		selectedFile.Store(map[string]any{"auth_index": "bad", "name": test.name, "source": test.source, "runtime_only": test.runtime, "size": test.size})
 		input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"good", "bad"}}
-		response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"bad", "good"}), input)
+		response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
 		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 		assert.NotContains(t, response.Body.String(), test.name)
 		_, err := model.CheckCPARequest(t.Context(), fixture.peer)
@@ -2018,7 +2207,7 @@ func TestCPACredentialServerImportPreservesSafePartialResults(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-partial-management")
 	input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"bad", "good"}}
-	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"bad", "good"}), input)
+	response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var result cpaHTTPResult[service.AccountCredentialImportResult]
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
@@ -2064,7 +2253,7 @@ func TestCPACredentialServerImportStopsAfterManagementRefusalOrUnknownSend(t *te
 			t.Cleanup(upstream.Close)
 			settings := saveCPASettings(t, fixture, upstream.URL, "synthetic-refused-import-key")
 			input := map[string]any{"revision": settings.Revision, "auth_indexes": []string{"a", "b"}}
-			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, fixture.importProof(t, settings.Revision, []string{"a", "b"}), input)
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", input)
 			expected := model.ErrCPAAuthFailed
 			code := "CPA_AUTH_FAILED"
 			if failure == "disconnect" || failure == "redirect" {
@@ -2089,7 +2278,6 @@ func TestCPACredentialServerImportRejectsLateIdentityAndCancellation(t *testing.
 		t.Run(changed, func(t *testing.T) {
 			fixture := newCPAFixture(t)
 			settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-late-import-key")
-			proof := fixture.importProof(t, settings.Revision, []string{"a", "b"})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var downloads atomic.Int32
@@ -2122,7 +2310,7 @@ func TestCPACredentialServerImportRejectsLateIdentityAndCancellation(t *testing.
 				}
 				return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 			})}
-			response := fixture.requestWithContext(t, ctx, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": []string{"a", "b"}})
+			response := fixture.requestWithContext(t, ctx, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", map[string]any{"revision": settings.Revision, "auth_indexes": []string{"a", "b"}})
 			assert.Contains(t, response.Body.String(), `"success":false`)
 			assert.EqualValues(t, 1, downloads.Load(), "a stale owner cannot dispatch the next file")
 			var count int64
@@ -2139,7 +2327,6 @@ func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T
 			fixture := newCPAFixture(t)
 			settings := saveCPASettings(t, fixture, "https://cpa.example.test", "synthetic-audit-import-key")
 			indexes := []string{"row", "sibling"}
-			proof := fixture.importProof(t, settings.Revision, indexes)
 			var calls atomic.Int32
 			fixture.client.HTTPClient = &http.Client{Transport: cpaTestTransport(func(request *http.Request) (*http.Response, error) {
 				calls.Add(1)
@@ -2175,7 +2362,7 @@ func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T
 					_ = tx.AddError(fmt.Errorf("synthetic-private-import-audit-error"))
 				}
 			}))
-			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": indexes})
+			response := fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, "", map[string]any{"revision": settings.Revision, "auth_indexes": indexes})
 			require.NoError(t, fixture.database.Callback().Create().Remove(callback))
 			assert.Contains(t, response.Body.String(), `"success":false`)
 			var count int64
@@ -2192,9 +2379,7 @@ func TestCPACredentialServerImportAuditFailureLeavesNoLocalMutation(t *testing.T
 			} else {
 				assert.EqualValues(t, 3, calls.Load())
 			}
-			response = fixture.request(t, http.MethodPost, "/api/cpa/credentials/import", fixture.browser, proof, map[string]any{"revision": settings.Revision, "auth_indexes": indexes})
-			assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED", "business failure never restores the proof")
-			for _, secret := range []string{"synthetic-audit-import-token", "synthetic-private-import-audit-error", "synthetic-private-import-storage-error", proof} {
+			for _, secret := range []string{"synthetic-audit-import-token", "synthetic-private-import-audit-error", "synthetic-private-import-storage-error"} {
 				assert.NotContains(t, response.Body.String()+fixture.logs.String()+fixture.appLogs.String(), secret)
 			}
 		})
@@ -2272,11 +2457,12 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 		assert.NotContains(t, response.Body.String(), "synthetic-wrong-draft-key")
 
 		// 2. Create two distinct CPA sources (one named, one auto-named from host).
-		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", map[string]any{
-			"name":           "Primary CPA",
-			"base_url":       upstreamOne.URL,
-			"management_key": keyOne,
-		})
+		first := model.CPASourceInput{Name: "Primary CPA", BaseURL: upstreamOne.URL, ManagementKey: keyOne}
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", first)
+		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+		proof := fixture.settingsProof(t, model.CPASettingsUpdate{BaseURL: upstreamOne.URL, Revision: "source:create", ManagementKey: keyOne})
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, first)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var srcOneResp cpaHTTPResult[model.CPASourceView]
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &srcOneResp))
@@ -2287,7 +2473,11 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 		assert.True(t, srcOne.KeyConfigured)
 		assert.NotContains(t, response.Body.String(), keyOne)
 
-		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, "", map[string]any{
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, first)
+		require.Equal(t, http.StatusForbidden, response.Code)
+		assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+		proof = fixture.settingsProof(t, model.CPASettingsUpdate{BaseURL: upstreamTwo.URL, Revision: "source:create", ManagementKey: keyTwo})
+		response = fixture.request(t, http.MethodPost, "/api/cpa/sources", fixture.browser, proof, map[string]any{
 			"base_url":       upstreamTwo.URL + "/",
 			"management_key": keyTwo,
 		})
@@ -2301,7 +2491,7 @@ func TestCPASourcesMultiSourceAndDraftProbe(t *testing.T) {
 
 		var storedRow model.CPASource
 		require.NoError(t, fixture.database.Session(&gorm.Session{Logger: logger.Discard}).First(&storedRow, srcOne.Id).Error)
-		assert.True(t, strings.HasPrefix(storedRow.SealedKey, "v1:"))
+		assert.True(t, strings.HasPrefix(storedRow.SealedKey, "v2:"))
 
 		// 3. Aggregated credentials return items from both sources tagged with source_id/source_name.
 		response = fixture.request(t, http.MethodGet, "/api/cpa/sources/credentials", fixture.browser, "", nil)

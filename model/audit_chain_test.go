@@ -363,6 +363,18 @@ func TestAuditChainDatabaseMatrix(t *testing.T) {
 // sequence. Each relational writer first observes the empty table in its own
 // transaction, then the barrier releases all first appends together. A read after
 // the append proves a losing bootstrap did not leave that transaction aborted.
+func TestEnqueueAuditEventRejectsMissingEventID(t *testing.T) {
+	useAuditChainStore(t, "sqlite")
+	require.NoError(t, MigrateAuditLogs())
+	require.NoError(t, DB.AutoMigrate(&AuditEventOutbox{}))
+	eventID, err := EnqueueAuditEventTx(DB, AuditEventDraft{Action: "test.missing_id"})
+	require.ErrorIs(t, err, ErrAuditEventIDRequired)
+	assert.Empty(t, eventID)
+	var count int64
+	require.NoError(t, DB.Model(&AuditEventOutbox{}).Count(&count).Error)
+	assert.Zero(t, count, "a draft without an event id is rejected, never stored")
+}
+
 func TestAuditChainConcurrentFirstWrite(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {

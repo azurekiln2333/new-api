@@ -118,14 +118,96 @@ export type SystemInstance = {
   stale_after_seconds: number
   started_at: number
   last_seen_at: number
+  /** Whether this node has a host-local manual updater configured. */
+  update_capable?: boolean
   info?: SystemInstanceInfo
   rotation?: InstanceRotation
+}
+
+export type NodeUpdateMode = 'rolling' | 'parallel'
+
+export type NodeUpdateTarget = {
+  node_name: string
+  online: boolean
+  update_capable: boolean
+  self?: boolean
+}
+
+export type NodeUpdateTargetsResponse = {
+  success: boolean
+  message: string
+  data?: {
+    nodes: NodeUpdateTarget[]
+    self: string
+  }
+}
+
+export type NodeUpdateNodeStatus =
+  | 'pending'
+  | 'triggering'
+  | 'restarting'
+  | 'completed'
+  | 'failed'
+  | 'skipped'
+
+export type NodeUpdateNodeState = {
+  node_name: string
+  status: NodeUpdateNodeStatus
+  started_at?: number
+  message?: string
+}
+
+export type NodeUpdateState = {
+  mode: NodeUpdateMode
+  current?: string
+  progress: number
+  total: number
+  processed: number
+  nodes: NodeUpdateNodeState[]
+  started_at?: number
+  finished_at?: number
+}
+
+export type NodeUpdateTask = {
+  id: number
+  task_id: string
+  type: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  error: string
+  state?:
+    | NodeUpdateState
+    | NodeUpdateNodeStatus
+    | Record<string, unknown>
+    | null
+  created_at: number
+  updated_at: number
+  locked_by?: string
+}
+
+export type NodeUpdateStatusResponse = {
+  success: boolean
+  message: string
+  data?: NodeUpdateTask | null
+  code?: string
+}
+
+export type NodeUpdateTriggerResponse = {
+  success: boolean
+  message: string
+  data?: NodeUpdateTask
+  code?: string
 }
 
 export type SystemInstanceListResponse = {
   success: boolean
   message: string
   data?: SystemInstance[]
+}
+
+export type SecretBoxStatusResponse = {
+  configured: boolean
+  mismatched_nodes: string[]
+  unreported_nodes: string[]
 }
 
 export type SystemInstanceDeleteResponse = {

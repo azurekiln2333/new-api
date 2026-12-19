@@ -27,7 +27,7 @@ export function StatBadge(props: {
   accent: string
 }) {
   return (
-    <span className='border-border/60 bg-muted/25 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[10px] whitespace-nowrap shadow-xs sm:gap-2 sm:px-2.5 sm:text-xs'>
+    <span className='border-border/60 bg-muted/25 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[10px] whitespace-nowrap sm:gap-2 sm:px-2.5 sm:text-xs'>
       <span
         className={cn('h-3.5 w-0.5 rounded-full max-sm:hidden', props.accent)}
       />

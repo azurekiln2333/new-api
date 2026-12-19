@@ -135,6 +135,8 @@ func createLog(log *Log) error {
 	return LOG_DB.Create(log).Error
 }
 
+type logRequestContextKey struct{}
+
 // createRequestLog keeps the body out of log parameters and lists. Diagnostic
 // failure must not prevent the ordinary consume/error log from being written.
 func createRequestLog(c *gin.Context, log *Log, other *LogOther) error {
@@ -142,6 +144,7 @@ func createRequestLog(c *gin.Context, log *Log, other *LogOther) error {
 	if c != nil && c.Request != nil {
 		ctx = context.WithoutCancel(c.Request.Context())
 	}
+	ctx = context.WithValue(ctx, logRequestContextKey{}, c)
 	return writeRequestLog(ctx, log, other, common.RequestContent(c))
 }
 
@@ -163,7 +166,12 @@ func writeRequestLog(ctx context.Context, log *Log, other *LogOther, snapshot *c
 	if snapshot != nil && (snapshot.UserID != log.UserId || snapshot.RequestID != log.RequestId) {
 		snapshot = nil
 	}
-	return WithLogRequestDetail(ctx, snapshot, func(logDB *gorm.DB, detailErr error) error {
+	// Retention runs before the detail writer opens its primary write
+	// transaction: the completion append below then uses a committed log row and
+	// never nests a second primary write inside the outer transaction.
+	retainContext, _ := ctx.Value(logRequestContextKey{}).(*gin.Context)
+	stored := attemptInterceptionRetention(ctx, retainContext, log, other)
+	err := WithLogRequestDetail(ctx, snapshot, func(logDB *gorm.DB, detailErr error) error {
 		if snapshot != nil {
 			if snapshot.SubmitNodeName != "" {
 				other.SetAdmin("submit_node_name", snapshot.SubmitNodeName)
@@ -187,6 +195,15 @@ func writeRequestLog(ctx context.Context, log *Log, other *LogOther, snapshot *c
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if stored && log.Id > 0 {
+		if err := CompleteInterceptionLog(ctx, log); err != nil {
+			logger.LogError(ctx, common.LogText("interception log completion failed: %s", err.Error()))
+		}
+	}
+	return nil
 }
 
 func clickHouseLogOrder(prefix string) string {
@@ -424,6 +441,11 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
+		if params.Other != nil {
+			if steps, ok := params.Other.adminInfo["request_plugins"]; ok {
+				RetainInterceptionWithoutLog(c, LogTypeConsume, params.ModelName, params.ChannelId, steps)
+			}
+		}
 		return
 	}
 	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
@@ -648,6 +670,13 @@ type LogFilter struct {
 	RequestId         string
 	UpstreamRequestId string
 	MatchMode         LogMatchMode
+	// AuditFilter narrows administrator log queries to a security audit
+	// outcome recorded under other.admin_info.request_plugins. It is refused
+	// on self scopes; the self log handlers never set it.
+	AuditFilter LogAuditFilter
+	// AuditVisible is set by an administrator handler so an audit-filtered
+	// query reads other.admin_info, which self log queries never see.
+	AuditVisible bool
 }
 
 // logTextFilter is one text column the search filters on. legacyPattern keeps
@@ -725,7 +754,86 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	if f.Channel != 0 {
 		tx = tx.Where("logs.channel_id = ?", f.Channel)
 	}
+	if f.AuditFilter != LogAuditFilterNone && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		if !f.AuditVisible {
+			return nil, errInvalidLogAuditFilter
+		}
+		if tx, err = f.applyAuditFilter(tx); err != nil {
+			return nil, err
+		}
+	}
 	return tx, nil
+}
+
+// streamAuditLogs streams every log whose stored administrator steps show the
+// selected outcome, newest first, with the same role projection as
+// StreamAllLogs. The rows come from one ordered query read row by row (the
+// shared streamLogs), so an export never holds the whole result in memory and
+// a concurrent insert or delete cannot shift a later page and repeat or skip a
+// row.
+func streamAuditLogs(ctx context.Context, tx *gorm.DB, filter LogAuditFilter, role int, fn func(*Log) error) error {
+	visibility := logOtherVisibilityAdmin
+	if role >= common.RoleRootUser {
+		visibility = logOtherVisibilityRoot
+	}
+	// Channel names are resolved before the ordered scan opens its cursor. With
+	// the memory cache off and the main and log databases sharing one pooled
+	// connection capped at one connection, looking a channel up inside the row
+	// loop would wait for the connection the open cursor holds. The names come
+	// from the main database's channel table under the request context: no
+	// historical log row (NULL channel ids included) is read for this, and no
+	// id list grows with the history. With the cache on, each row still
+	// resolves its channel from the cache.
+	channelNames := make(map[int]string)
+	if !common.MemoryCacheEnabled {
+		var channels []*Channel
+		if err := DB.WithContext(ctx).Select("id", "name").Find(&channels).Error; err != nil {
+			return err
+		}
+		channelNames = make(map[int]string, len(channels))
+		for _, channel := range channels {
+			channelNames[channel.Id] = channel.Name
+		}
+	}
+	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {
+		if !log.MatchesAuditFilter(filter) {
+			return nil
+		}
+		if log.ChannelId != 0 {
+			if common.MemoryCacheEnabled {
+				if channel, err := CacheGetChannel(log.ChannelId); err == nil {
+					log.ChannelName = channel.Name
+				}
+			} else {
+				log.ChannelName = channelNames[log.ChannelId]
+			}
+		}
+		log.Other = formatLogOtherJSON(log.Other, visibility)
+		return fn(log)
+	})
+}
+
+// collectAuditLogs counts every row matching the audit filter and returns the
+// requested page, newest first, with an empty slice when nothing matches. It
+// reads one ordered query row by row through streamLogs, so pages and the
+// total describe the same result set even while rows are being written; the
+// total counts matching rows past the requested page.
+func collectAuditLogs(tx *gorm.DB, filter LogAuditFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
+	logs = make([]*Log, 0)
+	err = streamLogs(tx, "logs.created_at desc, logs.id desc", func(row *Log) error {
+		if !row.MatchesAuditFilter(filter) {
+			return nil
+		}
+		if total >= int64(startIdx) && total < int64(startIdx+num) {
+			logs = append(logs, row)
+		}
+		total++
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return logs, total, nil
 }
 
 func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
@@ -733,17 +841,27 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
 	order := "logs.created_at desc, logs.id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("logs.")
 	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
-	if err != nil {
-		return nil, 0, err
+	if filter.AuditFilter != LogAuditFilterNone {
+		// The database precheck only narrows the candidates; the exact outcome
+		// is in the JSON steps, so the whole filtered set is counted and the
+		// requested page is cut in Go.
+		logs, total, err = collectAuditLogs(tx, filter.AuditFilter, startIdx, num)
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		err = tx.Model(&Log{}).Count(&total).Error
+		if err != nil {
+			return nil, 0, err
+		}
+		err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+		if err != nil {
+			return nil, 0, err
+		}
 	}
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		assignDisplayLogIds(logs, startIdx)
@@ -864,9 +982,20 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 	if err != nil {
 		return err
 	}
+	// StreamAllLogs is for administrator exports; the audit filter it carries
+	// scans for matches before projecting rows, so the root projection sees
+	// the same rows. A self export never sets the filter.
 	visibility := logOtherVisibilityAdmin
 	if role >= common.RoleRootUser {
 		visibility = logOtherVisibilityRoot
+	}
+	if filter.AuditFilter != LogAuditFilterNone {
+		if !filter.AuditVisible {
+			return errInvalidLogAuditFilter
+		}
+		// The filter reads the stored steps before the role projection trims
+		// them, so rows are matched first and then projected for the caller.
+		return streamAuditLogs(ctx, tx, filter.AuditFilter, role, fn)
 	}
 	channelNames := make(map[int]string)
 	return streamLogs(tx, "logs.created_at desc, logs.id desc", func(log *Log) error {

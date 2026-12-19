@@ -322,6 +322,24 @@ func (d *diskStorage) NewReader() (io.ReadCloser, error) {
 	return &diskStorageReader{File: file, storage: d}, nil
 }
 
+// PinReader takes one counted read-only descriptor over the cached body file
+// and returns it together with a release function. It is the same lease a
+// NewReader holds, so the file survives the storage's own Close until the
+// caller releases the pin. It exists for leases that outlive the request and
+// must not create a sequential replay reader.
+func (d *diskStorage) PinReader() (io.ReaderAt, func(), error) {
+	reader, err := d.NewReader()
+	if err != nil {
+		return nil, nil, err
+	}
+	readerAt, ok := reader.(io.ReaderAt)
+	if !ok {
+		_ = reader.Close()
+		return nil, nil, errors.New("disk body reader is not seekable")
+	}
+	return readerAt, func() { _ = reader.Close() }, nil
+}
+
 type diskStorageReader struct {
 	*os.File
 	storage *diskStorage

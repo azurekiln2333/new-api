@@ -234,7 +234,7 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 	// "customId": "MJ::JOB::upsample::2::3dbbd469-36af-4a0f-8f02-df6c579e7011"
 	customId := midjRequest.CustomId
 	if customId == "" {
-		return MidjourneyErrorWrapper(constant.MjRequestError, "custom_id_is_required")
+		return MidjourneyLocalValidationErrorWrapper(constant.MjRequestError, "custom_id_is_required")
 	}
 	splits := strings.Split(customId, "::")
 	var action string
@@ -245,12 +245,12 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 	}
 
 	if action == "" {
-		return MidjourneyErrorWrapper(constant.MjRequestError, "unknown_action")
+		return MidjourneyLocalValidationErrorWrapper(constant.MjRequestError, "unknown_action")
 	}
 	if strings.Contains(action, "upsample") {
 		index, err := strconv.Atoi(splits[3])
 		if err != nil {
-			return MidjourneyErrorWrapper(constant.MjRequestError, "index_parse_failed")
+			return MidjourneyLocalValidationErrorWrapper(constant.MjRequestError, "index_parse_failed")
 		}
 		midjRequest.Index = index
 		midjRequest.Action = constant.MjActionUpscale
@@ -259,7 +259,7 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 		if action == "variation" {
 			index, err := strconv.Atoi(splits[3])
 			if err != nil {
-				return MidjourneyErrorWrapper(constant.MjRequestError, "index_parse_failed")
+				return MidjourneyLocalValidationErrorWrapper(constant.MjRequestError, "index_parse_failed")
 			}
 			midjRequest.Index = index
 			midjRequest.Action = constant.MjActionVariation

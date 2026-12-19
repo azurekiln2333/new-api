@@ -106,6 +106,55 @@ type migrationChannelKeyEntryV1 struct {
 
 func (migrationChannelKeyEntryV1) TableName() string { return "channel_key_entries" }
 
+func TestPostgresDSNLockTimeoutDefaults(t *testing.T) {
+	table := []struct {
+		name string
+		dsn  string
+		want string
+	}{
+		{
+			name: "URL without query",
+			dsn:  "postgres://user:pass@host:5432/app",
+			want: "postgres://user:pass@host:5432/app?idle_in_transaction_session_timeout=60000&lock_timeout=10000",
+		},
+		{
+			name: "URL preserves existing parameters and fragment",
+			dsn:  "postgresql://host/app?sslmode=require#frag",
+			want: "postgresql://host/app?sslmode=require&idle_in_transaction_session_timeout=60000&lock_timeout=10000#frag",
+		},
+		{
+			name: "URL keeps explicit timeouts",
+			dsn:  "postgres://host/app?application_name=replica&lock_timeout=250&idle_in_transaction_session_timeout=1500",
+			want: "postgres://host/app?application_name=replica&lock_timeout=250&idle_in_transaction_session_timeout=1500",
+		},
+		{
+			name: "key value form",
+			dsn:  "host=db port=5432 user=app dbname=app sslmode=disable",
+			want: "host=db port=5432 user=app dbname=app sslmode=disable idle_in_transaction_session_timeout=60000 lock_timeout=10000",
+		},
+		{
+			name: "key value keeps explicit timeouts",
+			dsn:  "host=db lock_timeout=250 idle_in_transaction_session_timeout=1500",
+			want: "host=db lock_timeout=250 idle_in_transaction_session_timeout=1500",
+		},
+		{
+			name: "unrelated scheme passthrough",
+			dsn:  "mysql://user:pass@host:3306/db",
+			want: "mysql://user:pass@host:3306/db",
+		},
+		{
+			name: "URL with trailing empty parameter",
+			dsn:  "postgres://host/app?sslmode=disable&",
+			want: "postgres://host/app?sslmode=disable&idle_in_transaction_session_timeout=60000&lock_timeout=10000",
+		},
+	}
+	for _, tc := range table {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, withPostgresLockTimeouts(tc.dsn))
+		})
+	}
+}
+
 func TestMigrationSchemaStability(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -114,7 +163,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 			case "sqlite":
 				dsn = "local"
 				previousPath := common.SQLitePath
-				common.SQLitePath = filepath.Join(t.TempDir(), "migration.db")
+				common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "migration.db"))
 				t.Cleanup(func() { common.SQLitePath = previousPath })
 			case "mysql":
 				dsn = os.Getenv("TEST_MYSQL_DSN")
@@ -158,7 +207,10 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
-							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Remark", "MaxConcurrentRequests").Create(&rows).Error)
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "max_concurrent_requests"))
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "priority"))
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "weight"))
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Remark", "MaxConcurrentRequests", "Priority", "Weight").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -172,6 +224,8 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "max_concurrent_requests"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "priority"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "weight"))
 							if pass == 0 {
 								if mode == "fresh" {
 									require.NoError(t, db.Create(&rows).Error)

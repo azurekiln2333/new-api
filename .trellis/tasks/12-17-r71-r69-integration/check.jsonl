@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Audit behavior and validation expectations"}
+{"file": ".trellis/spec/backend/secure-verification.md", "reason": "Check secret-handling boundaries"}
+{"file": ".trellis/spec/backend/node-coordination.md", "reason": "Check active node reporting"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Check cross-layer API/UI/billing flow"}

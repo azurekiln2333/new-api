@@ -1,0 +1,4 @@
+{"file":"web/AGENTS.md","reason":"Frontend reuse, i18n, accessibility and behavior-focused regressions"}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"Playground source, permission, loading and ordering invariants"}
+{"file":".trellis/spec/frontend/chat-message-layout.md","reason":"ZIP import/export and durable message/source contract"}
+{"file":".trellis/tasks/12-12-ui-navigation-and-playground/prd.md","reason":"Latest merged ZIP contract supersedes initial JSON wording"}

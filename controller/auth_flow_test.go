@@ -1226,7 +1226,7 @@ func TestOAuthDomainPanelSettings(t *testing.T) {
 	body, err := common.Marshal(OptionUpdateRequest{Key: system_setting.OAuthAllowedOriginsOption, Value: domains})
 	require.NoError(t, err)
 	for range 2 {
-		response := securityEnrollmentRequest(http.MethodPut, "/api/option/", string(body), "", identity, UpdateOption)
+		response := securityEnrollmentRequestAsRole(http.MethodPut, "/api/option/", string(body), "", identity, common.RoleRootUser, UpdateOption)
 		require.Contains(t, response.Body.String(), `"success":true`)
 	}
 	var stored model.Option

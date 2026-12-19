@@ -156,6 +156,9 @@ func main() {
 	// 数据看板
 	go model.UpdateQuotaData()
 
+	// 排行榜默认周期预热
+	service.StartRankingsPrewarm()
+
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
 	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
@@ -176,6 +179,11 @@ func main() {
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
+
+	// Renew the session signing-key read lease in the background so request
+	// paths never take the authority head lock. Must start before the server
+	// begins serving requests; reads fail closed until the first lease exists.
+	model.StartUserSessionSigningKeyRenewer()
 
 	// Revoke login sessions the active SESSION_SECRET can no longer verify. A
 	// rotated secret leaves every already-issued session unusable while its row
@@ -204,6 +212,7 @@ func main() {
 	// schedules and executes them. Master-only execution and the UpdateTask
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
+	service.RegisterOpsMonitorPeriodicTasks()
 	service.StartSystemTaskRunner()
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
@@ -283,6 +292,10 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-quit
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
+
+	// Queue tickets are removed before the HTTP server drains so a rolling
+	// restart leaves no dead waiter at the head of a shared Redis queue.
+	service.ShutdownChannelWaiters(context.Background())
 
 	// SSE streams may run for minutes; give them time to finish before forced exit
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
@@ -445,6 +458,9 @@ func InitResources() error {
 
 	service.StartAuthArtifactCleanup()
 	service.StartLogRequestContentCleanup()
+	// C3 runs off the request hot path: confirmed review verdicts are queued and
+	// applied here, so a ban never delays the response that produced it.
+	service.StartAuditRiskWorker(context.Background())
 	go service.RunChannelBudgetReconciliation(context.Background())
 	// Audit events are enqueued into the primary outbox and delivered here. Every
 	// node may drain: the per-row lease keeps concurrent drains from

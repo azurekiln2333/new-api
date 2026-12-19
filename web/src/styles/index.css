@@ -558,25 +558,34 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* Micro-interactions — Vercel-style subtle hover/active feedback */
-@media (prefers-reduced-motion: no-preference) {
-  [data-slot='card']:not([data-card-hover='false']) {
-    transition:
-      transform 150ms ease,
-      box-shadow 150ms ease;
+/* Flat card feedback respects explicit utility-level state borders. */
+@layer components {
+  @media (prefers-reduced-motion: no-preference) {
+    [data-slot='card']:not([data-card-hover='false']) {
+      transition: border-color 150ms ease;
+    }
+  }
+}
+
+@layer utilities {
+  /* Preserve existing destructive Card accents as borders instead of rings. */
+  :where([data-slot='card'].border-border).ring-destructive\/30 {
+    @apply border-destructive/30;
   }
 
   @media (min-width: 641px) {
-    [data-slot='card']:not([data-card-hover='false']):hover {
-      transform: translateY(-1px);
-      box-shadow: 0 4px 12px rgb(0 0 0 / 0.06);
-    }
-
-    .dark [data-slot='card']:not([data-card-hover='false']):hover {
-      box-shadow: 0 4px 12px rgb(0 0 0 / 0.3);
+    :where(
+      [data-slot='card'].border-border:not(.ring-destructive\/30):not(
+          [data-card-hover='false']
+        ):not([aria-disabled='true']):not([data-disabled])
+    ):hover {
+      border-color: color-mix(in oklch, var(--border) 75%, var(--foreground));
     }
   }
+}
 
+/* Micro-interactions — Vercel-style subtle hover/active feedback */
+@media (prefers-reduced-motion: no-preference) {
   button:not(:disabled):active,
   [role='button']:not(:disabled):active {
     transform: scale(0.98);

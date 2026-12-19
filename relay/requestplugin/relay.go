@@ -59,6 +59,9 @@ func Ingress(c *gin.Context, format types.RelayFormat) ([]relaycommon.RequestPlu
 		return nil, nil, nil
 	}
 	_, steps, record, apiErr := plan.ingress(c, format, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	if len(steps) > 0 {
+		c.Set("ingress_plugin_steps", steps)
+	}
 	return steps, record, apiErr
 }
 
@@ -804,7 +807,9 @@ func DryRun(ctx context.Context, input DryRunInput) DryRunResult {
 	if plan == nil {
 		return result
 	}
-	plan.reviewDryRun = true
+	// The dry run runs the saved rules exactly as a relay does, the site review
+	// model included; only the client request is neither sent nor billed.
+	plan.reviewByCaller = true
 	call := Call{Format: input.Format, Path: input.Path, Model: input.Model, UpstreamModel: input.Model, Group: input.Group, User: input.User, Body: input.Body}
 	stages := append([]struct {
 		stage string

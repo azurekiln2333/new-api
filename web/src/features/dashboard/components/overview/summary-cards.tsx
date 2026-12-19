@@ -341,7 +341,7 @@ export function SummaryCards() {
   })
 
   return (
-    <div className='bg-card overflow-hidden rounded-2xl border shadow-xs'>
+    <div className='bg-card overflow-hidden rounded-2xl border shadow-none'>
       <div className='flex flex-col gap-2.5 p-3 sm:gap-3 sm:p-5'>
         <div className='flex flex-wrap items-start justify-between gap-3'>
           <div className='flex flex-col gap-1'>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,6 +59,7 @@ func authHelper(c *gin.Context, minRole int) {
 		writeDashboardAuthError(c, err)
 		return
 	}
+	user.Role = common.NormalizeRole(user.Role)
 	if user.Status != common.UserStatusEnabled {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
@@ -86,7 +88,7 @@ func authHelper(c *gin.Context, minRole int) {
 	// 的写接口都会自动留痕（无需在路由上单独挂审计中间件，避免漏挂）。
 	// handler 内手动埋点者会设置 ContextKeyAuditLogged，finishAdminAudit 据此跳过。
 	var auditWriter *auditResponseWriter
-	if minRole >= common.RoleAdminUser {
+	if minRole >= common.RoleAuditor {
 		auditWriter = beginAdminAudit(c)
 	}
 
@@ -137,7 +139,7 @@ func UserAuth() func(c *gin.Context) {
 
 func AdminAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		authHelper(c, common.RoleAdminUser)
+		authHelper(c, common.RoleAuditor)
 	}
 }
 
@@ -299,7 +301,21 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	case !declared:
 		common.SysError(common.LogText("access token route is not declared: %s", key))
 		code, reason, message = "ACCESS_TOKEN_ROUTE_UNDECLARED", "route_undeclared", common.NewMessage("Unauthorized, insufficient privileges")
-	case rule.kind == accessTokenRuleAny, service.AccessTokenScopeGranted(lookup.token.GetScopes(), rule.scope):
+	case rule.kind == accessTokenRuleAny:
+		return true
+	case len(rule.alternates) > 0:
+		// The route handler checks the action-specific permission. A token may
+		// carry any one of the allowed grants without widening its scope.
+		if slices.ContainsFunc(rule.alternates, func(scope string) bool {
+			return service.AccessTokenScopeGranted(lookup.token.GetScopes(), scope)
+		}) {
+			return true
+		}
+		code, reason, message = "ACCESS_TOKEN_SCOPE_DENIED", "scope_denied", common.NewMessage("The access token lacks one of the required permissions: {{scope}}", map[string]any{"scope": strings.Join(rule.alternates, ", ")})
+		if abort {
+			setAccessTokenAuditParam(c, "required_scope", strings.Join(rule.alternates, " or "))
+		}
+	case service.AccessTokenScopeGranted(lookup.token.GetScopes(), rule.scope):
 		return true
 	default:
 		code, reason, message = "ACCESS_TOKEN_SCOPE_DENIED", "scope_denied", common.NewMessage("The access token lacks the required permission: {{scope}}", map[string]any{"scope": rule.scope})
@@ -376,7 +392,7 @@ func authorizationToken(header string) (string, bool) {
 func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity service.AuthIdentity, useAccessToken bool) {
 	c.Header("Auth-Version", "864b7076dbcd0a3c01b5520316720ebf")
 	c.Set("username", user.Username)
-	c.Set("role", user.Role)
+	c.Set("role", common.NormalizeRole(user.Role))
 	c.Set("id", user.Id)
 	c.Set("group", user.Group)
 	c.Set("user_group", user.Group)
@@ -432,7 +448,25 @@ func RequirePermission(permission authz.Permission) func(c *gin.Context) {
 			c.Next()
 			return
 		}
-		abortWithWebMessage(c, http.StatusForbidden, "", common.NewMessage("Unauthorized, insufficient privileges"))
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+	}
+}
+
+// RequireAnyPermission allows the request when the caller holds at least one of
+// the listed permissions. It is used for routes whose handler picks the
+// permission by request content, such as the option write path that must
+// accept both system_setting.write and content.write.
+func RequireAnyPermission(permissions ...authz.Permission) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		role := c.GetInt("role")
+		userID := c.GetInt("id")
+		for _, permission := range permissions {
+			if authz.Can(userID, role, permission) {
+				c.Next()
+				return
+			}
+		}
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 	}
 }
 

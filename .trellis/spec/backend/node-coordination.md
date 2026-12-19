@@ -59,55 +59,104 @@ Wrong: disabling Redis errors or claiming a cache attempt proves synchronization
 Correct: keep admission fail-closed, classify safe diagnostic stages, preserve
 owner identity across retries, and acknowledge only completed publication.
 
-## Capacity participant transaction ordering
+## Capacity participant visibility and admission authority
 
 ### 1. Scope / trigger
 
-Participant admission and allocation changes must serialize before reading their
-shared policy snapshot, including SQLite connections using deferred transactions.
+Apply when changing channel capacity admission, participant registration or
+policy/target resolution. Superseded by PR #176; see
+[p0-incident-guardrails.md](./p0-incident-guardrails.md) for the full outage
+record and forbidden patterns.
 
 ### 2. Signatures
 
-`UpdateChannelCapacityParticipant(ctx, channelID, bootID, active, forceDrain,
-databases ...*gorm.DB) (ChannelCapacityPolicyState, error)` uses the supplied
-database when present, otherwise the primary database.
+`EnsureChannelCapacityParticipant(ctx, channelID, bootID, database) error` in
+`model/channel_capacity_policy.go` inserts the participant row with
+`clause.OnConflict{DoNothing: true}` and never reads or locks the `channels`
+row. `beginChannelPoolPolicy(ctx, channelID)` in
+`service/channel_capacity_policy.go` schedules it once per boot per `channelID`
+outside the process mutex and never checks the result. The first request for each
+cold channelID still waits synchronously for the INSERT to return (independent
+admission timeout, default 3000 ms, may cover connection-pool wait); first access
+to two channels performs two inserts.
+`channelPoolPolicy.resolveTarget(ctx, allocation, matchEntryOnly)` resolves a
+fresh read-only snapshot per request; `matchEntryOnly=true` is only for queued
+waiters (`service/channel_key_wait.go`), direct admission passes `false`.
 
 ### 3. Contracts
 
-Before any SQLite snapshot read, reserve the transaction writer with the existing
-GORM no-row update: `tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id",
-gorm.Expr("id"))`. It changes no channel data. Then retain the owning-channel
-`lockForUpdate` read and allocation, policy and participant checks on the same tx.
-MySQL/PostgreSQL retain their channel row lock before dependent reads.
+The live Redis TTL ZSET (`channelCapacityLeaseTTL = 30s`, `channelPoolAcquireScript`
+and friends in `service/channel_key_capacity.go`) is the sole multi-node
+runtime concurrency authority: a dead or partitioned boot's entries expire on
+their own. Durable participant rows are visibility metadata only, never drain
+proof; `channelPoolPolicy.drain` is a no-op and `FlushChannelCapacityDrains`
+polls nothing. Per-request admission performs no database transaction and no
+`lockForUpdate` on `channels` / `options` / `users`, and never waits on durable
+participant, generation or pending-fingerprint state (this refers to other
+nodes' persisted drain state; the local synchronous registration INSERT that
+the first request per channel per boot waits for, bounded by the admission
+timeout, is described above and in `p0-incident-guardrails.md`).
+Lua scripts must pass `KEYS[]` in the exact positions they read and must not
+return a false error
+for unlimited channels or a Key pool switch.
+`UpdateChannelCapacityParticipant` and `RetireChannelCapacityParticipantTx` are
+explicit administrative/fixture tooling only, never on the admission path.
 
-Keep context/error propagation, durable drain proof, generation and retirement
-semantics. Grant no owner before transaction success. Configuration transactions
-must not acquire the process policy mutex after taking their database lock.
+**Known baseline gap (keep the prohibition; do not claim compliance yet):**
+`service/channel_key_capacity.go:155` and `service/channel_key_wait.go:111,180`
+resolve targets through `service/channel_capacity_policy.go:150`; the baseline
+`model/channel_key_entry.go:773,776` still opens a transaction and calls
+`lockForUpdate` on the channel row (`model/locking.go:20-24,34-35` skips it
+only on SQLite). On MySQL/PostgreSQL another transaction holding that channel row
+blocks admission before Redis is acquired. The SQLite-only, Redis-disabled
+pre-warmed fixture at `service/channel_capacity_test.go:2501,2508-2509,2544-2552`
+cannot prove the two networked databases. Record this call-site and two-database
+evidence gap until code removes the lock.
 
 ### 4. Validation and error matrix
 
 | Event | Required behavior |
 | --- | --- |
-| Concurrent allocation mutation | Read the current snapshot after lock acquisition |
-| Queued diagnostic credential/revision changes | Reject stale allocation; dispatch zero requests |
-| Writer acquisition or SQL fails | Preserve fail-closed error and transaction rollback |
-| Context expires | Propagate cancellation without an owner leak |
+| Another transaction holds the `channels` row lock | Admission still proceeds on the fresh snapshot and Redis ZSET |
+| A peer boot died or is partitioned | Its Redis owners expire within the lease; nothing blocks |
+| Stale pending policy or generation | Advisory only; next request resolves the current snapshot |
+| Queued diagnostic credential/revision changes | `matchEntryOnly=true` refreshes the entry, grants once capacity frees, then rejects the stale credential |
+| Direct admission with stale revision/key | Reject as stale before acquiring |
+| Redis lease expired | `ZREMRANGEBYSCORE` self-heals on the next acquire; never resurrect an expired owner |
 
 ### 5. Good / base / bad cases
 
-Good: writer reservation precedes the policy SELECT. Base: MySQL/PostgreSQL keep
-their original row-lock order. Bad: SELECT first, then upgrade a SQLite read
-transaction while another writer waits to commit.
+Good: admission runs a single Redis Lua acquire and resolves a read-only
+snapshot; a dead boot's ZSET entries expire and the pool self-heals. Base: a
+live boot registers each `channelID`'s participant row once per boot with an
+idempotent insert. Bad:
+`SELECT ... FROM channels FOR UPDATE` inside a per-request transaction, a
+TTL-less SQL `boot_id` drain barrier, or a background poller over all channels
+(the pre-#176 P0 regression).
 
 ### 6. Tests required
 
-Run `TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy` and the existing
-capacity/drain/race selectors on real SQLite, MySQL and PostgreSQL. Preserve the
-exact stale-revision result, zero upstream dispatch and zero final live leases.
-Do not replace those assertions with generic coordination errors or serialize
-the fixture to conceal the competing production transactions.
+Run `service/channel_capacity_test.go`
+(`TestChannelCapacityAdmissionIgnoresChannelRowLock`,
+`TestChannelCapacityStalePendingAndDeadBootsDoNotBlock`,
+`TestChannelCapacityRedisStaleLeaseSelfHeals`,
+`TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch`),
+`controller/channel_test_request_test.go`
+`TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy`, and the existing
+capacity/drain race selectors with real Redis. Preserve the exact
+stale-revision result, zero upstream dispatch and zero final live leases.
+
+### 7. Wrong vs correct
+
+Wrong: serialize admission on the channel row lock and keep a durable drain
+proof. Correct: lock-free participant visibility, Redis TTL ZSET authority,
+and a fresh read-only snapshot per request.
 
 ## Upstream HTTP 429 channel cooldown avoidance
+
+See also [p0-incident-guardrails.md](./p0-incident-guardrails.md): wait-queue
+tickets use the short `channelWaitTicketLeaseTTL = 10s` lease, and
+`ShutdownChannelWaiters` removes this node's tickets before `srv.Shutdown`.
 
 ### 1. Scope / Trigger
 
@@ -226,9 +275,3 @@ Wrong: inspect mapped `StatusCode == 429`, mutate health/capacity or query Redis
 inside model selection. Correct: require the received-status carrier and source,
 record at the attempt boundary, snapshot outside the model lock and narrow only
 already eligible candidates without changing retry/accounting policy.
-
-
-### 7. Wrong vs correct
-
-Wrong: add retries or reclassify SQLITE_BUSY as stale allocation. Correct: acquire
-the writer before establishing the snapshot, then apply the original guards.

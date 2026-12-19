@@ -117,6 +117,36 @@ it('presents an API 429 once in the toast and friendly inline ErrorState without
   }
 })
 
+it('keeps a handled query failure on its page when its meta opts out of the 500 page', async () => {
+  const onInternalServerError = vi.fn()
+  const client = createAppQueryClient(onInternalServerError)
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+  api.defaults.adapter = async (config) => {
+    throw new AxiosError('HTTP 500', 'ERR_BAD_RESPONSE', config, undefined, {
+      data: { success: false, message: 'status unavailable', data: null },
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: {},
+      config,
+    })
+  }
+  try {
+    const failure = await client
+      .fetchQuery({
+        queryKey: ['handled-500'],
+        queryFn: () => api.get('/api/handled'),
+        retry: false,
+        meta: { errorToast: false, handleInternalServerError: true },
+      })
+      .catch((error: unknown) => error)
+    expect(failure).toMatchObject({ response: { status: 500 } })
+    expect(onInternalServerError).not.toHaveBeenCalled()
+    expect(notify).not.toHaveBeenCalled()
+  } finally {
+    client.clear()
+  }
+})
+
 it('uses an ordinary Error message and reports identical independent failures separately', () => {
   const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
   handleServerError(new Error('The expression is invalid'))
@@ -180,6 +210,27 @@ it('uses production mutation callbacks to report nested pricing failures only on
     'Invalid expression',
   ])
   client.clear()
+})
+
+it('does not retry a rate-limited console query during cooldown', async () => {
+  vi.stubEnv('DEV', false)
+  const client = createAppQueryClient()
+  const error = { response: { status: 429 } }
+  const queryFn = vi.fn().mockRejectedValue(error)
+  try {
+    await expect(
+      client.fetchQuery({
+        queryKey: ['rate limited'],
+        queryFn,
+        retryDelay: 0,
+        meta: { errorToast: false },
+      })
+    ).rejects.toBe(error)
+    expect(queryFn).toHaveBeenCalledTimes(1)
+  } finally {
+    client.clear()
+    vi.unstubAllEnvs()
+  }
 })
 
 it('only reports a query failure after retries are exhausted and stays silent when a retry succeeds', async () => {

@@ -51,10 +51,11 @@ type ClashUnsupportedNode struct {
 }
 
 type ClashImportResult struct {
-	SubscriptionID int                    `json:"subscription_id"`
-	Created        int                    `json:"created"`
-	Updated        int                    `json:"updated"`
-	Unsupported    []ClashUnsupportedNode `json:"unsupported"`
+	SubscriptionID int                       `json:"subscription_id"`
+	Created        int                       `json:"created"`
+	Updated        int                       `json:"updated"`
+	Unsupported    []ClashUnsupportedNode    `json:"unsupported"`
+	Catalog        *ClashSubscriptionCatalog `json:"catalog"`
 }
 
 // ParseClashSubscription retains the entire per-node mapping but only the
@@ -104,13 +105,36 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		}
 	}
 	var root struct {
-		Proxies []map[string]any  `yaml:"proxies"`
-		Groups  []ClashProxyGroup `yaml:"proxy-groups"`
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []map[string]any `yaml:"proxy-groups"`
 	}
 	if document.Content[0].Decode(&root) != nil || root.Proxies == nil || len(root.Proxies) > 2000 || len(root.Groups) > 500 {
 		return nil, ErrClashSubscriptionInvalid
 	}
-	parsed := &ClashSubscription{Nodes: make([]model.ProxyNodeInput, 0, len(root.Proxies)), Groups: root.Groups}
+	groups := make([]ClashProxyGroup, 0, len(root.Groups))
+	for _, mapping := range root.Groups {
+		name, nameOK := mapping["name"].(string)
+		kind, typeOK := mapping["type"].(string)
+		if !nameOK || !typeOK || name == "" || kind == "" || len(kind) > 32 || utf8.RuneCountInString(name) > 255 || utf8.RuneCountInString(kind) > 255 || !utf8.ValidString(name+kind) || strings.ContainsFunc(name+kind, unicode.IsControl) {
+			return nil, ErrClashSubscriptionInvalid
+		}
+		group := ClashProxyGroup{Name: name, Type: kind, Proxies: []string{}}
+		if raw, present := mapping["proxies"]; present {
+			items, ok := raw.([]any)
+			if !ok || len(items) > 2000 {
+				return nil, ErrClashSubscriptionInvalid
+			}
+			for _, item := range items {
+				member, ok := item.(string)
+				if !ok || member == "" || utf8.RuneCountInString(member) > 255 || !utf8.ValidString(member) || strings.ContainsFunc(member, unicode.IsControl) {
+					return nil, ErrClashSubscriptionInvalid
+				}
+				group.Proxies = append(group.Proxies, member)
+			}
+		}
+		groups = append(groups, group)
+	}
+	parsed := &ClashSubscription{Nodes: make([]model.ProxyNodeInput, 0, len(root.Proxies)), Groups: groups}
 	names := make(map[string]bool, len(root.Proxies)+len(root.Groups))
 	for _, mapping := range root.Proxies {
 		name, nameOK := mapping["name"].(string)
@@ -151,13 +175,13 @@ func ParseClashSubscription(data []byte) (*ClashSubscription, error) {
 		parsed.Nodes = append(parsed.Nodes, node)
 	}
 	groupNames := map[string]bool{}
-	for _, group := range root.Groups {
+	for _, group := range groups {
 		if group.Name == "" || names[group.Name] || groupNames[group.Name] || utf8.RuneCountInString(group.Name) > 255 || len(group.Proxies) > 2000 || !utf8.ValidString(group.Name) || strings.ContainsFunc(group.Name, unicode.IsControl) {
 			return nil, ErrClashSubscriptionInvalid
 		}
 		groupNames[group.Name] = true
 	}
-	for _, group := range root.Groups {
+	for _, group := range groups {
 		for _, member := range group.Proxies {
 			if !names[member] && !groupNames[member] && member != "DIRECT" && member != "REJECT" && member != "REJECT-DROP" && member != "PASS" {
 				return nil, ErrClashSubscriptionInvalid
@@ -341,7 +365,7 @@ func ImportClashSubscription(ctx context.Context, input ClashSubscriptionImport)
 	if parsed.Groups == nil {
 		groups = []byte("[]")
 	}
-	result := &ClashImportResult{Unsupported: make([]ClashUnsupportedNode, 0)}
+	result := &ClashImportResult{Unsupported: make([]ClashUnsupportedNode, 0), Catalog: BuildClashSubscriptionCatalogWithMihomo(parsed, ClashMihomoSettingsEnabled(ctx))}
 	err = model.ProxyTransaction(ctx, func(tx *gorm.DB) error {
 		subscription, err := model.SaveProxySubscriptionTx(tx, input.SubscriptionID, model.ProxySubscriptionInput{Name: input.Name, Source: input.Source, URL: input.URL, Groups: string(groups)})
 		if err != nil {

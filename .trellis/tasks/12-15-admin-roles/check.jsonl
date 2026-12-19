@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-15-admin-roles/prd.md", "reason": "Verify every R97 permission preset and user-visible requirement."}
+{"file": ".trellis/tasks/12-15-admin-roles/design.md", "reason": "Verify API compatibility, hierarchy, migration and security contract."}
+{"file": ".trellis/tasks/12-15-admin-roles/implement.md", "reason": "Verify required tests, E2E and database gates."}
+{"file": ".trellis/spec/backend/secure-verification.md", "reason": "Verify proof binding, replay, session and audit constraints."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify real three-engine migration compatibility."}

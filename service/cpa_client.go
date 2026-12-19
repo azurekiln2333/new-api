@@ -732,19 +732,15 @@ func (client *CPAClient) fetchUsage(ctx context.Context, sourceID int, revision 
 // DownloadCredentialFiles is an explicit mutation acquisition, not a coalesced
 // read. Exact file identities and raw JSON live only for this request; neither
 // enters the display cache or a browser response.
-func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAImportContext, authorization *model.AuthFlowAuthorization) (files []AccountCredentialFile, resultErr error) {
+func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAImportContext, identity AuthIdentity) (files []AccountCredentialFile, resultErr error) {
 	if err := input.Normalize(); err != nil {
 		return nil, model.ErrCPASettingsInvalid
 	}
 	if client.database() == nil {
 		return nil, model.ErrCPAStorage
 	}
-	if authorization == nil || authorization.Scope != VerificationScopeCPAImport || strings.HasPrefix(authorization.SessionID, model.AccessTokenSessionPrefix) {
+	if identity.UserID <= 0 || identity.SessionID == "" || strings.HasPrefix(identity.SessionID, model.AccessTokenSessionPrefix) {
 		return nil, model.ErrUserSessionInactive
-	}
-	operation, err := CPAImportOperation(input)
-	if err != nil {
-		return nil, model.ErrCPASettingsInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -756,20 +752,17 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 		// login-session cache after a slow network or admission boundary.
 		identityContext, cancelIdentity := context.WithTimeout(ctx, 5*time.Second)
 		err := client.database().WithContext(identityContext).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-			if err := model.ValidateAuthSessionWithTx(tx, authorization.AuthSessionIdentity); err != nil {
+			if err := model.ValidateAuthSessionWithTx(tx, identity); err != nil {
 				return err
 			}
 			var actor model.User
-			if err := tx.Select("id", "role").First(&actor, authorization.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
+			if err := tx.Select("id", "role").First(&actor, identity.UserID).Error; err != nil || actor.Role != common.RoleRootUser {
 				return model.ErrUserSessionInactive
 			}
 			return nil
 		})
 		cancelIdentity()
 		if err != nil {
-			return model.ErrUserSessionInactive
-		}
-		if ValidateFlowAuthorization(authorization.AuthSessionIdentity, operation, authorization) != nil {
 			return model.ErrUserSessionInactive
 		}
 		settings, err := model.CheckCPARequest(ctx, client.database())
@@ -800,7 +793,7 @@ func (client *CPAClient) DownloadCredentialFiles(ctx context.Context, input CPAI
 		Size        *int64 `json:"size"`
 	}
 	selected := make([]fileIdentity, 0, len(input.AuthIndexes))
-	err = client.dispatch(ctx, 0, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
+	err := client.dispatch(ctx, 0, input.Revision, false, "/auth-files", nil, func(body []byte, managementKey string, _ http.Header) (bool, error) {
 		var listing struct {
 			Files []fileIdentity `json:"files"`
 		}

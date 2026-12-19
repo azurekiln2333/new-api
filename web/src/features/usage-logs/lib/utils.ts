@@ -40,6 +40,7 @@ import type {
   FetchLogsConfig,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
+  LogAuditFilter,
 } from '../types'
 
 export { buildQueryParams } from './query-params'
@@ -211,6 +212,9 @@ export function buildApiParams(config: {
       : {}),
     ...(searchParams.upstreamRequestId
       ? { upstream_request_id: String(searchParams.upstreamRequestId) }
+      : {}),
+    ...(isAdmin && searchParams.auditFilter
+      ? { audit_filter: String(searchParams.auditFilter) as LogAuditFilter }
       : {}),
     ...buildTimeRangeParams(searchParams, false),
   }

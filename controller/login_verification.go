@@ -38,6 +38,7 @@ func VerifyLogin(c *gin.Context) {
 	if err != nil {
 		// The submitted code and flow token are credentials: neither enters the
 		// event, only the fact that the verification failed.
+		middleware.MarkLoginAttemptFailed(c)
 		recordSecurityAuditAuthFailure(c, "auth.mfa.failure", "2fa", "", 0,
 			securityAuditVerificationFailureReason(err), http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
@@ -110,6 +111,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(request.Credential)
 	if err != nil {
+		middleware.MarkLoginAttemptFailed(c)
 		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", verification.State.UserID,
 			"invalid_credential", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)
@@ -146,6 +148,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 	}
 	validated, err := wa.ValidateLogin(passkeysvc.NewWebAuthnUser(&model.User{Id: identity.UserID}, credential), *sessionData, parsed)
 	if err != nil {
+		middleware.MarkLoginAttemptFailed(c)
 		recordSecurityAuditAuthFailure(c, "auth.passkey.failure", "passkey", "", identity.UserID,
 			"assertion_rejected", http.StatusUnauthorized)
 		writeSecurityOperationError(c, err)

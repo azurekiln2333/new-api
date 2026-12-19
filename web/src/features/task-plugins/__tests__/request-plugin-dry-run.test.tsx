@@ -217,7 +217,7 @@ test('a dry run with nothing to record says users see nothing about it', async (
   ).toBeVisible()
 })
 
-test('a saved-instance dry run exposes the fixed unbilled review failure only in administrator steps', async () => {
+test('a saved-instance dry run shows matched rules, keywords and real review results only in administrator steps', async () => {
   const { user } = renderDryRun({
     rejected: {
       instance: 'rp_aaaa1111',
@@ -242,19 +242,29 @@ test('a saved-instance dry run exposes the fixed unbilled review failure only in
         stage: 'ingress',
         action: 'reject',
         effects: 0,
-        duration_ms: 0,
-        review: { model: 'review-fixture-model', failure: 'dry_run' },
+        duration_ms: 12,
+        judgment: 'review_rejected',
+        findings: [{ rule: 'keywords', category: 'malware', count: 1 }],
+        review: {
+          model: 'review-fixture-model',
+          verdict: 'violates',
+          category: 'malware',
+          policy: 'reject',
+        },
       },
     ],
   })
   await user.click(screen.getByRole('button', { name: 'Run' }))
   expect(
-    await screen.findByText('Dry runs do not call or charge the review model.')
+    await screen.findByText('review-fixture-model', { exact: true })
   ).toBeVisible()
   expect(
-    screen.getByText('review-fixture-model', { exact: true })
-  ).toBeVisible()
-  expect(screen.getByText('dry_run', { exact: true })).toBeVisible()
+    screen.queryByText('Dry runs do not call or charge the review model.')
+  ).toBeNull()
+  expect(screen.getByText('AI: Violates', { exact: true })).toBeVisible()
+  expect(screen.getByText('Malware', { exact: true })).toBeVisible()
+  expect(screen.getByText('keywords', { exact: true })).toBeVisible()
+  expect(screen.getByText('malware', { exact: true })).toBeVisible()
   expect(
     screen.getByRole('heading', { name: 'What users see in their logs' })
   ).toBeVisible()

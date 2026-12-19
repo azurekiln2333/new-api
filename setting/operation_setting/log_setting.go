@@ -19,7 +19,11 @@ const (
 
 	// Keep byte values exact in the web console as well as in Go.
 	MaxRequestContentCapacityBytes int64 = 9007199254740991
-	MaxLogRetentionDays                  = 36500
+	// DefaultRequestContentCapacityBytes caps retained raw request payloads at
+	// 2 GiB out of the box so high-volume gateways roll over oldest payloads
+	// automatically instead of filling disk. Setting 0 disables capacity eviction.
+	DefaultRequestContentCapacityBytes int64 = 2 << 30
+	MaxLogRetentionDays                      = 36500
 )
 
 // LogSetting limits how far regular users can reach into usage logs.
@@ -56,7 +60,7 @@ func DefaultLogSetting() LogSetting {
 		RequestContentRetentionDays: 3,
 		RequestContentEnabled:       true,
 		RequestContentMaxBytes:      common.RequestContentDefaultMaxBytes,
-		RequestContentCapacityBytes: 0,
+		RequestContentCapacityBytes: DefaultRequestContentCapacityBytes,
 	}
 }
 

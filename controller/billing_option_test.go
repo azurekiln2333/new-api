@@ -164,6 +164,7 @@ export function parseTaskResult() { return {}; }
 		require.NoError(t, marshalErr)
 		recorder := httptest.NewRecorder()
 		context, _ := gin.CreateTestContext(recorder)
+		context.Set("role", common.RoleRootUser)
 		context.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body)))
 		UpdateOption(context)
 		return recorder

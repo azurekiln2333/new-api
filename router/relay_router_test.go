@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/testutil"
 	"github.com/QuantumNous/new-api/model"
@@ -113,7 +114,7 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 	// The plugin route authenticates as in production, then names itself.
 	handlers := func(generation *jsplugin.RoutingGeneration, group jsplugin.RouteGroup) []gin.HandlerFunc {
 		production := productionPluginRouteHandlers(generation, group)
-		return []gin.HandlerFunc{production[0], production[1], production[2], func(c *gin.Context) {
+		return []gin.HandlerFunc{production[0], production[1], production[2], production[3], func(c *gin.Context) {
 			c.String(http.StatusOK, "plugin %s for user %d", group.Bindings[0].Plugin.Meta.Key, c.GetInt("id"))
 		}}
 	}
@@ -143,11 +144,43 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 				assert.Equal(t, fmt.Sprintf("plugin google for user %d", user.Id), recorder.Body.String())
 				return
 			}
-			// The relay looks for a Gemini channel serving the model; there is none.
-			assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+			// The relay looks for a Gemini channel serving the model; an
+			// unconfigured model is a 404, not a distributor retry.
+			assert.Equal(t, http.StatusNotFound, recorder.Code)
 			assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
 		})
 	}
+}
+
+// A model that is configured but has no enabled channel keeps the retryable
+// 503 contract; only a model with no configuration at all becomes a 404.
+func TestGeminiRelayDistinguishesDisabledChannelFromUnconfiguredModel(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	user := model.User{Username: "gemini-route-user", Status: common.UserStatusEnabled, Group: "default", Quota: 100}
+	require.NoError(t, model.DB.Create(&user).Error)
+	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "geminitestkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+
+	engine := gin.New()
+	SetRelayRouter(engine)
+
+	send := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:generateContent", strings.NewReader(`{}`))
+		request.Header.Set("x-goog-api-key", "geminitestkey")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		return recorder
+	}
+	assert.Equal(t, http.StatusNotFound, send().Code)
+
+	channel := model.Channel{Type: constant.ChannelTypeGemini, Name: "disabled-gemini", Status: common.ChannelStatusManuallyDisabled, Models: "gemini-2.5-flash", Group: "default"}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Model: "gemini-2.5-flash", Enabled: false}).Error)
+
+	recorder := send()
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
+	assert.Contains(t, recorder.Body.String(), "No available channel for model gemini-2.5-flash under group default")
 }
 
 func setupRelayRouterTestDB(t *testing.T) {

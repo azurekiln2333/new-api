@@ -71,6 +71,13 @@ const upstreamErrorDefaults = [
 
 type UpstreamErrorCategory = (typeof upstreamErrorDefaults)[number][0]
 
+type ExternalApiSettings = {
+  RelayApiEnabled: string
+  RelayApiDisabledMessage: string
+}
+let externalApiSettings: ExternalApiSettings
+let customRules: Array<Record<string, unknown>>
+
 let queryClient: QueryClient
 let settings: RequestPolicySettings
 let upstreamErrorOverrides: Partial<Record<UpstreamErrorCategory, string>>
@@ -91,6 +98,8 @@ function policyConfigResponse(
           Object.entries(settings).map(([key, value]) => [key, String(value)])
         ),
         UpstreamErrorMessages: JSON.stringify(overrides),
+        RelayApiEnabled: externalApiSettings.RelayApiEnabled,
+        RelayApiDisabledMessage: externalApiSettings.RelayApiDisabledMessage,
       },
       upstream_error_messages: upstreamErrorDefaults.map(
         ([category, defaultMessage]) => {
@@ -106,6 +115,9 @@ function policyConfigResponse(
           }
         }
       ),
+      upstream_error_custom_rules: customRules,
+      relay_api_enabled: externalApiSettings.RelayApiEnabled === 'true',
+      relay_api_disabled_message: externalApiSettings.RelayApiDisabledMessage,
     },
   }
 }
@@ -176,6 +188,14 @@ async function renderPolicies(path: string) {
       }),
     })
   }
+  if (path.endsWith('/system-settings/request-policies/external-api')) {
+    await screen.findByRole('switch', {
+      name: i18next.t('External API is open'),
+    })
+  }
+  if (path.endsWith('/system-settings/request-policies/custom-rules')) {
+    await screen.findByText(i18next.t('No custom rules yet.'))
+  }
   return router
 }
 
@@ -208,6 +228,11 @@ beforeEach(async () => {
     ]),
   }
   upstreamErrorOverrides = {}
+  externalApiSettings = {
+    RelayApiEnabled: 'true',
+    RelayApiDisabledMessage: '',
+  }
+  customRules = []
   useAuthStore.setState({
     auth: {
       ...originalAuth,
@@ -218,6 +243,16 @@ beforeEach(async () => {
     const payload = body as { options: Record<string, string> }
     if (payload.options.UpstreamErrorMessages !== undefined) {
       upstreamErrorOverrides = JSON.parse(payload.options.UpstreamErrorMessages)
+    }
+    if (payload.options.RelayApiEnabled !== undefined) {
+      externalApiSettings.RelayApiEnabled = payload.options.RelayApiEnabled
+    }
+    if (payload.options.RelayApiDisabledMessage !== undefined) {
+      externalApiSettings.RelayApiDisabledMessage =
+        payload.options.RelayApiDisabledMessage
+    }
+    if (payload.options.UpstreamErrorCustomRules !== undefined) {
+      customRules = JSON.parse(payload.options.UpstreamErrorCustomRules)
     }
     return { data: policyConfigResponse() }
   })
@@ -753,6 +788,84 @@ describe('request policy settings', () => {
     }
   )
 
+  it('external API switch saves the enabled flag only after confirming a turn-off', async () => {
+    await renderPolicies('/system-settings/request-policies/external-api')
+    const toggle = screen.getByRole('switch', {
+      name: 'External API is open',
+    })
+    expect(toggle).toBeChecked()
+    expect(screen.getByText('External API is open')).toBeVisible()
+
+    await userEvent.click(toggle)
+    expect(await screen.findByText('Turn off the external API?')).toBeVisible()
+    expect(api.patch).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(toggle).toBeChecked()
+    expect(api.patch).not.toHaveBeenCalled()
+
+    await userEvent.click(toggle)
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Turn off' })
+    )
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        { options: { RelayApiEnabled: 'false' } },
+        { headers: { 'Accept-Language': 'en' } }
+      )
+    )
+    expect(await screen.findByText('External API is turned off')).toBeVisible()
+
+    await userEvent.click(toggle)
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenLastCalledWith(
+        '/api/option/request_policy',
+        { options: { RelayApiEnabled: 'true' } },
+        { headers: { 'Accept-Language': 'en' } }
+      )
+    )
+    expect(await screen.findByText('External API is open')).toBeVisible()
+  })
+
+  it('external API disabled message saves the trimmed custom text', async () => {
+    await renderPolicies('/system-settings/request-policies/external-api')
+    const message = screen.getByRole('textbox', {
+      name: 'Message shown when the external API is turned off',
+    })
+    const saveButton = screen.getByRole('button', { name: 'Save Changes' })
+    expect(saveButton).toBeDisabled()
+    fireEvent.change(message, { target: { value: '  Maintenance window  ' } })
+    expect(saveButton).toBeEnabled()
+    await userEvent.click(saveButton)
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        '/api/option/request_policy',
+        { options: { RelayApiDisabledMessage: 'Maintenance window' } },
+        { headers: { 'Accept-Language': 'en' } }
+      )
+    )
+  })
+
+  it('external API controls are read-only for a non-root administrator', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...originalAuth,
+        user: { id: 2, username: 'admin', role: ROLE.ADMIN },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/external-api')
+    expect(
+      screen.getByRole('switch', { name: 'External API is open' })
+    ).toHaveAttribute('data-disabled', '')
+    expect(
+      screen.getByRole('textbox', {
+        name: 'Message shown when the external API is turned off',
+      })
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+  })
+
   it.each([
     ['/system-settings/models/channel-affinity', 'routing'],
     ['/system-settings/models/routing-reliability', 'routing'],
@@ -767,5 +880,81 @@ describe('request policy settings', () => {
       )
     )
     expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('adds the 100-round preset rule and persists custom rules', async () => {
+    await renderPolicies('/system-settings/request-policies/custom-rules')
+    expect(screen.getByText('No custom rules yet.')).toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Fill 100-round preset' })
+    )
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(api.patch).mock.calls[0][1] as {
+      options: Record<string, string>
+    }
+    const saved = JSON.parse(body.options.UpstreamErrorCustomRules)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      name: 'Turn limit',
+      enabled: true,
+      match_status_codes: '400',
+      match_type: 'contains',
+      match_pattern: 'reached 100 model turns',
+      response_status: 429,
+      response_code: 'conversation_turn_limit',
+      skip_retry: true,
+      skip_auto_disable: true,
+    })
+    expect(await screen.findByText('Turn limit')).toBeVisible()
+    expect(screen.getByText(/conversation_turn_limit/)).toBeVisible()
+  })
+
+  it('adds and deletes a rule through the rule dialog', async () => {
+    await renderPolicies('/system-settings/request-policies/custom-rules')
+    await userEvent.click(screen.getByRole('button', { name: 'Add rule' }))
+    fireEvent.change(screen.getByLabelText('Name'), {
+      target: { value: 'Custom limit' },
+    })
+    fireEvent.change(screen.getByLabelText('Match pattern'), {
+      target: { value: 'too many turns' },
+    })
+    fireEvent.change(screen.getByLabelText('Response message'), {
+      target: { value: 'Slow down' },
+    })
+    fireEvent.change(screen.getByLabelText('Channel IDs'), {
+      target: { value: '89, 90' },
+    })
+    await userEvent.click(
+      screen.getAllByRole('button', { name: 'Save Changes' })[0]
+    )
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1))
+    const body = vi.mocked(api.patch).mock.calls[0][1] as {
+      options: Record<string, string>
+    }
+    const saved = JSON.parse(body.options.UpstreamErrorCustomRules)
+    expect(saved[0]).toMatchObject({
+      name: 'Custom limit',
+      match_pattern: 'too many turns',
+      response_message: 'Slow down',
+      channel_ids: [89, 90],
+      enabled: true,
+    })
+    expect(await screen.findByText('Custom limit')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('No custom rules yet.')).toBeVisible()
+  })
+
+  it('custom rules are read-only for a non-root administrator', async () => {
+    useAuthStore.setState({
+      auth: {
+        ...originalAuth,
+        user: { id: 2, username: 'admin', role: ROLE.ADMIN },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/custom-rules')
+    expect(
+      screen.queryByRole('button', { name: 'Add rule' })
+    ).not.toBeInTheDocument()
   })
 })

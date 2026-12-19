@@ -1586,7 +1586,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
             </section>
           )}
 
-          <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
+          <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-none'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
             {showBasePrices && (
               <PriceSection

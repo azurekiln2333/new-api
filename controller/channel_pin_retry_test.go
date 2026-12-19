@@ -1993,9 +1993,11 @@ func TestChannelCapacityFailover(t *testing.T) {
 		selected, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		require.True(t, ok)
 		var channelReads atomic.Int32
+		type admissionReadKey struct{}
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), admissionReadKey{}, true))
 		const callback = "test:first_capacity_admission_channel_reads"
 		require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-			if tx.Statement.Context == c.Request.Context() && tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Channel]() {
+			if tx.Statement.Context != nil && tx.Statement.Context.Value(admissionReadKey{}) != nil && tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[model.Channel]() {
 				channelReads.Add(1)
 			}
 		}))
@@ -2898,9 +2900,11 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 			case "claude responses stream":
 				info.RelayFormat = types.RelayFormatOpenAIResponses
 				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
-				require.Nil(t, apiErr)
-				assert.Contains(t, recorder.Body.String(), "response.failed")
-				assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+				// A refusal that arrives before any client-visible output is refunded:
+				// the handler returns the error instead of writing response.failed and
+				// billing the request (see relay_claude_test.go's before-output case).
+				require.NotNil(t, apiErr)
+				assert.NotContains(t, recorder.Body.String(), "response.failed")
 			case "interrupted HTTP":
 				resp.StatusCode = http.StatusBadGateway
 				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))

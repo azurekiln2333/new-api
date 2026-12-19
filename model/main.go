@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5"
 	"gorm.io/driver/clickhouse"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -138,6 +139,87 @@ func normalizeClickHouseDSN(dsn string) string {
 	return parsed.String()
 }
 
+// Postgres lock guards appended to every primary and log DSN that did not
+// configure its own values. A node that disappears mid-transaction must not
+// keep holding a row lock (for example the channels row during a restart) and
+// block the whole cluster for hours.
+const (
+	defaultPostgresIdleInTransactionTimeout = "60000"
+	defaultPostgresLockTimeout              = "10000"
+)
+
+// withPostgresLockTimeouts appends idle_in_transaction_session_timeout and
+// lock_timeout to a PostgreSQL DSN, preserving explicit values. Both
+// postgres:// / postgresql:// URIs and key=value DSNs are supported; any other
+// value is returned unchanged.
+func withPostgresLockTimeouts(dsn string) string {
+	settings := map[string]string{
+		"idle_in_transaction_session_timeout": defaultPostgresIdleInTransactionTimeout,
+		"lock_timeout":                        defaultPostgresLockTimeout,
+	}
+	lowered := strings.ToLower(dsn)
+	if strings.HasPrefix(lowered, "postgres://") || strings.HasPrefix(lowered, "postgresql://") {
+		query := ""
+		base := dsn
+		if index := strings.IndexByte(dsn, '?'); index >= 0 {
+			base, query = dsn[:index], dsn[index+1:]
+		}
+		fragment := ""
+		if index := strings.IndexByte(query, '#'); index >= 0 {
+			query, fragment = query[:index], query[index:]
+		}
+		var parts []string
+		for part := range strings.SplitSeq(query, "&") {
+			if part != "" {
+				parts = append(parts, part)
+			}
+		}
+		for _, key := range []string{"idle_in_transaction_session_timeout", "lock_timeout"} {
+			present := false
+			for _, part := range parts {
+				name, _, _ := strings.Cut(part, "=")
+				if strings.EqualFold(name, key) {
+					present = true
+					break
+				}
+			}
+			if !present {
+				parts = append(parts, key+"="+settings[key])
+			}
+		}
+		return base + "?" + strings.Join(parts, "&") + fragment
+	}
+	// key=value form: only append when this string parses as connection
+	// settings, leaving unrelated DSN schemes untouched.
+	if _, err := pgx.ParseConfig(dsn); err != nil {
+		return dsn
+	}
+	var builder strings.Builder
+	builder.WriteString(dsn)
+	for _, key := range []string{"idle_in_transaction_session_timeout", "lock_timeout"} {
+		if postgresDSNHasKey(dsn, key) {
+			continue
+		}
+		if builder.Len() > 0 {
+			builder.WriteByte(' ')
+		}
+		builder.WriteString(key)
+		builder.WriteByte('=')
+		builder.WriteString(settings[key])
+	}
+	return builder.String()
+}
+
+func postgresDSNHasKey(dsn, key string) bool {
+	for field := range strings.FieldsSeq(dsn) {
+		name, _, _ := strings.Cut(field, "=")
+		if strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+
 func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error) {
 	dsn := os.Getenv(envName)
 	if dsn != "" {
@@ -155,7 +237,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 			// 同时关闭 pgx 隐式与 GORM 显式预处理语句:命名 prepared statement 与
 			// 事务池代理(PgBouncer/Neon/Supabase)不兼容,会触发 FATAL 08P01/42P05。
 			db, err := gorm.Open(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
-				DSN:                  dsn,
+				DSN:                  withPostgresLockTimeouts(dsn),
 				PreferSimpleProtocol: true,
 			}}}, newGormConfig(false))
 			return db, common.DatabaseTypePostgreSQL, err
@@ -248,7 +330,10 @@ func InitLogDB() (err error) {
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
 		if common.IsMasterNode {
-			return migrateLOGDB()
+			if err := migrateLOGDB(); err != nil {
+				return err
+			}
+			return BackfillInterceptions(context.Background())
 		}
 		return
 	}
@@ -278,8 +363,10 @@ func InitLogDB() (err error) {
 			return nil
 		}
 		common.SysLog(common.LogText("database migration started"))
-		err = migrateLOGDB()
-		return err
+		if err := migrateLOGDB(); err != nil {
+			return err
+		}
+		return BackfillInterceptions(context.Background())
 	} else {
 		common.FatalLog(err)
 	}
@@ -387,6 +474,9 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&EdgeNodeSyncState{},
+		&EdgeNodeSyncItem{},
+		&EdgeNodeIngestRecord{},
 		&InstanceDNSSettings{},
 		&InstanceDNSState{},
 		&SessionSigningKeyEpoch{},
@@ -401,6 +491,7 @@ func migrateDB() error {
 		&ProxySubscription{},
 		&ChannelAffinityBinding{},
 		&Account{},
+		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
@@ -416,7 +507,16 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := MigrateInterceptionStore(); err != nil {
+		return err
+	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
+		return err
+	}
+	if err := MigrateSecurityAuditRisk(DB); err != nil {
+		return err
+	}
+	if err := MigrateOpsMonitor(DB); err != nil {
 		return err
 	}
 	if err := MigrateUsageStatistics(DB); err != nil {
@@ -446,6 +546,9 @@ func migrateDB() error {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
+		return err
+	}
+	if err := MigrateAdminRoles(); err != nil {
 		return err
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {

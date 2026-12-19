@@ -19,13 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuditLogs } from '@/features/usage-logs/audit'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/usage-logs/audit')({
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (user && user.role >= ROLE.ADMIN) {
+    // Every administrator is sent to the security center; the center itself
+    // decides whether the operator holds audit read and otherwise explains
+    // the missing permission.
+    if (user && isAdminRole(user.role)) {
       throw redirect({
         to: '/security-audit',
         search: { tab: 'logs' },

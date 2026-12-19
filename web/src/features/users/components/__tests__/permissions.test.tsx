@@ -48,6 +48,14 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
     .getState()
     .auth.setUser({ id: 1, username: 'operator', role: viewerRole })
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return {
         data: {
@@ -134,6 +142,14 @@ it('does not submit until the matching user detail has loaded and ignores a late
     resolveSecond = resolve
   })
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -224,6 +240,14 @@ it('keeps Retry accessible after a failed detail load and enables saving only af
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   let detailReads = 0
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -274,6 +298,14 @@ it('applies an edited quota as a delta and refreshes only the matching quota fie
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   const detail = { ...target, quota: 1_000_000 }
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -318,6 +350,14 @@ it('sends one quota request when Confirm is pressed twice, then reconciles with 
   let serverQuota = 1_000_000
   const detail = () => ({ ...target, quota: serverQuota })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -374,6 +414,14 @@ it('keeps the delta baseline when the reconciliation read reports a server failu
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   let detailReads = 0
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -498,6 +546,14 @@ it('re-reads the fresh detail for a reopened user so the quota baseline is not t
   let serverQuota = 1_000_000
   const detailCalls: string[] = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -582,4 +638,56 @@ it('admin cannot edit the audit permission even when the catalog is available', 
   renderPermissions(10)
   await screen.findByDisplayValue('Managed admin')
   expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
+})
+
+it('resetting an administrator password waits for the target-bound proof', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        proof_token: 'password-update-proof',
+        method: '2fa',
+        scope: 'admin.user.update',
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      },
+    },
+  })
+  renderPermissions(100, true)
+  await screen.findByDisplayValue('Managed admin')
+  await userEvent.type(
+    screen.getByLabelText('Password', { selector: 'input' }),
+    'Replacement-password-123!'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByLabelText('Authenticator code or backup code')
+  expect(put).not.toHaveBeenCalled()
+  await userEvent.type(
+    screen.getByLabelText('Authenticator code or backup code'),
+    '123456'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Verify' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/',
+      expect.objectContaining({
+        id: target.id,
+        password: 'Replacement-password-123!',
+      }),
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'password-update-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({
+      scope: 'admin.user.update',
+      context: { user_id: target.id },
+    }),
+    expect.anything()
+  )
 })

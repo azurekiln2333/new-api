@@ -21,7 +21,12 @@ import { useEffect, useRef } from 'react'
 declare global {
   interface Window {
     turnstile?: {
-      render: (element: HTMLElement, options: Record<string, unknown>) => void
+      render: (
+        element: HTMLElement,
+        options: Record<string, unknown>
+      ) => string | undefined
+      reset?: (widgetId?: string) => void
+      remove?: (widgetId?: string) => void
     }
   }
 }
@@ -30,6 +35,13 @@ interface TurnstileProps {
   siteKey: string
   onVerify: (token: string) => void
   onExpire?: () => void
+  /** Cloudflare action checked by the server; omitted keeps the default widget. */
+  action?: string
+  /**
+   * When set, the widget is reset and its next token is requested whenever
+   * this value changes, after a single-use token has been submitted.
+   */
+  resetKey?: number
   className?: string
 }
 
@@ -37,31 +49,70 @@ export function Turnstile({
   siteKey,
   onVerify,
   onExpire,
+  action,
+  resetKey,
   className,
 }: TurnstileProps) {
   const ref = useRef<HTMLDivElement | null>(null)
+  const widgetId = useRef<string | undefined>(undefined)
+  const presentedResetKey = useRef(resetKey)
+  // Callbacks live in refs so a parent re-render with inline callbacks never
+  // tears down a rendered widget; the widget is rebuilt only when the site
+  // key or the action changes.
+  const onVerifyRef = useRef(onVerify)
+  const onExpireRef = useRef(onExpire)
+  useEffect(() => {
+    onVerifyRef.current = onVerify
+    onExpireRef.current = onExpire
+  }, [onVerify, onExpire])
 
   useEffect(() => {
+    const container = ref.current
+    if (!container) return
+    let active = true
     const render = () => {
-      if (!ref.current || !window.turnstile) return
+      if (!active || !window.turnstile) return
+      container.replaceChildren()
       try {
-        window.turnstile.render(ref.current, {
+        const options: Record<string, unknown> = {
           sitekey: siteKey,
-          callback: (token: string) => onVerify(token),
-          'error-callback': () => onExpire?.(),
-          'expired-callback': () => onExpire?.(),
-        })
+          callback: (token: string) => {
+            if (active) onVerifyRef.current(token)
+          },
+          'error-callback': () => {
+            if (active) onExpireRef.current?.()
+          },
+          'expired-callback': () => {
+            if (active) onExpireRef.current?.()
+          },
+        }
+        if (action) options.action = action
+        widgetId.current = window.turnstile.render(container, options)
       } catch {
         /* empty */
+      }
+    }
+    const removeWidget = () => {
+      active = false
+      if (widgetId.current !== undefined) {
+        window.turnstile?.remove?.(widgetId.current)
+        widgetId.current = undefined
       }
     }
 
     if (window.turnstile) {
       render()
-      return
+      return removeWidget
     }
     const scriptId = 'cf-turnstile'
-    if (document.getElementById(scriptId)) return
+    const script = document.getElementById(scriptId)
+    if (script) {
+      script.addEventListener('load', render, { once: true })
+      return () => {
+        script.removeEventListener('load', render)
+        removeWidget()
+      }
+    }
     const s = document.createElement('script')
     s.id = scriptId
     s.src =
@@ -70,7 +121,21 @@ export function Turnstile({
     s.defer = true
     s.onload = () => render()
     document.head.appendChild(s)
-  }, [siteKey, onVerify, onExpire])
+    return () => {
+      s.onload = null
+      removeWidget()
+    }
+  }, [siteKey, action])
+
+  // An explicit reset reuses the existing widget: Cloudflare issues a fresh
+  // token for the same widget id and the callbacks stay attached.
+  useEffect(() => {
+    if (resetKey === undefined || resetKey === presentedResetKey.current) return
+    presentedResetKey.current = resetKey
+    if (widgetId.current !== undefined) {
+      window.turnstile?.reset?.(widgetId.current)
+    }
+  }, [resetKey])
 
   return <div ref={ref} className={className} />
 }

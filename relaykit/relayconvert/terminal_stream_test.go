@@ -443,3 +443,58 @@ func terminalTestAssertClaudeTail(t *testing.T, results []ResponseResult, wantSt
 func terminalTestPtr[T any](value T) *T {
 	return &value
 }
+
+// Stream ends after candidate 0 only produced text and candidate 1 reported
+// MAX_TOKENS: finalize must emit each reason on its own candidate index and
+// give the still-open candidate its own stop, never borrow candidate 1's reason.
+func TestGeminiToOpenAIStatefulFinalizeKeepsRecordedReasonsOnTheirCandidate(t *testing.T) {
+	info := &convmeta.Values{
+		ChannelMetaAttached: true,
+		UpstreamModelName:   "upstream-model",
+	}
+	state, err := NewResponseStreamState(
+		types.RelayFormatGemini,
+		types.RelayFormatOpenAI,
+		ResponseStreamOptions{ID: "chatcmpl-fixed", Created: 1700000000},
+	)
+	require.NoError(t, err)
+
+	candidate := func(index int64, text string, finishReason string) dto.GeminiChatCandidate {
+		item := dto.GeminiChatCandidate{
+			Index:   index,
+			Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: text}}},
+		}
+		if finishReason != "" {
+			item.FinishReason = &finishReason
+		}
+		return item
+	}
+	results, err := ConvertStreamResponseChunk(nil, info, state, &dto.GeminiChatResponse{
+		Candidates: []dto.GeminiChatCandidate{candidate(0, "open text", "")},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, terminalTestFinishedChatChunks(t, results))
+	results, err = ConvertStreamResponseChunk(nil, info, state, &dto.GeminiChatResponse{
+		Candidates: []dto.GeminiChatCandidate{candidate(1, "cut", "MAX_TOKENS")},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, terminalTestFinishedChatChunks(t, results), "candidate 0 is still open")
+
+	finalResults, err := FinalizeStreamResponse(nil, info, state)
+	require.NoError(t, err)
+	reasons := map[int]string{}
+	for _, finish := range terminalTestFinishedChatChunks(t, finalResults) {
+		for _, choice := range finish.Choices {
+			require.NotNil(t, choice.FinishReason)
+			reasons[choice.Index] = *choice.FinishReason
+		}
+	}
+	assert.Equal(t, map[int]string{
+		0: types.FinishReasonStop,
+		1: types.FinishReasonLength,
+	}, reasons)
+
+	repeatedFinal, err := FinalizeStreamResponse(nil, info, state)
+	require.NoError(t, err)
+	assert.Empty(t, repeatedFinal)
+}

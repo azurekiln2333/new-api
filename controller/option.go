@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -446,7 +447,7 @@ func UpdateOptionsBatch(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, err, gin.H{"key": option.Key})
 			return
 		}
-		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
+		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) || model.IsRelayApiSwitchOption(option.Key) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This setting must be saved through its dedicated settings API"), gin.H{"key": option.Key})
 			return
 		}
@@ -506,6 +507,18 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusOK, err, fields)
 		return
 	}
+	// Announcement and homepage content are editable by the content preset
+	// (L1/L3) through this shared option endpoint. Every other key on this
+	// single-field write stays with system_setting.write (root only).
+	if option.Key == "Notice" || option.Key == "HomePageContent" {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ContentWrite) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+			return
+		}
+	} else if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.SystemSettingWrite) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+		return
+	}
 	if model.IsPasskeyDomainOption(option.Key) {
 		change, updateErr := model.UpdatePasskeyDomainOptions(map[string]string{option.Key: option.Value.(string)}, false, "")
 		if updateErr != nil {
@@ -517,7 +530,7 @@ func UpdateOption(c *gin.Context) {
 		common.ApiSuccess(c, change)
 		return
 	}
-	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key)
+	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key) && !model.IsRelayApiSwitchOption(option.Key)
 	var err error
 	if ordinary {
 		// Single-field saves need the same atomic audit and sync obligations as

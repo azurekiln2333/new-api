@@ -1011,6 +1011,7 @@ func AddChannel(c *gin.Context) {
 	// Only stable-allocation management assigns a protocol to an existing Key.
 	if addChannelRequest.Channel != nil {
 		addChannelRequest.Channel.ChannelInfo.MultiKeyUpstreamProtocols = nil
+		addChannelRequest.Channel.ChannelInfo.AuthorizationEpoch = 0
 	}
 	baseURLFromPluginDefault := addChannelRequest.Channel != nil &&
 		addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
@@ -2332,6 +2333,7 @@ func CopyChannel(c *gin.Context) {
 	clone.ChannelInfo.MultiKeyUsers = maps.Clone(origin.ChannelInfo.MultiKeyUsers)
 	clone.ChannelInfo.MultiKeyScopeModes = maps.Clone(origin.ChannelInfo.MultiKeyScopeModes)
 	clone.ChannelInfo.MultiKeyUpstreamProtocols = maps.Clone(origin.ChannelInfo.MultiKeyUpstreamProtocols)
+	clone.ChannelInfo.AuthorizationEpoch = 0
 	clone.KeyEntryNames = maps.Clone(origin.KeyEntryNames)
 	service.DropPluginCredentials(&clone)
 	// Retain source IDs only to address the read-only Name projection while
@@ -2388,9 +2390,12 @@ type MultiKeyManageRequest struct {
 	ModelMappingMode *string            `json:"mode,omitempty"`
 	Name             *string            `json:"name,omitempty"`
 	Remark           *string            `json:"remark,omitempty"`
-	// set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key.
+	Secret           *string            `json:"secret,omitempty"` // set_key_configuration: empty preserves the saved credential.
+	// set_key_remark/set_key_configuration: omitted preserves, empty clears; nonempty requires a disabled Key.
 	Reason                     *string                  `json:"reason,omitempty"`
 	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
+	Priority                   json.RawMessage          `json:"priority,omitempty"`
+	Weight                     json.RawMessage          `json:"weight,omitempty"`
 	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
 	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
 	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
@@ -2518,6 +2523,8 @@ type KeyStatus struct {
 	EffectiveModelMapping string                   `json:"effective_model_mapping"`
 	Remark                string                   `json:"remark"`
 	MaxConcurrentRequests *int                     `json:"max_concurrent_requests"`
+	Priority              *int64                   `json:"priority"`
+	Weight                *uint                    `json:"weight"`
 	Quota                 *model.ChannelBudgetView `json:"quota,omitempty"`
 	Index                 int                      `json:"index"`
 	Status                int                      `json:"status"` // 1: enabled, 2: disabled
@@ -2594,7 +2601,9 @@ func truncateRunes(value string, limit int) string {
 // ManageMultiKeys handles multi-key management operations
 func ManageMultiKeys(c *gin.Context) {
 	request := MultiKeyManageRequest{}
-	err := c.ShouldBindJSON(&request)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	err := decoder.Decode(&request)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -2635,12 +2644,12 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
-	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" &&
-		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
+	if !channel.ChannelInfo.IsMultiKey && request.Action != "set_key_protocol" && request.Action != "set_key_configuration" &&
+		request.Action != "set_key_model_mapping" && request.Action != "set_key_concurrency" && request.Action != "set_key_routing" && request.Action != "set_key_name" && request.Action != "get_key_status" && request.Action != "append_keys" {
 		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
-	if request.Action != "get_key_status" {
+	if request.Action != "get_key_status" && request.Action != "set_key_configuration" {
 		if err := model.EnsureChannelKeyEntries(channel); err != nil {
 			channelKeyManageError(c, err)
 			return
@@ -2736,6 +2745,8 @@ func ManageMultiKeys(c *gin.Context) {
 				Name:                  channel.KeyEntryNames[channel.ChannelKeyEntryID(i)],
 				Remark:                channel.KeyEntryRemarks[channel.ChannelKeyEntryID(i)],
 				MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[channel.ChannelKeyEntryID(i)],
+				Priority:              channel.KeyEntryPriorities[channel.ChannelKeyEntryID(i)],
+				Weight:                channel.KeyEntryWeights[channel.ChannelKeyEntryID(i)],
 				Index:                 i,
 				Status:                status,
 				DisabledTime:          disabledTime,
@@ -3284,6 +3295,8 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 	// an upstream model sync changes the channel model list the same way.
 	switch action {
 	case "append_keys":
+		return true
+	case "set_key_configuration", "set_key_routing":
 		return true
 	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true

@@ -119,6 +119,20 @@ func modelManagementRequest(t *testing.T, handler gin.HandlerFunc, method, path 
 	return recorder
 }
 
+func modelManagementRequestBody(t *testing.T, handler gin.HandlerFunc, method, path, body string, output any) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+	context.Request.Header.Set("Content-Type", "application/json")
+	context.Set("role", common.RoleRootUser)
+	handler(context)
+	if output != nil {
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), output), recorder.Body.String())
+	}
+	return recorder
+}
+
 func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 	previousQuota := common.QuotaPerUnit
 	common.QuotaPerUnit = 500000
@@ -564,6 +578,76 @@ export function parseTaskResult() { return {}; }
 				assert.NotContains(t, recorder.Body.String(), "route-limit-private-zero")
 				assert.NotContains(t, recorder.Body.String(), "route-limit-inherited")
 				assert.NotContains(t, recorder.Body.String(), "route-limit-channel-zero-private-three")
+			})
+
+			t.Run("model key route settings accept null, zero and bounds and keep credentials private", func(t *testing.T) {
+				channel := &model.Channel{
+					Type: constant.ChannelTypeOpenAI, Name: t.Name() + " priority",
+					Key: "priority-private-one\npriority-private-two", Models: "priority-settings-model", Group: "default", Status: common.ChannelStatusEnabled,
+					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+				}
+				require.NoError(t, channel.Insert())
+				t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+				channel, err := model.UpdateChannelKeyAllocations(channel.Id, channel.ChannelInfo.KeyEntryRevision, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+					zeroPriority := int64(0)
+					entries[0].Priority = &zeroPriority
+					two := uint(2)
+					entries[0].Weight = &two
+					return entries, nil, nil
+				})
+				require.NoError(t, err)
+				var base struct {
+					Success bool `json:"success"`
+					Data    struct {
+						Revision string `json:"revision"`
+						Items    []struct {
+							EntryID           string `json:"entry_id"`
+							PriorityOverride  *int64 `json:"priority_override"`
+							WeightOverride    *uint  `json:"weight_override"`
+							EntryPriority     *int64 `json:"entry_priority"`
+							EntryWeight       *uint  `json:"entry_weight"`
+							EffectivePriority int64  `json:"effective_priority"`
+							EffectiveWeight   uint   `json:"effective_weight"`
+						} `json:"items"`
+					} `json:"data"`
+				}
+				recorder := modelManagementRequest(t, GetModelKeyRouteOrder, http.MethodGet, "/api/channel/model_key_route/order?model=priority-settings-model&group=default", nil, &base)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				require.Len(t, base.Data.Items, 2)
+				byID := map[string]int{}
+				for i, item := range base.Data.Items {
+					byID[item.EntryID] = i
+				}
+				first := base.Data.Items[byID[channel.KeyEntryIDStrings[0]]]
+				require.NotNil(t, first.EntryPriority)
+				assert.Equal(t, int64(0), *first.EntryPriority, "an explicit zero default survives as zero, not null")
+				assert.Equal(t, int64(0), first.EffectivePriority)
+				assert.Equal(t, uint(2), first.EffectiveWeight)
+				// Save model/group overrides: explicit zero priority, null weight clears.
+				var saved struct {
+					Success bool `json:"success"`
+					Data    struct {
+						Revision string `json:"revision"`
+					} `json:"data"`
+				}
+				settings := map[string]any{"model": "priority-settings-model", "group": "default", "revision": base.Data.Revision, "entry_id": channel.KeyEntryIDStrings[1], "priority": 0, "weight": nil}
+				encoded, err := common.Marshal(settings)
+				require.NoError(t, err)
+				recorder = modelManagementRequestBody(t, SaveModelKeyRouteSettings, http.MethodPost, "/api/channel/model_key_route/settings", string(encoded), &saved)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				require.True(t, saved.Success)
+				assert.NotContains(t, recorder.Body.String(), "priority-private")
+				for _, invalid := range []string{
+					`{"model":"priority-settings-model","group":"default","revision":"` + saved.Data.Revision + `","entry_id":"` + channel.KeyEntryIDStrings[1] + `","priority":1.5,"weight":1}`,
+					`{"model":"priority-settings-model","group":"default","revision":"` + saved.Data.Revision + `","entry_id":"` + channel.KeyEntryIDStrings[1] + `","priority":9007199254740992,"weight":1}`,
+					`{"model":"priority-settings-model","group":"default","revision":"` + saved.Data.Revision + `","entry_id":"` + channel.KeyEntryIDStrings[1] + `","priority":0,"weight":-1}`,
+					`{"model":"priority-settings-model","group":"default","revision":"` + saved.Data.Revision + `","entry_id":"` + channel.KeyEntryIDStrings[1] + `","priority":0,"weight":1000001}`,
+					`{"model":"priority-settings-model","group":"default","revision":"` + saved.Data.Revision + `","entry_id":"` + channel.KeyEntryIDStrings[1] + `","priority":0}`,
+				} {
+					recorder = modelManagementRequestBody(t, SaveModelKeyRouteSettings, http.MethodPost, "/api/channel/model_key_route/settings", invalid, nil)
+					assert.Equal(t, http.StatusOK, recorder.Code)
+					assert.Contains(t, recorder.Body.String(), `"success":false`)
+				}
 			})
 
 			t.Run("square_states_follow_catalog_policy", func(t *testing.T) {

@@ -1,0 +1,36 @@
+{
+  "id": "console-responsiveness-diagnostics",
+  "name": "console-responsiveness-diagnostics",
+  "title": "Console responsiveness and diagnostics UX",
+  "description": "Fix channel read/save latency, code batch operations and console diagnostic, node and ranking interactions with cloud-only validation",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-11-24",
+  "completedAt": "2026-12-17",
+  "branch": "chore/console-workspace-handoff-20261201",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": "https://github.com/azurekiln2333/new-api/pull/20",
+  "subtasks": [],
+  "children": [
+    "11-24-channel-loading-save-performance",
+    "11-24-management-mutations-code-batches",
+    "11-24-channel-diagnostics-log-presentation",
+    "11-24-dashboard-node-ranking-details",
+    "11-25-console-forward-to-master",
+    "11-26-durable-usage-statistics"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "authorization": "user explicitly requested planning and immediate Pi implementation on 2026-11-24",
+    "validation": "GitHub Actions only; no local tests builds vet lint typechecks DB probes or executable checks"
+  }
+}

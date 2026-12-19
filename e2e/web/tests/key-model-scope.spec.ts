@@ -85,9 +85,9 @@ test(
     const manager = page.getByRole('dialog', { name: /Multi-Key Management/ })
     const keyRow = manager.getByRole('row').filter({ hasText: keyB.id })
     await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
 
-    const editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+    const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
     await expect(
       editor.getByRole('switch', { name: 'All models', exact: true })
     ).not.toBeChecked()

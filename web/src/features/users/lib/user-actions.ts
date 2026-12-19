@@ -16,13 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type ManageUserAction } from '../types'
+import type { ManageUserAction } from '../types'
 
 // ============================================================================
 // User Action Messages
 // ============================================================================
 
-const ACTION_MESSAGES: Record<ManageUserAction, string> = {
+const ACTION_MESSAGES: Record<Exclude<ManageUserAction, 'set_role'>, string> = {
   enable: 'User enabled successfully',
   disable: 'User disabled successfully',
   promote: 'User promoted to admin successfully',
@@ -34,6 +34,8 @@ const ACTION_MESSAGES: Record<ManageUserAction, string> = {
 /**
  * Get success message for user management action
  */
-export function getUserActionMessage(action: ManageUserAction): string {
+export function getUserActionMessage(
+  action: Exclude<ManageUserAction, 'set_role'>
+): string {
   return ACTION_MESSAGES[action]
 }
