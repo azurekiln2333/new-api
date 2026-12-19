@@ -734,6 +734,7 @@ export async function setMultiKeyConfiguration(params: {
   secret?: string
   upstreamProtocol?: ChannelUpstreamProtocol
   maxConcurrentRequests?: number | null
+  concurrencyGroupId?: string | null
   models?: string[]
   scopeMode?: 'all' | 'allowlist'
 }): Promise<MultiKeyConfigurationResponse> {
@@ -752,6 +753,10 @@ export async function setMultiKeyConfiguration(params: {
       : {}),
     ...(params.maxConcurrentRequests !== undefined
       ? { max_concurrent_requests: params.maxConcurrentRequests }
+      : {}),
+    // Only sent when the editor changed the group; null leaves any group.
+    ...(params.concurrencyGroupId != null
+      ? { concurrency_group_id: params.concurrencyGroupId }
       : {}),
     ...(params.models !== undefined ? { models: params.models } : {}),
     ...(params.scopeMode !== undefined ? { scope_mode: params.scopeMode } : {}),
