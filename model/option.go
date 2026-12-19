@@ -781,6 +781,8 @@ func publishCommittedRequestContentCapacity() error {
 		Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Limit(1).Find(&option)
 	if read.Error != nil {
 		publicationErr = common.NewMessage("Failed to update settings")
+	} else if read.RowsAffected == 0 {
+		value = strconv.FormatInt(operation_setting.DefaultRequestContentCapacityBytes, 10)
 	} else if read.RowsAffected == 1 {
 		if operation_setting.ValidateLogStorageOption(operation_setting.RequestContentCapacityBytesOptionKey, option.Value) != nil {
 			publicationErr = common.NewMessage("Failed to update settings")
