@@ -19,6 +19,33 @@ type LogStorageTable struct {
 	Estimated bool   `json:"estimated"`
 }
 
+// IsMainDatabaseLogStorageTable reports which log-storage tables are queried
+// on the primary database. It keys off the table name because the two stores
+// may share a dialect: in an independent log-database deployment every log
+// table has the same Database value as the primary, so comparing Database
+// would route the payload tables to the wrong instance.
+func IsMainDatabaseLogStorageTable(name string) bool {
+	switch name {
+	case "log_request_content_protections",
+		"usage_events",
+		"usage_event_archive_hours",
+		"usage_legacy_acknowledgements":
+		return true
+	}
+	return false
+}
+
+// logStorageTableStore selects the connection that owns a log-storage table's
+// metadata query, together with the dialect predicate matching it. The pair
+// stays together so a table can never be measured on a store of the other
+// database while its dialect flags still describe the primary.
+func logStorageTableStore(name string) (*gorm.DB, func(common.DatabaseType) bool) {
+	if IsMainDatabaseLogStorageTable(name) {
+		return DB, common.UsingMainDatabase
+	}
+	return LOG_DB, common.UsingLogDatabase
+}
+
 func GetLogStorageTables(ctx context.Context) []LogStorageTable {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -36,12 +63,7 @@ func GetLogStorageTables(ctx context.Context) []LogStorageTable {
 		{Name: "usage_legacy_acknowledgements", Database: string(common.MainDatabaseType())},
 	}
 	for i := range tables {
-		db := LOG_DB
-		using := common.UsingLogDatabase
-		if tables[i].Database == string(common.MainDatabaseType()) {
-			db = DB
-			using = common.UsingMainDatabase
-		}
+		db, using := logStorageTableStore(tables[i].Name)
 		if db == nil || ctx.Err() != nil {
 			continue
 		}
