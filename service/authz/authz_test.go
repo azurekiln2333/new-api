@@ -33,23 +33,26 @@ func TestInitSeedsBuiltInRolesAndPoliciesOnce(t *testing.T) {
 	require.NoError(t, Init(db))
 	require.NoError(t, Init(db))
 
-	// root is a superuser role and is granted everything implicitly, so only the
-	// admin baseline is written as explicit policy rows.
+	// Root is implicit; the other four tiers receive explicit preset rows.
 	var count int64
 	require.NoError(t, db.Model(&model.CasbinRule{}).Count(&count).Error)
-	assert.Equal(t, int64(len(PermissionsForRole(BuiltInRoleAdmin))), count)
+	wantPolicies := 0
+	for _, role := range []string{BuiltInRoleSeniorAdmin, BuiltInRoleChannelOperator, BuiltInRoleSupport, BuiltInRoleAuditor} {
+		wantPolicies += len(PermissionsForRole(role))
+	}
+	assert.Equal(t, int64(wantPolicies), count)
 
 	var roles []model.AuthzRole
 	require.NoError(t, db.Order("sort asc").Find(&roles).Error)
-	require.Len(t, roles, 2)
-	assert.Equal(t, BuiltInRoleRoot, roles[0].Key)
-	assert.Equal(t, BuiltInRoleAdmin, roles[1].Key)
+	require.Len(t, roles, 5)
+	assert.Equal(t, []string{BuiltInRoleRoot, BuiltInRoleSeniorAdmin, BuiltInRoleChannelOperator, BuiltInRoleSupport, BuiltInRoleAuditor}, []string{roles[0].Key, roles[1].Key, roles[2].Key, roles[3].Key, roles[4].Key})
 
 	assert.True(t, Can(1, common.RoleRootUser, ChannelSensitiveWrite))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelRead))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelOperate))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelWrite))
-	assert.False(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite))
+	assert.True(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite))
+	assert.False(t, Can(2, common.RoleAdminUser, ChannelSecretView))
 	assert.False(t, Can(3, common.RoleCommonUser, ChannelRead))
 }
 
@@ -75,6 +78,7 @@ func TestInitOnSlaveOnlyLoadsPolicies(t *testing.T) {
 	require.NoError(t, db.Model(&model.CasbinRule{}).Count(&policyCount).Error)
 	assert.Equal(t, int64(0), policyCount)
 	assert.False(t, Can(2, common.RoleAdminUser, ChannelRead))
+	assert.False(t, Can(2, common.RoleAuditor, ChannelRead))
 }
 
 func TestLegacyScopedPoliciesDoNotExpandPermissions(t *testing.T) {
@@ -146,36 +150,28 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 
 	assert.True(t, Can(42, common.RoleAdminUser, ChannelSensitiveWrite))
 	assert.False(t, Can(42, common.RoleAdminUser, ChannelWrite))
+	// Only the entries that differ from the senior-admin preset are stored: the
+	// preset already allows read, operate, sensitive_write and denies secret_view.
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
-			ActionRead:           true,
-			ActionOperate:        true,
-			ActionWrite:          false,
-			ActionSensitiveWrite: true,
-			ActionSecretView:     false,
-		},
-		ResourceTaskPlugin: {
-			ActionBind: false,
-		},
-		ResourceAudit: {ActionRead: false},
-		ResourceLog:   {ActionRead: true},
-		ResourceOps: {
-			ActionOpsDashboard:  true,
-			ActionOpsSystemLogs: true,
-			ActionOpsAlertRules: true,
-			ActionOpsReports:    true,
-		},
-	}, ExplicitUserPermissions(42))
-	assert.Equal(t, PermissionsMap{
-		ResourceChannel: {
-			ActionSensitiveWrite: true,
-			ActionWrite:          false,
+			ActionWrite: false,
 		},
 	}, ExplicitUserOverrides(42))
+	effective := ExplicitUserPermissions(42)
+	assert.False(t, effective[ResourceChannel][ActionWrite])
+	assert.True(t, effective[ResourceChannel][ActionRead])
+	assert.True(t, effective[ResourceChannel][ActionOperate])
+	assert.True(t, effective[ResourceChannel][ActionSensitiveWrite])
+	assert.False(t, effective[ResourceChannel][ActionSecretView])
+	assert.True(t, effective[ResourceTaskPlugin][ActionBind])
+	assert.True(t, effective[ResourceAudit][ActionRead])
+	assert.True(t, effective[ResourceLog][ActionRead])
+	assert.True(t, effective[ResourceOps][ActionOpsDashboard])
+	assert.True(t, effective[ResourceOps][ActionOpsReports])
 
 	var userPolicyCount int64
 	require.NoError(t, db.Model(&model.CasbinRule{}).Where("v0 = ?", UserSubject(42)).Count(&userPolicyCount).Error)
-	assert.Equal(t, int64(2), userPolicyCount)
+	assert.Equal(t, int64(1), userPolicyCount)
 
 	require.NoError(t, SetUserPermissions(42, PermissionsMap{ResourceChannel: {
 		ActionRead:           true,
@@ -187,25 +183,9 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 	assert.False(t, Can(42, common.RoleAdminUser, ChannelSensitiveWrite))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
-			ActionRead:           true,
-			ActionOperate:        true,
-			ActionWrite:          true,
 			ActionSensitiveWrite: false,
-			ActionSecretView:     false,
 		},
-		ResourceTaskPlugin: {
-			ActionBind: false,
-		},
-		ResourceAudit: {ActionRead: false},
-		ResourceLog:   {ActionRead: true},
-		ResourceOps: {
-			ActionOpsDashboard:  true,
-			ActionOpsSystemLogs: true,
-			ActionOpsAlertRules: true,
-			ActionOpsReports:    true,
-		},
-	}, ExplicitUserPermissions(42))
-	assert.Empty(t, ExplicitUserOverrides(42))
+	}, ExplicitUserOverrides(42))
 }
 
 func TestClearUserAuthorizationRemovesOverrides(t *testing.T) {
@@ -225,7 +205,9 @@ func TestClearUserAuthorizationRemovesOverrides(t *testing.T) {
 	assert.Empty(t, ExplicitUserOverrides(90))
 	assert.True(t, Can(90, common.RoleAdminUser, ChannelRead))
 	assert.True(t, Can(90, common.RoleAdminUser, ChannelWrite))
-	assert.False(t, Can(90, common.RoleAdminUser, ChannelSensitiveWrite))
+	// Clearing overrides restores the senior-admin preset, which allows
+	// sensitive writes on channels.
+	assert.True(t, Can(90, common.RoleAdminUser, ChannelSensitiveWrite))
 	assert.False(t, Can(90, common.RoleCommonUser, ChannelRead))
 }
 
@@ -235,17 +217,15 @@ func TestSetUserPermissionsInTxDoesNotMutateEnforcerBeforeReload(t *testing.T) {
 
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		return SetUserPermissionsInTx(tx, 42, PermissionsMap{ResourceChannel: {
-			ActionRead:           true,
-			ActionOperate:        true,
-			ActionWrite:          true,
-			ActionSensitiveWrite: true,
-			ActionSecretView:     false,
+			ActionSensitiveWrite: false,
 		}})
 	}))
 
-	assert.False(t, Can(42, common.RoleAdminUser, ChannelSensitiveWrite))
-	require.NoError(t, ReloadPolicy())
+	// The preset allows sensitive writes, so the override denies them. The live
+	// enforcer still serves the old decision until the policy is reloaded.
 	assert.True(t, Can(42, common.RoleAdminUser, ChannelSensitiveWrite))
+	require.NoError(t, ReloadPolicy())
+	assert.False(t, Can(42, common.RoleAdminUser, ChannelSensitiveWrite))
 }
 
 func TestSetUserPermissionsInTxRollbackLeavesNoPolicy(t *testing.T) {
@@ -255,12 +235,12 @@ func TestSetUserPermissionsInTxRollbackLeavesNoPolicy(t *testing.T) {
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	require.NoError(t, SetUserPermissionsInTx(tx, 43, PermissionsMap{ResourceChannel: {
-		ActionSensitiveWrite: true,
+		ActionSensitiveWrite: false,
 	}}))
 	require.NoError(t, tx.Rollback().Error)
 	require.NoError(t, ReloadPolicy())
 
-	assert.False(t, Can(43, common.RoleAdminUser, ChannelSensitiveWrite))
+	assert.True(t, Can(43, common.RoleAdminUser, ChannelSensitiveWrite))
 	var count int64
 	require.NoError(t, db.Model(&model.CasbinRule{}).Where("v0 = ?", UserSubject(43)).Count(&count).Error)
 	assert.Equal(t, int64(0), count)
@@ -295,12 +275,15 @@ func TestCapabilitiesUseCatalogShape(t *testing.T) {
 	assert.True(t, capabilities[ResourceChannel][ActionRead])
 	assert.True(t, capabilities[ResourceChannel][ActionOperate])
 	assert.True(t, capabilities[ResourceChannel][ActionWrite])
-	assert.False(t, capabilities[ResourceChannel][ActionSensitiveWrite])
+	assert.True(t, capabilities[ResourceChannel][ActionSensitiveWrite], "the senior-admin preset may edit sensitive channel settings")
 	assert.False(t, capabilities[ResourceChannel][ActionSecretView])
-	assert.False(t, capabilities[ResourceTaskPlugin][ActionBind])
+	assert.True(t, capabilities[ResourceTaskPlugin][ActionBind], "the senior-admin preset binds task plugins")
+	assert.True(t, capabilities[ResourceOps][ActionOpsDashboard], "the senior-admin baseline reads the ops dashboard")
+	assert.False(t, capabilities[ResourceSystemSetting][ActionWrite], "system settings stay Root only")
+	assert.False(t, capabilities[ResourceAdminRole][ActionWrite], "administrator role changes stay Root only")
 }
 
-func TestTaskPluginBindIsRootOnlyUntilGranted(t *testing.T) {
+func TestTaskPluginBindFollowsTheSeniorAdminPreset(t *testing.T) {
 	db := newAuthzTestDB(t)
 	require.NoError(t, Init(db))
 
@@ -319,18 +302,20 @@ func TestTaskPluginBindIsRootOnlyUntilGranted(t *testing.T) {
 	require.NotNil(t, bindAction)
 	assert.Equal(t, "Bind task plugins", bindAction.LabelKey)
 	assert.Equal(t, "List registered task plugins and bind them when creating or editing task plugin channels.", bindAction.DescriptionKey)
-	assert.Empty(t, bindAction.DefaultRoles)
+	assert.Equal(t, []string{BuiltInRoleSeniorAdmin}, bindAction.DefaultRoles)
 
-	assert.False(t, Can(2, common.RoleAdminUser, TaskPluginBind))
+	assert.True(t, Can(2, common.RoleAdminUser, TaskPluginBind), "the senior-admin preset binds task plugins")
 	assert.True(t, Can(1, common.RoleRootUser, TaskPluginBind))
 
+	// Revoking the preset entry denies a senior admin; the preset is the source of
+	// truth for every tier that is not Root.
 	enforcer := currentEnforcer()
 	require.NotNil(t, enforcer)
-	_, err := enforcer.AddPolicy(RoleSubject(BuiltInRoleAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
-	require.NoError(t, err)
-	assert.True(t, Can(2, common.RoleAdminUser, TaskPluginBind))
-
-	_, err = enforcer.RemovePolicy(RoleSubject(BuiltInRoleAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
+	_, err := enforcer.RemovePolicy(RoleSubject(BuiltInRoleSeniorAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
 	require.NoError(t, err)
 	assert.False(t, Can(2, common.RoleAdminUser, TaskPluginBind))
+
+	_, err = enforcer.AddPolicy(RoleSubject(BuiltInRoleSeniorAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
+	require.NoError(t, err)
+	assert.True(t, Can(2, common.RoleAdminUser, TaskPluginBind))
 }

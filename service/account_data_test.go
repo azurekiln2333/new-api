@@ -67,13 +67,13 @@ func accountStoreFixture(t *testing.T) *gorm.DB {
 		t.Setenv("TEST_TASK_DB_DIALECT", dialect)
 		db := useProviderPluginDatabase(t)
 		db.Logger = logger.Discard
-		require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.Proxy{},
+		require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{},
 			&model.ProxySubscription{}, &model.ProxyNode{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 		return db
 	}
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/accounts.db"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.Proxy{},
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{},
 		&model.ProxySubscription{}, &model.ProxyNode{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 	previous, previousType := model.DB, common.MainDatabaseType()
 	model.DB = db
@@ -175,7 +175,7 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 					require.NoError(t, common.Unmarshal(record["secrets"], &secrets))
 					assert.Equal(t, `"synthetic-workspace-key"`, string(secrets["proxyKey"]))
 					assert.Equal(t, `"synthetic-personal-key"`, string(secrets["pat"]))
-					assert.Equal(t, `"synthetic-registration-key"`, string(secrets["registrationToken"]))
+					assert.NotContains(t, secrets, "registrationToken", "registration credentials are write-once and only returned by explicit rotation")
 					assert.Contains(t, string(exportedRecords[0]), `"proxyKey"`)
 				} else {
 					assert.Contains(t, string(exportedRecords[0]), `"unknown":9007199254740993`)
@@ -194,7 +194,13 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 			if scenario.source != "native-account-json" {
 				want := scenario.body
 				if scenario.source == "cnb2api-panel" {
-					want = "[" + want + "]"
+					var record map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(want, &record))
+					secrets, _ := record["secrets"].(map[string]any)
+					delete(secrets, "registrationToken")
+					encoded, err := common.Marshal(record)
+					require.NoError(t, err)
+					want = "[" + string(encoded) + "]"
 				}
 				assert.JSONEq(t, want, string(exported[0].Data), "source structure and unknown members survive alongside the exact-number assertions")
 			}

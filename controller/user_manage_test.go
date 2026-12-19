@@ -423,6 +423,13 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
+			// A non-root operator reaches the peer/higher-role check only because the
+			// senior-admin preset grants user_admin.quota, so the baselines must be
+			// seeded exactly as on a master node.
+			previousMaster := common.IsMasterNode
+			common.IsMasterNode = true
+			t.Cleanup(func() { common.IsMasterNode = previousMaster })
+			require.NoError(t, authz.Init(db))
 			createQuotaTestOperator(t, db, tc.operatorRole)
 			user := model.User{Id: 1, Username: "private-target-name", Role: tc.targetRole, Quota: tc.before}
 			require.NoError(t, db.Create(&user).Error)
@@ -471,9 +478,17 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 
 func TestManageUserQuotaMiddlewareKeepsOneOperationPerRequest(t *testing.T) {
 	db := setupManageUserTestDB(t)
-	pat := "quota-middleware-test-token"
-	operator := model.User{Id: 9999, Username: "root-operator", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1, AccessToken: &pat, Quota: 1000}
+	operator := model.User{Id: 9999, Username: "root-operator", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1, Quota: 1000}
 	require.NoError(t, db.Create(&operator).Error)
+	require.NoError(t, db.AutoMigrate(&model.UserAccessToken{}))
+	// Legacy users.access_token bearer auth is retired, so the middleware chain is
+	// exercised with a personal access token instead.
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	pat := model.AccessTokenPrefix + suffix
+	token := &model.UserAccessToken{Name: "manage-quota", TokenHash: model.AccessTokenFingerprint(pat), TokenHint: model.AccessTokenHint(pat)}
+	require.NoError(t, token.SetScopes([]string{"user:write"}))
+	require.NoError(t, model.CreateUserAccessToken(operator.Id, token, service.AccessTokenMaxPerUser))
 	router := gin.New()
 	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
 	router.POST("/api/user/manage", middleware.AdminAuth(), ManageUser)

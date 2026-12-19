@@ -469,15 +469,17 @@ describe('ChannelDetailsDrawer actions', () => {
       })
       const actions = within(screen.getByRole('group', { name: 'Actions' }))
       const copy = actions.getByRole('button', { name: 'Copy Channel' })
-      const deleteButton = actions.getByRole('button', { name: 'Delete' })
       expect(copy).toBeDisabled()
-      expect(deleteButton).toBeDisabled()
+      // Without channel:delete the destructive action is withheld entirely rather
+      // than rendered as a disabled button.
+      expect(
+        actions.queryByRole('button', { name: 'Delete' })
+      ).not.toBeInTheDocument()
       expect(
         Boolean(actions.queryByRole('button', { name: 'Manage Keys' }))
       ).toBe(operate)
       const user = userEvent.setup()
       await user.click(copy)
-      await user.click(deleteButton)
       expect(remove).not.toHaveBeenCalled()
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     }

@@ -232,6 +232,8 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 			"access_expires_at": bundle.AccessExpiresAt,
 			"session":           bundle.Session,
 			"user":              buildSelfUserData(user),
+			"role":              common.NormalizeRole(user.Role),
+			"role_info":         authz.RoleForSystemRole(user.Role),
 		},
 	})
 }
@@ -408,6 +410,7 @@ func SearchUsers(c *gin.Context) {
 	var role *int
 	if roleStr := c.Query("role"); roleStr != "" {
 		if parsed, err := strconv.Atoi(roleStr); err == nil {
+			parsed = common.NormalizeRole(parsed)
 			role = &parsed
 		}
 	}
@@ -447,7 +450,11 @@ func SearchUsers(c *gin.Context) {
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {
-	return myRole == common.RoleRootUser || myRole > targetRole
+	myRole, targetRole = common.NormalizeRole(myRole), common.NormalizeRole(targetRole)
+	if myRole == common.RoleRootUser {
+		return true
+	}
+	return common.IsAdminRole(myRole) && myRole > targetRole && (myRole == common.RoleAdminUser || !common.IsAdminRole(targetRole))
 }
 
 func GetUser(c *gin.Context) {
@@ -545,6 +552,8 @@ func GetSelf(c *gin.Context) {
 	permissions := calculateUserPermissions(userRole)
 	permissions["admin_permissions"] = authz.Capabilities(id, userRole)
 	responseData["permissions"] = permissions
+	responseData["role"] = common.NormalizeRole(userRole)
+	responseData["role_info"] = authz.RoleForSystemRole(userRole)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -566,7 +575,8 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"username":          user.Username,
 		"display_name":      user.DisplayName,
 		"has_password":      user.HasPassword,
-		"role":              user.Role,
+		"role":              common.NormalizeRole(user.Role),
+		"role_info":         authz.RoleForSystemRole(user.Role),
 		"status":            user.Status,
 		"email":             user.Email,
 		"github_id":         user.GitHubId,
@@ -601,7 +611,7 @@ func calculateUserPermissions(userRole int) map[string]any {
 		// 超级管理员不需要边栏设置功能
 		permissions["sidebar_settings"] = false
 		permissions["sidebar_modules"] = map[string]any{}
-	} else if userRole == common.RoleAdminUser {
+	} else if common.IsAdminRole(userRole) {
 		// 管理员可以设置边栏，但不包含系统设置功能
 		permissions["sidebar_settings"] = true
 		permissions["sidebar_modules"] = map[string]any{
@@ -649,8 +659,8 @@ func generateDefaultSidebarConfig(userRole int) string {
 	}
 
 	// 管理员区域 - 根据角色决定
-	if userRole == common.RoleAdminUser {
-		// 管理员可以访问管理员区域，但不能访问系统设置
+	if common.IsAdminRole(userRole) && userRole != common.RoleRootUser {
+		// 管理员可以访问管理员区域，但不包含系统设置功能
 		defaultConfig["admin"] = map[string]any{
 			"enabled":    true,
 			"channel":    true,
@@ -761,7 +771,7 @@ func UpdateUser(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
+	if updatedUser.Role != common.RoleGuestUser && common.NormalizeRole(updatedUser.Role) != common.NormalizeRole(originUser.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -769,6 +779,12 @@ func UpdateUser(c *gin.Context) {
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, originUser.Role) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	// Resetting a password or rewriting the permission matrix is reserved for
+	// the sensitive tier (L1 and root).
+	if (updatedUser.Password != "" || updatedUser.AdminPermissions != nil) && !authz.Can(c.GetInt("id"), myRole, authz.UserAdminSensitiveWrite) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
 		return
 	}
 	updatePassword := updatedUser.Password != ""
@@ -1029,8 +1045,12 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 	myRole := c.GetInt("role")
-	if myRole <= originUser.Role {
+	if !canManageTargetRole(myRole, originUser.Role) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	if originUser.Role == common.RoleRootUser || common.IsAdminRole(originUser.Role) && myRole != common.RoleRootUser {
+		common.ApiErrorT(c, "Cannot delete super administrator account")
 		return
 	}
 	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserDelete, service.AdminUserContext{UserID: originUser.Id})
@@ -1104,6 +1124,7 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	user.Role = common.NormalizeRole(user.Role)
 	if user.DisplayName == "" {
 		user.DisplayName = user.Username
 	}
@@ -1112,9 +1133,19 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
+	// Creating an administrator tier account is root-only; L3 can create
+	// ordinary users only.
+	if common.IsAdminRole(user.Role) && myRole != common.RoleRootUser {
+		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
+		return
+	}
 	auditParams := map[string]any{"role": user.Role}
 	// Creating an administrator grants privilege just like promoting one.
-	if user.Role >= common.RoleAdminUser {
+	if common.IsAdminRole(user.Role) {
+		if _, ok := middleware.GetSessionAuthIdentity(c); !ok || c.GetBool("use_access_token") {
+			writeSecurityOperationError(c, service.ErrVerificationForbidden)
+			return
+		}
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
 		if authorization == nil {
 			return
@@ -1160,7 +1191,7 @@ func CreateUser(c *gin.Context) {
 
 func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, userRole int, permissions map[string]map[string]bool) (bool, error) {
 	if permissions == nil {
-		if userRole < common.RoleAdminUser && c.GetInt("role") == common.RoleRootUser {
+		if !common.IsAdminRole(userRole) && c.GetInt("role") == common.RoleRootUser {
 			return true, authz.ClearUserAuthorizationInTx(tx, userID)
 		}
 		return false, nil
@@ -1168,7 +1199,7 @@ func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, 
 	if c.GetInt("role") != common.RoleRootUser {
 		return false, fmt.Errorf("only root can update admin permissions")
 	}
-	if userRole < common.RoleAdminUser {
+	if !common.IsAdminRole(userRole) {
 		return true, authz.ClearUserAuthorizationInTx(tx, userID)
 	}
 	return true, authz.SetUserPermissionsInTx(tx, userID, permissions)
@@ -1179,6 +1210,67 @@ type ManageRequest struct {
 	Action string `json:"action"`
 	Value  int    `json:"value"`
 	Mode   string `json:"mode"`
+}
+
+// manageUserSetRole changes an account's administrator tier. It is root-only,
+// requires a browser session plus step-up verification, and records a
+// structured user.role_change audit event.
+func manageUserSetRole(c *gin.Context, req ManageRequest) {
+	setAuthNoStore(c)
+	identity, sessionOK := middleware.GetSessionAuthIdentity(c)
+	if c.GetInt("role") != common.RoleRootUser || c.GetBool("use_access_token") || !sessionOK {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+		return
+	}
+	if req.Id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if req.Id == identity.UserID {
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	targetRole := common.NormalizeRole(req.Value)
+	if targetRole != common.RoleCommonUser && (!common.IsAdminRole(targetRole) || targetRole == common.RoleRootUser) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	user, err := model.GetUserById(req.Id, false)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiErrorT(c, "User does not exist")
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if user.Role == common.RoleRootUser {
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
+		return
+	}
+	if common.NormalizeRole(user.Role) == targetRole {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserRole, service.AdminUserRoleContext{UserID: req.Id, Role: targetRole})
+	if authorization == nil {
+		return
+	}
+	draft := buildAuditDraft(snapshotAuditActor(c), "user.role_change", nil)
+	changed, previousRole, err := model.ChangeUserRoleForSession(c.Request.Context(), authorization, req.Id, targetRole, draft)
+	if changed != nil {
+		markAuditLogged(c)
+		err = errors.Join(err, authz.ReloadPolicy())
+	}
+	if err != nil {
+		if errors.Is(err, model.ErrUserRoleChangeForbidden) {
+			writeSecurityOperationError(c, service.ErrVerificationForbidden)
+		} else {
+			writeSecurityOperationError(c, err)
+		}
+		return
+	}
+	common.ApiSuccess(c, gin.H{"role": changed.Role, "previous_role": previousRole, "level": common.AdminLevelName(changed.Role)})
 }
 
 // ManageUser Only admin user can do this
@@ -1232,8 +1324,24 @@ func ManageUser(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"role": restored.Role, "status": restored.Status}})
 		return
 	}
+	if req.Action == "set_role" {
+		manageUserSetRole(c, req)
+		return
+	}
 	if req.Action == "add_quota" {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.UserAdminQuota) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+			return
+		}
 		manageUserQuota(c, req)
+		return
+	}
+	permission := authz.UserAdminSensitiveWrite
+	if req.Action == "enable" || req.Action == "disable" {
+		permission = authz.UserAdminOperate
+	}
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), permission) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
 		return
 	}
 	user := model.User{
@@ -1250,6 +1358,7 @@ func ManageUser(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
+	applyRoleChange := false
 	switch req.Action {
 	case "disable":
 		user.Status = common.UserStatusDisabled
@@ -1260,6 +1369,10 @@ func ManageUser(c *gin.Context) {
 	case "enable":
 		user.Status = common.UserStatusEnabled
 	case "delete":
+		if common.IsAdminRole(user.Role) && myRole != common.RoleRootUser {
+			writeSecurityOperationError(c, service.ErrVerificationForbidden)
+			return
+		}
 		if user.Role == common.RoleRootUser {
 			common.ApiErrorT(c, "Cannot delete super administrator account")
 			return
@@ -1295,21 +1408,27 @@ func ManageUser(c *gin.Context) {
 			common.ApiErrorT(c, "Regular administrators cannot promote other users to administrator")
 			return
 		}
-		if user.Role >= common.RoleAdminUser {
+		if common.NormalizeRole(user.Role) >= common.RoleAdminUser {
 			common.ApiErrorT(c, "This user is already an administrator")
 			return
 		}
 		user.Role = common.RoleAdminUser
+		applyRoleChange = true
 	case "demote":
+		if myRole != common.RoleRootUser {
+			writeSecurityOperationError(c, service.ErrVerificationForbidden)
+			return
+		}
 		if user.Role == common.RoleRootUser {
 			common.ApiErrorT(c, "Cannot demote super administrator user")
 			return
 		}
-		if user.Role == common.RoleCommonUser {
+		if !common.IsAdminRole(user.Role) && user.Role != common.RoleGuestUser {
 			common.ApiErrorT(c, "This user is already a common user")
 			return
 		}
 		user.Role = common.RoleCommonUser
+		applyRoleChange = true
 	default:
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -1329,7 +1448,7 @@ func ManageUser(c *gin.Context) {
 		}
 		auditParams["verification_method"] = authorization.Method
 	}
-	if req.Action == "demote" {
+	if req.Action == "demote" || applyRoleChange {
 		if err := model.DB.Transaction(func(tx *gorm.DB) error {
 			if err := user.UpdateWithTx(tx, false); err != nil {
 				return err
@@ -1576,7 +1695,7 @@ func UpdateUserSetting(c *gin.Context) {
 	if req.QuotaWarningEnabled != nil {
 		settings.QuotaWarningEnabled = req.QuotaWarningEnabled
 	}
-	if user.Role >= common.RoleAdminUser {
+	if common.IsAdminRole(user.Role) {
 		if req.UpstreamModelUpdateNotifyEnabled != nil {
 			settings.UpstreamModelUpdateNotifyEnabled = *req.UpstreamModelUpdateNotifyEnabled
 		}

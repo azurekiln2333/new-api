@@ -162,7 +162,7 @@ func rateLimitBypassRole(c *gin.Context) bool {
 		return false
 	}
 	role := c.GetInt("role")
-	if !common.IsValidateRole(role) || role < common.RoleAdminUser {
+	if !common.IsAdminRole(role) {
 		return false
 	}
 	return true
@@ -356,7 +356,7 @@ func peekConsoleSubject(c *gin.Context) (role int, ok bool) {
 }
 
 func isAdminOrRootRole(role int) bool {
-	return common.IsValidateRole(role) && role >= common.RoleAdminUser
+	return common.IsAdminRole(role)
 }
 
 // preAuthRateLimit runs an IP-keyed bucket mounted before authentication.

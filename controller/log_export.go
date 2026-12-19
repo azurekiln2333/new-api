@@ -13,7 +13,7 @@ import (
 // GetLogRequestRaw streams an authorized, byte-exact request body.
 func GetLogRequestRaw(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if c.GetInt("role") < common.RoleAdminUser {
+	if !common.IsAdminRole(c.GetInt("role")) {
 		c.Status(http.StatusForbidden)
 		return
 	}
@@ -57,7 +57,7 @@ func requestContentScopeAllowed(c *gin.Context, detail *model.LogRequestDetail) 
 }
 
 func requestContentLogFilter(c *gin.Context) (model.LogFilter, bool) {
-	if c.GetInt("role") < common.RoleAdminUser || c.GetInt("id") <= 0 {
+	if !common.IsAdminRole(c.GetInt("role")) || c.GetInt("id") <= 0 {
 		return model.LogFilter{}, false
 	}
 	query := c.Request.URL.Query()
