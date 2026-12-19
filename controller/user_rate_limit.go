@@ -162,16 +162,35 @@ func ClearGroupUserRateLimits(c *gin.Context) {
 		return
 	}
 
-	var userIds []int
-	if err := model.DB.Model(&model.User{}).Where(&model.User{Group: payload.Group}).Pluck("id", &userIds).Error; err != nil {
-		common.ApiError(c, err)
-		return
+	userIds := make([]int, 0)
+	const pageSize = 500
+	for offset := 0; ; offset += pageSize {
+		var pageIds []int
+		if err := model.DB.Model(&model.User{}).Where(&model.User{Group: payload.Group}).
+			Order("id asc").Limit(pageSize).Offset(offset).Pluck("id", &pageIds).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		userIds = append(userIds, pageIds...)
+		if len(pageIds) < pageSize {
+			break
+		}
 	}
 
 	overrides := setting.GetUserRateLimitCopy()
-	clearedIds := make([]int, 0, len(userIds))
+	myRole := c.GetInt("role")
+	clearedIds := make([]int, 0)
 	for _, userId := range userIds {
-		if _, found := overrides[strconv.Itoa(userId)]; found {
+		// Clearing one user's override is a write to that user: only accounts
+		// ranked below the operator are eligible.
+		if _, found := overrides[strconv.Itoa(userId)]; !found {
+			continue
+		}
+		var target model.User
+		if err := model.DB.Select("id", "role").First(&target, userId).Error; err != nil {
+			continue
+		}
+		if canManageTargetRole(myRole, target.Role) {
 			clearedIds = append(clearedIds, userId)
 		}
 	}

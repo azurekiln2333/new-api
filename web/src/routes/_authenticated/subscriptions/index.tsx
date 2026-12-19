@@ -19,13 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { Subscriptions } from '@/features/subscriptions'
-import { ROLE } from '@/lib/roles'
+import { hasPermission } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/subscriptions/')({
   beforeLoad: () => {
     const { auth } = useAuthStore.getState()
-    if (!auth.user || auth.user.role < ROLE.ADMIN) {
+    if (!hasPermission(auth.user, 'subscription', 'read')) {
       throw redirect({ to: '/403' })
     }
   },

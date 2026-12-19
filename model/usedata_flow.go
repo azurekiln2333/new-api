@@ -32,7 +32,7 @@ func GetFlowQuotaData(startTime int64, endTime int64, username string, userID in
 	case role >= common.RoleRootUser:
 		filter.Username = username
 		dimensions = []string{"user_id", "username", "node_name", "token_id", "use_group", "model_name", "channel_id"}
-	case role >= common.RoleAdminUser:
+	case common.IsAdminRole(role):
 		filter.Username = username
 		dimensions = []string{"user_id", "username", "use_group", "model_name", "channel_id"}
 	default:
@@ -57,12 +57,12 @@ func GetFlowQuotaData(startTime int64, endTime int64, username string, userID in
 		})
 	}
 	slices.SortStableFunc(rows, func(a, b *FlowQuotaData) int { return cmp.Compare(b.Quota, a.Quota) })
-	if role < common.RoleAdminUser || role >= common.RoleRootUser {
+	if !common.IsAdminRole(role) || role >= common.RoleRootUser {
 		if err := fillFlowTokenNames(rows); err != nil {
 			return nil, err
 		}
 	}
-	if role >= common.RoleAdminUser {
+	if common.IsAdminRole(role) {
 		if err := fillFlowChannelNames(rows); err != nil {
 			return nil, err
 		}

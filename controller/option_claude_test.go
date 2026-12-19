@@ -80,6 +80,7 @@ func TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings
 func TestUpdateOptionRejectsNegativeClaudeDefaultMaxTokens(t *testing.T) {
 	response := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(response)
+	context.Set("role", common.RoleRootUser)
 	context.Request = httptest.NewRequest(
 		http.MethodPut,
 		"/api/option/",
@@ -307,6 +308,7 @@ func TestUpdateOptionsBatchCommitsSectionWithOneAuditAndSync(t *testing.T) {
 	// exactly as they were before this request.
 	response = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(response)
+	c.Set("role", common.RoleRootUser)
 	c.Request = httptest.NewRequest(http.MethodPut, "/api/option/batch", strings.NewReader(`{"options":[{"key":"TurnstileSiteKey","value":"rejected"},{"key":"claude.default_max_tokens","value":"{\"default\":-1}"}]}`))
 	UpdateOptionsBatch(c)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
@@ -316,6 +318,7 @@ func TestUpdateOptionsBatchCommitsSectionWithOneAuditAndSync(t *testing.T) {
 	// The compatibility single PUT still takes the same validator and succeeds.
 	response = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(response)
+	c.Set("role", common.RoleRootUser)
 	c.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(`{"key":"TurnstileSiteKey","value":"single"}`))
 	UpdateOption(c)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
@@ -440,6 +443,7 @@ func TestUpdateOptionAnnouncementRollsBackFailedObligations(t *testing.T) {
 			require.NoError(t, err)
 			response := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(response)
+			c.Set("role", common.RoleRootUser)
 			c.Request = httptest.NewRequest(http.MethodPut, "/api/option/", strings.NewReader(string(body))).WithContext(ctx)
 
 			UpdateOption(c)

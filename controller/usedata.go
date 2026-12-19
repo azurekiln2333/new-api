@@ -23,7 +23,7 @@ var siteUsageSummaryCache struct {
 func GetSiteUsageSummary(c *gin.Context) {
 	// Recheck the viewer on every request, including cache hits. The router
 	// supplies authentication; this is the single site-summary visibility gate.
-	if c.GetInt("role") < common.RoleAdminUser {
+	if !common.IsAdminRole(c.GetInt("role")) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}

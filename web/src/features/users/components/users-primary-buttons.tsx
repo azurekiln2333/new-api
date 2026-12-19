@@ -20,12 +20,19 @@ import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { hasPermission } from '@/lib/admin-permissions'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useUsers } from './users-provider'
 
 export function UsersPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useUsers()
+  const canCreate = hasPermission(
+    useAuthStore((state) => state.auth.user),
+    'user_admin',
+    'operate'
+  )
 
   const handleCreate = () => {
     setCurrentRow(null)
@@ -34,7 +41,7 @@ export function UsersPrimaryButtons() {
 
   return (
     <div className='flex gap-2'>
-      <Button size='sm' onClick={handleCreate}>
+      <Button size='sm' onClick={handleCreate} disabled={!canCreate}>
         <Plus className='h-4 w-4' />
         {t('Add User')}
       </Button>

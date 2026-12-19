@@ -110,10 +110,24 @@ func (token *Token) GetIpLimits() []string {
 	return ipLimits
 }
 
+// tokenOwnerFilter keeps the owner's rows for an ordinary caller and widens
+// to every user's rows only when all is true (an administrator listing with
+// api_token.read).
+func tokenOwnerFilter(query *gorm.DB, userId int, all bool) *gorm.DB {
+	if all {
+		return query
+	}
+	return query.Where("user_id = ?", userId)
+}
+
 func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
+	return GetAllUserTokensFor(userId, false, startIdx, num)
+}
+
+func GetAllUserTokensFor(userId int, all bool, startIdx int, num int) ([]*Token, error) {
 	var tokens []*Token
 	var err error
-	err = DB.Where("user_id = ?", userId).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
+	err = tokenOwnerFilter(DB.Model(&Token{}), userId, all).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
 	return tokens, err
 }
 
@@ -204,6 +218,10 @@ func validateLikePattern(input string) error {
 const searchHardLimit = 100
 
 func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+	return SearchTokensFor(userId, false, keyword, token, offset, limit)
+}
+
+func SearchTokensFor(userId int, all bool, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -230,7 +248,7 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		}
 	}
 
-	baseQuery := DB.Model(&Token{}).Where("user_id = ?", userId)
+	baseQuery := tokenOwnerFilter(DB.Model(&Token{}), userId, all)
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
@@ -771,6 +789,12 @@ func decreaseTokenQuota(id int, quota int) (err error) {
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
+func CountAllTokens() (int64, error) {
+	var total int64
+	err := DB.Model(&Token{}).Count(&total).Error
+	return total, err
+}
+
 func CountUserTokens(userId int) (int64, error) {
 	var total int64
 	err := DB.Model(&Token{}).Where("user_id = ?", userId).Count(&total).Error

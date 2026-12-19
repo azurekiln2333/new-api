@@ -1,15 +1,29 @@
 package service
 
-import "slices"
+import (
+	"slices"
+	"strconv"
+)
 
 const VerificationScopeAccountManage = "admin.account.manage"
 
 type AccountManageContext struct {
-	Action string `json:"action"`
-	IDs    []int  `json:"ids"`
+	Action           string `json:"action"`
+	IDs              []int  `json:"ids"`
+	ExpectedRevision string `json:"expected_revision,omitempty"`
 }
 
 func (context *AccountManageContext) Normalize() error {
+	if context.Action == "rotate-registration-token" {
+		revision, err := strconv.ParseUint(context.ExpectedRevision, 10, 63)
+		if err != nil || strconv.FormatUint(revision, 10) != context.ExpectedRevision || context.IDs == nil || len(context.IDs) != 1 || context.IDs[0] <= 0 {
+			return ErrVerificationContextInvalid
+		}
+		return nil
+	}
+	if context.ExpectedRevision != "" {
+		return ErrVerificationContextInvalid
+	}
 	if !slices.Contains([]string{"create", "update", "delete", "update-credentials", "import", "export", "import-credentials", "export-credentials"}, context.Action) || context.IDs == nil || len(context.IDs) > 1000 {
 		return ErrVerificationContextInvalid
 	}

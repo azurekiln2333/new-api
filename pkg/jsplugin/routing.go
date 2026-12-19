@@ -491,6 +491,7 @@ var reservedRouteNamespaces = []string{
 	"/proxies",
 	"/redemption-codes",
 	"/request-processing",
+	"/roles",
 	"/security",
 	"/security-audit",
 	"/service-status",
