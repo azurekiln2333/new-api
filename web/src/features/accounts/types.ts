@@ -105,6 +105,8 @@ export type UnifiedAccountRow =
       type: string
       status: string
       account: Account
+      /** CNB organization projection matched by account_ids for platform='cnb' rows. */
+      cnb?: import('./cnb-types').CNBOrganization
     }
   | {
       kind: 'cpa'

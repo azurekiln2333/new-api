@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
+import { cnbStatusPresentation } from '../cnb-presentation'
 import type { Account, UnifiedAccountRow } from '../types'
 import { formatPlatformLabel } from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
@@ -18,6 +19,7 @@ export function useAccountsColumns(props: {
   onEdit: (account: Account) => void
   onDelete: (account: Account) => void
   onTest: (account: Account) => void
+  onManageCnb?: (account: Account) => void
   onManageCpaSource: (sourceId: number) => void
   onCpaSourceStop: (sourceId: number, code: string) => void
 }): ColumnDef<UnifiedAccountRow>[] {
@@ -122,6 +124,20 @@ export function useAccountsColumns(props: {
       meta: { mobileBadge: true },
       cell: ({ row }) => {
         if (row.original.kind === 'native') {
+          if (row.original.cnb) {
+            const presentation = cnbStatusPresentation(
+              row.original.cnb.status,
+              row.original.cnb.enabled,
+              row.original.cnb.conflict === true
+            )
+            return (
+              <StatusBadge
+                label={t(presentation.label)}
+                variant={presentation.variant}
+                copyable={false}
+              />
+            )
+          }
           const status = row.original.account.status
           let variant: 'success' | 'danger' | 'neutral' = 'neutral'
           if (status === 'active') variant = 'success'
@@ -260,13 +276,23 @@ export function useAccountsColumns(props: {
             >
               {t('Edit')}
             </Button>
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={() => props.onTest(account)}
-            >
-              {t('Test')}
-            </Button>
+            {row.original.cnb && props.onManageCnb ? (
+              <Button
+                size='sm'
+                variant='ghost'
+                onClick={() => props.onManageCnb?.(account)}
+              >
+                {t('Manage')}
+              </Button>
+            ) : (
+              <Button
+                size='sm'
+                variant='ghost'
+                onClick={() => props.onTest(account)}
+              >
+                {t('Test')}
+              </Button>
+            )}
             <Button
               size='sm'
               variant='ghost'

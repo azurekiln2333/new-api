@@ -23,6 +23,7 @@ import { api } from '@/lib/api'
 import { Route as AccountsRoute } from '@/routes/_authenticated/accounts'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { CNBOrganization } from '../../cnb-types'
 import { Accounts } from '../../index'
 import { accountFormDefaults, accountFormPayload } from '../../lib/account-form'
 import type { Account, AccountUsage } from '../../types'
@@ -716,6 +717,7 @@ async function renderAccounts(
   options: {
     items?: Account[]
     total?: number
+    cnb?: CNBOrganization[]
     queryClient?: QueryClient
     onHistory?: (history: { back: () => void; forward: () => void }) => void
   } = {}
@@ -730,6 +732,9 @@ async function renderAccounts(
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
+    }
+    if (url === '/api/account/cnb/orgs') {
+      return { data: { success: true, data: { items: options.cnb ?? [] } } }
     }
     return {
       data: {
@@ -772,7 +777,7 @@ async function renderAccounts(
     )
   )
   return screen.findByRole(mobile ? 'group' : 'row', {
-    name: 'Details #17: Synthetic Claude',
+    name: `Details #${options.items?.[0]?.id ?? account.id}: ${options.items?.[0]?.name ?? account.name}`,
   })
 }
 
@@ -960,3 +965,115 @@ test.each([false, true])(
     ).toBeVisible()
   }
 )
+
+const cnbAccount: Account = {
+  ...account,
+  id: 42,
+  name: 'Synthetic CNB organization',
+  platform: 'cnb',
+  type: 'apikey',
+  credentials_masked: { apiKey: 'set' },
+  usage_snapshot: {
+    fetched_at: 1_900_000_020,
+    quota_buckets: [
+      {
+        id: 'credits',
+        kind: 'credits',
+        label: 'CNB credits',
+        unit: 'credits',
+        state: 'known',
+        total: 10,
+        used: 4,
+        remaining: 6,
+        frozen: 0,
+      },
+    ],
+  },
+  usage_fetched_at: 1_900_000_020,
+}
+
+const cnbOrganization: CNBOrganization = {
+  id: 42,
+  org: 'synthetic-org',
+  name: 'Synthetic CNB organization',
+  repo: 'synthetic-org/repository',
+  endpoint: 'https://synthetic-org-9001.cnb.run',
+  upstream_mode: 'inherit',
+  status: 'online',
+  enabled: true,
+  registered_at: 1_900_000_000,
+  probed_at: 1_900_000_010,
+  registration_token_configured: true,
+  registration_token_masked: '••••••••',
+  account_ids: [42],
+  revision: '17',
+  quota_state: 'known',
+  quota_snapshot: cnbAccount.usage_snapshot,
+}
+
+test('a CNB organization is an ordinary credentials row with its organization status and no separate tab', async () => {
+  const user = userEvent.setup()
+  const row = await renderAccounts(false, {
+    items: [cnbAccount],
+    cnb: [cnbOrganization],
+  })
+  expect(within(row).getByText('Online')).toBeVisible()
+  expect(within(row).getByText('Synthetic CNB organization')).toBeVisible()
+  expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('tab', { name: 'CNB Organizations' })
+  ).not.toBeInTheDocument()
+  await user.click(within(row).getByText(cnbAccount.name))
+  const dialog = await screen.findByRole('dialog', { name: 'Account details' })
+  expect(
+    within(dialog).getByRole('region', { name: 'CNB organization' })
+  ).toBeVisible()
+  expect(
+    within(dialog).getByRole('button', { name: 'Rotate registration token' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Probe workspace' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Refresh quota' })
+  ).toBeEnabled()
+  expect(
+    within(dialog).getByRole('button', { name: 'Disable organization' })
+  ).toBeEnabled()
+  expect(within(dialog).getByText('Workspace endpoint')).toBeVisible()
+  expect(within(dialog).getByText('Organization quota')).toBeVisible()
+  expect(within(dialog).getByText('Workspace integration')).toBeVisible()
+  expect(dialog).not.toHaveTextContent('synthetic-workspace-api-key')
+})
+
+test('the platform filter always offers CNB and requests platform=cnb', async () => {
+  const user = userEvent.setup()
+  await renderAccounts(false, { items: [cnbAccount], cnb: [cnbOrganization] })
+  await user.click(screen.getByRole('button', { name: 'Platform' }))
+  await user.click(await screen.findByRole('option', { name: /^CNB/ }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(
+          ([url, options]) =>
+            url === '/api/account/' &&
+            (options?.params as { platform?: string } | undefined)?.platform ===
+              'cnb'
+        )
+    ).toBe(true)
+  )
+})
+
+test('the accounts content keeps a single scrollable column instead of nested tabs', async () => {
+  await renderAccounts(false)
+  expect(document.querySelector('[role=tablist]')).not.toBeInTheDocument()
+  const content = document.querySelector<HTMLElement>(
+    '[data-slot=section-page-content]'
+  )
+  const scroller = content ?? screen.getByRole('table').parentElement
+  expect(scroller).not.toBeNull()
+  const column = document.querySelector<HTMLElement>('.min-h-0.flex-1')
+  expect(column).not.toBeNull()
+  expect(column?.className).toContain('min-h-0 flex-1')
+})
