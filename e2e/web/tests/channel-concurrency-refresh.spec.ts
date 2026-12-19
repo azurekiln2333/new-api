@@ -138,7 +138,10 @@ test('anonymous, ordinary-user, and read-only administrator refresh access is de
   await loginAsRoot(page)
   const suffix = randomUUID().slice(0, 8)
   const password = 'Concurrency-Refresh-Passw0rd!'
-  const usernames = [`refresh-user-${suffix}`, `refresh-admin-${suffix}`]
+  // User.Username and User.DisplayName are both validated as max=20, so the
+  // fixture names stay inside that bound. The suffix is 8 chars; the prefixes
+  // below total 11 and 12 characters.
+  const usernames = [`ru-${suffix}`, `ra-${suffix}`]
   const createdUsernames: string[] = []
   const contexts: BrowserContext[] = []
   try {
