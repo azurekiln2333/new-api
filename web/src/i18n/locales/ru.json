@@ -9865,7 +9865,9 @@
     "View users' API tokens": "Просмотр API-токенов пользователей",
     "We could not load the secret-box key status.": "Не удалось загрузить состояние ключей secret-box.",
     "Workspace endpoint": "Адрес рабочего пространства",
-    "Workspace integration": "Интеграция рабочего пространства"
+    "Workspace integration": "Интеграция рабочего пространства",
+    "Record client IP address": "Записывать IP-адрес клиента",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "Журналы использования и ошибок сохраняют IP-адрес вызывающей стороны для каждого запроса. Пользователи не могут отключить эту настройку."
   },
   "All audit outcomes": "Все результаты аудита",
   "AI review: allowed": "ИИ-проверка: разрешено",

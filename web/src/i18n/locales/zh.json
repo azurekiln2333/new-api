@@ -7117,7 +7117,7 @@
     "Result not retained": "结果未保留",
     "Resume drag demo": "继续拖拽演示",
     "Retain last N days": "保留最近N天",
-    "Retain last N files": "保留最近 N 个文件",
+    "Retain last N files": "保留最近N个文件",
     "Retained log time range": "留存日志时间范围",
     "Retained log verification": "留存日志验证",
     "Retained log verification not confirmed": "留存日志验证尚未确认",
@@ -9865,7 +9865,9 @@
     "View users' API tokens": "查看用户的 API 令牌",
     "We could not load the secret-box key status.": "无法加载加密密钥状态。",
     "Workspace endpoint": "工作区端点",
-    "Workspace integration": "工作区集成"
+    "Workspace integration": "工作区集成",
+    "Record client IP address": "记录客户端 IP 地址",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "使用日志和错误日志会记录每次请求的调用方 IP，用户无法关闭此设置。"
   },
   "All audit outcomes": "全部审计结果",
   "AI review: allowed": "AI 审核：放行",

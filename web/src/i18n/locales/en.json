@@ -9865,7 +9865,9 @@
     "View users' API tokens": "View users' API tokens",
     "We could not load the secret-box key status.": "We could not load the secret-box key status.",
     "Workspace endpoint": "Workspace endpoint",
-    "Workspace integration": "Workspace integration"
+    "Workspace integration": "Workspace integration",
+    "Record client IP address": "Record client IP address",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "Usage and error logs store the caller IP of every request. Users cannot turn this off."
   },
   "All audit outcomes": "All audit outcomes",
   "AI review: allowed": "AI review: allowed",

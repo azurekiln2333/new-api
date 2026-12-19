@@ -9865,7 +9865,9 @@
     "View users' API tokens": "Xem mã API của người dùng",
     "We could not load the secret-box key status.": "Không thể tải trạng thái khóa secret-box.",
     "Workspace endpoint": "Địa chỉ workspace",
-    "Workspace integration": "Tích hợp workspace"
+    "Workspace integration": "Tích hợp workspace",
+    "Record client IP address": "Ghi lại địa chỉ IP máy khách",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "Nhật ký sử dụng và nhật ký lỗi sẽ lưu IP của bên gọi cho mỗi yêu cầu. Người dùng không thể tắt tùy chọn này."
   },
   "All audit outcomes": "Tất cả kết quả kiểm toán",
   "AI review: allowed": "Kiểm duyệt AI: cho phép",

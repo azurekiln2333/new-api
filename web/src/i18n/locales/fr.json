@@ -9865,7 +9865,9 @@
     "View users' API tokens": "Voir les jetons API des utilisateurs",
     "We could not load the secret-box key status.": "Impossible de charger l’état des clés secret-box.",
     "Workspace endpoint": "Point de terminaison de l’espace",
-    "Workspace integration": "Intégration de l’espace de travail"
+    "Workspace integration": "Intégration de l’espace de travail",
+    "Record client IP address": "Enregistrer l'adresse IP du client",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "Les journaux d'utilisation et d'erreurs enregistrent l'IP de l'appelant pour chaque requête. Les utilisateurs ne peuvent pas désactiver cette option."
   },
   "All audit outcomes": "Tous les résultats d'audit",
   "AI review: allowed": "Revue IA : autorisé",

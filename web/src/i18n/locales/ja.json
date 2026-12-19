@@ -9865,7 +9865,9 @@
     "View users' API tokens": "ユーザーの API トークンを表示",
     "We could not load the secret-box key status.": "シークレットボックスキーの状態を読み込めませんでした。",
     "Workspace endpoint": "ワークスペースエンドポイント",
-    "Workspace integration": "ワークスペース連携"
+    "Workspace integration": "ワークスペース連携",
+    "Record client IP address": "クライアント IP アドレスを記録",
+    "Usage and error logs store the caller IP of every request. Users cannot turn this off.": "使用ログとエラーログに各リクエストの呼び出し元 IP を記録します。ユーザーはこの設定をオフにできません。"
   },
   "All audit outcomes": "すべての監査結果",
   "AI review: allowed": "AI 審査：許可",
