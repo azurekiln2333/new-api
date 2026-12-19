@@ -273,22 +273,29 @@ func archiveUsageEventRows(tx *gorm.DB, rows []UsageEvent, now int64) error {
 		})
 	}
 	// Additive upsert: a resumed or concurrent run extends an existing bucket
-	// instead of replacing its counters. "excluded" is the candidate row every
-	// supported dialect exposes inside ON CONFLICT/ON DUPLICATE KEY.
+	// instead of replacing its counters. MySQL exposes candidate columns via
+	// VALUES(col) (compatible with MySQL 5.7.8 and 8.x), while SQLite and
+	// PostgreSQL expose them via excluded.col.
+	candidateCol := func(col string) string {
+		if tx.Dialector.Name() == "mysql" {
+			return "VALUES(" + col + ")"
+		}
+		return "excluded." + col
+	}
 	if err := tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "dimension_key"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"consume_count":         gorm.Expr("usage_event_archive_hours.consume_count + excluded.consume_count"),
-			"quota_magnitude":       gorm.Expr("usage_event_archive_hours.quota_magnitude + excluded.quota_magnitude"),
-			"prompt_tokens":         gorm.Expr("usage_event_archive_hours.prompt_tokens + excluded.prompt_tokens"),
-			"completion_tokens":     gorm.Expr("usage_event_archive_hours.completion_tokens + excluded.completion_tokens"),
-			"cache_read_tokens":     gorm.Expr("usage_event_archive_hours.cache_read_tokens + excluded.cache_read_tokens"),
-			"cache_write_tokens":    gorm.Expr("usage_event_archive_hours.cache_write_tokens + excluded.cache_write_tokens"),
-			"reported_input_tokens": gorm.Expr("usage_event_archive_hours.reported_input_tokens + excluded.reported_input_tokens"),
-			"anthropic_read":        gorm.Expr("usage_event_archive_hours.anthropic_read + excluded.anthropic_read"),
-			"anthropic_write":       gorm.Expr("usage_event_archive_hours.anthropic_write + excluded.anthropic_write"),
-			"known_mask_and":        gorm.Expr("usage_event_archive_hours.known_mask_and & excluded.known_mask_and"),
-			"cache_unknown_count":   gorm.Expr("usage_event_archive_hours.cache_unknown_count + excluded.cache_unknown_count"),
+			"consume_count":         gorm.Expr("usage_event_archive_hours.consume_count + " + candidateCol("consume_count")),
+			"quota_magnitude":       gorm.Expr("usage_event_archive_hours.quota_magnitude + " + candidateCol("quota_magnitude")),
+			"prompt_tokens":         gorm.Expr("usage_event_archive_hours.prompt_tokens + " + candidateCol("prompt_tokens")),
+			"completion_tokens":     gorm.Expr("usage_event_archive_hours.completion_tokens + " + candidateCol("completion_tokens")),
+			"cache_read_tokens":     gorm.Expr("usage_event_archive_hours.cache_read_tokens + " + candidateCol("cache_read_tokens")),
+			"cache_write_tokens":    gorm.Expr("usage_event_archive_hours.cache_write_tokens + " + candidateCol("cache_write_tokens")),
+			"reported_input_tokens": gorm.Expr("usage_event_archive_hours.reported_input_tokens + " + candidateCol("reported_input_tokens")),
+			"anthropic_read":        gorm.Expr("usage_event_archive_hours.anthropic_read + " + candidateCol("anthropic_read")),
+			"anthropic_write":       gorm.Expr("usage_event_archive_hours.anthropic_write + " + candidateCol("anthropic_write")),
+			"known_mask_and":        gorm.Expr("usage_event_archive_hours.known_mask_and & " + candidateCol("known_mask_and")),
+			"cache_unknown_count":   gorm.Expr("usage_event_archive_hours.cache_unknown_count + " + candidateCol("cache_unknown_count")),
 			"archived_at":           now,
 		}),
 	}).Create(&buckets).Error; err != nil {
