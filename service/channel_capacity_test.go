@@ -2624,6 +2624,27 @@ func TestChannelCapacityAdmissionIgnoresChannelRowLock(t *testing.T) {
 	}
 }
 
+// TestChannelCapacityPolicyNeverReadsSnapshotOrLocks guards the admission
+// hot path against regressions back to synchronous snapshot reads or row
+// locks: channel_capacity_policy.go resolves the read-only admission snapshot
+// and channel_key_wait.go never takes a database lock.
+func TestChannelCapacityPolicyNeverReadsSnapshotOrLocks(t *testing.T) {
+	sources := map[string][]string{
+		"channel_capacity_policy.go": {"ReadChannelKeyEntriesForAdmission"},
+		"channel_key_wait.go":        {},
+	}
+	for file, required := range sources {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		source := string(content)
+		assert.NotContains(t, source, "ReadChannelKeyEntriesSnapshot", file)
+		assert.NotContains(t, source, "lockForUpdate", file)
+		for _, call := range required {
+			assert.Contains(t, source, call, file)
+		}
+	}
+}
+
 // TestChannelCapacityStalePendingAndDeadBootsDoNotBlock seeds durable
 // participants and a pending fingerprint left by dead boots. Unlimited and
 // limited admission, queued grants and configuration changes must all take
@@ -3147,4 +3168,3 @@ func TestChannelConcurrencyGroupMembershipTakesEffectOnNextRequest(t *testing.T)
 	require.Nil(t, apiErr)
 	reacquired.Release()
 }
-
