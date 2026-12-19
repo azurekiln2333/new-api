@@ -77,10 +77,21 @@ func rankingLegacyOwnershipInvalidSQL() string {
 // Only boundary rows lose their proven, acknowledged live contributions. The
 // caller applies the original range for values, or all overlapping boundary
 // hours for coverage, including a start-hour row excluded from the values.
-func rankingLegacyUsageQuery(ctx context.Context, lineage UsageReadLineage, boundaryHours []int64) *gorm.DB {
+// When start/end constrain the value range, the time predicate is pushed into
+// the quota_data scan so an index can skip out-of-range rows before the
+// boundary ownership join and row projection run.
+func rankingLegacyUsageQuery(ctx context.Context, lineage UsageReadLineage, boundaryHours []int64, valueRange ...int64) *gorm.DB {
 	query := DB.WithContext(ctx).Table("quota_data AS q")
 	if lineage.IncludeLegacyQuotaData {
 		query = query.Where("q.id <= ?", lineage.LegacyQuotaDataMaxID)
+	}
+	if len(valueRange) == 2 {
+		if valueRange[0] > 0 {
+			query = query.Where("q.created_at >= ?", valueRange[0])
+		}
+		if valueRange[1] > 0 {
+			query = query.Where("q.created_at <= ?", valueRange[1])
+		}
 	}
 	columns := []string{"q.user_id", "q.username", "q.model_name", "q.created_at", "q.use_group", "q.token_id", "q.channel_id", "q.node_name"}
 	invalid := make([]string, 0, 12)
@@ -177,7 +188,7 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 		return nil, err
 	}
 	for range 2 {
-		legacy := rankingLegacyUsageQuery(ctx, lineage, boundaryHours)
+		legacy := rankingLegacyUsageQuery(ctx, lineage, boundaryHours, start, end)
 		legacy = DB.WithContext(ctx).Table("(?) AS legacy_rows", legacy)
 		if start > 0 {
 			legacy = legacy.Where("created_at >= ?", start)

@@ -20,7 +20,11 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import z from 'zod'
 
 import { Rankings } from '@/features/rankings'
-import { RANKING_PERIOD_VALUES } from '@/features/rankings/types'
+import { prefetchRankings } from '@/features/rankings/hooks/use-rankings'
+import {
+  normalizeRankingPeriod,
+  RANKING_PERIOD_VALUES,
+} from '@/features/rankings/types'
 import { getModuleAccessForGuard } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -31,6 +35,14 @@ const rankingsSearchSchema = z.object({
 export const Route = createFileRoute('/rankings/')({
   validateSearch: rankingsSearchSchema,
   beforeLoad: async ({ context, location }) => {
+    // Start the public rankings read immediately. The page payload is global
+    // and not viewer-scoped, and the guard below still enforces module access
+    // and auth before the route renders; prefetching only removes the idle
+    // wait between the status gate and the component mount.
+    void prefetchRankings(
+      context.queryClient,
+      normalizeRankingPeriod(location.search?.period as string | undefined)
+    )
     const access = await getModuleAccessForGuard(
       context.queryClient,
       'rankings'
