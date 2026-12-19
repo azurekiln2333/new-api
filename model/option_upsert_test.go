@@ -141,7 +141,7 @@ func TestUpdateOptionPersistsAcrossDialects(t *testing.T) {
 						wantCapture = 4096
 					}
 					assert.Equal(t, wantCapture, settings.RequestContentMaxBytes)
-					assert.Zero(t, operation_setting.LogRequestContentCapacityBytes(), "an absent capacity option stays disabled without repurposing legacy capture bytes")
+					assert.EqualValues(t, operation_setting.DefaultRequestContentCapacityBytes, operation_setting.LogRequestContentCapacityBytes(), "an absent capacity option uses the default ceiling without repurposing legacy capture bytes")
 					var persistedCapacity int64
 					require.NoError(t, db.Model(&Option{}).Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Count(&persistedCapacity).Error)
 					assert.Zero(t, persistedCapacity, "loading options must not migrate or create a capacity option")
