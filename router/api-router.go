@@ -457,6 +457,15 @@ func SetApiRouter(router *gin.Engine) {
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditExport, controller.ExportSecurityAuditLogs)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditClear, controller.ClearSecurityAuditLogsHandler)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditClear, controller.UpdateSecurityAuditRetention)
+		// C3/C4 risk control. Reads share the audit-read permission; every write
+		// is a session-only root action with its own one-time step-up proof, so
+		// a scoped PAT can never ban, unban or change the global block list.
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/risk-control", authz.AuditRead, controller.GetSecurityAuditRiskControl)
+		handlePermissionRoute(securityAuditReadRoute, http.MethodGet, "/prehash", authz.AuditRead, controller.ListSecurityAuditPrehash)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/unban", authz.AuditRead, controller.UnbanSecurityAuditUser)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/prehash/admit", authz.AuditRead, controller.AdmitSecurityAuditPrehash)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodDelete, "/prehash/:hash", authz.AuditRead, controller.DeleteSecurityAuditPrehash)
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/prehash/clear", authz.AuditRead, controller.ClearSecurityAuditPrehash)
 		logRoute := apiRouter.Group("/log")
 		logAdminRoute := logRoute.Group("", middleware.AdminAuth())
 		handlePermissionRoute(logAdminRoute.Group("", middleware.DisableCache()), http.MethodGet, "/errors", authz.LogRead, controller.GetRequestErrorMonitorGroups)
