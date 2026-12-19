@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-/* eslint-disable react/only-export-components */
 import { Loader2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,9 +33,9 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { getServerErrorSources } from '@/lib/server-error-message'
 
 import { supportsChannelUpstreamPool } from '../../lib'
+import type { KeyConfigurationField } from '../../lib/key-configuration'
 import type { ChannelUpstreamProtocol, KeyStatus } from '../../types'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
 
@@ -49,47 +48,6 @@ export type KeyConfigurationChange = {
   maxConcurrentRequests?: number | null
   models?: string[]
   scopeMode?: 'all' | 'allowlist'
-}
-
-export type KeyConfigurationField =
-  | 'name'
-  | 'secret'
-  | 'remark'
-  | 'reason'
-  | 'upstream_protocol'
-  | 'concurrency'
-  | 'models'
-
-const keyConfigurationErrorFields = new Set<KeyConfigurationField>([
-  'name',
-  'secret',
-  'remark',
-  'reason',
-  'upstream_protocol',
-  'concurrency',
-  'models',
-])
-
-// The API answers 400 with error_field; the Axios interceptor re-throws it.
-export function keyConfigurationErrorFieldFrom(
-  value: unknown
-): KeyConfigurationField | null {
-  for (const source of getServerErrorSources(value)) {
-    const rawField = source.error_field
-    if (
-      rawField === 'max_concurrent_requests' ||
-      rawField === 'concurrency_group_id'
-    ) {
-      return 'concurrency'
-    }
-    if (
-      typeof rawField === 'string' &&
-      keyConfigurationErrorFields.has(rawField as KeyConfigurationField)
-    ) {
-      return rawField as KeyConfigurationField
-    }
-  }
-  return null
 }
 
 export function MultiKeyKeyEditor(props: {

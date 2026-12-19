@@ -1079,6 +1079,10 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		// only the allocation that authorized the established upstream socket.
 		keyIndex = slices.Index(channel.KeyEntryIDs, s.lockedAllocationID)
 		allocation, keyEnabled = channel.ChannelAllocationByPosition(keyIndex)
+		// The epoch fences channel-wide eligibility and transport edits; the
+		// fingerprint fences this allocation's credential and traffic scope, so a
+		// presentation or capacity edit that only advances the CAS revision keeps
+		// the established upstream credential.
 		keyEnabled = keyEnabled && allocation.AuthorizationEpoch == s.lockedAuthorizationEpoch && allocation.Revision >= s.lockedAllocationRevision && allocation.AuthorizationFingerprint == s.lockedAuthorizationHash && allocation.Key == s.lockedKey &&
 			(allocation.UserID == 0 || allocation.UserID == c.GetInt("id"))
 	} else if channel.ChannelInfo.KeyEntryRevision == 0 {

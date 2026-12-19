@@ -1148,7 +1148,7 @@ export function SystemInstancesPanel() {
           </div>
         </div>
 
-        <div aria-busy={instancesQuery.isFetching}>{instancesContent}</div>
+        {instancesContent}
       </section>
 
       <ConfirmDialog

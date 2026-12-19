@@ -954,13 +954,13 @@ type ChannelAllocation struct {
 	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
-	Priority              *int64
-	Weight                *uint
 	// AuthorizationFingerprint fingerprints the fields that decide which
 	// upstream credential and traffic this allocation may carry. It stays
 	// stable across presentation and capacity edits so an established
 	// WebSocket pin keeps its credential while CAS still requires Revision.
 	AuthorizationFingerprint string
+	Priority                 *int64
+	Weight                   *uint
 }
 
 // EffectiveKeyAuthorizationModels normalizes a stored scope the way

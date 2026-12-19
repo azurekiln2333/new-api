@@ -35,10 +35,6 @@ export function KilnHome(props: { showGuestActions: boolean }) {
 
   return (
     <main className='kiln-home' lang={locale}>
-      <link
-        rel='stylesheet'
-        href='https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Noto+Serif+SC:wght@400;600;700;900&family=IBM+Plex+Mono:wght@400;500&display=swap'
-      />
       <section ref={heroRef} className='kiln-hero' aria-labelledby='kiln-title'>
         <div className='kiln-hero-shade' aria-hidden='true' />
         <div className='kiln-hero-content'>

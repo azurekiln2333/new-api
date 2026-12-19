@@ -84,11 +84,11 @@ import {
   deleteDisabledMultiKeys,
   deduplicateMultiKeys,
   resetMultiKeyQuota,
-  syncMultiKeyModels,
+  setMultiKeyRouting,
   setMultiKeyModelMapping,
+  syncMultiKeyModels,
   setMultiKeyUser,
   setMultiKeyQuota,
-  setMultiKeyRouting,
   updateChannel,
 } from '../../api'
 import {
@@ -107,6 +107,10 @@ import {
 import { formatChannelBalanceSummary } from '../../lib/channel-balance'
 import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import { parseChannelOtherSettings } from '../../lib/channel-utils'
+import {
+  keyConfigurationErrorFieldFrom,
+  type KeyConfigurationField,
+} from '../../lib/key-configuration'
 import {
   extractMappingSourceModels,
   getEffectiveKeyModelMapping,
@@ -131,9 +135,7 @@ import {
 import { MultiKeyDedupDialog } from './multi-key-dedup-dialog'
 import {
   MultiKeyKeyEditor,
-  keyConfigurationErrorFieldFrom,
   type KeyConfigurationChange,
-  type KeyConfigurationField,
 } from './multi-key-key-editor'
 import { MultiKeyModelMappingEditor } from './multi-key-model-mapping-editor'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
@@ -407,6 +409,9 @@ export function MultiKeyManageDialog({
     setIsSavingConfiguration(false)
     configurationWrite.current = false
     setConfigurationErrorField(null)
+    setRoutingEditor(null)
+    setIsSavingRouting(false)
+    routingWrite.current = false
     setDiscoveredModels([])
     setIsSavingMapping(false)
     setUserEditor(null)
@@ -1723,8 +1728,14 @@ export function MultiKeyManageDialog({
         keyEditor.channelId === currentRow.id
       }
       onOpenChange={(next) => {
-        if (next || isSavingConfiguration || isSavingMapping || isSavingRouting)
+        if (
+          next ||
+          isSavingConfiguration ||
+          isSavingMapping ||
+          isSavingRouting
+        ) {
           return
+        }
         if (showModelMapping && !modelsEditor) {
           mappingRequest.current += 1
           setShowModelMapping(false)
@@ -1746,7 +1757,6 @@ export function MultiKeyManageDialog({
           ? undefined
           : `${t('Key ID')}: ${keyEditor?.keyStatus.id || '-'}`
       }
-      contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
       bodyClassName='flex h-full min-h-0 flex-col'
     >
       <div
@@ -1941,6 +1951,7 @@ export function MultiKeyManageDialog({
                   singleKeyStatus.rev < 1
                 }
                 onClick={() => {
+                  setKeyEditor(null)
                   setRoutingEditor({
                     channelId: currentRow.id,
                     keyStatus: singleKeyStatus,
@@ -2836,6 +2847,7 @@ export function MultiKeyManageDialog({
                           })
                         }}
                         onEditRouting={(keyStatus) => {
+                          setKeyEditor(null)
                           setMappingEditor(null)
                           setShowModelMapping(false)
                           setModelsEditor(null)
