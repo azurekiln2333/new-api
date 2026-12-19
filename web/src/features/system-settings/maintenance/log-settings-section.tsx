@@ -56,6 +56,8 @@ const logSettingsSchema = z.object({
     user_export_enabled: z.boolean(),
     max_range_days: z.number().int().min(1),
     retention_days: z.number().int().min(0).max(36500),
+    usage_event_retention_days: z.number().int().min(0).max(36500),
+    usage_event_cleanup_batch: z.number().int().min(1).max(2000),
     request_content_retention_days: z.number().int().min(0).max(36500),
     request_content_enabled: z.boolean(),
     request_content_capacity_bytes: z
@@ -79,6 +81,8 @@ type LogSettingsSectionProps = {
     'log_setting.user_export_enabled': boolean
     'log_setting.max_range_days': number
     'log_setting.retention_days': number
+    'log_setting.usage_event_retention_days': number
+    'log_setting.usage_event_cleanup_batch': number
     'log_setting.request_content_retention_days': number
     'log_setting.request_content_enabled': boolean
     'log_setting.request_content_capacity_bytes': number
@@ -126,6 +130,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.user_export_enabled'],
         max_range_days: props.defaultValues['log_setting.max_range_days'],
         retention_days: props.defaultValues['log_setting.retention_days'],
+        usage_event_retention_days:
+          props.defaultValues['log_setting.usage_event_retention_days'],
+        usage_event_cleanup_batch:
+          props.defaultValues['log_setting.usage_event_cleanup_batch'],
         request_content_retention_days:
           props.defaultValues['log_setting.request_content_retention_days'],
         request_content_enabled:
@@ -172,6 +180,14 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
     if (show('retention')) {
       changes.push(
         ['log_setting.retention_days', values.log_setting.retention_days],
+        [
+          'log_setting.usage_event_retention_days',
+          values.log_setting.usage_event_retention_days,
+        ],
+        [
+          'log_setting.usage_event_cleanup_batch',
+          values.log_setting.usage_event_cleanup_batch,
+        ],
         [
           'log_setting.request_content_retention_days',
           values.log_setting.request_content_retention_days,
@@ -393,6 +409,56 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                             {...safeNumberFieldProps(field)}
                           />
                         </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='log_setting.usage_event_retention_days'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Usage event detail retention (days)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={0}
+                            max={36500}
+                            step={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Usage events older than this are rolled into hourly totals and removed. Zero keeps every event. Totals remain unchanged; archived ranges keep hour granularity.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='log_setting.usage_event_cleanup_batch'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Usage event cleanup batch')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={1}
+                            max={2000}
+                            step={1}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Rows processed per short transaction while archiving. Smaller batches avoid long table locks.'
+                          )}
+                        </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}

@@ -320,7 +320,13 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
+	capacityCtx, capacityCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := service.ShutdownChannelCapacityNode(capacityCtx); err != nil {
+		common.SysError(common.LogText("channel capacity shutdown cleanup failed: %s", err.Error()))
+	}
+	capacityCancel()
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_ = service.FlushChannelCapacityDrains(drainCtx)
 	drainCancel()
@@ -447,6 +453,13 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	capacityCtx, capacityCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err = service.InitChannelCapacityNode(capacityCtx)
+	capacityCancel()
+	if err != nil {
+		return err
+	}
+	service.StartChannelCapacityReaper(context.Background())
 
 	perfmetrics.Init()
 
@@ -483,6 +496,11 @@ func InitResources() error {
 	// node may drain: the per-row lease keeps concurrent drains from
 	// double-delivering the rows they claim.
 	model.StartAuditOutboxDrain(context.Background())
+
+	// Async session review (C2): runs after the request completed, pauses
+	// itself while the CPU sample is above the review gate, and stores any
+	// flagged finding with its own copied evidence in the primary audit store.
+	go requestplugin.StartAsyncReviewWorker(context.Background(), 0, nil)
 
 	return nil
 }

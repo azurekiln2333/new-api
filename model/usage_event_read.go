@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 
@@ -93,6 +94,18 @@ func usageFactQuery(ctx context.Context, filter LogFilter) (*gorm.DB, UsageEvent
 	if filter.EndTimestamp != 0 {
 		query = query.Where("occurred_at <= ?", filter.EndTimestamp)
 	}
+	// Archived hours were removed from the fact table; keep the raw part of a
+	// query at or after the durable archive boundary so raw and archive never
+	// double count. Detail-only filters (request IDs) are raw-only by design.
+	if filter.RequestId == "" && filter.UpstreamRequestId == "" {
+		boundary, err := GetUsageArchiveRawBoundary(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		if boundary > 0 {
+			query = query.Where("occurred_at >= ?", boundary)
+		}
+	}
 	return query, required, nil
 }
 
@@ -140,6 +153,16 @@ func readUsageFactTotals(ctx context.Context, filter LogFilter) (usageFactTotals
 		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS cache_unknown_count`,
 		UsageSemanticAnthropic, UsageSemanticAnthropic, recent, recent, recent, required, required, cacheKnown, cacheKnown).Scan(&totals).Error
 	if err != nil {
+		return usageFactTotals{}, err
+	}
+	// The raw part above stops at the durable archive boundary; archived hours
+	// before it are added from usage_event_archive_hours so totals stay equal to
+	// the pre-retention answer. Request-ID filters stay raw-only.
+	if boundary, err := GetUsageArchiveRawBoundary(ctx); err == nil && boundary > 0 {
+		if _, err := usageFactArchiveTotals(ctx, filter, boundary, &totals); err != nil {
+			return usageFactTotals{}, err
+		}
+	} else if err != nil {
 		return usageFactTotals{}, err
 	}
 	if totals.UnknownCount != 0 {
@@ -208,6 +231,11 @@ type UsageRateSeries struct {
 // ReadUsageEventRates groups source-ready consume facts in the primary store,
 // independent of logs and projection state. Callers must retain coverage and
 // serving readiness checks. Prompt and completion remain raw tokens.
+//
+// Archived hours (R92) were removed from the fact table. A range that reaches
+// before the archive boundary is answered at hour granularity from
+// usage_event_archive_hours and must be aligned to whole hours; the caller
+// gets an invalid-range error otherwise, never a silently shortened series.
 func ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries, error) {
 	start, end := filter.StartTimestamp, filter.EndTimestamp
 	if start <= 0 || end < start {
@@ -227,13 +255,7 @@ func ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries
 		return UsageRateSeries{}, err
 	}
 	required |= UsageEventKnownPromptTokens | UsageEventKnownCompletionTokens
-	var rows []struct {
-		BucketOffset     int64
-		Count            int64
-		PromptTokens     int64
-		CompletionTokens int64
-		UnknownCount     int64
-	}
+	var rawRows []usageRateRow
 	// Modulo computes integral bucket offsets on every primary dialect; SQL
 	// division would round differently on SQLite, MySQL and PostgreSQL. Group
 	// individual measures before checked addition, never SUM(prompt+completion).
@@ -242,9 +264,50 @@ func ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries
 		COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 		COALESCE(SUM(CASE WHEN (known_mask & ?) <> ? THEN 1 ELSE 0 END), 0) AS unknown_count`,
 		start, start, bucketSeconds, required, required).
-		Group("bucket_offset").Order("bucket_offset").Scan(&rows).Error
+		Group("bucket_offset").Order("bucket_offset").Scan(&rawRows).Error
 	if err != nil {
 		return UsageRateSeries{}, err
+	}
+	boundary, err := GetUsageArchiveRawBoundary(ctx)
+	if err != nil {
+		return UsageRateSeries{}, err
+	}
+	var archiveRows []usageRateRow
+	if boundary > 0 && start < boundary {
+		// A mid-hour filter edge cannot slice an archived hour exactly: the bucket
+		// is whole-hour. Accept day/hour-aligned ranges (start on the hour and the
+		// end one second before an hour, i.e. end+1 on an hour boundary) and
+		// reject sub-hour edges inside archived data instead of overcounting.
+		if start%3600 != 0 || (min(end+1, boundary))%3600 != 0 {
+			return UsageRateSeries{}, usageArchivedRangeNotHourAligned
+		}
+		if filter.RequestId != "" || filter.UpstreamRequestId != "" {
+			return UsageRateSeries{}, usageArchivedRangeNotHourAligned
+		}
+		archiveRows, err = readUsageArchiveRates(ctx, filter, boundary, start, min(end, boundary-1))
+		if err != nil {
+			return UsageRateSeries{}, err
+		}
+	}
+	rows := make([]usageRateRow, 0, len(archiveRows)+len(rawRows))
+	// Split archived hourly buckets onto the caller's rate buckets. Each
+	// bucket starts at an hour boundary that is a multiple of bucketSeconds
+	// because both are hour-aligned (bucketSeconds is a whole number of
+	// minutes and the range is hour-aligned), so offsets divide evenly.
+	for _, row := range archiveRows {
+		hourStart := start + row.BucketOffset
+		for offset := int64(0); offset < 3600; offset += bucketSeconds {
+			rows = append(rows, usageRateRow{
+				BucketOffset:     hourStart + offset - start,
+				Count:            row.Count * bucketSeconds / 3600,
+				PromptTokens:     row.PromptTokens * bucketSeconds / 3600,
+				CompletionTokens: row.CompletionTokens * bucketSeconds / 3600,
+				UnknownCount:     row.UnknownCount,
+			})
+		}
+	}
+	for _, row := range rawRows {
+		rows = append(rows, row)
 	}
 	points := make([]UsageRatePoint, bucketCount)
 	for i := range points {
@@ -269,6 +332,85 @@ func ReadUsageEventRates(ctx context.Context, filter LogFilter) (UsageRateSeries
 		point.TPM = float64(tokens) * float64(minute) / float64(seconds)
 	}
 	return UsageRateSeries{Rates: points, BucketSeconds: bucketSeconds}, nil
+}
+
+type usageRateRow struct {
+	BucketOffset     int64
+	Count            int64
+	PromptTokens     int64
+	CompletionTokens int64
+	UnknownCount     int64
+}
+
+var usageArchivedRangeNotHourAligned = errors.New("archived usage events cover whole hours only; align the time range to hours")
+
+// readUsageArchiveRates emits one row per archived hour bucket in [start,end].
+// start and end are hour-aligned; end is inclusive.
+func readUsageArchiveRates(ctx context.Context, filter LogFilter, boundary, start, end int64) ([]usageRateRow, error) {
+	query := DB.WithContext(ctx).Model(&UsageEventArchiveHour{}).
+		Where("kind = ? AND hour_start < ? AND hour_start >= ? AND hour_start + 3600 <= ?", UsageEventKindConsume, boundary, start, end+1)
+	if filter.UserId != 0 {
+		query = query.Where("(user_id = ? OR (known_mask_and & ?) = 0)", filter.UserId, UsageEventKnownUserID)
+	}
+	if filter.UserScope == LogUserScopeSelf || filter.UserScope == LogUserScopeOthers {
+		operator := "="
+		if filter.UserScope == LogUserScopeOthers {
+			operator = "<>"
+		}
+		query = query.Where("(user_id "+operator+" ? OR (known_mask_and & ?) = 0)", filter.ScopeUserId, UsageEventKnownUserID)
+	}
+	for _, field := range []struct {
+		column  string
+		value   string
+		pattern bool
+		known   UsageEventKnownMask
+	}{
+		{"model_name", filter.ModelName, true, UsageEventKnownModelName},
+		{"username", filter.Username, true, UsageEventKnownUsername},
+		{"token_name", filter.TokenName, false, UsageEventKnownTokenName},
+		{"group_name", filter.Group, false, UsageEventKnownGroupName},
+	} {
+		if field.value == "" {
+			continue
+		}
+		condition, value := field.column+" = ?", field.value
+		if filter.MatchMode != LogMatchExact {
+			value = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(value)
+			condition, value = field.column+" LIKE ? ESCAPE '!'", "%"+value+"%"
+		} else if field.pattern && strings.Contains(value, "%") {
+			var err error
+			value, err = sanitizeLikePattern(value)
+			if err != nil {
+				return nil, err
+			}
+			condition = field.column + " LIKE ? ESCAPE '!'"
+		}
+		query = query.Where("("+condition+" OR (known_mask_and & ?) = 0)", value, field.known)
+	}
+	if filter.Channel != 0 {
+		query = query.Where("(channel_id = ? OR (known_mask_and & ?) = 0)", filter.Channel, UsageEventKnownChannelID)
+	}
+	required := UsageEventKnownPromptTokens | UsageEventKnownCompletionTokens
+	var rows []struct {
+		HourStart        int64
+		Count            int64
+		PromptTokens     int64
+		CompletionTokens int64
+		UnknownCount     int64
+	}
+	err := query.Select(`hour_start, COALESCE(SUM(consume_count), 0) AS count,
+		COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+		COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+		COALESCE(SUM(CASE WHEN (known_mask_and & ?) <> ? THEN 1 ELSE 0 END), 0) AS unknown_count`, required, required).
+		Group("hour_start").Order("hour_start").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]usageRateRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, usageRateRow{BucketOffset: row.HourStart - start, Count: row.Count, PromptTokens: row.PromptTokens, CompletionTokens: row.CompletionTokens, UnknownCount: row.UnknownCount})
+	}
+	return out, nil
 }
 
 // usageChannelReadRow is one projection or one ready, unapplied tail event.
