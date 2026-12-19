@@ -25,12 +25,15 @@ func GetLogStorageTables(ctx context.Context) []LogStorageTable {
 	tables := []LogStorageTable{
 		{Name: "logs", Database: string(common.LogDatabaseType())},
 		{Name: "log_request_details", Database: string(common.LogDatabaseType())},
+		{Name: "log_request_manifests", Database: string(common.LogDatabaseType())},
+		{Name: "log_request_chunk_refs", Database: string(common.LogDatabaseType())},
+		{Name: "log_request_blobs", Database: string(common.LogDatabaseType())},
 		{Name: "log_request_content_protections", Database: string(common.MainDatabaseType())},
 	}
 	for i := range tables {
 		db := LOG_DB
 		using := common.UsingLogDatabase
-		if i == 2 {
+		if tables[i].Name == "log_request_content_protections" {
 			db = DB
 			using = common.UsingMainDatabase
 		}
@@ -45,7 +48,7 @@ func GetLogStorageTables(ctx context.Context) []LogStorageTable {
 			query = "SELECT data_length + index_length AS bytes FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?"
 			tables[i].Estimated = true
 		case using(common.DatabaseTypeClickHouse):
-			query = "SELECT sum(bytes_on_disk) AS bytes FROM system.parts WHERE database = currentDatabase() AND table = ? AND active GROUP BY table"
+			query = "SELECT COALESCE(sum(bytes_on_disk), 0) AS bytes FROM system.parts WHERE database = currentDatabase() AND table = ? AND active"
 		default:
 			// SQLite page_count measures the whole file, not either table.
 			continue
