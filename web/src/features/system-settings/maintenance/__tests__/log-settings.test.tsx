@@ -1172,7 +1172,11 @@ test.each([
   ['negative usage retention', 'Usage log retention (days)', '-1'],
   ['fractional usage retention', 'Usage log retention (days)', '1.5'],
   ['excessive usage retention', 'Usage log retention (days)', '36501'],
-  ['excessive usage event retention', 'Usage event detail retention (days)', '36501'],
+  [
+    'excessive usage event retention',
+    'Usage event detail retention (days)',
+    '36501',
+  ],
   ['undersized usage event cleanup batch', 'Usage event cleanup batch', '0'],
   ['excessive usage event cleanup batch', 'Usage event cleanup batch', '2001'],
   ['negative content retention', 'Request content retention (days)', '-1'],
