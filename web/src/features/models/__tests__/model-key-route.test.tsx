@@ -371,7 +371,7 @@ function renderModelsPage(
   useAuthStore.getState().auth.setUser({
     id: 7,
     username: 'routing-admin',
-    role: 10,
+    role: 90,
     permissions: {
       admin_permissions: {
         channel: {
@@ -380,6 +380,10 @@ function renderModelsPage(
           operate: options.canManageKeys ?? false,
           sensitive_write: options.canManageKeys ?? false,
         },
+        // The /models route guard admits model:read or account_key:read in
+        // addition to the channel permissions the routing data needs.
+        model: { read: true },
+        account_key: { read: true },
         task_plugin: { bind: options.canManageKeys ?? false },
       },
     },
@@ -2615,7 +2619,7 @@ test('a refreshed catalog removes a deleted group from both routing selectors an
     await fixture.client.invalidateQueries({
       queryKey: modelChannelPriorityQueryKeys.models({
         userId: 7,
-        role: 10,
+        role: 90,
         canRead: true,
         canWrite: true,
       }),
@@ -4423,7 +4427,7 @@ test('a transient routing catalog failure masks rows and retry preserves the sel
     await fixture.client.invalidateQueries({
       queryKey: modelChannelPriorityQueryKeys.models({
         userId: 7,
-        role: 10,
+        role: 90,
         canRead: true,
         canWrite: true,
       }),
@@ -4471,7 +4475,7 @@ test('routing identity changes, forbidden catalog reads and read revocation mask
     useAuthStore.getState().auth.setUser({
       id: 8,
       username: 'other-admin',
-      role: 10,
+      role: 90,
       permissions: {
         admin_permissions: { channel: { read: true, write: true } },
       },
@@ -4488,7 +4492,7 @@ test('routing identity changes, forbidden catalog reads and read revocation mask
     await fixture.client.invalidateQueries({
       queryKey: modelChannelPriorityQueryKeys.models({
         userId: 8,
-        role: 10,
+        role: 90,
         canRead: true,
         canWrite: true,
       }),
@@ -4502,7 +4506,7 @@ test('routing identity changes, forbidden catalog reads and read revocation mask
     useAuthStore.getState().auth.setUser({
       id: 8,
       username: 'other-admin',
-      role: 10,
+      role: 90,
       permissions: { admin_permissions: { channel: { read: false } } },
     })
   )

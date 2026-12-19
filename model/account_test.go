@@ -55,9 +55,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -71,14 +71,14 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			freshRecorder := &migrationSQLRecorder{}
 			freshDB := db.Session(&gorm.Session{Logger: freshRecorder})
-			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			require.True(t, freshDB.Migrator().HasColumn(&Account{}, "quota_paused"))
 			require.True(t, freshDB.Migrator().HasColumn(&Account{}, "quota_policy_revision"))
 			require.True(t, freshDB.Migrator().HasIndex(&Account{}, "idx_accounts_quota_paused"))
 			freshRecorder.reset()
-			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, freshDB.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, freshRecorder.schemaMutations(), "fresh quota-state migration is idempotent")
-			require.NoError(t, freshDB.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, freshDB.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			require.NoError(t, db.AutoMigrate(&accountQuotaMigrationLegacy{}))
 			legacyFetchedAt := time.Now().Unix() - 60
 			// A legacy account row keeps the pre-quota schema so the migration
@@ -95,7 +95,7 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.False(t, db.Migrator().HasColumn(&accountQuotaMigrationLegacy{}, "quota_paused"))
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			require.True(t, db.Migrator().HasColumn(&Account{}, "quota_paused"))
 			require.True(t, db.Migrator().HasColumn(&Account{}, "quota_policy_revision"))
 			assert.True(t, db.Migrator().HasIndex(&Account{}, "idx_accounts_quota_paused"))
@@ -126,8 +126,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			// below would collide on the primary key.
 			require.NoError(t, DB.Unscoped().Delete(&migrated).Error)
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "repeat migration of an upgraded account schema performs no DDL")
 
 			credentials := map[string]common.RawMessage{
@@ -417,8 +417,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
 			var storedEscrow AccountProxyEscrow
 			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)
@@ -531,6 +531,9 @@ func TestAccountQuotaStateCommitsWithUsageAndGuardsConcurrentState(t *testing.T)
 	DB = db
 	common.SetMainDatabaseType(dbType)
 	require.NoError(t, db.AutoMigrate(&Account{}))
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	defer func() { _ = sqlDB.Close() }()
 	now := time.Now().Unix()
 	account, err := CreateAccount(t.Context(), AccountInput{
 		Name: common.GetPointer("quota decision"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),

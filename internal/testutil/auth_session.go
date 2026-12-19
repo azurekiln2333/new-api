@@ -26,4 +26,7 @@ func PrepareSessionSigningKey(t *testing.T, database *gorm.DB) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, model.ReportSystemInstanceHeartbeat(nodeName, nil, common.StartTime))
+	// A committed heartbeat re-arms this node's read lease, so a request in the
+	// fixture is served without taking the signing-key head lock.
+	require.NoError(t, model.GrantUserSessionSigningKeyReadLease(model.DB))
 }

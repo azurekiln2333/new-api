@@ -43,7 +43,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
-import { hasPermission } from '@/lib/admin-permissions'
+import { hasPermission, isAdminRole } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -57,24 +57,32 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
-  const canReadErrors =
-    !!sid &&
-    !!user &&
-    user.role >= ROLE.ADMIN &&
-    hasPermission(user, 'log', 'read')
+  const isAdmin = !!user && isAdminRole(user.role)
+  const can = (resource: string, action: string) =>
+    isAdmin && hasPermission(user, resource, action)
+  const canReadErrors = !!sid && can('log', 'read')
+  // A non-administrator keeps the legacy audit log link. Administrators read the
+  // audit center instead, which the Admin group already links as "Security
+  // audit"; repeating it in the Logs group would duplicate that destination.
+  const auditLogItem = isAdmin
+    ? null
+    : {
+        title: t('Audit Logs'),
+        url: '/usage-logs/audit',
+        icon: ClipboardList,
+      }
   const serviceStatusItems = [
     {
       title: t('Official status'),
       url: '/service-status',
       icon: Activity,
     },
-    ...(user && user.role >= ROLE.ADMIN
+    ...(can('channel', 'read')
       ? [
           {
             title: t('Channel fingerprint'),
             url: '/service-status/fingerprint',
             icon: Fingerprint,
-            requiredRole: ROLE.ADMIN,
           },
         ]
       : []),
@@ -121,19 +129,10 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                       title: t('Error Monitor'),
                       url: '/usage-logs/errors',
                       icon: Activity,
-                      requiredRole: ROLE.ADMIN,
                     },
                   ]
                 : []),
-              ...(!user || user.role < ROLE.ADMIN
-                ? [
-                    {
-                      title: t('Audit Logs'),
-                      url: '/usage-logs/audit',
-                      icon: ClipboardList,
-                    },
-                  ]
-                : []),
+              ...(auditLogItem ? [auditLogItem] : []),
               {
                 title: t('Drawing Logs'),
                 url: '/usage-logs/drawing',
@@ -182,20 +181,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'admin',
         title: t('Admin'),
         items: [
-          ...(user &&
-          user.role >= ROLE.ADMIN &&
-          hasPermission(user, 'audit', 'read')
+          ...(can('audit', 'read')
             ? [
                 {
                   title: t('Security audit'),
                   url: '/security-audit',
                   icon: ShieldCheck,
-                  requiredRole: ROLE.ADMIN,
                 },
               ]
             : []),
-          ...(user &&
-          user.role >= ROLE.ADMIN &&
+          ...(isAdmin &&
           (hasPermission(user, 'ops', 'dashboard') ||
             hasPermission(user, 'ops', 'system_logs') ||
             hasPermission(user, 'ops', 'alert_rules'))
@@ -208,88 +203,134 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 },
               ]
             : []),
-          {
-            title: t('Channels'),
-            url: '/channels',
-            icon: Radio,
-          },
+          ...(can('channel', 'read')
+            ? [
+                {
+                  title: t('Channels'),
+                  url: '/channels',
+                  icon: Radio,
+                },
+              ]
+            : []),
           ...(user?.role === ROLE.SUPER_ADMIN
             ? [
                 {
                   title: t('Accounts'),
                   url: '/accounts',
                   icon: Users,
-                  requiredRole: ROLE.SUPER_ADMIN,
                 },
               ]
             : []),
-          {
-            title: t('Proxies'),
-            url: '/proxies',
-            icon: ServerCog,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Models'),
-            url: '/models/routing',
-            activeUrls: ['/models/metadata'],
-            icon: Box,
-          },
-          {
-            title: t('Users'),
-            url: '/users',
-            icon: Users,
-          },
-          {
-            title: t('Codes'),
-            icon: Ticket,
-            requiredRole: ROLE.ADMIN,
-            items: [
-              {
-                title: t('Invitation codes'),
-                url: '/invitation-codes',
-                icon: Ticket,
-                requiredRole: ROLE.ADMIN,
-              },
-              {
-                title: t('Redemption Codes'),
-                url: '/redemption-codes',
-                icon: Ticket,
-              },
-            ],
-          },
-          {
-            title: t('Subscriptions'),
-            url: '/subscriptions',
-            icon: CreditCard,
-          },
-          {
-            title: t('System Info'),
-            url: '/system-info',
-            icon: ServerCog,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Plugins'),
-            url: '/task-plugins',
-            icon: PlugZap,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Request processing'),
-            url: '/request-processing',
-            icon: Workflow,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('System Settings'),
-            url: '/system-settings/site',
-            activeUrls: ['/system-settings'],
-            icon: Settings,
-            requiredRole: ROLE.SUPER_ADMIN,
-            // Model pricing lives in System Settings.
-            badge: badges.modelPricing,
-          },
+          ...(can('model', 'read') || can('account_key', 'read')
+            ? [
+                {
+                  title: t('Models'),
+                  url: '/models/routing',
+                  activeUrls: ['/models/metadata'],
+                  icon: Box,
+                },
+              ]
+            : []),
+          ...(can('user_admin', 'read')
+            ? [
+                {
+                  title: t('Users'),
+                  url: '/users',
+                  icon: Users,
+                },
+                {
+                  title: t('Roles and Permissions'),
+                  url: '/roles',
+                  icon: ShieldCheck,
+                },
+              ]
+            : []),
+          ...(can('invitation', 'read') || can('redemption', 'read')
+            ? [
+                {
+                  title: t('Codes'),
+                  icon: Ticket,
+                  requiredRole: ROLE.ADMIN,
+                  items: [
+                    ...(can('invitation', 'read')
+                      ? [
+                          {
+                            title: t('Invitation codes'),
+                            url: '/invitation-codes',
+                            icon: Ticket,
+                            requiredRole: ROLE.ADMIN,
+                          },
+                        ]
+                      : []),
+                    ...(can('redemption', 'read')
+                      ? [
+                          {
+                            title: t('Redemption Codes'),
+                            url: '/redemption-codes',
+                            icon: Ticket,
+                          },
+                        ]
+                      : []),
+                  ],
+                },
+              ]
+            : []),
+          ...(can('subscription', 'read')
+            ? [
+                {
+                  title: t('Subscriptions'),
+                  url: '/subscriptions',
+                  icon: CreditCard,
+                },
+              ]
+            : []),
+          ...(can('instance', 'read')
+            ? [
+                {
+                  title: t('System Info'),
+                  url: '/system-info',
+                  icon: ServerCog,
+                },
+              ]
+            : []),
+          ...(user?.role === ROLE.SUPER_ADMIN
+            ? [
+                {
+                  title: t('Proxies'),
+                  url: '/proxies',
+                  icon: ServerCog,
+                },
+              ]
+            : []),
+          ...(user?.role === ROLE.SUPER_ADMIN
+            ? [
+                {
+                  title: t('Plugins'),
+                  url: '/task-plugins',
+                  icon: PlugZap,
+                },
+              ]
+            : []),
+          ...(user?.role === ROLE.SUPER_ADMIN && can('request_plugin', 'read')
+            ? [
+                {
+                  title: t('Request processing'),
+                  url: '/request-processing',
+                  icon: Workflow,
+                },
+              ]
+            : []),
+          ...(user?.role === ROLE.SUPER_ADMIN
+            ? [
+                {
+                  title: t('System Settings'),
+                  url: '/system-settings/site',
+                  activeUrls: ['/system-settings'],
+                  icon: Settings,
+                  badge: badges.modelPricing,
+                },
+              ]
+            : []),
         ],
       },
     ],

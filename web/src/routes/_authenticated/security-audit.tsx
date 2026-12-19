@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 
 import { SecurityAuditPage } from '@/features/security-audit'
+import { hasPermission } from '@/lib/admin-permissions'
+import { useAuthStore } from '@/stores/auth-store'
 
 const TAB_VALUES = [
   'overview',
@@ -33,6 +35,11 @@ const TAB_VALUES = [
 ] as const
 
 export const Route = createFileRoute('/_authenticated/security-audit')({
+  beforeLoad: () => {
+    if (!hasPermission(useAuthStore.getState().auth.user, 'audit', 'read')) {
+      throw redirect({ to: '/403' })
+    }
+  },
   validateSearch: z.object({
     tab: z.enum(TAB_VALUES).optional().catch(undefined),
     session_id: z.string().optional().catch(undefined),

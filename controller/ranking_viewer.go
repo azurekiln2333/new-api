@@ -111,6 +111,6 @@ func rankingViewerFromContext(c *gin.Context) model.RankingViewer {
 		return viewer
 	}
 	viewer.UserID = userID
-	viewer.IsAdmin = role >= common.RoleAdminUser
+	viewer.IsAdmin = common.IsAdminRole(role)
 	return viewer
 }
