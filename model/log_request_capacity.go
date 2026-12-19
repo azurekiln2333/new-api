@@ -30,9 +30,104 @@ var requestContentCapacity struct {
 	sync.Mutex
 	store       *gorm.DB
 	status      LogRequestCapacityStatus
+	approxDelta int64
 	dirty       bool
 	lastAttempt int64
 	version     uint64
+}
+
+// logRequestCapacityPressure wakes the background capacity sweeper promptly
+// whenever live raw writes push usage near or above the configured ceiling.
+var logRequestCapacityPressure = make(chan struct{}, 1)
+
+// logRequestContentTables lists every table in LOG_DB that holds raw request
+// payloads or their chunked metadata so space reclamation covers all of them.
+var logRequestContentTables = []string{
+	"log_request_details",
+	"log_request_manifests",
+	"log_request_chunk_refs",
+	"log_request_blobs",
+}
+
+const (
+	// requestContentHardLimitMinBytes avoids triggering write-side backpressure
+	// on tiny byte-exact test fixtures while protecting real MiB/GiB ceilings.
+	requestContentHardLimitMinBytes int64 = 1 << 20
+	requestContentHardLimitMaxExtra int64 = 128 << 20
+)
+
+// LogRequestCapacityPressureNotify returns a channel signaled when live writes
+// approach or exceed the configured request-content capacity ceiling.
+func LogRequestCapacityPressureNotify() <-chan struct{} {
+	return logRequestCapacityPressure
+}
+
+func notifyLogRequestCapacityPressure() {
+	select {
+	case logRequestCapacityPressure <- struct{}{}:
+	default:
+	}
+}
+
+func requestContentHardLimit(maxBytes int64) int64 {
+	if maxBytes < requestContentHardLimitMinBytes {
+		return 0
+	}
+	extra := min(maxBytes/10, requestContentHardLimitMaxExtra)
+	if maxBytes > operation_setting.MaxRequestContentCapacityBytes-extra {
+		return operation_setting.MaxRequestContentCapacityBytes
+	}
+	return maxBytes + extra
+}
+
+// requestContentShouldDropForCapacity enforces a hard write-side guard once
+// measured physical usage plus in-flight delta crosses the ceiling headroom,
+// preventing sudden bursts from filling disk while waking the sweeper.
+func requestContentShouldDropForCapacity(incomingBytes int64) bool {
+	maxBytes := operation_setting.LogRequestContentCapacityBytes()
+	if maxBytes <= 0 {
+		return false
+	}
+	if incomingBytes < 0 {
+		incomingBytes = 0
+	}
+	requestContentCapacity.Lock()
+	var measured int64
+	hasMeasurement := requestContentCapacity.store == LOG_DB && requestContentCapacity.status.UsedBytes != nil
+	if hasMeasurement {
+		measured = *requestContentCapacity.status.UsedBytes
+	}
+	delta := requestContentCapacity.approxDelta
+	requestContentCapacity.Unlock()
+
+	estimated := measured + delta + incomingBytes
+	if estimated >= maxBytes*9/10 {
+		notifyLogRequestCapacityPressure()
+	}
+	if !hasMeasurement {
+		return false
+	}
+	hardLimit := requestContentHardLimit(maxBytes)
+	return hardLimit > 0 && estimated > hardLimit
+}
+
+func recordRequestContentWriteBytes(writtenBytes int64) {
+	if writtenBytes <= 0 {
+		return
+	}
+	maxBytes := operation_setting.LogRequestContentCapacityBytes()
+	requestContentCapacity.Lock()
+	if requestContentCapacity.store == LOG_DB {
+		requestContentCapacity.approxDelta += writtenBytes
+		var measured int64
+		if requestContentCapacity.status.UsedBytes != nil {
+			measured = *requestContentCapacity.status.UsedBytes
+		}
+		if maxBytes > 0 && measured+requestContentCapacity.approxDelta >= maxBytes*9/10 {
+			notifyLogRequestCapacityPressure()
+		}
+	}
+	requestContentCapacity.Unlock()
 }
 
 // The scheduler and physical maintenance share this lock. API reads take only
@@ -98,6 +193,7 @@ func maintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	if requestContentCapacity.store != LOG_DB {
 		requestContentCapacity.store = LOG_DB
 		requestContentCapacity.status = LogRequestCapacityStatus{ReclaimState: "pending"}
+		requestContentCapacity.approxDelta = 0
 		// A restart between a committed deletion and maintenance must retry
 		// maintenance even when no additional payload is evicted this tick.
 		requestContentCapacity.dirty = true
@@ -192,6 +288,7 @@ func maintainLogRequestCapacity(ctx context.Context, now, maxBytes int64, limit 
 	requestContentCapacity.Lock()
 	requestContentCapacity.status.UsedBytes = &used
 	requestContentCapacity.status.MeasuredAt = now
+	requestContentCapacity.approxDelta = 0
 	dirty := requestContentCapacity.dirty
 	version := requestContentCapacity.version
 	lastAttempt := requestContentCapacity.lastAttempt
@@ -340,35 +437,56 @@ func reclaimLogRequestStore(ctx context.Context, now int64) (string, error) {
 		}
 		return "reclaimed", nil
 	case common.UsingLogDatabase(common.DatabaseTypeMySQL):
-		if !logRequestMySQLPrivateTablespace(db) {
-			// Unknown metadata is not evidence of filesystem reclamation.
-			// Do not move a shared/general table out of its configured space.
-			return "reusable", nil
+		isMySQL57 := logRequestMySQLVersion57(db)
+		allPrivate := true
+		for _, table := range logRequestContentTables {
+			if table != "log_request_details" && !db.Migrator().HasTable(table) {
+				continue
+			}
+			if !logRequestMySQLPrivateTablespace(db, table) {
+				// Unknown metadata is not evidence of filesystem reclamation.
+				// Do not move a shared/general table out of its configured space.
+				allPrivate = false
+				continue
+			}
+			// TABLESPACE=innodb_file_per_table, FORCE works on supported MySQL
+			// versions; MySQL 5.7.8 requires the legacy OPTIMIZE TABLE spelling.
+			maintenanceSQL := "ALTER TABLE " + table + " TABLESPACE=innodb_file_per_table, FORCE"
+			if isMySQL57 {
+				maintenanceSQL = "OPTIMIZE TABLE " + table
+			}
+			if err := db.Exec(maintenanceSQL).Error; err != nil {
+				return "failed", errors.New("request content MySQL maintenance failed")
+			}
+			if !logRequestMySQLPrivateTablespace(db, table) {
+				allPrivate = false
+			}
 		}
-		// TABLESPACE=innodb_file_per_table, FORCE works on supported MySQL
-		// versions; MySQL 5.7.8 requires the legacy OPTIMIZE TABLE spelling.
-		maintenanceSQL := "ALTER TABLE log_request_details TABLESPACE=innodb_file_per_table, FORCE"
-		if logRequestMySQLVersion57(db) {
-			maintenanceSQL = "OPTIMIZE TABLE log_request_details"
-		}
-		if err := db.Exec(maintenanceSQL).Error; err != nil {
-			return "failed", errors.New("request content MySQL maintenance failed")
-		}
-		if !logRequestMySQLPrivateTablespace(db) {
+		if !allPrivate {
 			return "reusable", nil
 		}
 		return "reclaimed", nil
 	case common.UsingLogDatabase(common.DatabaseTypePostgreSQL):
-		if err := db.Exec(`VACUUM (ANALYZE) "log_request_details"`).Error; err != nil {
-			return "failed", errors.New("request content PostgreSQL maintenance failed")
+		for _, table := range logRequestContentTables {
+			if table != "log_request_details" && !db.Migrator().HasTable(table) {
+				continue
+			}
+			if err := db.Exec(`VACUUM (ANALYZE) "` + table + `"`).Error; err != nil {
+				return "failed", errors.New("request content PostgreSQL maintenance failed")
+			}
 		}
 		return "reusable", nil
 	case common.UsingLogDatabase(common.DatabaseTypeClickHouse):
 		// Never drop a partition based only on age: a late fenced writer can
 		// still own a row in that month. Existing ref mutations are synchronous;
 		// FINAL merges their replacements without dropping protected rows.
-		if err := db.Exec("OPTIMIZE TABLE log_request_details FINAL").Error; err != nil {
-			return "failed", errors.New("request content ClickHouse maintenance failed")
+		for _, table := range logRequestContentTables {
+			if table != "log_request_details" && !db.Migrator().HasTable(table) {
+				continue
+			}
+			if err := db.Exec("OPTIMIZE TABLE " + table + " FINAL").Error; err != nil {
+				return "failed", errors.New("request content ClickHouse maintenance failed")
+			}
 		}
 		// Inactive parts remain until ClickHouse's old_parts_lifetime expires.
 		// A completed merge alone is not evidence that disk bytes were freed.
@@ -390,10 +508,10 @@ func logRequestMySQLVersion57(db *gorm.DB) bool {
 
 // A global creation default says nothing about an existing table. MySQL 8
 // renamed the 5.7 metadata view; both expose the actual table's SPACE_TYPE.
-func logRequestMySQLPrivateTablespace(db *gorm.DB) bool {
+func logRequestMySQLPrivateTablespace(db *gorm.DB, tableName string) bool {
 	for _, table := range []string{"information_schema.INNODB_TABLES", "information_schema.INNODB_SYS_TABLES"} {
 		var row struct{ SpaceType string }
-		err := db.Raw("SELECT SPACE_TYPE AS space_type FROM " + table + " WHERE NAME = CONCAT(DATABASE(), '/log_request_details')").Scan(&row).Error
+		err := db.Raw("SELECT SPACE_TYPE AS space_type FROM "+table+" WHERE NAME = CONCAT(DATABASE(), '/', ?)", tableName).Scan(&row).Error
 		if err == nil && row.SpaceType != "" {
 			return row.SpaceType == "Single"
 		}

@@ -148,3 +148,44 @@ func TestSetupLoggerCleansOldFilesAndKeepsCurrent(t *testing.T) {
 	_, err = os.Stat(filepath.Join(dir, "oneapi-20200102000000.log"))
 	assert.NoError(t, err, "the single retained backup must survive")
 }
+
+func TestCleanupLogFilesEnforcesMaxTotalBytesAndSameSecondRotation(t *testing.T) {
+	t.Setenv(logFileMaxAgeEnv, "0")
+	t.Setenv(logFileMaxBackupsEnv, "0")
+	dir := t.TempDir()
+
+	writeSized := func(name string, size int, age time.Duration) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, make([]byte, size), 0o644))
+		modTime := time.Now().Add(-age)
+		require.NoError(t, os.Chtimes(path, modTime, modTime))
+		return path
+	}
+
+	active := writeSized("oneapi-20261219120000-1.log", 40, 0)
+	newest := writeSized("oneapi-20261219120000.log", 40, time.Minute)
+	middle := writeSized("oneapi-20261219110000.log", 40, 2*time.Minute)
+	oldest := writeSized("oneapi-20261219100000.log", 40, 3*time.Minute)
+
+	assert.True(t, isRotatedLogFileName("oneapi-20261219120000-1.log"))
+	assert.False(t, isRotatedLogFileName("oneapi-20261219120000-0.log"))
+	assert.False(t, isRotatedLogFileName("oneapi-20261219120000-bad.log"))
+
+	// Total cap of 100 bytes keeps active (40) + newest (40) = 80 and evicts
+	// middle and oldest so combined size never exceeds the cap.
+	cleanupLogFilesWithTotalLimit(dir, active, 100)
+
+	_, err := os.Stat(active)
+	assert.NoError(t, err, "active file survives")
+	_, err = os.Stat(newest)
+	assert.NoError(t, err, "newest rotated file fits within total cap")
+	_, err = os.Stat(middle)
+	assert.True(t, os.IsNotExist(err), "middle rotated file exceeding total cap is deleted")
+	_, err = os.Stat(oldest)
+	assert.True(t, os.IsNotExist(err), "oldest rotated file exceeding total cap is deleted")
+
+	// Same-second rotation generates a distinct sequence filename.
+	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	nextPath := nextRotatedLogPath(dir, fixed, active)
+	assert.Equal(t, filepath.Join(dir, "oneapi-20261219120000-2.log"), nextPath)
+}
