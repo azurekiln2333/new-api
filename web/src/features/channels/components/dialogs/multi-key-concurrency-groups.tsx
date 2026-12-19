@@ -242,13 +242,6 @@ export function MultiKeyConcurrencyGroups(props: {
                 }
               />
             </div>
-            {!valid && (
-              <p role='alert' className='text-destructive text-sm'>
-                {t(
-                  'Use a unique group name of up to 64 characters and a limit from 1 to 1000000.'
-                )}
-              </p>
-            )}
           </div>
         )}
       </Dialog>

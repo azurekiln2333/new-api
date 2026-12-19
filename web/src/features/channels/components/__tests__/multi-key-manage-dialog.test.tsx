@@ -5725,11 +5725,7 @@ test('concurrency groups: create validates name and limit, then edits the existi
   await user.clear(limitInput)
   await user.type(limitInput, '1000001')
   expect(save).toBeDisabled()
-  expect(
-    within(createDialog).getByText(
-      'Use a unique group name of up to 64 characters and a limit from 1 to 1000000.'
-    )
-  ).toBeVisible()
+  expect(within(createDialog).queryByRole('alert')).not.toBeInTheDocument()
   await user.clear(limitInput)
   await user.type(limitInput, '25')
   expect(save).toBeEnabled()
