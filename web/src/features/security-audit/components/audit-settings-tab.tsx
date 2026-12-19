@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, ShieldCheck, ShieldX, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -124,16 +124,15 @@ export function AuditSettingsTab() {
     },
     retry: false,
   })
-  const [retention, setRetention] = useState('')
+  const [retentionEdit, setRetentionEdit] = useState<{
+    saved: number
+    value: string
+  } | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [cleared, setCleared] = useState<number | null>(null)
   const [startingSegment, setStartingSegment] = useState(false)
-
-  useEffect(() => {
-    if (query.data) setRetention(String(query.data.retention_days))
-  }, [query.data])
 
   if (query.isPending) {
     return (
@@ -152,6 +151,12 @@ export function AuditSettingsTab() {
   }
   const settings = query.data
   const chain = settings.chain
+  // The draft only applies to the saved value it was typed against, so a
+  // refetch or a save replaces it without an effect writing state.
+  const retention =
+    retentionEdit && retentionEdit.saved === settings.retention_days
+      ? retentionEdit.value
+      : String(settings.retention_days)
   const resolved = resolveChainStatus(chain)
   const canStartSegment =
     isRoot &&
@@ -183,7 +188,10 @@ export function AuditSettingsTab() {
       })
       if (!proof) return
       const saved = await updateAuditRetention(parsed, proof.proof_token)
-      setRetention(String(saved.retention_days))
+      setRetentionEdit({
+        saved: saved.retention_days,
+        value: String(saved.retention_days),
+      })
       toast.success(t('Retention updated'))
       await queryClient.invalidateQueries({
         queryKey: ['security-audit-settings'],
@@ -299,7 +307,12 @@ export function AuditSettingsTab() {
               className='h-8 w-32 text-sm'
               value={retention}
               disabled={!isRoot || saving}
-              onChange={(event) => setRetention(event.target.value)}
+              onChange={(event) =>
+                setRetentionEdit({
+                  saved: settings.retention_days,
+                  value: event.target.value,
+                })
+              }
             />
           </label>
           <Button
