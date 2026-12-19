@@ -21,7 +21,65 @@ import * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
-function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
+type NumberDraftState = {
+  text: string
+  allowInitialCoercion: boolean
+}
+
+function Input({
+  className,
+  type,
+  value,
+  onChange,
+  onBlur,
+  ...props
+}: React.ComponentProps<'input'>) {
+  const isControlledNumber = type === 'number' && value !== undefined
+  const [numberDraft, setNumberDraft] = React.useState<NumberDraftState | null>(
+    null
+  )
+  const [prevValue, setPrevValue] = React.useState(value)
+
+  let effectiveDraft = isControlledNumber ? numberDraft : null
+  if (value !== prevValue) {
+    setPrevValue(value)
+    if (effectiveDraft !== null) {
+      const coercedEmpty =
+        effectiveDraft.allowInitialCoercion &&
+        (value === 0 || value === '0' || value === '')
+      if (coercedEmpty) {
+        effectiveDraft = {
+          text: effectiveDraft.text,
+          allowInitialCoercion: false,
+        }
+        setNumberDraft(effectiveDraft)
+      } else {
+        effectiveDraft = null
+        setNumberDraft(null)
+      }
+    }
+  }
+
+  const handleChange: React.ChangeEventHandler<HTMLInputElement> = (event) => {
+    if (isControlledNumber) {
+      if (event.target.value === '') {
+        setNumberDraft({ text: '', allowInitialCoercion: true })
+      } else if (effectiveDraft !== null) {
+        setNumberDraft(null)
+      }
+    }
+    onChange?.(event)
+  }
+
+  const handleBlur: React.FocusEventHandler<HTMLInputElement> = (event) => {
+    if (effectiveDraft !== null) {
+      setNumberDraft(null)
+    }
+    onBlur?.(event)
+  }
+
+  const resolvedValue = effectiveDraft !== null ? effectiveDraft.text : value
+
   return (
     <InputPrimitive
       type={type}
@@ -31,6 +89,9 @@ function Input({ className, type, ...props }: React.ComponentProps<'input'>) {
         className
       )}
       {...props}
+      {...(value !== undefined ? { value: resolvedValue } : {})}
+      onChange={isControlledNumber ? handleChange : onChange}
+      onBlur={isControlledNumber ? handleBlur : onBlur}
     />
   )
 }
