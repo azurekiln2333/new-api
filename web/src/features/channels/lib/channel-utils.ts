@@ -210,7 +210,7 @@ export function supportsChannelDiagnosticEndpoint(
       ![1, 3, 6, 20, 47].includes(type) ||
       new Set(declared).size !== declared.length ||
       declared.some(
-        (value) => !['chat', 'messages', 'responses'].includes(value)
+        (value) => !['chat', 'messages', 'responses', 'gemini'].includes(value)
       ) ||
       (type !== 1 && declared.includes('messages')) ||
       settings.pass_through_body_enabled
@@ -220,17 +220,13 @@ export function supportsChannelDiagnosticEndpoint(
   }
   if (protocol === 'inherit') {
     if (!declared?.length) return true
-    if (endpoint === 'openai-response') {
-      return declared.includes('responses') || declared.includes('messages')
-    }
     if (endpoint === 'openai-response-compact') {
       return declared.includes('responses')
     }
-    if (endpoint === 'gemini') return declared.includes('chat')
     return true
   }
   if (!supportsChannelUpstreamPool(type)) return false
-  if (declared?.length && !declared.includes(protocol)) return false
+  if (protocol === 'gemini' && type !== 1) return false
   // Automatic endpoint detection is model-based and may choose a different
   // client shape. With passthrough, require an explicit native entrypoint.
   if (endpoint === 'auto') return !settings.pass_through_body_enabled
@@ -239,6 +235,7 @@ export function supportsChannelDiagnosticEndpoint(
     openai: 'chat',
     anthropic: 'messages',
     'openai-response': 'responses',
+    gemini: 'gemini',
   }
   const client = clientProtocol[endpoint]
   if (!client) return false

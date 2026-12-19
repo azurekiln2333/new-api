@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
 
@@ -30,8 +29,11 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return types.NewErrorWithStatusCode(fmt.Errorf("invalid request type, expected dto.GeneralOpenAIRequest, got %T", info.Request), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
-	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
-	passThrough := passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled
+	targetEndpoint, endpointErr := resolveTextUpstreamEndpoint(c, info)
+	if endpointErr != nil {
+		return endpointErr
+	}
+	passThrough := passthroughTextRequest(info, targetEndpoint)
 	requestCopy := *textReq
 	request := &requestCopy
 	var err error
@@ -83,10 +85,6 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 	adaptor.Init(info)
 
-	targetEndpoint, endpointErr := resolveTextUpstreamEndpoint(c, info)
-	if endpointErr != nil {
-		return endpointErr
-	}
 	if targetEndpoint == types.RelayFormatOpenAIResponses {
 		usage, newApiErr := textRequestViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
@@ -130,10 +128,10 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
-		if info.UpstreamTextEndpoint == types.RelayFormatClaude {
-			// A Messages upstream receives an Anthropic request, so the configured
+		if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatGemini {
+			// For a Messages or Gemini upstream the configured
 			// prompt must be applied to the chat request before the single
-			// conversion; the returned *ClaudeRequest would skip the OpenAI hook.
+			// conversion; the converted request would skip the OpenAI hook.
 			applySystemPromptIfNeeded(c, info, request)
 		}
 		convertedRequest, err := adaptor.ConvertOpenAIRequest(c, info, request)

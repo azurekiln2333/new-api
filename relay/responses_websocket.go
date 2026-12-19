@@ -1232,7 +1232,7 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 	// Chat and Messages conversions are HTTP-only. Refuse before either a
 	// dial or a send on a reused socket; never put their bodies in a Responses
 	// WebSocket event or silently switch the selected Key's protocol.
-	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI {
+	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI || info.UpstreamTextEndpoint == types.RelayFormatGemini {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)),
 			types.ErrorCodeInvalidRequest,

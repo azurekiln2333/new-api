@@ -24,6 +24,14 @@ type ChannelSettings struct {
 	// SupportedEndpoints declares upstream text API capabilities. Empty preserves
 	// legacy routing; it does not restrict the protocols accepted from clients.
 	SupportedEndpoints []string `json:"supported_endpoints,omitempty"`
+	// ModelEndpoints pins the upstream text endpoint of individual channel
+	// models (model catalog name -> chat|responses|messages|gemini). A model
+	// without an entry inherits the key or channel declaration.
+	ModelEndpoints map[string]string `json:"model_endpoints,omitempty"`
+	// GeminiUpstreamAuth selects the auth header for the Gemini native
+	// upstream endpoint. Empty or "x-goog-api-key" sends x-goog-api-key;
+	// "bearer" sends Authorization: Bearer.
+	GeminiUpstreamAuth string `json:"gemini_upstream_auth,omitempty"`
 	// MaxConcurrentRequests limits active attempts across all keys of this channel.
 	// Nil and zero leave admission unlimited.
 	MaxConcurrentRequests *int `json:"max_concurrent_requests,omitempty"`
@@ -100,7 +108,13 @@ const (
 	// ChannelEndpointMessages declares an Anthropic Messages (/v1/messages)
 	// text upstream. It is only accepted for channels whose adaptor can serve
 	// that protocol.
-	ChannelEndpointMessages            = "messages"
+	ChannelEndpointMessages = "messages"
+	// ChannelEndpointGemini declares a native Gemini upstream
+	// (/{version}/models/{model}:generateContent).
+	ChannelEndpointGemini = "gemini"
+	// GeminiUpstreamAuthBearer switches the Gemini native upstream auth from
+	// the default x-goog-api-key header to Authorization: Bearer.
+	GeminiUpstreamAuthBearer           = "bearer"
 	HTTPProtocolAuto                   = "auto"
 	HTTPProtocolHTTP1                  = "http1"
 	MaxHTTP2ConnectionShards           = 8
@@ -174,29 +188,96 @@ func NormalizeChannelUpstreamProtocol(value string) (string, error) {
 	switch value {
 	case "", ChannelUpstreamProtocolInherit:
 		return ChannelUpstreamProtocolInherit, nil
-	case ChannelEndpointMessages, ChannelEndpointChat, ChannelEndpointResponses:
+	case ChannelEndpointMessages, ChannelEndpointChat, ChannelEndpointResponses, ChannelEndpointGemini:
 		return value, nil
 	default:
 		return "", fmt.Errorf("invalid channel key upstream protocol")
 	}
 }
 
+// IsChannelEndpoint reports whether value is one of the declared upstream text
+// endpoints.
+func IsChannelEndpoint(value string) bool {
+	switch value {
+	case ChannelEndpointChat, ChannelEndpointResponses, ChannelEndpointMessages, ChannelEndpointGemini:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *ChannelSettings) ValidateSupportedEndpoints() error {
-	if s == nil || len(s.SupportedEndpoints) == 0 {
+	if s == nil {
 		return nil
 	}
 	for i, endpoint := range s.SupportedEndpoints {
-		if endpoint != ChannelEndpointChat && endpoint != ChannelEndpointResponses && endpoint != ChannelEndpointMessages {
-			return fmt.Errorf("supported_endpoints must contain only chat, responses or messages")
+		if !IsChannelEndpoint(endpoint) {
+			return fmt.Errorf("supported_endpoints must contain only chat, responses, messages or gemini")
 		}
 		if slices.Contains(s.SupportedEndpoints[:i], endpoint) {
 			return fmt.Errorf("supported_endpoints must not contain duplicates")
 		}
 	}
-	if s.PassThroughBodyEnabled {
+	if s.PassThroughBodyEnabled && len(s.SupportedEndpoints) > 0 {
 		return fmt.Errorf("supported_endpoints cannot be combined with pass_through_body_enabled")
 	}
+	if s.PassThroughBodyEnabled && len(s.ModelEndpoints) > 0 {
+		return fmt.Errorf("model_endpoints cannot be combined with pass_through_body_enabled")
+	}
+	switch s.GeminiUpstreamAuth {
+	case "", "x-goog-api-key", GeminiUpstreamAuthBearer:
+	default:
+		return fmt.Errorf("gemini_upstream_auth must be x-goog-api-key or bearer")
+	}
+	for model, endpoint := range s.ModelEndpoints {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" {
+			return fmt.Errorf("model_endpoints must not contain an empty model name")
+		}
+		if endpoint != "" && !IsChannelEndpoint(endpoint) {
+			return fmt.Errorf("model_endpoints must contain only chat, responses, messages or gemini")
+		}
+		if trimmed != model {
+			return fmt.Errorf("model_endpoints model names must not have leading or trailing whitespace")
+		}
+		if strings.ContainsFunc(model, unicode.IsSpace) {
+			return fmt.Errorf("model_endpoints model names must not contain whitespace")
+		}
+		if star := strings.IndexByte(model, '*'); star >= 0 {
+			if star != len(model)-1 || star == 0 {
+				return fmt.Errorf("model_endpoints wildcard must be a single trailing * after a non-empty prefix: %s", model)
+			}
+		}
+	}
 	return nil
+}
+
+// ModelEndpoint returns the model-level upstream endpoint declaration, or ""
+// when the model inherits the key or channel declaration. Exact model names
+// take precedence; otherwise the longest terminal-* prefix wins. The longest
+// prefix is deterministic for overlapping rules, so rule order never matters.
+func (s ChannelSettings) ModelEndpoint(model string) string {
+	if endpoint := s.ModelEndpoints[model]; endpoint != "" {
+		return endpoint
+	}
+	bestPrefix := ""
+	bestEndpoint := ""
+	for rule, endpoint := range s.ModelEndpoints {
+		prefix, isPrefix := strings.CutSuffix(rule, "*")
+		if !isPrefix || endpoint == "" || prefix == "" || !strings.HasPrefix(model, prefix) {
+			continue
+		}
+		if len(prefix) > len(bestPrefix) {
+			bestPrefix, bestEndpoint = prefix, endpoint
+		}
+	}
+	return bestEndpoint
+}
+
+// GeminiUpstreamUsesBearer reports whether the Gemini native upstream call
+// authenticates with Authorization: Bearer instead of x-goog-api-key.
+func (s ChannelSettings) GeminiUpstreamUsesBearer() bool {
+	return s.GeminiUpstreamAuth == GeminiUpstreamAuthBearer
 }
 
 // ValidateRequestLimits preserves the distinction between inheritance and zero.
