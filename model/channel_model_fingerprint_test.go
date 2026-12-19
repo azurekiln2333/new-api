@@ -88,6 +88,25 @@ func TestChannelModelFingerprintRoutedMismatchFollowsDetection(t *testing.T) {
 	}
 }
 
+// TestChannelModelFingerprintSampleFreshness pins the shared 24-hour window:
+// exactly 24 hours is fresh, one second later and a future timestamp are not,
+// and only a completed sample can drive a correction.
+func TestChannelModelFingerprintSampleFreshness(t *testing.T) {
+	const now = int64(1_800_000_000)
+	completed := ChannelModelFingerprint{Status: ChannelModelFingerprintCompleted, SampledAt: now - ChannelModelFingerprintFreshSeconds}
+	assert.True(t, completed.IsFreshAt(now), "exactly 24 hours is fresh")
+	assert.True(t, IsChannelModelFingerprintFresh(now-ChannelModelFingerprintFreshSeconds, now))
+	assert.False(t, IsChannelModelFingerprintFresh(now-ChannelModelFingerprintFreshSeconds-1, now), "one more second is stale")
+	assert.False(t, IsChannelModelFingerprintFresh(now+1, now), "a future sample is stale")
+	expired := completed
+	expired.SampledAt = now - ChannelModelFingerprintFreshSeconds - 1
+	assert.False(t, expired.IsFreshAt(now))
+	running := completed
+	running.Status = ChannelModelFingerprintRunning
+	assert.False(t, running.IsFreshAt(now), "an unfinished run is never a usable sample")
+	assert.False(t, (&ChannelModelFingerprint{}).IsFreshAt(now))
+}
+
 // TestChannelModelFingerprintCompletionFencesBaseURL pins that a provider
 // address edit between begin and completion invalidates the measurement: the
 // same percentages cannot be published against a different upstream.
@@ -123,8 +142,38 @@ func TestChannelModelFingerprintCompletionFencesBaseURL(t *testing.T) {
 	assert.False(t, updated, "a measurement from the previous provider address must not publish")
 	var stored ChannelModelFingerprint
 	require.NoError(t, DB.Where("pair_key = ?", begin.PairKey).First(&stored).Error)
-	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
+	// The affected run is closed as configuration_changed instead of left running,
+	// so the pair is released for an immediate retry under the new address. That
+	// fact is all the row keeps: no measurement is published.
+	assert.Equal(t, ChannelModelFingerprintFailed, stored.Status)
+	assert.Equal(t, ChannelModelFingerprintErrConfigurationChanged, stored.ErrorCode)
 	assert.Empty(t, stored.TopMatchedModel)
+	assert.Empty(t, stored.RequestedMatchPercent)
+	assert.Empty(t, stored.TopMatchPercent)
+	// The pair is immediately claimable again by a fresh run.
+	retry, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, "fingerprint-baseurl-model", allocation, ChannelModelFingerprintSourceUpstream, "job-base-url-3")
+	require.NoError(t, err)
+	assert.NotNil(t, retry)
+	assert.NotEqual(t, begin.RunID, retry.RunID)
+	// A late result from the abandoned run cannot overwrite its successor.
+	// The successor was claimed on the pre-edit digest while the stored digest
+	// still matches this result, so only the run fence keeps it safe.
+	late, err := CompleteChannelModelFingerprintRun(t.Context(), begin.PairKey, begin.RunID, begin.ConfigurationDigest, ChannelModelFingerprint{
+		PairKey: begin.PairKey, ChannelID: channel.Id, RunID: begin.RunID,
+		Status: ChannelModelFingerprintCompleted, TopMatchedModel: "fingerprint-baseurl-model",
+	})
+	require.NoError(t, err)
+	assert.False(t, late)
+	require.NoError(t, DB.Where("pair_key = ?", begin.PairKey).First(&stored).Error)
+	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
+	assert.Equal(t, retry.RunID, stored.RunID)
+	// Abandoning is fenced too: a stale run cannot release the successor.
+	abandoned, err := AbandonChannelModelFingerprintRun(t.Context(), begin.PairKey, begin.RunID)
+	require.NoError(t, err)
+	assert.False(t, abandoned)
+	require.NoError(t, DB.Where("pair_key = ?", begin.PairKey).First(&stored).Error)
+	assert.Equal(t, ChannelModelFingerprintRunning, stored.Status)
+	assert.Equal(t, retry.RunID, stored.RunID)
 
 	t.Run("cross-node run claim", func(t *testing.T) {
 		assertChannelModelFingerprintRunClaims(t)
@@ -262,6 +311,54 @@ func TestChannelModelFingerprintPrunedByTagBulkEdit(t *testing.T) {
 	require.NoError(t, EditChannelByTag(tag, nil, nil, &withModel, nil, nil, nil, nil, nil))
 	_, err = GetChannelModelFingerprint(t.Context(), channel.Id, modelName)
 	require.ErrorIs(t, err, ErrChannelModelFingerprintNotFound, "a re-added model must not inherit the old sample")
+}
+
+// TestChannelModelFingerprintPrunedByUpstreamModelSync pins the upstream-sync
+// ABA path: removing a model through the locked other-info write (single or
+// bulk sync, or a late result) prunes that exact pair in the same transaction,
+// so restoring the original catalog later cannot revive the old sample.
+func TestChannelModelFingerprintPrunedByUpstreamModelSync(t *testing.T) {
+	useScheduledChannelDatabase(t)
+	const keptModel = "sync-kept-model"
+	const removedModel = "sync-removed-model"
+	channel := fingerprintTestChannel(t, t.Name(), keptModel+","+removedModel, "")
+	allocation, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	for _, modelName := range []string{keptModel, removedModel} {
+		begin, err := BeginChannelModelFingerprintRun(t.Context(), channel.Id, modelName, allocation, ChannelModelFingerprintSourceUpstream, "job-sync-"+modelName)
+		require.NoError(t, err)
+		updated, err := CompleteChannelModelFingerprintRun(t.Context(), begin.PairKey, begin.RunID, begin.ConfigurationDigest, ChannelModelFingerprint{
+			PairKey: begin.PairKey, ChannelID: channel.Id, RunID: begin.RunID,
+			Status: ChannelModelFingerprintCompleted, TopMatchedModel: modelName,
+		})
+		require.NoError(t, err)
+		require.True(t, updated)
+	}
+
+	writeModels := func(models string) {
+		require.NoError(t, t.Context().Err())
+		_, err := UpdateChannelOtherInfoLocked(t.Context(), channel.Id, func(current *Channel) (map[string]any, error) {
+			return map[string]any{"models": models}, nil
+		})
+		require.NoError(t, err)
+	}
+	// The upstream stops offering the model, then later offers it again at the
+	// end of the catalog.
+	writeModels(keptModel)
+	_, err := GetChannelModelFingerprint(t.Context(), channel.Id, removedModel)
+	require.ErrorIs(t, err, ErrChannelModelFingerprintNotFound, "the sync that removed the model prunes its pair")
+	_, err = GetChannelModelFingerprint(t.Context(), channel.Id, keptModel)
+	require.NoError(t, err, "a model that stayed in the catalog keeps its sample")
+	writeModels(keptModel + "," + removedModel)
+	_, err = GetChannelModelFingerprint(t.Context(), channel.Id, removedModel)
+	require.ErrorIs(t, err, ErrChannelModelFingerprintNotFound, "a restored model must be measured again")
+	_, err = GetChannelModelFingerprint(t.Context(), channel.Id, keptModel)
+	require.NoError(t, err)
+
+	// A late sync result that names a catalog without the model prunes it too.
+	writeModels(removedModel)
+	_, err = GetChannelModelFingerprint(t.Context(), channel.Id, keptModel)
+	require.ErrorIs(t, err, ErrChannelModelFingerprintNotFound)
 }
 
 // seedPublicFingerprint writes one completed, current sample for the exact

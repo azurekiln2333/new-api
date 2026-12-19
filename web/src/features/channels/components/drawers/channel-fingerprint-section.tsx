@@ -68,12 +68,35 @@ const FINGERPRINT_STATUS: Record<
   mixed: { label: 'Mixed', variant: 'warning' },
 }
 
-/** A missing measurement is unknown, never 0%. */
+/**
+ * A missing measurement is unknown, never 0%.
+ */
 function percentText(
   value: number | null,
   locale: Intl.LocalesArgument
 ): string {
   return value === null ? '—' : `${formatNumber(value, locale)}%`
+}
+
+/**
+ * Machine codes the server may store on a snapshot are shown through the
+ * console language instead of as raw internal identifiers. Unknown codes keep
+ * their value so no diagnostic is silently hidden.
+ */
+const FINGERPRINT_ERROR_LABEL: Record<string, string> = {
+  probe_failed: 'Probe failed',
+  reference_unavailable: 'Reference library unavailable',
+  inconclusive: 'Inconclusive',
+  cancelled: 'Cancelled',
+  configuration_changed: 'Configuration changed',
+}
+
+function fingerprintErrorLabel(
+  code: string,
+  t: (key: string) => string
+): string {
+  const label = FINGERPRINT_ERROR_LABEL[code]
+  return label ? t(label) : code
 }
 
 function ModelFingerprintRow(props: {
@@ -165,7 +188,9 @@ function ModelFingerprintRow(props: {
           />
         ) : null}
         {snapshot.error_code ? (
-          <span className='font-mono wrap-anywhere'>{snapshot.error_code}</span>
+          <span className='wrap-anywhere'>
+            {fingerprintErrorLabel(snapshot.error_code, t)}
+          </span>
         ) : null}
       </div>
 

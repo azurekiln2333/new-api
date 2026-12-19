@@ -99,6 +99,12 @@ func (channelFingerprintHandler) Run(ctx context.Context, task *model.SystemTask
 	group.Go(func() {
 		defer close(pending)
 		for _, pair := range settings.Whitelist {
+			// Re-read the latest scheduling document before handing a pair to a
+			// worker: a concurrent disable or whitelist removal stops the pass
+			// here instead of dispatching a snapshot of the old list.
+			if !service.ScheduledFingerprintPairEligible(pair.ChannelID, pair.ModelName) {
+				continue
+			}
 			select {
 			case pending <- pair:
 			case <-ctx.Done():
@@ -113,13 +119,15 @@ func (channelFingerprintHandler) Run(ctx context.Context, task *model.SystemTask
 					return
 				}
 				outcome := channelFingerprintScheduledSummary{}
-				job, startErr := service.StartChannelFingerprintSnapshotRun(ctx, pair.ChannelID, pair.ModelName,
+				job, startErr := service.StartScheduledChannelFingerprintSnapshotRun(ctx, pair.ChannelID, pair.ModelName,
 					func(selection service.FingerprintKeySelection) service.FingerprintProber {
 						return func(probeCtx context.Context, challenge lmfp.Challenge, maxOutputTokens uint) (service.FingerprintProbeResult, error) {
 							return runFingerprintProbe(probeCtx, &model.Channel{Id: pair.ChannelID}, ownerID, pair.ModelName, "", challenge, maxOutputTokens, selection)
 						}
 					}, true)
 				switch {
+				case errors.Is(startErr, service.ErrChannelFingerprintSchedulingDisabled):
+					outcome.Skipped = 1
 				case errors.Is(startErr, service.ErrChannelFingerprintBusy):
 					outcome.Busy = 1
 				case errors.Is(startErr, model.ErrChannelModelFingerprintStale):

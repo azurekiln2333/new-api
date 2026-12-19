@@ -846,7 +846,17 @@ func runFingerprintProbe(
 	if errors.Is(result.localErr, errFingerprintWirePromptChanged) {
 		return probeResult, errFingerprintWirePromptChanged
 	}
+	// A gate refusal (scheduling disabled mid-run, config changed, CPU gate)
+	// after the capacity wait is a local stop, not an upstream failure: return
+	// it unchanged so the service stops the run and closes it as
+	// configuration_changed instead of charging the budget or scoring.
+	if gateErr := service.FingerprintGateError(result.localErr); gateErr != nil {
+		return probeResult, gateErr
+	}
 	if result.newAPIError != nil {
+		if gateErr := service.FingerprintGateError(result.newAPIError); gateErr != nil {
+			return probeResult, gateErr
+		}
 		// Provider code/type/message fields are untrusted too. Only project the
 		// numeric status into the retained public job; leave the diagnostic's
 		// internal error and already-recorded usage untouched.

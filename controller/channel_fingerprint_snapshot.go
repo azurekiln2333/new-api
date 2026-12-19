@@ -119,15 +119,25 @@ func RecheckChannelModelFingerprint(c *gin.Context) {
 	}
 	if err != nil {
 		status := http.StatusBadRequest
+		var message *common.Message
 		switch {
 		case errors.Is(err, service.ErrFingerprintJobNotFound):
 			status = http.StatusNotFound
 		case errors.Is(err, model.ErrChannelModelFingerprintStale):
 			status = http.StatusConflict
+			message = common.NewMessage("channel model fingerprint changed; recheck this model")
 		case errors.Is(err, service.ErrFingerprintTooManyJobs):
 			status = http.StatusServiceUnavailable
+			message = common.NewMessage("too many fingerprint checks are running; wait for one to finish")
 		case errors.Is(err, service.ErrChannelFingerprintBusy):
 			status = http.StatusServiceUnavailable
+			message = common.NewMessage("channel fingerprint scheduling is paused")
+		case errors.Is(err, service.ErrFingerprintDataNotConfigured):
+			message = common.NewMessage("fingerprint reference data is not available")
+		}
+		if message != nil {
+			common.ApiErrorStatus(c, status, message)
+			return
 		}
 		common.ApiErrorStatus(c, status, err)
 		return

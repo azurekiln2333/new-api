@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
+	"github.com/QuantumNous/new-api/setting"
 )
 
 const channelFingerprintCPUThreshold = 60.0
@@ -25,6 +26,63 @@ var fingerprintSnapshotAcceptance sync.Mutex
 // ErrChannelFingerprintBusy reports that the CPU guard or the scheduling budget
 // does not allow another paid probe now.
 var ErrChannelFingerprintBusy = errors.New("channel fingerprint scheduling is paused")
+
+// Fingerprint gate machine codes recorded on a stopped job, so the console can
+// translate the reason instead of showing English or an internal error text.
+const (
+	FingerprintGateCPU     = "fingerprint_scheduling_paused"
+	FingerprintGateChanged = "configuration_changed"
+)
+
+// FingerprintGateMessage maps a gate error to its stable machine code. Unknown
+// errors keep their text for diagnostics.
+func FingerprintGateMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrChannelFingerprintBusy):
+		return FingerprintGateCPU
+	case errors.Is(err, ErrChannelFingerprintSchedulingDisabled), errors.Is(err, model.ErrChannelModelFingerprintStale):
+		return FingerprintGateChanged
+	default:
+		return err.Error()
+	}
+}
+
+// FingerprintGateError reports whether err is, or wraps, the gate refusal that
+// stopped a fingerprint dispatch. It returns the gate error itself so the run
+// can stop before charging budget or scoring a partial reply when the refusal
+// happens after a capacity wait.
+func FingerprintGateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	for _, gate := range []error{ErrChannelFingerprintBusy, ErrChannelFingerprintSchedulingDisabled, model.ErrChannelModelFingerprintStale} {
+		if errors.Is(err, gate) {
+			return err
+		}
+	}
+	return nil
+}
+
+// ErrChannelFingerprintSchedulingDisabled reports that the scheduled pass is
+// no longer allowed to start or continue: the root settings disabled
+// scheduling, removed the pair from the whitelist, or the document is invalid.
+// Manual rechecks do not consult the scheduled whitelist, so this only applies
+// to a run with a scheduled gate.
+var ErrChannelFingerprintSchedulingDisabled = errors.New("channel fingerprint scheduling is disabled or the pair is not whitelisted")
+
+// ScheduledFingerprintPairEligible reports whether the current scheduling
+// document still admits one exact whitelisted pair. It reads the latest stored
+// option every time, so turning scheduling off or removing a pair stops any
+// scheduled work that has not yet reached its next paid request.
+func ScheduledFingerprintPairEligible(channelID int, modelName string) bool {
+	settings, err := setting.ParseChannelFingerprintSettings(ChannelFingerprintSettingsJSON())
+	if err != nil || !settings.Enabled || len(settings.Whitelist) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(settings.Whitelist, func(pair setting.ChannelFingerprintWhitelistPair) bool {
+		return pair.ChannelID == channelID && strings.TrimSpace(pair.ModelName) == modelName
+	})
+}
 
 // channelFingerprintAdmission revalidates the exact channel/model/Key capability
 // and the CPU guard before any paid probe is admitted. Missing or stale CPU
@@ -134,6 +192,9 @@ func terminalFingerprintSnapshot(job fingerprintTerminal, stored model.ChannelMo
 	case "failed":
 		result.Status = model.ChannelModelFingerprintFailed
 		result.ErrorCode = model.ChannelModelFingerprintErrProbeFailed
+		if job.Error == FingerprintGateChanged || job.GateClosed {
+			result.ErrorCode = model.ChannelModelFingerprintErrConfigurationChanged
+		}
 	case "cancelled":
 		result.Status = model.ChannelModelFingerprintCancelled
 		result.ErrorCode = model.ChannelModelFingerprintErrCancelled
@@ -210,8 +271,60 @@ func StartChannelFingerprintSnapshotRun(
 	probeFor func(selection FingerprintKeySelection) FingerprintProber,
 	honorCallerCancellation bool,
 ) (*FingerprintJob, error) {
+	return startChannelFingerprintSnapshotRun(parent, channelID, modelName, probeFor, honorCallerCancellation, false)
+}
+
+// StartScheduledChannelFingerprintSnapshotRun is the scheduled pass entry point:
+// in addition to the manual safety admission it re-reads the latest root
+// scheduling document before the next pair is accepted and before every paid
+// probe, so turning scheduling off or removing a whitelist pair stops pending
+// scheduled work instead of spending on a stale whitelist snapshot.
+func StartScheduledChannelFingerprintSnapshotRun(
+	parent context.Context,
+	channelID int,
+	modelName string,
+	probeFor func(selection FingerprintKeySelection) FingerprintProber,
+	honorCallerCancellation bool,
+) (*FingerprintJob, error) {
+	return startChannelFingerprintSnapshotRun(parent, channelID, modelName, probeFor, honorCallerCancellation, true)
+}
+
+// scheduledFingerprintGate builds the per-dispatch gate of a scheduled run: it
+// re-reads the latest scheduling document before every paid probe and then the
+// usual admission digest. Only a scheduling-disabled or changed-configuration
+// error stops the run and releases its stored run as configuration_changed; a
+// transient CPU gate only stops the probes. It is a separate function so tests
+// can exercise the exact wiring without a live CPU monitor.
+func scheduledFingerprintGate(channelID int, modelName string, binding func() (entryID, revision int64, ok bool)) (func(context.Context) error, func(error) bool) {
+	dispatchGate := func(ctx context.Context) error {
+		entryID, revision, ok := binding()
+		if !ok {
+			return model.ErrChannelModelFingerprintStale
+		}
+		if !ScheduledFingerprintPairEligible(channelID, modelName) {
+			return ErrChannelFingerprintSchedulingDisabled
+		}
+		return channelFingerprintProbeAdmission(ctx, channelID, modelName, entryID, revision)
+	}
+	stopRun := func(err error) bool {
+		return err != nil && (errors.Is(err, ErrChannelFingerprintSchedulingDisabled) || errors.Is(err, model.ErrChannelModelFingerprintStale))
+	}
+	return dispatchGate, stopRun
+}
+
+func startChannelFingerprintSnapshotRun(
+	parent context.Context,
+	channelID int,
+	modelName string,
+	probeFor func(selection FingerprintKeySelection) FingerprintProber,
+	honorCallerCancellation bool,
+	scheduled bool,
+) (*FingerprintJob, error) {
 	if parent == nil {
 		parent = context.Background()
+	}
+	if scheduled && !ScheduledFingerprintPairEligible(channelID, modelName) {
+		return nil, ErrChannelFingerprintSchedulingDisabled
 	}
 	// Pair acceptance is one critical section: the active-run scan, the registry
 	// admission that enforces the active-job cap, and the Begin that replaces the
@@ -242,13 +355,30 @@ func StartChannelFingerprintSnapshotRun(
 	request := FingerprintRequest{
 		ChannelID: channelID, ChannelName: channel.Name, Model: modelName, Count: len(challenges),
 		JobID: common.GetUUID(), HonorCallerCancellation: honorCallerCancellation,
-		DispatchGate: func(ctx context.Context) error {
-			if begin == nil {
-				return model.ErrChannelModelFingerprintStale
-			}
-			return channelFingerprintProbeAdmission(ctx, channelID, modelName, begin.KeyEntryID, begin.KeyRevision)
-		},
+		Scheduled: scheduled,
 	}
+	dispatchGate := func(ctx context.Context) error {
+		if begin == nil {
+			return model.ErrChannelModelFingerprintStale
+		}
+		return channelFingerprintProbeAdmission(ctx, channelID, modelName, begin.KeyEntryID, begin.KeyRevision)
+	}
+	var stopRun func(error) bool
+	if request.Scheduled {
+		// A scheduled run owns no paid work past its own eligibility: every
+		// dispatch and the worker accepting the next probe must see the latest
+		// root settings. A manual recheck leaves Scheduled false and keeps its
+		// independent semantics.
+		dispatchGate, stopRun = scheduledFingerprintGate(channelID, modelName,
+			func() (int64, int64, bool) {
+				if begin == nil {
+					return 0, 0, false
+				}
+				return begin.KeyEntryID, begin.KeyRevision, true
+			})
+	}
+	request.DispatchGate = dispatchGate
+	request.StopRun = stopRun
 	probe := func(ctx context.Context, challenge lmfp.Challenge, maxOutputTokens uint) (FingerprintProbeResult, error) {
 		if selection.EntryID <= 0 {
 			return FingerprintProbeResult{}, model.ErrChannelModelFingerprintStale
@@ -278,7 +408,7 @@ func StartChannelFingerprintSnapshotRun(
 			if begin == nil {
 				return
 			}
-			persistFingerprintTerminal(context.WithoutCancel(parent), begin, terminal)
+			persistFingerprintTerminal(context.WithoutCancel(parent), begin, terminal, terminal.GateClosed)
 		})
 	if err != nil {
 		return nil, err
@@ -287,14 +417,34 @@ func StartChannelFingerprintSnapshotRun(
 }
 
 // persistFingerprintTerminal writes one terminal snapshot outside the job lock.
-// It never fabricates a result: a stale row or a changed configuration simply
-// leaves the run unpublished.
-func persistFingerprintTerminal(ctx context.Context, begin *model.ChannelModelFingerprint, terminal fingerprintTerminal) {
+// It never fabricates a result: a stale row or a changed configuration is
+// closed as configuration_changed so the pair is released for an immediate
+// retry, and a successor run is never overwritten.
+func persistFingerprintTerminal(ctx context.Context, begin *model.ChannelModelFingerprint, terminal fingerprintTerminal, abortDisabled bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if abortDisabled {
+		// The run was stopped before or between paid probes because its
+		// scheduled eligibility disappeared. Close only this exact run fence.
+		for attempt := range 3 {
+			_, err := model.AbandonChannelModelFingerprintRun(ctx, begin.PairKey, begin.RunID)
+			if err == nil {
+				return
+			}
+			if attempt == 2 || ctx.Err() != nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+			}
+		}
+		common.SysError(common.LogText("failed to release fingerprint run for channel %d run %s", begin.ChannelID, begin.RunID))
+		return
+	}
 	result := terminalFingerprintSnapshot(terminal, *begin)
 	// Retry only the fenced write, never a paid probe. A nil error with no
 	// update means the run was superseded or its configuration changed.
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	for attempt := range 3 {
 		_, err := model.CompleteChannelModelFingerprintRun(ctx, begin.PairKey, begin.RunID, begin.ConfigurationDigest, result)
 		if err == nil {

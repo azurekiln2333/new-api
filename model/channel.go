@@ -1159,6 +1159,17 @@ func UpdateChannelOtherInfoLocked(ctx context.Context, channelID int, update fun
 		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 			return err
 		}
+		// A catalog write that drops a model prunes that exact pair in this same
+		// transaction, judged against the catalog read under the row lock. Without
+		// it, removing and re-adding a model (for example an upstream sync that
+		// removes, then restores, the same catalog) would revive the old
+		// measurement, its run fence and any mismatch verdict built on it.
+		if nextModels, ok := updates["models"].(string); ok {
+			removed := removedChannelModels(channel.Models, nextModels)
+			if err := DeleteChannelModelFingerprintModelsTx(tx, channelID, removed); err != nil {
+				return err
+			}
+		}
 		written = true
 		return nil
 	})

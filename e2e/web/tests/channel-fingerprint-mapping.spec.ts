@@ -180,7 +180,7 @@ test('measures an untested model once from the drawer and refreshes the result',
           )
           await recheck.click()
           const response = await responsePromise
-          const body = await response.json() as { success: boolean; message?: string; data?: RecheckAccepted }
+          const body = await response.json() as { success: boolean; message?: string; message_key?: string; data?: RecheckAccepted }
           if (response.ok() && body.success && body.data?.job_id) {
             jobId = body.data.job_id
             expect(body.data.model_name).toBe(FIXTURE_MODEL)
@@ -189,6 +189,7 @@ test('measures an untested model once from the drawer and refreshes the result',
           expect(response.status()).toBe(503)
           expect(body.success).toBe(false)
           expect(body.message).toBe('channel fingerprint scheduling is paused')
+          expect(body.message_key).toBe('channel fingerprint scheduling is paused')
           expect(body.data?.job_id).toBeUndefined()
           rejected++
           await new Promise((resolve) => setTimeout(resolve, 5000))
@@ -204,9 +205,21 @@ test('measures an untested model once from the drawer and refreshes the result',
         expect(job.data?.requests_used).toBe(3)
         expect(providerState.calls).toBe(3)
       }
-      const snapshots = await apiRequest<{ items: Snapshot[] }>(page, `${base}/snapshots`)
-      const measured = snapshots.data?.items.find((item) => item.model_name === FIXTURE_MODEL)
+      // The job becomes terminal before its snapshot write commits, so the
+      // drawer re-reads snapshots. Poll only that GET until this model is
+      // completed, fresh and scored; never issue a second paid POST.
+      let measured: Snapshot | undefined
+      await expect.poll(async () => {
+        const snapshots = await apiRequest<{ items: Snapshot[] }>(page, `${base}/snapshots`)
+        measured = snapshots.data?.items.find((item) => item.model_name === FIXTURE_MODEL)
+        return measured !== undefined &&
+          measured.status === 'completed' &&
+          measured.fresh === true &&
+          measured.requested_match_percent !== null &&
+          measured.requested_match_percent !== undefined
+      }, { timeout: 30_000 }).toBe(true)
       if (!measured || measured.requested_match_percent === null) throw new Error('Missing measured score')
+      expect(measured.status).toBe('completed')
       expect(measured.fresh).toBe(true)
       const score = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(measured.requested_match_percent)
       await expect(row.getByText(`${score}%`, { exact: true })).toBeVisible({ timeout: 30_000 })

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,55 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// fingerprintMappingProblems are the fixed, translatable console errors of the
+// routing correction. Each carries an English source key of the locale files
+// (so the web console can translate it through message_key) plus a stable
+// machine code for API callers. No raw mapping text ever enters a message.
+var (
+	errFingerprintMappingNotCandidate = common.NewMessage("a completed fingerprint with a detected model is required")
+	errFingerprintMappingNotMismatch  = common.NewMessage("the measured model is not a routing mismatch")
+	errFingerprintMappingInvalid      = common.NewMessage("the channel model mapping is invalid")
+	errFingerprintMappingKeyOverrides = common.NewMessage("the measured key mapping overrides this correction; update the key mapping first")
+	errFingerprintMappingCycle        = common.NewMessage("this correction would create a model mapping cycle")
+	errFingerprintMappingConfirm      = common.NewMessage("the detected model already has a mapping; confirm the overwrite")
+	errFingerprintMappingUnroutable   = common.NewMessage("this correction would leave no working route for the detected model")
+)
+
+// fingerprintMappingCode returns the stable machine code for one correction
+// failure, so a client can branch on the reason without parsing English text.
+func fingerprintMappingCode(err error) string {
+	switch {
+	case errors.Is(err, model.ErrChannelModelFingerprintStale):
+		return "fingerprint_stale"
+	case errors.Is(err, errFingerprintMappingNotCandidate):
+		return "fingerprint_not_candidate"
+	case errors.Is(err, errFingerprintMappingNotMismatch):
+		return "fingerprint_not_mismatch"
+	case errors.Is(err, errFingerprintMappingKeyOverrides):
+		return "fingerprint_key_override"
+	case errors.Is(err, errFingerprintMappingCycle):
+		return "model_mapping_contains_cycle"
+	case errors.Is(err, errFingerprintMappingConfirm):
+		return "fingerprint_overwrite_unconfirmed"
+	case errors.Is(err, errFingerprintMappingUnroutable):
+		return "fingerprint_correction_unroutable"
+	case errors.Is(err, errFingerprintMappingInvalid):
+		return "fingerprint_mapping_invalid"
+	default:
+		return "fingerprint_mapping_error"
+	}
+}
+
+func fingerprintMappingConflict(c *gin.Context, err error) {
+	code := fingerprintMappingCode(err)
+	if errors.Is(err, model.ErrChannelModelFingerprintStale) {
+		// The stale sentinel is a plain error from the model package; wrap it in
+		// a web message so the console has a message_key to translate.
+		err = common.NewMessage("channel model fingerprint changed; recheck this model")
+	}
+	common.ApiErrorStatus(c, http.StatusConflict, err, gin.H{"code": code})
+}
 
 type fingerprintMappingPreview struct {
 	Revision               string            `json:"revision"`
@@ -24,6 +74,9 @@ type fingerprintMappingPreview struct {
 	RemoveRequested        bool              `json:"remove_requested"`
 	Models                 []string          `json:"models"`
 	ModelMapping           map[string]string `json:"model_mapping"`
+	// keyEntryID is the measured public Key allocation the correction was
+	// planned for; it is not serialized and only drives reachability checks.
+	keyEntryID int64
 }
 
 type fingerprintMappingRequest struct {
@@ -40,16 +93,17 @@ type fingerprintMappingRequest struct {
 func fingerprintMappingPlan(channel *model.Channel, snapshot *model.ChannelModelFingerprint, request fingerprintMappingRequest) (fingerprintMappingPreview, error) {
 	detected := strings.TrimSpace(snapshot.TopMatchedModel)
 	if snapshot.Status != model.ChannelModelFingerprintCompleted || detected == "" {
-		return fingerprintMappingPreview{}, errors.New("a completed fingerprint with a detected model is required")
+		return fingerprintMappingPreview{}, errFingerprintMappingNotCandidate
 	}
 	if !snapshot.IsRoutedMismatch || detected == snapshot.ModelName {
 		// Only a detected reference model that differs from the requested one is
 		// a routing correction; a consistent measurement needs no mapping.
-		return fingerprintMappingPreview{}, errors.New("the measured model is not a routing mismatch")
+		return fingerprintMappingPreview{}, errFingerprintMappingNotMismatch
 	}
-	if !channel.CurrentSnapshotIsValid(snapshot) {
-		// The stored percentage belongs to the configuration it was measured
-		// under. A changed address, mapping, scope or Key makes it stale.
+	// The stored percentage belongs to the configuration it was measured under
+	// and to the 24-hour window. A changed address, mapping, scope or Key makes
+	// it stale, and so does a sample that expired after the preview was opened.
+	if !channel.CurrentSnapshotIsValid(snapshot) || !snapshot.IsFreshAt(common.GetTimestamp()) {
 		return fingerprintMappingPreview{}, model.ErrChannelModelFingerprintStale
 	}
 	mapping, err := parsedChannelModelMapping(channel)
@@ -75,11 +129,11 @@ func fingerprintMappingPlan(channel *model.Channel, snapshot *model.ChannelModel
 	candidateChannel := *channel
 	candidateMapping, err := common.Marshal(detectedMapping)
 	if err != nil {
-		return fingerprintMappingPreview{}, errors.New("the channel model mapping is invalid")
+		return fingerprintMappingPreview{}, errFingerprintMappingInvalid
 	}
 	candidateChannel.ModelMapping = common.GetPointer(string(candidateMapping))
 	if !candidateChannel.FingerprintKeyResolvesModel(snapshot.KeyEntryID, detected, snapshot.EffectiveUpstreamModel) {
-		return fingerprintMappingPreview{}, errors.New("the measured key mapping overrides this correction; update the key mapping first")
+		return fingerprintMappingPreview{}, errFingerprintMappingKeyOverrides
 	}
 	removeRequested := true
 	if request.RemoveRequested != nil {
@@ -92,11 +146,22 @@ func fingerprintMappingPlan(channel *model.Channel, snapshot *model.ChannelModel
 	if removeRequested {
 		models = deleteExactModel(models, snapshot.ModelName)
 	}
+	candidateChannel.Models = strings.Join(models, ",")
+	// The correction is only delivered through published abilities of public
+	// (unbound) keys, narrowed by each group's model whitelist. Removing the
+	// requested model must not leave the detected model unroutable: the
+	// candidate catalog, the measured Key's scope, refusal record and final
+	// target, and the real groups are evaluated together, and the plan is refused
+	// instead of widening any whitelist. A sibling public Key that publishes the
+	// detected model to a different upstream never proves the measured target.
+	if !fingerprintCorrectionReachable(&candidateChannel, detected, snapshot.EffectiveUpstreamModel, snapshot.KeyEntryID) {
+		return fingerprintMappingPreview{}, errFingerprintMappingUnroutable
+	}
 	preview := fingerprintMappingPreview{
 		ModelName: snapshot.ModelName, DetectedModel: detected,
 		EffectiveUpstreamModel: snapshot.EffectiveUpstreamModel,
 		OverwriteRequired:      hadPrevious, RemoveRequested: removeRequested,
-		Models: models, ModelMapping: detectedMapping,
+		Models: models, ModelMapping: detectedMapping, keyEntryID: snapshot.KeyEntryID,
 	}
 	if hadPrevious {
 		preview.PreviousTarget = common.GetPointer(previous)
@@ -119,7 +184,7 @@ func fingerprintMappingHasCycle(channel *model.Channel, mapping map[string]strin
 	if len(mapping) > 0 {
 		encoded, err := common.Marshal(mapping)
 		if err != nil {
-			return errors.New("the model mapping is invalid")
+			return errFingerprintMappingInvalid
 		}
 		mappingText = string(encoded)
 	}
@@ -127,7 +192,7 @@ func fingerprintMappingHasCycle(channel *model.Channel, mapping map[string]strin
 	candidate.ModelMapping = common.GetPointer(mappingText)
 	for source := range mapping {
 		if _, ok := candidate.RoutingUpstreamModelName(source); !ok {
-			return errors.New("model_mapping_contains_cycle")
+			return errFingerprintMappingCycle
 		}
 	}
 	return nil
@@ -140,7 +205,7 @@ func fingerprintMappingHasCycle(channel *model.Channel, mapping map[string]strin
 func fingerprintEffectiveKeyMappingsHaveCycle(channel *model.Channel, channelMapping map[string]string) error {
 	encoded, err := common.Marshal(channelMapping)
 	if err != nil {
-		return errors.New("the channel model mapping is invalid")
+		return errFingerprintMappingInvalid
 	}
 	candidate := *channel
 	candidate.ModelMapping = common.GetPointer(string(encoded))
@@ -150,12 +215,12 @@ func fingerprintEffectiveKeyMappingsHaveCycle(channel *model.Channel, channelMap
 	for position := range candidate.GetKeys() {
 		effective, err := candidate.GetModelMappingForKey(position)
 		if err != nil {
-			return errors.New("the Key model mapping is invalid")
+			return errFingerprintMappingInvalid
 		}
 		resolved := map[string]string{}
 		if strings.TrimSpace(effective) != "" && effective != "{}" {
 			if common.UnmarshalJsonStr(effective, &resolved) != nil {
-				return errors.New("the Key model mapping is invalid")
+				return errFingerprintMappingInvalid
 			}
 		}
 		// Resolve the merged map that this Key would actually dispatch with; the
@@ -167,12 +232,31 @@ func fingerprintEffectiveKeyMappingsHaveCycle(channel *model.Channel, channelMap
 	return nil
 }
 
+// fingerprintCorrectionReachable reports whether the candidate channel exposes
+// at least one published group/model ability for the detected model, delivered
+// through the measured public Key, which is enabled, permitted by its scope,
+// has no recorded refusal, and resolves the detected model to the expected
+// upstream target. Abilities come from the same derivation UpdateAbilities
+// persists, so a candidate that would publish no route for the detected model
+// is refused here.
+func fingerprintCorrectionReachable(candidate *model.Channel, detected, expectedUpstream string, keyEntryID int64) bool {
+	if !candidate.PublicModelServes(detected, expectedUpstream, keyEntryID) {
+		return false
+	}
+	for _, ability := range candidate.PublicChannelAbilities() {
+		if ability.Model == detected {
+			return true
+		}
+	}
+	return false
+}
+
 func parsedChannelModelMapping(channel *model.Channel) (map[string]string, error) {
 	mapping := map[string]string{}
 	raw := strings.TrimSpace(channel.GetModelMapping())
 	if raw != "" {
 		if err := common.UnmarshalJsonStr(raw, &mapping); err != nil || mapping == nil {
-			return nil, errors.New("the channel model mapping is invalid")
+			return nil, errFingerprintMappingInvalid
 		}
 	}
 	return mapping, nil
@@ -211,7 +295,7 @@ func PreviewChannelFingerprintMapping(c *gin.Context) {
 	}
 	preview, err := fingerprintMappingPlan(channel, snapshot, request)
 	if err != nil {
-		common.ApiErrorStatus(c, http.StatusConflict, err)
+		fingerprintMappingConflict(c, err)
 		return
 	}
 	common.ApiSuccess(c, preview)
@@ -227,7 +311,7 @@ func ApplyChannelFingerprintMapping(c *gin.Context) {
 		return
 	}
 	if strings.TrimSpace(request.Revision) == "" {
-		common.ApiErrorStatus(c, http.StatusBadRequest, errors.New("Invalid parameters"))
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	// Preview against the current state first: it reports the concrete conflict
@@ -239,15 +323,15 @@ func ApplyChannelFingerprintMapping(c *gin.Context) {
 	}
 	preview, err := fingerprintMappingPlan(channel, snapshot, request)
 	if err != nil {
-		common.ApiErrorStatus(c, http.StatusConflict, err)
+		fingerprintMappingConflict(c, err)
 		return
 	}
 	if preview.Revision != request.Revision {
-		common.ApiErrorStatus(c, http.StatusConflict, model.ErrChannelModelFingerprintStale)
+		fingerprintMappingConflict(c, model.ErrChannelModelFingerprintStale)
 		return
 	}
 	if preview.OverwriteRequired && !request.ConfirmOverwrite {
-		common.ApiErrorStatus(c, http.StatusConflict, errors.New("the detected model already has a mapping; confirm the overwrite"))
+		fingerprintMappingConflict(c, errFingerprintMappingConfirm)
 		return
 	}
 	requestedRevision := request.Revision
@@ -288,7 +372,7 @@ func ApplyChannelFingerprintMapping(c *gin.Context) {
 				return planErr
 			}
 			if lockedPreview.OverwriteRequired && !request.ConfirmOverwrite {
-				planErr = errors.New("the detected model already has a mapping; confirm the overwrite")
+				planErr = errFingerprintMappingConfirm
 				return planErr
 			}
 			committed = lockedPreview
@@ -296,41 +380,149 @@ func ApplyChannelFingerprintMapping(c *gin.Context) {
 			// percentage must never be reassigned to the new mapping.
 			return model.InvalidateChannelModelFingerprintPairTx(tx, channelID, stalePairModel)
 		},
-		Prepare: func(*model.Channel) (model.AuditEventDraft, error) {
-			// The audit names the action, the snapshot revision and the changed
-			// fields only. Mapping values, credentials and probe text never leave.
-			return actor.draft("channel.update", map[string]any{
-				"id": channelID, "subtype": "fingerprint_mapping",
-				"snapshot_revision": snapshot.RunID,
-				"changed_fields":    []string{"models", "model_mapping"},
-			}, true), nil
+		Prepare: func(stored *model.Channel) (model.AuditEventDraft, error) {
+			// The audit is the evidence of this correction: the non-sensitive
+			// identity of the measurement and the before/after diff of the two
+			// rewritten fields. It lives with the audit event, so deleting the
+			// snapshot row afterwards cannot change what the event proves. No
+			// credential, prompt, raw reply or unrelated mapping table is copied.
+			return actor.draft("channel.update", fingerprintMappingAuditParams(channelID, snapshot.RunID, channel, stored, committed), true), nil
 		},
 	})
 	if err != nil {
-		status := http.StatusConflict
-		if !errors.Is(err, model.ErrChannelModelFingerprintStale) {
-			status = http.StatusBadRequest
+		if errors.Is(err, model.ErrChannelModelFingerprintStale) ||
+			errors.Is(err, errFingerprintMappingConfirm) || errors.Is(err, errFingerprintMappingCycle) ||
+			errors.Is(err, errFingerprintMappingKeyOverrides) || errors.Is(err, errFingerprintMappingUnroutable) {
+			fingerprintMappingConflict(c, err)
+			return
 		}
-		common.ApiErrorStatus(c, status, err)
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
+	// The channel.update event is durable in the same transaction as the edit,
+	// so the middleware fallback must not add a second generic record.
+	markAuditLogged(c)
 	common.ApiSuccess(c, committed)
+}
+
+// fingerprintMappingAuditParams assembles the complete evidence of one applied
+// correction. Every value is a non-sensitive detection or routing fact.
+func fingerprintMappingAuditParams(channelID int, snapshotRunID string, baseline, stored *model.Channel, committed fingerprintMappingPreview) map[string]any {
+	facts := fingerprintMappingAuditFacts(baseline, stored, committed)
+	changed := []string{}
+	removed, _ := facts["removed_models"].([]string)
+	added, _ := facts["added_models"].([]string)
+	if len(removed) > 0 || len(added) > 0 {
+		changed = append(changed, "models")
+	}
+	beforeEdge := map[string]string{}
+	_ = common.UnmarshalJsonStr(baseline.GetModelMapping(), &beforeEdge)
+	previousTarget, hadBefore := beforeEdge[committed.DetectedModel]
+	afterEdge := map[string]string{}
+	_ = common.UnmarshalJsonStr(stored.GetModelMapping(), &afterEdge)
+	if applied, hadAfter := afterEdge[committed.DetectedModel]; hadAfter && (!hadBefore || applied != previousTarget) {
+		changed = append(changed, "model_mapping")
+	}
+	params := map[string]any{
+		"id": channelID, "subtype": "fingerprint_mapping",
+		"snapshot_revision": snapshotRunID,
+		"changed_fields":    changed,
+	}
+	maps.Copy(params, facts)
+	return params
+}
+
+// fingerprintMappingAuditFacts derives the before/after diff of one correction
+// from the locked baseline and the committed row. The facts answer: which
+// request model was identified as which detected model, which mapping edge was
+// written and what it replaced, and which catalog entries actually changed.
+// Only the corrected edge and the changed model entries are copied; unrelated
+// mapping entries and unchanged catalog entries stay out of the evidence.
+func fingerprintMappingAuditFacts(baseline, stored *model.Channel, committed fingerprintMappingPreview) map[string]any {
+	detected := committed.DetectedModel
+	before := map[string]string{}
+	_ = common.UnmarshalJsonStr(baseline.GetModelMapping(), &before)
+	after := map[string]string{}
+	_ = common.UnmarshalJsonStr(stored.GetModelMapping(), &after)
+	previousTarget, hadPrevious := before[detected]
+	appliedTarget := after[detected]
+	removedModels := fingerprintRemovedModels(baseline.Models, stored.Models)
+	addedModels := fingerprintAddedModels(baseline.Models, stored.Models)
+	routable := fingerprintCorrectionReachable(stored, detected, committed.EffectiveUpstreamModel, committed.keyEntryID)
+	facts := map[string]any{
+		"requested_model":          committed.ModelName,
+		"detected_model":           detected,
+		"effective_upstream_model": committed.EffectiveUpstreamModel,
+		"mapping_source":           detected,
+		"mapping_previous_target":  previousTarget,
+		"mapping_target":           appliedTarget,
+		"overwrite_previous":       hadPrevious,
+		"removed_requested_model":  slices.Contains(removedModels, committed.ModelName),
+		"removed_models":           removedModels,
+		"added_models":             addedModels,
+		"detected_model_routable":  routable,
+	}
+	return facts
+}
+
+// fingerprintAddedModels lists the catalog entries a correction added, by exact
+// trimmed name, independent of order.
+func fingerprintAddedModels(before, after string) []string {
+	kept := map[string]struct{}{}
+	for _, name := range strings.Split(before, ",") {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			kept[trimmed] = struct{}{}
+		}
+	}
+	added := []string{}
+	for _, name := range strings.Split(after, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := kept[trimmed]; !ok {
+			added = append(added, trimmed)
+		}
+	}
+	return added
+}
+
+// fingerprintRemovedModels lists the catalog entries a correction dropped, by
+// exact trimmed name, independent of order.
+func fingerprintRemovedModels(before, after string) []string {
+	kept := map[string]struct{}{}
+	for _, name := range strings.Split(after, ",") {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			kept[trimmed] = struct{}{}
+		}
+	}
+	removed := []string{}
+	for _, name := range strings.Split(before, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := kept[trimmed]; !ok {
+			removed = append(removed, trimmed)
+		}
+	}
+	return removed
 }
 
 func fingerprintMappingContext(c *gin.Context) (int, fingerprintMappingRequest, bool) {
 	channelID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || channelID <= 0 {
-		common.ApiErrorStatus(c, http.StatusBadRequest, errors.New("Invalid channel ID"))
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid channel ID"))
 		return 0, fingerprintMappingRequest{}, false
 	}
 	var request fingerprintMappingRequest
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
-		common.ApiErrorStatus(c, http.StatusBadRequest, errors.New("Invalid parameters"))
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return 0, fingerprintMappingRequest{}, false
 	}
 	request.Model = strings.TrimSpace(request.Model)
 	if request.Model == "" {
-		common.ApiErrorStatus(c, http.StatusBadRequest, errors.New("a model is required"))
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("a model is required"))
 		return 0, fingerprintMappingRequest{}, false
 	}
 	return channelID, request, true

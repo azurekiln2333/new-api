@@ -115,10 +115,17 @@ type FingerprintJob struct {
 	// probeAdmission revalidates the fixed safety gate before every paid probe and
 	// again after capacity admission, immediately before the upstream dispatch.
 	probeAdmission func(context.Context) error
+	// stopRun reports whether a gate error means no further paid probe may be
+	// attempted and the stored run must be closed as configuration_changed.
+	stopRun func(error) bool
 	// snapshotOwned marks a run that persists its own snapshot on terminal. Only
 	// such a run can answer a pair recheck; a console diagnostic has no snapshot
 	// writer and must never be returned as if it owned the pair.
 	snapshotOwned bool
+	// gateClosed marks a run stopped by its safety gate; its terminal write
+	// closes the stored run as configuration_changed instead of publishing a
+	// failed measurement.
+	gateClosed bool
 }
 
 // FingerprintProbeResult is what one probe reports back. Usage is kept even
@@ -170,6 +177,16 @@ type FingerprintRequest struct {
 	// immediately before the upstream dispatch. Only a scheduled run sets it; the
 	// interactive diagnostic keeps its existing manual-recovery contract.
 	DispatchGate func(context.Context) error
+	// Scheduled marks a run that belongs to the scheduled whitelist pass. It
+	// re-reads the latest scheduling document before each paid probe and when
+	// accepting the next pair; a manual recheck leaves it false.
+	Scheduled bool
+	// StopRun reports whether a gate error means the run must stop before any
+	// further paid probe and release its stored run as configuration_changed
+	// instead of publishing a measurement. A scheduling document that no longer
+	// lists the pair or a changed configuration does; a transient CPU gate only
+	// stops the probes and the run still records its measured outcome.
+	StopRun func(error) bool
 }
 
 type fingerprintRegistry struct {
@@ -307,6 +324,7 @@ func startChannelFingerprintWithChallenges(
 		detector:       detector,
 		onTerminal:     onTerminal,
 		probeAdmission: request.DispatchGate,
+		stopRun:        request.StopRun,
 	}
 	for i, challenge := range challenges {
 		prompt, promptTruncated := boundedProbeText(challenge.Prompt)
@@ -341,7 +359,10 @@ func startChannelFingerprintWithChallenges(
 
 // WaitChannelFingerprint blocks until the run reaches its terminal state or ctx
 // is done. It is the only way a caller can bound real in-flight paid probes: a
-// returned job may still be dispatching. A terminal job returns immediately.
+// returned job may still be dispatching. A job whose completion signal is
+// present always waits for that signal to close, so the terminal writer has
+// returned before the caller observes the run; only a job without a worker
+// (a test-built or restored handle) falls back to its terminal timestamp.
 func WaitChannelFingerprint(ctx context.Context, id string) error {
 	job := fingerprintJobs.get(id)
 	if job == nil {
@@ -351,8 +372,11 @@ func WaitChannelFingerprint(ctx context.Context, id string) error {
 	done := job.done
 	finished := job.FinishedAt != 0
 	job.mu.Unlock()
-	if finished || done == nil {
-		return nil
+	if done == nil {
+		if finished {
+			return nil
+		}
+		return ErrFingerprintJobNotFound
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -450,8 +474,10 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 		// crosses it or its sample goes stale.
 		if job.probeAdmission != nil {
 			if err := job.probeAdmission(ctx); err != nil {
-				job.setJobError(err.Error())
+				job.setJobError(FingerprintGateMessage(err))
 				job.cancelQueuedProbes(i, "Not dispatched: the safety gate closed.")
+				closed := job.stopRun != nil && job.stopRun(err)
+				job.setGateClosed(closed)
 				return
 			}
 		}
@@ -490,6 +516,20 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 		job.RequestsUsed++
 		job.mu.Unlock()
 		result, err := probe(probeCtx, challenge, maxOutputTokens)
+		if gateErr := FingerprintGateError(err); gateErr != nil {
+			// A gate refusal that happens after the capacity wait means the
+			// dispatch never reached the upstream: stop the run, record the
+			// stable code, and release the run as configuration_changed instead of
+			// charging the budget or scoring a partial reply. Only the probes
+			// that actually returned a reply keep their request count.
+			job.abandonUndispatchedProbe(i, maxOutputTokens)
+			job.setJobError(FingerprintGateMessage(gateErr))
+			job.setProbeState(i, "cancelled", "Not dispatched: the safety gate closed.", maxOutputTokens)
+			job.cancelQueuedProbes(i+1, "Not dispatched: the safety gate closed.")
+			job.setGateClosed(job.stopRun != nil && job.stopRun(gateErr))
+			cancel()
+			return
+		}
 		probeErr := probeCtx.Err()
 		cancel()
 		if probeErr != nil {
@@ -535,9 +575,21 @@ func runFingerprintProbes(ctx context.Context, job *FingerprintJob, challenges [
 func (job *FingerprintJob) finish(ctx context.Context, replies []lmfp.Reply, detector *lmfp.Detector) {
 	job.mu.Lock()
 	cancelled := job.cancelled
+	gateClosed := job.gateClosed
 	job.mu.Unlock()
 	if cancelled {
 		job.setTerminal("cancelled", "", nil)
+		return
+	}
+	if gateClosed {
+		// The safety gate stopped this run: an undelivered probe is not a
+		// measurement, and a reply from an earlier probe is not scored into a
+		// ranking the stored run will never publish.
+		reason := job.errorText()
+		if reason == "" {
+			reason = FingerprintGateChanged
+		}
+		job.setTerminal("failed", reason, nil)
 		return
 	}
 	if len(replies) == 0 {

@@ -262,13 +262,36 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 			}
 			return err
 		}
-		if stored.ConfigurationDigest != configurationDigest || stored.Status != ChannelModelFingerprintRunning {
+		if stored.Status != ChannelModelFingerprintRunning {
+			return nil
+		}
+		// configuration_changed is the terminal state of a run whose measured
+		// configuration no longer matches the digest it began under. This is the
+		// only writer here that releases the row for an immediate retry without
+		// inventing a measurement, so a late result can never leave a running row
+		// holding the pair until the lease expires.
+		finishChanged := func() error {
+			at := common.GetTimestamp()
+			write := tx.Model(&ChannelModelFingerprint{}).
+				Where("pair_key = ? AND run_id = ? AND status = ?", pairKey, runID, ChannelModelFingerprintRunning).
+				Updates(map[string]any{
+					"status": ChannelModelFingerprintFailed, "error_code": ChannelModelFingerprintErrConfigurationChanged,
+					"updated_at": at,
+				})
+			if write.Error != nil {
+				return write.Error
+			}
+			return nil
+		}
+		if stored.ConfigurationDigest != configurationDigest {
+			// A newer run or configuration replaced the fence this result was
+			// issued for; that successor owns the row and must not be touched.
 			return nil
 		}
 		var channel Channel
 		if err := tx.First(&channel, result.ChannelID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
+				return finishChanged()
 			}
 			return err
 		}
@@ -278,11 +301,11 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 		position := slices.Index(channel.KeyEntryIDs, stored.KeyEntryID)
 		allocation, ok := channel.ChannelAllocationByPosition(position)
 		if !ok || position < 0 || allocation.Revision != stored.KeyRevision {
-			return nil
+			return finishChanged()
 		}
 		upstream, currentDigest, err := channelModelFingerprintConfiguration(&channel, stored.ModelName, allocation, stored.Source)
 		if err != nil || currentDigest != configurationDigest || upstream != stored.EffectiveUpstreamModel {
-			return nil
+			return finishChanged()
 		}
 		result.SampledAt = stored.SampledAt
 		result.CreatedAt = stored.CreatedAt
@@ -306,6 +329,27 @@ func CompleteChannelModelFingerprintRun(ctx context.Context, pairKey, runID, con
 		return nil
 	})
 	return updated, err
+}
+
+// AbandonChannelModelFingerprintRun closes one exact run that can no longer
+// publish (the job was stopped by a closed safety gate or its configuration
+// changed mid-run) as configuration_changed. It only touches the matching run
+// fence, so a successor run is never overwritten; it reports whether a row was
+// released.
+func AbandonChannelModelFingerprintRun(ctx context.Context, pairKey, runID string) (bool, error) {
+	if pairKey == "" || runID == "" {
+		return false, nil
+	}
+	write := dbWithContext(ctx).Model(&ChannelModelFingerprint{}).
+		Where("pair_key = ? AND run_id = ? AND status = ?", pairKey, runID, ChannelModelFingerprintRunning).
+		Updates(map[string]any{
+			"status": ChannelModelFingerprintFailed, "error_code": ChannelModelFingerprintErrConfigurationChanged,
+			"updated_at": common.GetTimestamp(),
+		})
+	if write.Error != nil {
+		return false, write.Error
+	}
+	return write.RowsAffected == 1, nil
 }
 
 func DeleteChannelModelFingerprintSnapshotsTx(tx *gorm.DB, channelIDs []int) error {

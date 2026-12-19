@@ -164,6 +164,32 @@ func (job *FingerprintJob) cancelQueuedProbes(index int, message string) {
 	}
 }
 
+// abandonUndispatchedProbe withdraws the request count recorded for a probe
+// that a closed safety gate refused before any upstream call. The probes that
+// did reach the upstream keep their count and usage; the cancelled probe never
+// spent anything.
+func (job *FingerprintJob) abandonUndispatchedProbe(index int, maxTokens uint) {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if index < 0 || index >= len(job.Probes) {
+		return
+	}
+	if job.RequestsUsed > 0 {
+		job.RequestsUsed--
+	}
+	probe := &job.Probes[index]
+	probe.State = "cancelled"
+	probe.Error = "Not dispatched: the safety gate closed."
+	probe.FinishedAt = time.Now().UnixMilli()
+	probe.PromptTokens = 0
+	probe.OutputTokens = 0
+	if maxTokens > 0 {
+		probe.MaxTokens = maxTokens
+	}
+}
+
+// completeProbe publishes bounded text and scoring evidence together so a
+// later manual replacement cannot be overwritten by this worker.
 func (job *FingerprintJob) completeProbe(index int, result FingerprintProbeResult, maxTokens uint) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
@@ -223,7 +249,9 @@ func (job *FingerprintJob) errorText() string {
 	return job.Error
 }
 
-// setJobError records why the run stopped early without ending it.
+// setJobError records why the run stopped early without ending it. A known
+// machine code is kept as the stable error value instead of its English text,
+// so the console can translate it.
 func (job *FingerprintJob) setJobError(message string) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
@@ -234,8 +262,15 @@ func (job *FingerprintJob) setJobError(message string) {
 // It carries only plain values: the job's mutex, cancellation closures, probe
 // functions and detector pointer are never copied out of the run.
 type fingerprintTerminal struct {
-	State    string
+	State string
+	// Error is the reason the run stopped: a stable gate code or the failure.
+	Error    string
 	Analysis *lmfp.Analysis
+	// GateClosed marks a run stopped by its safety gate (closed CPU/scheduling
+	// eligibility or a changed configuration) rather than by a probe result.
+	// The stored run is closed as configuration_changed so the pair is released
+	// for an immediate retry instead of keeping a running row until its lease.
+	GateClosed bool
 }
 
 func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Analysis) {
@@ -271,9 +306,19 @@ func (job *FingerprintJob) setTerminal(state, message string, analysis *lmfp.Ana
 // keep that value after the lock is released without aliasing live state.
 func (job *FingerprintJob) frozenTerminalLocked() fingerprintTerminal {
 	return fingerprintTerminal{
-		State:    job.State,
-		Analysis: cloneFingerprintAnalysis(job.Analysis),
+		State:      job.State,
+		Error:      job.Error,
+		Analysis:   cloneFingerprintAnalysis(job.Analysis),
+		GateClosed: job.gateClosed,
 	}
+}
+
+// setGateClosed records that the run was stopped by its safety gate, so the
+// terminal writer closes the stored run as configuration_changed.
+func (job *FingerprintJob) setGateClosed(closed bool) {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	job.gateClosed = closed
 }
 
 // cloneFingerprintAnalysis copies terminal scoring evidence so the async

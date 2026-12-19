@@ -154,6 +154,14 @@ func channelFingerprintSortedMapping(raw string) []string {
 	return entries
 }
 
+// IsFreshAt reports whether a stored sample may still drive a routing
+// correction at now: it must be a completed measurement inside the 24-hour
+// window. Exactly 24 hours is still fresh; one second later is not.
+func (snapshot *ChannelModelFingerprint) IsFreshAt(now int64) bool {
+	return snapshot != nil && snapshot.Status == ChannelModelFingerprintCompleted &&
+		IsChannelModelFingerprintFresh(snapshot.SampledAt, now)
+}
+
 // CurrentSnapshotIsValid reports whether a stored sample still describes the
 // channel's present configuration. A measurement is only applicable while the
 // same provider address, mapping, model scope and measured allocation are in
