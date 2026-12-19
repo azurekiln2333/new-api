@@ -1,0 +1,4 @@
+{"file":".trellis/tasks/12-17-playground-websearch-hint/prd.md","reason":"Verify model-specific claim remains truthful, UI behavior and seven locales"}
+{"file":"web/src/features/playground/components/input/playground-input.tsx","reason":"Verify Search-on/off, model interpolation, action and send behavior"}
+{"file":"web/src/features/playground/components/input/__tests__/web-search-support.test.tsx","reason":"Verify actual component visible status and toggle contract"}
+{"file":"e2e/web/tests/playground-websearch-hint.spec.ts","reason":"Verify actual app desktop/mobile notice, explicit disable, no submission"}

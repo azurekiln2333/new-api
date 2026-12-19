@@ -46,7 +46,7 @@ func GetSiteStartedAt(ctx context.Context) int64 {
 	}
 	var first struct{ CreatedAt int64 }
 	err := database.WithContext(ctx).Unscoped().Model(&User{}).
-		Select("created_at").Where("role >= ? AND created_at > ?", common.RoleAdminUser, 0).
+		Select("created_at").Where("role >= ? AND created_at > ?", common.RoleAuditor, 0).
 		Order("created_at ASC").Take(&first).Error
 	if err != nil {
 		return 0
@@ -195,7 +195,7 @@ func (user *User) ToBaseUser() *UserBase {
 		Group:       user.Group,
 		Quota:       user.Quota,
 		Status:      user.Status,
-		Role:        user.Role,
+		Role:        common.NormalizeRole(user.Role),
 		Username:    user.Username,
 		Setting:     user.Setting,
 		Email:       user.Email,
@@ -325,7 +325,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 	}
 
 	// 管理员区域 - 根据角色决定
-	if userRole == common.RoleAdminUser {
+	if common.IsAdminRole(userRole) && userRole != common.RoleRootUser {
 		// 管理员可以访问管理员区域，但不能访问系统设置
 		defaultConfig["admin"] = map[string]any{
 			"enabled":    true,
@@ -571,7 +571,7 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 		query = query.Where(clause.Eq{Column: clause.Column{Name: "group"}, Value: group})
 	}
 	if role != nil {
-		query = query.Where("role = ?", *role)
+		query = query.Where("role = ?", common.NormalizeRole(*role))
 	}
 	if status != nil {
 		if *status == -1 {
@@ -1367,7 +1367,7 @@ func IsAdmin(userId int) bool {
 		common.SysLog(common.LogText("no such user %s", err.Error()))
 		return false
 	}
-	return user.Role >= common.RoleAdminUser
+	return common.IsAdminRole(user.Role)
 }
 
 // ValidateAccessToken resolves a legacy plaintext access token. After the

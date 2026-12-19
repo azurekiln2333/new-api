@@ -1,19 +1,27 @@
 package authz
 
-import "slices"
+import (
+	"slices"
 
-import "github.com/casbin/casbin/v2"
+	"github.com/QuantumNous/new-api/common"
+
+	"github.com/casbin/casbin/v2"
+)
 
 // Can reports whether the subject may perform the permission. A superuser role
 // short-circuits to allow. Otherwise a per-user override wins, then the union of
 // the subject's role baselines applies.
 func Can(userID int, systemRole int, permission Permission) bool {
+	systemRole = common.NormalizeRole(systemRole)
 	roles := resolveSubjectRoles(userID, systemRole)
 	if len(roles) == 0 {
 		return false
 	}
 	if slices.ContainsFunc(roles, isSuperuserRole) {
 		return true
+	}
+	if permission.Resource == ResourceSystemSetting || permission.Resource == ResourceSecretRotation || permission.Resource == ResourceAdminRole {
+		return false
 	}
 	if !isKnownPermission(permission) {
 		return false

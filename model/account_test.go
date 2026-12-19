@@ -38,9 +38,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -54,9 +54,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
 
 			credentials := map[string]common.RawMessage{
@@ -74,7 +74,7 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 1.0, created.RateMultiplier)
 			assert.True(t, created.Schedulable)
 			assert.True(t, created.AutoPauseOnExpired)
-			assert.True(t, strings.HasPrefix(created.Credentials, "v1:"))
+			assert.True(t, strings.HasPrefix(created.Credentials, "v2:"))
 			opened, err := created.OpenCredentials()
 			require.NoError(t, err)
 			assert.JSONEq(t, string(credentials["custom"]), string(opened["custom"]))
@@ -84,7 +84,7 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			escrow, escrowCreated, err := StoreAccountProxyEscrow(t.Context(), proxyKey, proxyJSON)
 			require.NoError(t, err)
 			assert.True(t, escrowCreated)
-			assert.True(t, strings.HasPrefix(escrow.Payload, "v1:"))
+			assert.True(t, strings.HasPrefix(escrow.Payload, "v2:"))
 			proxyPayload, err := escrow.OpenPayload()
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"proxy_key":"synthetic-orphan-key","name":"unreferenced"}`, string(proxyPayload))
@@ -346,8 +346,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
 			var storedEscrow AccountProxyEscrow
 			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)

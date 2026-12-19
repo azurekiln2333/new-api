@@ -184,7 +184,7 @@ func isAdminCredential(key string) bool {
 	if user.Status != common.UserStatusEnabled {
 		return false
 	}
-	return user.Role >= common.RoleAdminUser
+	return common.IsAdminRole(user.Role)
 }
 
 func writeRelayApiDisabled(c *gin.Context) {

@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -504,6 +505,18 @@ func UpdateOption(c *gin.Context) {
 			fields["code"] = "TELEGRAM_OAUTH_NOT_CONFIGURED"
 		}
 		common.ApiErrorStatus(c, http.StatusOK, err, fields)
+		return
+	}
+	// Announcement and homepage content are editable by the content preset
+	// (L1/L3) through this shared option endpoint. Every other key on this
+	// single-field write stays with system_setting.write (root only).
+	if option.Key == "Notice" || option.Key == "HomePageContent" {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ContentWrite) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+			return
+		}
+	} else if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.SystemSettingWrite) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
 		return
 	}
 	if model.IsPasskeyDomainOption(option.Key) {

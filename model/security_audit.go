@@ -351,7 +351,7 @@ const (
 // NewSecurityAuditViewerRole clamps a viewer role to the two projections this
 // API serves, so an unexpected value can never widen visibility.
 func NewSecurityAuditViewerRole(role int) securityAuditViewerRole {
-	if role >= common.RoleRootUser {
+	if common.NormalizeRole(role) >= common.RoleRootUser {
 		return securityAuditViewerRoleRoot
 	}
 	return securityAuditViewerRoleAdmin
@@ -364,7 +364,7 @@ func securityAuditApplyViewer(query *gorm.DB, viewer securityAuditViewerRole) *g
 	if viewer == securityAuditViewerRoleRoot {
 		return query
 	}
-	return query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+	return query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 }
 
 // securityAuditProjectOther strips the privileged metadata a non-root viewer

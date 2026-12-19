@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -227,6 +228,18 @@ func reportSystemInstanceHeartbeat(nodeName string, info any, startedAt int64, u
 		return err
 	}
 	sessionSigningKeyReporterRecovered(store, nodeName, fingerprint, revision)
+	// A committed heartbeat is a background path allowed to take the signing-key
+	// authority head lock: it re-arms this node's local read lease so the next
+	// request on this node does not fail closed while the background renewer
+	// catches up. A renewal failure latches the reporter until the next
+	// committed heartbeat.
+	if nodeName == sessionSigningKeyNodeName() && fingerprint == UserSessionSigningKeyFingerprint() {
+		if authorized, renewDue := sessionSigningKeyLeaseState(store, time.Now()); !authorized || renewDue {
+			userSessionSigningKeyLease.renew.Lock()
+			_ = renewUserSessionSigningKey(store)
+			userSessionSigningKeyLease.renew.Unlock()
+		}
+	}
 	return nil
 }
 
@@ -254,6 +267,7 @@ func (instance *SystemInstance) ToResponse(now int64) SystemInstanceResponse {
 	info := decodeSystemInstanceInfo(instance.Info)
 	if fields, ok := info.(map[string]any); ok {
 		delete(fields, "boot_id")
+		delete(fields, "secret_box_fingerprint")
 	}
 	return SystemInstanceResponse{
 		NodeName:          instance.NodeName,

@@ -46,6 +46,7 @@ export type SecurityProofScope =
   | 'admin.user.update'
   | 'admin.user.delete'
   | 'admin.user.manage'
+  | 'admin.user.role'
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
@@ -77,7 +78,9 @@ export type VerificationOperation =
           | 'export'
           | 'import-credentials'
           | 'export-credentials'
+          | 'rotate-registration-token'
         ids: number[]
+        expected_revision?: string
       }
     }
   | {
@@ -119,6 +122,7 @@ export type VerificationOperation =
       scope: 'admin.user.manage'
       context: { user_id: number; action: AdminUserManageAction }
     }
+  | { scope: 'admin.user.role'; context: { user_id: number; role: number } }
   | {
       scope: 'admin.user.binding.clear'
       context:

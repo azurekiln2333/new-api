@@ -27,7 +27,6 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
-import { ROLE } from '@/lib/roles'
 import { isServerErrorCancelled } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -94,7 +93,9 @@ export function CodeExportDialog(props: CodeExportDialogProps) {
       const current = useAuthStore.getState().auth
       if (
         !current.user ||
-        current.user.role < ROLE.ADMIN ||
+        (props.scope === 'redemption'
+          ? !hasPermission(current.user, 'redemption', 'read')
+          : !hasPermission(current.user, 'invitation', 'read')) ||
         current.user.id !== user?.id ||
         current.user.role !== user?.role ||
         current.session?.sid !== sessionID ||

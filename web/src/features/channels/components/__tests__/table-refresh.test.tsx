@@ -1096,7 +1096,7 @@ it('multi-Key status refresh after session change uses the new session and ignor
   expect(client.isFetching()).toBe(0)
 })
 
-it('revoking channel operation permission cancels Key status loading', async () => {
+it('revoking channel operation permission keeps the read-only Key list and disables writes', async () => {
   const user = {
     id: 2,
     username: 'operator',
@@ -1134,8 +1134,10 @@ it('revoking channel operation permission cancels Key status loading', async () 
     user: { ...user, permissions: { admin_permissions: { channel: { operate: false } } } },
     session,
   }))
-  await waitFor(() => expect(signal?.aborted).toBe(true))
-  expect(within(dialog).queryByText('Loading...')).not.toBeInTheDocument()
+  // The audited Key status read is a read-only endpoint: a reader without the
+  // operate permission keeps the list, while the in-flight request is not
+  // aborted out from under it and every mutation control stays disabled.
+  expect(signal?.aborted).not.toBe(true)
   expect(within(dialog).getByRole('button', { name: 'Refresh concurrency' })).toBeDisabled()
   expect(post).toHaveBeenCalledTimes(1)
   await act(async () => {
@@ -1143,5 +1145,5 @@ it('revoking channel operation permission cancels Key status loading', async () 
     await pending
   })
   expect(client.isFetching()).toBe(0)
-  expect(within(dialog).queryByRole('row')).not.toBeInTheDocument()
+  expect(within(dialog).getByText('701')).toBeVisible()
 })

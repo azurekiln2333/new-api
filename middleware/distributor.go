@@ -105,7 +105,7 @@ func Distribute() func(c *gin.Context) {
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, request.Group)
 			}
 			if request.ChannelID != nil {
-				if c.GetBool("use_access_token") || c.GetInt("role") < common.RoleAdminUser || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
+				if c.GetBool("use_access_token") || !common.IsAdminRole(c.GetInt("role")) || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
 					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthChannelSelectForbidden))
 					return
 				}

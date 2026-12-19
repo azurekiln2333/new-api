@@ -464,6 +464,7 @@ export type PromptInputProps = Omit<
   attachmentsDisabled?: boolean
   validateFiles?: (incoming: File[], currentBytes: number) => string | undefined
   onFilesChange?: (files: PromptInputFile[]) => void
+  onSubmittingChange?: (submitting: boolean) => void
   beforeSubmit?: (files: PromptInputFile[]) => boolean
   onError?: (err: {
     code: 'max_files' | 'max_file_size' | 'accept' | 'conversion' | 'expired'
@@ -495,6 +496,7 @@ export const PromptInput = ({
   attachmentsDisabled = false,
   validateFiles,
   onFilesChange,
+  onSubmittingChange,
   beforeSubmit,
   onError,
   onSubmit,
@@ -519,6 +521,7 @@ export const PromptInput = ({
     attachmentsDisabled,
     onSubmit,
     onFilesChange,
+    onSubmittingChange,
     beforeSubmit,
   })
   latest.current = {
@@ -526,6 +529,7 @@ export const PromptInput = ({
     attachmentsDisabled,
     onSubmit,
     onFilesChange,
+    onSubmittingChange,
     beforeSubmit,
   }
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -887,6 +891,7 @@ export const PromptInput = ({
       : String(new FormData(form).get('message') ?? '')
     submitting.current = true
     setIsSubmitting(true)
+    latest.current.onSubmittingChange?.(true)
     if (idleTimer.current !== undefined) clearTimeout(idleTimer.current)
     try {
       let convertedFiles: PromptInputFile[]
@@ -927,7 +932,10 @@ export const PromptInput = ({
       // A rejected send retains the exact draft; never retry a paid request here.
     } finally {
       submitting.current = false
-      if (mounted.current) setIsSubmitting(false)
+      if (mounted.current) {
+        setIsSubmitting(false)
+        latest.current.onSubmittingChange?.(false)
+      }
     }
   }
 

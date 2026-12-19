@@ -22,7 +22,7 @@ import (
 // PlaygroundChannels exposes only routing choices, never channel credentials,
 // upstream addresses, headers, or per-key user bindings.
 func PlaygroundChannels(c *gin.Context) {
-	if c.GetInt("role") < common.RoleAdminUser || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
+	if !common.IsAdminRole(c.GetInt("role")) || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
 		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}

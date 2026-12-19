@@ -157,6 +157,8 @@ export function ChannelActions(props: {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.OPERATE
   )
+  const canWrite = hasPermission(currentUser, 'channel', 'write')
+  const canDelete = hasPermission(currentUser, 'channel', 'delete')
   const canManageKeys =
     canOperate && (isMultiKey || poolSupported || canEditSensitive)
 
@@ -167,6 +169,7 @@ export function ChannelActions(props: {
       icon: Pencil,
       primary: !card,
       menu: card,
+      hidden: !canWrite,
       onAction: () => {
         setCurrentRow(channel)
         setOpen('update-channel')
@@ -177,7 +180,7 @@ export function ChannelActions(props: {
       label: t('Test Connection'),
       icon: Gauge,
       primary: true,
-      hidden: noHealthProbes,
+      hidden: noHealthProbes || !canOperate,
       disabled: isTesting,
       pending: isTesting,
       onAction: async () => {
@@ -204,7 +207,7 @@ export function ChannelActions(props: {
       icon: PlugZap,
       primary: card,
       menu: true,
-      hidden: noHealthProbes,
+      hidden: noHealthProbes || !canOperate,
       onAction: () => {
         setCurrentRow(channel)
         setOpen('test-channel')
@@ -227,6 +230,7 @@ export function ChannelActions(props: {
       label: isEnabled ? t('Disable') : t('Enable'),
       icon: isEnabled ? PowerOff : Power,
       primary: true,
+      hidden: !canOperate,
       disabled: isTogglingStatus,
       pending: isTogglingStatus,
       buttonClassName: isEnabled
@@ -287,7 +291,7 @@ export function ChannelActions(props: {
       label: t('Query Balance'),
       icon: DollarSign,
       menu: true,
-      hidden: !balanceQueryable,
+      hidden: !balanceQueryable || !canOperate,
       onAction: () => {
         setCurrentRow(channel)
         setOpen('balance-query')
@@ -296,6 +300,7 @@ export function ChannelActions(props: {
     {
       id: 'local-budget',
       label: t('Local Budget'),
+      hidden: !canOperate,
       icon: Wallet,
       menu: true,
       onAction: () => {
@@ -306,6 +311,7 @@ export function ChannelActions(props: {
     {
       id: 'fetch-models',
       label: t('Fetch Models'),
+      hidden: !canWrite,
       icon: Download,
       menu: true,
       onAction: () => {
@@ -318,7 +324,7 @@ export function ChannelActions(props: {
       label: t('Upstream Updates'),
       icon: RefreshCw,
       menu: true,
-      hidden: !modelFetchable,
+      hidden: !modelFetchable || !canOperate,
       onAction: () => upstream.detectChannelUpdates(channel),
     },
     {
@@ -326,7 +332,7 @@ export function ChannelActions(props: {
       label: t('Manage Ollama Models'),
       icon: Boxes,
       menu: true,
-      hidden: channel.type !== CHANNEL_TYPE_OLLAMA,
+      hidden: channel.type !== CHANNEL_TYPE_OLLAMA || !canWrite,
       onAction: () => {
         setCurrentRow(channel)
         setOpen('ollama-models')
@@ -368,9 +374,10 @@ export function ChannelActions(props: {
       separatorBefore: true,
       keepMenuOpen: true,
       destructive: true,
-      disabled: !canEditSensitive,
+      disabled: !canDelete,
+      hidden: !canDelete,
       onAction: () => {
-        if (canEditSensitive) setDeleteConfirmOpen(true)
+        if (canDelete) setDeleteConfirmOpen(true)
       },
     },
   ]
@@ -478,7 +485,7 @@ export function ChannelActions(props: {
         confirmText={t('Delete')}
         destructive
         handleConfirm={() => {
-          if (!canEditSensitive) return
+          if (!canDelete) return
           void handleDeleteChannel(channel.id, queryClient, () => {
             if (details && mounted.current) setOpen(null)
           })

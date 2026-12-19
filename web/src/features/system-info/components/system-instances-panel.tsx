@@ -13,6 +13,12 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { ResourceUsage } from '@/components/resource-usage'
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -61,6 +67,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
+import { hasPermission } from '@/lib/admin-permissions'
 import {
   formatNumber,
   formatTimestampRelative,
@@ -75,6 +82,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   deleteStaleSystemInstance,
   deleteStaleSystemInstances,
+  getSecretBoxStatus,
   listSystemInstances,
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
@@ -84,11 +92,17 @@ import {
   syncTopicLabel,
   type NodeSyncState,
 } from '../lib/node-sync'
-import type { NodeSync, SystemInstance, SystemInstanceStatus } from '../types'
+import type {
+  NodeSync,
+  SecretBoxStatusResponse,
+  SystemInstance,
+  SystemInstanceStatus,
+} from '../types'
 import { InstanceRotationControls } from './instance-rotation-controls'
 import { NodeUpdateDialog } from './node-update-dialog'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
+const SECRET_BOX_QUERY_KEY = ['system-info', 'secret-box-status'] as const
 const INSTANCE_SKELETON_KEYS = [
   'system-instance-skeleton-1',
   'system-instance-skeleton-2',
@@ -244,7 +258,85 @@ function SyncCell(props: SyncCellProps) {
   )
 }
 
+type SecretBoxStatusAlertProps = {
+  status?: SecretBoxStatusResponse
+  error: unknown
+  isPending: boolean
+  onRetry: () => void
+}
+
+/**
+ * Tells the root user when live nodes encrypt with a different secret-box key
+ * or have not reported a key fingerprint yet.
+ */
+function SecretBoxStatusAlert(props: SecretBoxStatusAlertProps) {
+  const { t } = useTranslation()
+
+  if (props.error) {
+    return (
+      <Alert variant='destructive'>
+        <AlertTriangle aria-hidden='true' />
+        <AlertTitle>
+          {t('We could not load the secret-box key status.')}
+        </AlertTitle>
+        <AlertDescription>
+          {t(
+            'Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.'
+          )}
+        </AlertDescription>
+        <AlertAction>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={props.onRetry}
+          >
+            {t('Retry')}
+          </Button>
+        </AlertAction>
+      </Alert>
+    )
+  }
+  if (props.isPending || !props.status?.configured) return null
+
+  const mismatched = props.status.mismatched_nodes
+  const unreported = props.status.unreported_nodes
+  if (mismatched.length === 0 && unreported.length === 0) return null
+
+  const showList = (label: string, nodes: string[]) => (
+    <div className='flex flex-wrap items-baseline gap-x-2 gap-y-0.5'>
+      <span className='font-medium'>{label}</span>
+      <span className='min-w-0 break-all'>{nodes.join(', ')}</span>
+    </div>
+  )
+
+  return (
+    <Alert variant='destructive'>
+      <AlertTriangle aria-hidden='true' />
+      <AlertTitle>{t('Instance secret-box keys need attention')}</AlertTitle>
+      <AlertDescription className='space-y-1.5'>
+        <p>
+          {t(
+            'Nodes encrypt account credentials with this master node\u2019s secret-box key. Restart a mismatched node with the same key or re-save its credentials.'
+          )}
+        </p>
+        {mismatched.length > 0 &&
+          showList(
+            t('Key mismatch ({{count}})', { count: mismatched.length }),
+            mismatched
+          )}
+        {unreported.length > 0 &&
+          showList(
+            t('Not reported ({{count}})', { count: unreported.length }),
+            unreported
+          )}
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 type SystemInstancesTableProps = {
+  canWrite: boolean
   instances: SystemInstance[]
   sync?: NodeSync
   deletingNodeName: string | null
@@ -504,10 +596,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
-                  <InstanceRotationControls
-                    nodeName={instance.node_name}
-                    rotation={instance.rotation}
-                  />
+                  {props.canWrite && (
+                    <InstanceRotationControls
+                      nodeName={instance.node_name}
+                      rotation={instance.rotation}
+                    />
+                  )}
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <span className='text-muted-foreground text-xs'>
@@ -533,7 +627,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
-                  {instance.status === 'stale' ? (
+                  {props.canWrite && instance.status === 'stale' ? (
                     <TooltipProvider delay={100}>
                       <Tooltip>
                         <TooltipTrigger
@@ -697,11 +791,13 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               <div className='mb-2 text-xs font-medium'>
                 {t('DNS rotation')}
               </div>
-              <InstanceRotationControls
-                nodeName={instance.node_name}
-                rotation={instance.rotation}
-                compact
-              />
+              {props.canWrite && (
+                <InstanceRotationControls
+                  nodeName={instance.node_name}
+                  rotation={instance.rotation}
+                  compact
+                />
+              )}
             </div>
             {instance.status === 'stale' && (
               <Button
@@ -732,6 +828,9 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
 export function SystemInstancesPanel() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
+  const canRead = hasPermission(user, 'instance', 'read')
+  const canWrite = hasPermission(user, 'instance', 'write')
   const mobile = useMediaQuery('(max-width: 639px)')
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
@@ -751,13 +850,24 @@ export function SystemInstancesPanel() {
       }
       return res.data
     },
-    enabled: visibility.visible,
+    enabled: visibility.visible && canRead,
     refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     retry: false,
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
-  const syncQuery = useNodeSync(undefined, visibility.visible)
+  const syncQuery = useNodeSync(undefined, visibility.visible && canRead)
+  const secretBoxQuery = useQuery({
+    queryKey: SECRET_BOX_QUERY_KEY,
+    queryFn: getSecretBoxStatus,
+    enabled: visibility.visible && canRead,
+    refetchIntervalInBackground: false,
+    staleTime: INSTANCE_POLL_INTERVAL_MS,
+    retry: false,
+    meta: { errorToast: false, handleInternalServerError: true },
+    refetchOnWindowFocus: true,
+    refetchInterval: INSTANCE_POLL_INTERVAL_MS,
+  })
 
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
@@ -895,6 +1005,7 @@ export function SystemInstancesPanel() {
     instancesContent = (
       <div className='p-4 sm:p-5'>
         <InstanceList
+          canWrite={canWrite}
           instances={visibleInstances}
           sync={syncQuery.data}
           deletingNodeName={deletingNodeName}
@@ -909,8 +1020,17 @@ export function SystemInstancesPanel() {
 
   return (
     <>
+      <SecretBoxStatusAlert
+        status={secretBoxQuery.data}
+        error={secretBoxQuery.isError ? secretBoxQuery.error : null}
+        isPending={secretBoxQuery.isPending}
+        onRetry={() => {
+          void secretBoxQuery.refetch()
+        }}
+      />
       <section
         ref={visibility.ref}
+        aria-busy={instancesQuery.isFetching}
         className='bg-card overflow-hidden rounded-lg border shadow-none'
       >
         <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
@@ -990,7 +1110,7 @@ export function SystemInstancesPanel() {
                 seconds: INSTANCE_POLL_INTERVAL_MS / 1000,
               })}
             </span>
-            {hasStaleInstances ? (
+            {hasStaleInstances && canWrite ? (
               <Button
                 type='button'
                 variant='destructive'
@@ -1023,6 +1143,7 @@ export function SystemInstancesPanel() {
               onClick={() => {
                 void instancesQuery.refetch()
                 void syncQuery.refetch()
+                void secretBoxQuery.refetch()
               }}
               disabled={instancesQuery.isFetching}
               aria-label={t('Refresh')}
@@ -1037,51 +1158,57 @@ export function SystemInstancesPanel() {
           </div>
         </div>
 
-        <div aria-busy={instancesQuery.isFetching}>{instancesContent}</div>
+        {instancesContent}
       </section>
 
-      <ConfirmDialog
-        open={deleteAllConfirmOpen}
-        onOpenChange={setDeleteAllConfirmOpen}
-        title={t('Delete stale instances')}
-        desc={t(
-          'Delete {{count}} stale instance records? Online instances will not be deleted.',
-          { count: staleInstances.length }
-        )}
-        destructive
-        isLoading={deleteStaleInstancesMutation.isPending}
-        confirmText={
-          deleteStaleInstancesMutation.isPending
-            ? t('Deleting...')
-            : t('Delete')
-        }
-        handleConfirm={() => deleteStaleInstancesMutation.mutate()}
-      />
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteAllConfirmOpen}
+          onOpenChange={setDeleteAllConfirmOpen}
+          title={t('Delete stale instances')}
+          desc={t(
+            'Delete {{count}} stale instance records? Online instances will not be deleted.',
+            { count: staleInstances.length }
+          )}
+          destructive
+          isLoading={deleteStaleInstancesMutation.isPending}
+          confirmText={
+            deleteStaleInstancesMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => deleteStaleInstancesMutation.mutate()}
+        />
+      )}
 
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
-        }}
-        title={t('Delete stale instance')}
-        desc={
-          deleteTarget
-            ? t(
-                'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
-                { name: getNodeName(deleteTarget) }
-              )
-            : ''
-        }
-        destructive
-        isLoading={deleteStaleInstanceMutation.isPending}
-        confirmText={
-          deleteStaleInstanceMutation.isPending ? t('Deleting...') : t('Delete')
-        }
-        handleConfirm={() => {
-          if (!deleteTarget) return
-          deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
-        }}
-      />
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null)
+          }}
+          title={t('Delete stale instance')}
+          desc={
+            deleteTarget
+              ? t(
+                  'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
+                  { name: getNodeName(deleteTarget) }
+                )
+              : ''
+          }
+          destructive
+          isLoading={deleteStaleInstanceMutation.isPending}
+          confirmText={
+            deleteStaleInstanceMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => {
+            if (!deleteTarget) return
+            deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
+          }}
+        />
+      )}
       {isRoot && (
         <NodeUpdateDialog
           open={updateDialogOpen}

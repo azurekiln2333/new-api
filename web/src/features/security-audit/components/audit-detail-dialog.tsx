@@ -32,7 +32,6 @@ import { RequestContentSection } from '@/features/usage-logs/components/dialogs/
 import { hasPermission } from '@/lib/admin-permissions'
 import dayjs from '@/lib/dayjs'
 import { formatTimestamp } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditDetail } from '../api'
@@ -58,8 +57,7 @@ export function AuditDetailDialog(props: {
   // Reading the linked raw request needs the log grant. An audit-only reader
   // still gets the audit row, so the flag is part of the request, not of the
   // permission check that decides whether this dialog opens at all.
-  const canReadRawRequest =
-    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const canReadRawRequest = hasPermission(user, 'log', 'read')
   const query = useQuery({
     queryKey: [
       'security-audit-detail',

@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatNumber, formatUseTime } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole, ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -116,11 +116,11 @@ export function CommonLogMobileRow<TData>(props: {
   // any payload a regular user can receive. Gating on the role keeps the badge
   // off even if such a payload were ever delivered.
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const adminInfo = role >= ROLE.ADMIN ? other?.admin_info : undefined
+  const adminInfo = isAdminRole(role) ? other?.admin_info : undefined
   const auditSummary = displayable ? summarizeLogAudit(adminInfo) : null
   const showAuditMarker =
     displayable &&
-    role >= ROLE.ADMIN &&
+    isAdminRole(role) &&
     (auditSummary != null || Boolean(other?.request_plugins?.length))
 
   // Operation logs carry rendered content instead of model/token metrics.

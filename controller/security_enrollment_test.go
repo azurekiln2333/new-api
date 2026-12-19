@@ -125,13 +125,19 @@ func setupSecurityEnrollmentTest(t *testing.T) (*model.User, service.AuthIdentit
 }
 
 func securityEnrollmentRequest(method, path, body, proof string, identity service.AuthIdentity, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	return securityEnrollmentRequestAsRole(method, path, body, proof, identity, common.RoleCommonUser, handler)
+}
+
+// securityEnrollmentRequestAsRole runs a handler with the given system role so
+// Root-only option writes can be exercised without a live router.
+func securityEnrollmentRequestAsRole(method, path, body, proof string, identity service.AuthIdentity, role int, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(response)
 	c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Request.Header.Set("X-Security-Proof", proof)
 	c.Set("id", identity.UserID)
-	c.Set("role", common.RoleCommonUser)
+	c.Set("role", role)
 	c.Set("session_id", identity.SessionID)
 	c.Set("auth_version", identity.UserAuthVersion)
 	c.Set("session_version", identity.SessionVersion)
@@ -850,7 +856,7 @@ func TestSecurityEnrollmentOperationContext(t *testing.T) {
 		{"admin binding neither", "admin.user.binding.clear", `{"user_id":7}`, service.ErrVerificationContextInvalid},
 		{"admin create administrator", "admin.user.create", `{"role":10}`, nil},
 		{"admin create common user", "admin.user.create", `{"role":1}`, service.ErrVerificationContextInvalid},
-		{"admin create unknown role", "admin.user.create", `{"role":50}`, service.ErrVerificationContextInvalid},
+		{"admin create unknown role", "admin.user.create", `{"role":200}`, service.ErrVerificationContextInvalid},
 		{"unknown scope", "user.email.change", `{}`, service.ErrProofScope},
 	} {
 		t.Run(test.name, func(t *testing.T) {

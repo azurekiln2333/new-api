@@ -1,0 +1,5 @@
+{"file":"web/AGENTS.md","reason":"Input component, accessibility, test and validation requirements"}
+{"file":".trellis/spec/frontend/model-selection.md","reason":"Source/authorization rules; model endpoint metadata is not function capability"}
+{"file":".trellis/spec/frontend/index.md","reason":"Applicable frontend contracts and reuse entry point"}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Reuse Alert and avoid duplicate model capability parsing"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace model capability API boundary and explicitly retain backend gap"}
