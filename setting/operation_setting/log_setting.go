@@ -20,9 +20,10 @@ const (
 	// Keep byte values exact in the web console as well as in Go.
 	MaxRequestContentCapacityBytes int64 = 9007199254740991
 	// DefaultRequestContentCapacityBytes caps retained raw request payloads at
-	// 2 GiB out of the box so high-volume gateways roll over oldest payloads
-	// automatically instead of filling disk. Setting 0 disables capacity eviction.
-	DefaultRequestContentCapacityBytes int64 = 2 << 30
+	// 2 GB (2,000,000,000 decimal bytes, matching the console GB unit) out of
+	// the box so high-volume gateways roll over oldest payloads automatically
+	// instead of filling disk. Setting 0 disables capacity eviction.
+	DefaultRequestContentCapacityBytes int64 = 2_000_000_000
 	MaxLogRetentionDays                      = 36500
 )
 
