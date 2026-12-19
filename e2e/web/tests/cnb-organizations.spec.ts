@@ -97,14 +97,16 @@ for (const width of [1440, 375]) {
         expect(currentToken.length).toBeGreaterThanOrEqual(32)
         expect(currentToken).not.toBe('synthetic-workspace-api-key')
 
-        // The proof binds the revision it was minted for. The UI rotation above
-        // moved the account to revision 2, so this call mints a fresh token at
-        // revision 2 and the receiving callback records revision 3.
+        // The proof binds the revision it was minted for. The account was created
+        // without a registration token, so it started at revision 0 and the UI
+        // rotation above moved it to revision 1. This call mints a fresh token at
+        // revision 1, its own rotation records revision 2, and the register
+        // callback below records revision 3.
         const staleProof = await securityProof(
           page,
           'rotate-registration-token',
           [accountId!],
-          '2'
+          '1'
         )
         const rotated = await apiRequest<{ registration_token: string; revision: string }>(
           page,
@@ -112,7 +114,7 @@ for (const width of [1440, 375]) {
           {
             method: 'POST',
             headers: { 'X-Security-Proof': staleProof },
-            data: { expected_revision: '2' },
+            data: { expected_revision: '1' },
           }
         )
         const nextToken = rotated.data?.registration_token ?? ''

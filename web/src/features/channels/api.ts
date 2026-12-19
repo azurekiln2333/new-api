@@ -43,11 +43,12 @@ import type {
   Channel,
   ChannelBalanceResponse,
   ChannelBudgetView,
+  ChannelConcurrencyEntry,
   ChannelOpsResponse,
   ChannelOptionsParams,
   ChannelOptionsResponse,
   ChannelTestResponse,
-  ChannelConcurrencyEntry,
+  ChannelUpstreamProtocol,
   ChannelUpdateRequest,
   ChannelUsageDetail,
   ChannelUsageSummary,
@@ -58,13 +59,13 @@ import type {
   GetChannelsParams,
   GetChannelsResponse,
   KeyModelMappingMode,
+  MultiKeyConfigurationResponse,
   MultiKeyDedupResult,
   MultiKeyManageParams,
   MultiKeyModelSelection,
   MultiKeyModelSyncResult,
   MultiKeyProtocolResponse,
   MultiKeyStatusResponse,
-  ChannelUpstreamProtocol,
   ResetChannelBudgetParams,
   SearchChannelsParams,
   SearchChannelsResponse,
@@ -685,6 +686,52 @@ export async function manageMultiKeys(
     '/api/channel/multi_key/manage',
     params,
     channelActionConfig({ singleUseAuthorization: write, signal })
+  )
+  return res.data
+}
+
+/**
+ * Save every editable field of one stable allocation in a single transaction.
+ * The server validates the locked row and returns the new row and list
+ * revisions; a validation failure reports `error_field` naming the input.
+ */
+export async function setMultiKeyConfiguration(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  expectedRevision: number
+  name?: string
+  remark?: string
+  reason?: string
+  secret?: string
+  upstreamProtocol?: ChannelUpstreamProtocol
+  maxConcurrentRequests?: number | null
+  models?: string[]
+  scopeMode?: 'all' | 'allowlist'
+}): Promise<MultiKeyConfigurationResponse> {
+  const body: MultiKeyManageParams = {
+    channel_id: params.channelId,
+    action: 'set_key_configuration',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    expected_revision: params.expectedRevision,
+    ...(params.name !== undefined ? { name: params.name } : {}),
+    ...(params.remark !== undefined ? { remark: params.remark } : {}),
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
+    ...(params.secret !== undefined ? { secret: params.secret } : {}),
+    ...(params.upstreamProtocol !== undefined
+      ? { upstream_protocol: params.upstreamProtocol }
+      : {}),
+    ...(params.maxConcurrentRequests !== undefined
+      ? { max_concurrent_requests: params.maxConcurrentRequests }
+      : {}),
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.scopeMode !== undefined ? { scope_mode: params.scopeMode } : {}),
+  }
+  const res = await api.post<MultiKeyConfigurationResponse>(
+    '/api/channel/multi_key/manage',
+    body,
+    channelActionConfig({ singleUseAuthorization: true })
   )
   return res.data
 }

@@ -274,6 +274,20 @@ describe('kiln homepage', () => {
     ).not.toBeNull()
   })
 
+  test('renders its fonts from the bundled stylesheet without external font requests', () => {
+    render(<Home />)
+
+    const markup = document.body.innerHTML
+    expect(markup).not.toContain('fonts.googleapis.com')
+    expect(markup).not.toContain('fonts.gstatic.com')
+    expect(
+      document.head.querySelector('link[href*="fonts.googleapis.com"]')
+    ).toBeNull()
+    expect(
+      document.head.querySelector('link[href*="fonts.gstatic.com"]')
+    ).toBeNull()
+  })
+
   test.each([
     { footer: 'default footer', footerHtml: '' },
     {

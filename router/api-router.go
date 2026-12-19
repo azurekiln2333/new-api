@@ -489,6 +489,10 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute := apiRouter.Group("/system-info", middleware.AdminAuth())
 		{
 			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/instances", authz.InstanceRead, controller.ListSystemInstances)
+			// The secret-box status exposes only node names, and the UI refresh loop
+			// polls it alongside the instance list, so it follows the instance read
+			// permission instead of a browser-session-only rule.
+			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/secret-box/status", authz.InstanceRead, middleware.DisableCache(), controller.GetSecretBoxStatus)
 			handlePermissionRoute(systemInfoRoute, http.MethodGet, "/cloudflare", authz.InstanceRead, middleware.DisableCache(), controller.GetInstanceDNS)
 			handlePermissionRoute(systemInfoRoute, http.MethodPut, "/cloudflare", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.UpdateInstanceDNS)
 			handlePermissionRoute(systemInfoRoute, http.MethodPost, "/cloudflare/test", authz.InstanceWrite, middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TestInstanceDNSConnection)
