@@ -24,8 +24,9 @@ import {
   waitFor,
 } from '@testing-library/react'
 import type { TFunction } from 'i18next'
-import { beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -33,7 +34,13 @@ import {
   EgressIdError,
   type EgressEndpoint,
   type EgressGroup,
+  createEgressGroup,
+  deleteEgressGroup,
+  getEgressEndpoints,
+  getEgressGroups,
   proofIds,
+  testEgressEndpoint,
+  updateEgressGroup,
 } from '../../egress-api'
 import {
   buildEgressRefOptions,
@@ -231,5 +238,241 @@ describe('catalog cache key', () => {
     await waitFor(() => expect(result.current).toBeNull())
     signIn(100, null)
     await waitFor(() => expect(result.current).toBeNull())
+  })
+})
+
+describe('egress wire contract', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('GET routes, query fields and envelope data match the fixed contract', async () => {
+    const get = vi.spyOn(api, 'get')
+    get
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            items: [endpoint],
+            total: 1,
+            page: 2,
+            page_size: 100,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            items: [group],
+            total: 1,
+            page: 1,
+            page_size: 100,
+          },
+        },
+      })
+    const signal = new AbortController().signal
+    await expect(
+      getEgressEndpoints(
+        {
+          p: 2,
+          page_size: 100,
+          kind: 'cluster_node',
+          group_id: '7',
+          keyword: 'hk',
+        },
+        signal
+      )
+    ).resolves.toEqual({
+      items: [endpoint],
+      total: 1,
+      page: 2,
+      page_size: 100,
+    })
+    expect(get).toHaveBeenNthCalledWith(1, '/api/proxy/egress/endpoints', {
+      params: {
+        p: 2,
+        page_size: 100,
+        kind: 'cluster_node',
+        group_id: '7',
+        keyword: 'hk',
+      },
+      signal,
+      disableDuplicate: true,
+    })
+    await expect(
+      getEgressGroups({ p: 1, page_size: 100 }, signal)
+    ).resolves.toEqual({ items: [group], total: 1, page: 1, page_size: 100 })
+    expect(get).toHaveBeenNthCalledWith(2, '/api/proxy/egress/groups', {
+      params: { p: 1, page_size: 100 },
+      signal,
+      disableDuplicate: true,
+    })
+  })
+
+  test('POST /groups sends the create proof contract', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: group },
+    })
+    const signal = new AbortController().signal
+    await expect(
+      createEgressGroup(
+        {
+          name: 'Hong Kong',
+          description: 'HK nodes',
+          enabled: true,
+          endpoint_ids: ['12'],
+        },
+        'proof-create',
+        signal
+      )
+    ).resolves.toEqual(group)
+    expect(post).toHaveBeenCalledWith(
+      '/api/proxy/egress/groups',
+      {
+        name: 'Hong Kong',
+        description: 'HK nodes',
+        enabled: true,
+        endpoint_ids: ['12'],
+      },
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-create' },
+      }
+    )
+  })
+
+  test('PUT /groups/:id sends body fields plus expected_revision', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true, data: { ...group, revision: 4 } },
+    })
+    const signal = new AbortController().signal
+    await expect(
+      updateEgressGroup(
+        '7',
+        3,
+        {
+          name: 'Hong Kong',
+          description: 'HK nodes',
+          enabled: false,
+          endpoint_ids: ['12'],
+        },
+        'proof-update',
+        signal
+      )
+    ).resolves.toEqual({ ...group, revision: 4 })
+    expect(put).toHaveBeenCalledWith(
+      '/api/proxy/egress/groups/7',
+      {
+        name: 'Hong Kong',
+        description: 'HK nodes',
+        enabled: false,
+        endpoint_ids: ['12'],
+        expected_revision: 3,
+      },
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-update' },
+      }
+    )
+  })
+
+  test('DELETE /groups/:id sends expected_revision as a query and requires deleted=true', async () => {
+    const del = vi.spyOn(api, 'delete')
+    del
+      .mockResolvedValueOnce({
+        data: { success: true, data: { deleted: true } },
+      })
+      .mockResolvedValueOnce({
+        data: { success: true, data: { deleted: false } },
+      })
+    const signal = new AbortController().signal
+    await expect(
+      deleteEgressGroup('7', 3, 'proof-delete', signal)
+    ).resolves.toBeUndefined()
+    expect(del).toHaveBeenNthCalledWith(
+      1,
+      '/api/proxy/egress/groups/7?expected_revision=3',
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-delete' },
+      }
+    )
+    await expect(
+      deleteEgressGroup('7', 3, 'proof-delete', signal)
+    ).rejects.toThrow()
+  })
+
+  test('a partial update omits untouched fields so the server keeps them', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true, data: group },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          eligible: false,
+          latency_ms: null,
+          checked_at: null,
+          unavailable_reason: 'disabled',
+        },
+      },
+    })
+    const signal = new AbortController().signal
+    await updateEgressGroup('7', 3, {}, 'proof-update', signal)
+    expect(put).toHaveBeenCalledWith(
+      '/api/proxy/egress/groups/7',
+      { expected_revision: 3 },
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-update' },
+      }
+    )
+    await testEgressEndpoint('12', 'proof-test', signal)
+    expect(post).toHaveBeenCalledWith(
+      '/api/proxy/egress/endpoints/12/test',
+      undefined,
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-test' },
+      }
+    )
+  })
+
+  test('POST /endpoints/:id/test sends an empty body and returns probe fields', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          eligible: true,
+          latency_ms: 23,
+          checked_at: 1700000000,
+          unavailable_reason: '',
+        },
+      },
+    })
+    const signal = new AbortController().signal
+    await expect(
+      testEgressEndpoint('12', 'proof-test', signal)
+    ).resolves.toEqual({
+      eligible: true,
+      latency_ms: 23,
+      checked_at: 1700000000,
+      unavailable_reason: '',
+    })
+    expect(post).toHaveBeenCalledWith(
+      '/api/proxy/egress/endpoints/12/test',
+      undefined,
+      {
+        signal,
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'proof-test' },
+      }
+    )
   })
 })
