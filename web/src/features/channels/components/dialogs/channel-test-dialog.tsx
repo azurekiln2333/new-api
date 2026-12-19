@@ -292,14 +292,17 @@ function getKeyDisabledReason(key: KeyStatus) {
   return key.status === 1 ? undefined : key.reason
 }
 
-// Keeps the key option identifiable without revealing the key: its position, the
-// masked preview the server already returns, and its current status.
+// Keeps the key option identifiable without revealing the key. An operator
+// name or note identifies the allocation better than the masked preview, so it
+// wins when present; the position and status stay visible either way.
 function keyMenuLabel(
   key: KeyStatus,
   t: (key: string, options?: Record<string, unknown>) => string
 ) {
   const status = key.status === 1 ? t('Enabled') : t('Disabled')
-  return `${key.index + 1} · ${key.key_preview || '-'} · ${status}`
+  const identity =
+    key.name?.trim() || key.remark?.trim() || key.key_preview || '-'
+  return `${key.index + 1} · ${identity} · ${status}`
 }
 
 type TestDetailsState = {
@@ -412,6 +415,10 @@ function ChannelTestDialogContent({
   // list.
   const [keyPage, setKeyPage] = useState(1)
   const [selectedKeyPage, setSelectedKeyPage] = useState(1)
+  // Off hides disabled allocations from the picker, so a whole page of
+  // disabled keys cannot crowd out the testable ones. The dialog only opens for
+  // operators, who cannot test a disabled Key anyway.
+  const [showDisabledKeys, setShowDisabledKeys] = useState(true)
   const [loadedKeyPages, setLoadedKeyPages] = useState<
     Record<number, KeyStatus[]>
   >({})
@@ -477,7 +484,8 @@ function ChannelTestDialogContent({
       ? channelsQueryKeys.multiKeyStatusPage(
           currentChannelId,
           keyPage,
-          KEY_PAGE_SIZE
+          KEY_PAGE_SIZE,
+          showDisabledKeys
         )
       : channelsQueryKeys.multiKeyStatus(currentChannelId),
     queryFn: async ({ signal }) =>
@@ -488,7 +496,7 @@ function ChannelTestDialogContent({
           isMultiKeyChannel
             ? KEY_PAGE_SIZE
             : Math.max(1, currentRow.channel_info.multi_key_size),
-          undefined,
+          isMultiKeyChannel && !showDisabledKeys ? 1 : undefined,
           signal
         )
       ),
@@ -497,15 +505,15 @@ function ChannelTestDialogContent({
       (isMultiKeyChannel || supportsChannelUpstreamPool(currentRow.type)),
     staleTime: 30_000,
   })
-  const channelKeys = useMemo(
-    () => keyStatusQuery.data?.data?.keys ?? [],
-    [keyStatusQuery.data]
-  )
+  const channelKeys = useMemo(() => {
+    const keys = keyStatusQuery.data?.data?.keys ?? []
+    if (showDisabledKeys) return keys
+    return keys.filter((key) => key.status === 1)
+  }, [keyStatusQuery.data, showDisabledKeys])
   useEffect(() => {
     if (!isMultiKeyChannel || !keyStatusQuery.data?.data) return
-    const keys = keyStatusQuery.data.data.keys ?? []
-    setLoadedKeyPages((previous) => ({ ...previous, [keyPage]: keys }))
-  }, [isMultiKeyChannel, keyPage, keyStatusQuery.data])
+    setLoadedKeyPages((previous) => ({ ...previous, [keyPage]: channelKeys }))
+  }, [isMultiKeyChannel, keyPage, keyStatusQuery.data?.data, channelKeys])
   const keyTotalCount =
     keyStatusQuery.data?.data?.total ?? currentRow.channel_info.multi_key_size
   const keyTotalPages = isMultiKeyChannel
@@ -848,6 +856,18 @@ function ChannelTestDialogContent({
     },
     [keyPage, keyTotalPages]
   )
+
+  const handleShowDisabledKeysChange = useCallback((checked: boolean) => {
+    setShowDisabledKeys(checked)
+    // Another filtered list starts at its first page; keeping a page number
+    // from the unfiltered list can point past its end.
+    setLoadedKeyPages({})
+    setKeyPage(1)
+    setSelectedKeyPage(1)
+    setSelectedTestKey((current) =>
+      !checked && current && current.status !== 1 ? null : current
+    )
+  }, [])
 
   const handleSearchTermChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -1648,7 +1668,7 @@ function ChannelTestDialogContent({
               )}
             </p>
           )}
-          <div className='flex shrink-0 items-center gap-2'>
+          <div className='flex shrink-0 flex-wrap items-center gap-2'>
             {isMultiKeyChannel && (
               <div className='min-w-0 flex-1'>
                 <Label htmlFor='test-key' className='sr-only'>
@@ -1663,6 +1683,17 @@ function ChannelTestDialogContent({
                   className='w-full min-w-0'
                   placeholder={t('Auto (by tested model)')}
                 />
+                <div className='mt-1 flex items-center gap-2'>
+                  <Switch
+                    id='show-disabled-keys'
+                    checked={showDisabledKeys}
+                    disabled={isAnyTesting}
+                    onCheckedChange={handleShowDisabledKeysChange}
+                  />
+                  <Label htmlFor='show-disabled-keys' className='text-xs'>
+                    {t('Show disabled keys')}
+                  </Label>
+                </div>
                 {keyTotalPages > 1 && (
                   <nav
                     aria-label={t('Page')}

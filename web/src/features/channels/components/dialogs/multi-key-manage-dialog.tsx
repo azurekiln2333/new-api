@@ -1633,8 +1633,8 @@ export function MultiKeyManageDialog({
           ? undefined
           : `${t('Key ID')}: ${keyEditor?.keyStatus.id || '-'}`
       }
-      contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
-      bodyClassName='flex h-full min-h-0 flex-col'
+      contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 w-[min(96vw,56rem)] min-w-0 overflow-hidden sm:max-w-[min(96vw,56rem)] [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
+      bodyClassName='flex h-full min-h-0 min-w-0 flex-col'
     >
       <div
         ref={keyEditorPaneRef}
@@ -1643,7 +1643,7 @@ export function MultiKeyManageDialog({
         className={
           showModelMapping && !modelsEditor
             ? 'hidden'
-            : 'flex h-full min-h-0 flex-col overflow-y-auto outline-none'
+            : 'flex h-full min-h-0 w-full min-w-0 flex-col overflow-x-hidden overflow-y-auto outline-none'
         }
       >
         {keyEditor && (
@@ -2214,8 +2214,8 @@ export function MultiKeyManageDialog({
               if (!next && open) bodyRef.current?.focus()
             }}
             title={showModelMapping ? t('Model Mapping') : t('Allowed Models')}
-            contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
-            bodyClassName='flex h-full min-h-0 flex-col'
+            contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 w-[min(96vw,56rem)] min-w-0 overflow-hidden sm:max-w-[min(96vw,56rem)] [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
+            bodyClassName='flex h-full min-h-0 min-w-0 flex-col'
           >
             <div
               ref={modelsPaneRef}
@@ -2224,7 +2224,7 @@ export function MultiKeyManageDialog({
               className={
                 showModelMapping
                   ? 'hidden'
-                  : 'flex h-full min-h-0 flex-col outline-none'
+                  : 'flex h-full min-h-0 w-full min-w-0 flex-col overflow-x-hidden outline-none'
               }
             >
               {modelsEditor && currentRow && (

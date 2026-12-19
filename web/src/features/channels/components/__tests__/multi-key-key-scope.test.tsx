@@ -3404,3 +3404,112 @@ test('a failed Apply keeps the sync dialog open with the error and the chosen mo
   ).toHaveLength(1)
   expect(error).not.toHaveBeenCalled()
 })
+test.each(['all', 'allowlist'] as const)(
+  'Replace all overwrites the %s Key list with the upstream models and drops models the upstream removed',
+  async (scope) => {
+    const onSave = vi.fn()
+    const initialModels = scope === 'all' ? [] : ['saved-only', 'upstream-kept']
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          key_entry_id: '1001',
+          rev: 3,
+          models: ['upstream-kept', 'upstream-new'],
+        },
+      },
+    })
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MultiKeyModelsEditor
+          channelId={7}
+          keyIndex={0}
+          keyEntryId='1001'
+          expectedRev={3}
+          initialScopeMode={scope}
+          initialModels={initialModels}
+          channelModels={['channel-only']}
+          isSaving={false}
+          onCancel={vi.fn()}
+          onConflict={vi.fn()}
+          onSave={onSave}
+        />
+      </I18nextProvider>
+    )
+    const user = userEvent.setup()
+    const chips = () =>
+      [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+        (chip) => chip.textContent
+      )
+    await user.click(
+      screen.getByRole('button', { name: 'Fetch from upstream' })
+    )
+    const mode = await screen.findByRole('group', {
+      name: 'Apply fetched models',
+    })
+    const appendMode = within(mode).getByRole('button', {
+      name: 'Append to list',
+    })
+    const replaceMode = within(mode).getByRole('button', {
+      name: 'Replace all',
+    })
+    expect(appendMode).toHaveAttribute('aria-pressed', 'true')
+    expect(chips()).toEqual(initialModels)
+    await user.click(replaceMode)
+    // The fetched models that were not in the Key are added; the saved models
+    // the upstream no longer serves are dropped.
+    await user.click(
+      screen.getByRole('button', { name: 'Replace with selected' })
+    )
+    expect(chips()).toEqual(['upstream-kept', 'upstream-new'])
+    expect(screen.getByRole('switch', { name: 'All models' })).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(
+      ['upstream-kept', 'upstream-new'],
+      'allowlist'
+    )
+  }
+)
+
+test('Replace all keeps only the models the upstream still serves', async () => {
+  const onSave = vi.fn()
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { key_entry_id: '1001', rev: 3, models: ['alpha'] },
+    },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <MultiKeyModelsEditor
+        channelId={7}
+        keyIndex={0}
+        keyEntryId='1001'
+        expectedRev={3}
+        initialScopeMode='allowlist'
+        initialModels={['alpha', 'deleted-upstream']}
+        channelModels={[]}
+        isSaving={false}
+        onCancel={vi.fn()}
+        onConflict={vi.fn()}
+        onSave={onSave}
+      />
+    </I18nextProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Fetch from upstream' }))
+  const mode = await screen.findByRole('group', {
+    name: 'Apply fetched models',
+  })
+  await user.click(within(mode).getByRole('button', { name: 'Replace all' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Replace with selected' })
+  )
+  expect(
+    [...document.querySelectorAll('[data-slot="combobox-chip"]')].map(
+      (chip) => chip.textContent
+    )
+  ).toEqual(['alpha'])
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(['alpha'], 'allowlist')
+})

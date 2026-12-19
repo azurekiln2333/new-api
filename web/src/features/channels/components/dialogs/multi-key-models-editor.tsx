@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { handleServerError } from '@/lib/handle-server-error'
 import { compareModelOptions } from '@/lib/model-options'
 
@@ -79,6 +80,9 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
     models: string[]
   } | null>(null)
   const [isFetching, setIsFetching] = useState(false)
+  // Picked models from the latest fetched list; applying either appends them
+  // to the current list or replaces the whole list with them.
+  const [applyMode, setApplyMode] = useState<'append' | 'replace'>('append')
   const discoveryRequest = useRef(0)
   const { onInvalidChange, onDraftChange } = props
 
@@ -97,6 +101,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
       discoveryRequest.current += 1
     }
   }, [props.channelId, props.keyEntryId, props.keyIndex, props.expectedRev])
+
+  useLayoutEffect(() => {
+    // Each discovery result starts with every fetched model picked and the
+    // append action selected. A refetch keeps the same length but is a new
+    // list, so reset both with it.
+    if (!candidates) return
+    setApplyMode('append')
+  }, [candidates])
 
   useLayoutEffect(() => {
     onInvalidChange?.(modelListInvalid)
@@ -184,9 +196,22 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   const requestModels = new Set(extractMappingSourceModels(effectiveMapping))
   const scopeModels = allModels ? props.channelModels : models
   const selectedModels = new Set([...scopeModels, ...models])
+  // Applying a replacement keeps the draft models the upstream still serves,
+  // plus the upstream models the operator added, so a deleted model leaves.
+  const replacementModels = candidates
+    ? [
+        ...models.filter((model) => candidates.models.includes(model)),
+        ...candidates.models.filter((model) => !models.includes(model)),
+      ]
+    : []
   const hasCandidateAdditions =
     !!candidates?.models.length &&
-    (allModels || candidates.models.some((model) => !models.includes(model)))
+    candidates.models.some((model) => !models.includes(model))
+  const hasCandidateReplacement =
+    !!candidates?.models.length &&
+    replacementModels.length > 0 &&
+    (replacementModels.length !== models.length ||
+      replacementModels.some((model, index) => models[index] !== model))
   const missingMappingModels =
     resolvedMapping && validateModelMappingJson(resolvedMapping).valid
       ? findMissingModelsInMapping(effectiveMapping, [...selectedModels])
@@ -204,8 +229,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
   )
 
   return (
-    <div className='flex h-full min-h-0 flex-col gap-2 rounded-md border p-3'>
-      <div className='flex shrink-0 flex-wrap items-center justify-between gap-2'>
+    <div className='flex h-full min-h-0 w-full min-w-0 flex-col gap-2 rounded-md border p-3'>
+      <div className='flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2'>
         <p className='text-sm font-medium'>
           {t('Allowed Models')} #{props.keyEntryId ?? (props.keyIndex ?? 0) + 1}
         </p>
@@ -241,16 +266,14 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             size='sm'
             disabled={props.isSaving || isFetching}
             onClick={() => {
-              setCandidates({
-                source: 'channel',
-                models: [
-                  ...new Set(
-                    props.channelModels
-                      .map((model) => model.trim())
-                      .filter(Boolean)
-                  ),
-                ],
-              })
+              const channelCandidates = [
+                ...new Set(
+                  props.channelModels
+                    .map((model) => model.trim())
+                    .filter(Boolean)
+                ),
+              ]
+              setCandidates({ source: 'channel', models: channelCandidates })
             }}
           >
             {t('Fetch from channel')}
@@ -335,8 +358,8 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
         </div>
       </div>
 
-      <ScrollArea className='min-h-0 flex-1'>
-        <div className='space-y-3 pr-3'>
+      <ScrollArea className='min-h-0 min-w-0 flex-1 overflow-x-hidden [&_[data-slot=scroll-area-viewport]]:overflow-x-hidden'>
+        <div className='min-w-0 space-y-3 pr-3'>
           <div className='flex items-center gap-2'>
             <Switch
               id='allocation-all-models'
@@ -377,19 +400,121 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
           />
 
           {candidates && !isFetching && (
-            <div className='space-y-1 text-xs'>
+            <div className='min-w-0 space-y-1 text-xs'>
               {candidates.models.length > 0 && (
-                <div>
-                  <div className='mb-1 flex flex-wrap items-center justify-between gap-2'>
-                    <p className='text-muted-foreground'>
+                <div className='min-w-0 space-y-1'>
+                  <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
+                    <p className='text-muted-foreground min-w-0'>
                       {candidates.source === 'upstream'
                         ? t('Models this key serves upstream:')
                         : t('Channel models')}
                     </p>
+                    <ToggleGroup
+                      aria-label={t('Apply fetched models')}
+                      className='max-w-full'
+                      size='sm'
+                      variant='outline'
+                      value={[applyMode]}
+                      onValueChange={(value) => {
+                        const next = value[0]
+                        if (next === 'append' || next === 'replace') {
+                          setApplyMode(next)
+                        }
+                      }}
+                    >
+                      <ToggleGroupItem
+                        className='min-w-0 text-xs'
+                        value='append'
+                        disabled={
+                          props.isSaving || isFetching || !hasCandidateAdditions
+                        }
+                      >
+                        {t('Append to list')}
+                      </ToggleGroupItem>
+                      <ToggleGroupItem
+                        className='min-w-0 text-xs'
+                        value='replace'
+                        disabled={
+                          props.isSaving ||
+                          isFetching ||
+                          !hasCandidateReplacement
+                        }
+                      >
+                        {t('Replace all')}
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                  </div>
+                  <p className='text-muted-foreground min-w-0 text-xs'>
+                    {applyMode === 'replace'
+                      ? t(
+                          'Replaces the whole list with the models the upstream still serves.'
+                        )
+                      : t(
+                          'Adds the upstream models to the current model list.'
+                        )}
+                  </p>
+                  <div className='flex flex-wrap gap-1'>
+                    {candidates.models.map((model) => {
+                      const isSelected = models.includes(model)
+                      return (
+                        <Button
+                          key={model}
+                          type='button'
+                          variant={
+                            !allModels && isSelected ? 'secondary' : 'outline'
+                          }
+                          size='sm'
+                          className='h-6 max-w-full min-w-0'
+                          aria-pressed={!allModels && isSelected}
+                          disabled={props.isSaving}
+                          onClick={() => {
+                            setAllModels(false)
+                            setModels((current) => {
+                              if (!allModels && current.includes(model)) {
+                                return current.filter((name) => name !== model)
+                              }
+                              return current.includes(model)
+                                ? current
+                                : [...current, model]
+                            })
+                          }}
+                        >
+                          {model}
+                        </Button>
+                      )
+                    })}
+                  </div>
+                  {applyMode === 'replace' ? (
                     <Button
                       type='button'
                       variant='outline'
                       size='sm'
+                      className='max-w-full min-w-0 whitespace-normal'
+                      disabled={
+                        props.isSaving || isFetching || !hasCandidateReplacement
+                      }
+                      onClick={() => {
+                        if (
+                          props.isSaving ||
+                          isFetching ||
+                          !candidates.models.length
+                        ) {
+                          return
+                        }
+                        // Keep only the models the upstream still serves.
+                        setModels(replacementModels)
+
+                        setAllModels(false)
+                      }}
+                    >
+                      {t('Replace with selected')}
+                    </Button>
+                  ) : (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      className='max-w-full min-w-0 whitespace-normal'
                       disabled={
                         props.isSaving || isFetching || !hasCandidateAdditions
                       }
@@ -409,37 +534,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
                     >
                       {t('Add all')}
                     </Button>
-                  </div>
-                  <div className='flex flex-wrap gap-1'>
-                    {candidates.models.map((model) => (
-                      <Button
-                        key={model}
-                        type='button'
-                        variant={
-                          !allModels && models.includes(model)
-                            ? 'secondary'
-                            : 'outline'
-                        }
-                        size='sm'
-                        className='h-6'
-                        aria-pressed={!allModels && models.includes(model)}
-                        disabled={props.isSaving}
-                        onClick={() => {
-                          setAllModels(false)
-                          setModels((current) => {
-                            if (!allModels && current.includes(model)) {
-                              return current.filter((name) => name !== model)
-                            }
-                            return current.includes(model)
-                              ? current
-                              : [...current, model]
-                          })
-                        }}
-                      >
-                        {model}
-                      </Button>
-                    ))}
-                  </div>
+                  )}
                 </div>
               )}
               {candidates.models.length === 0 && (
@@ -452,7 +547,7 @@ export function MultiKeyModelsEditor(props: MultiKeyModelsEditorProps) {
             </div>
           )}
 
-          <p className='text-muted-foreground text-xs'>
+          <p className='text-muted-foreground min-w-0 text-xs break-words'>
             {allModels
               ? t('This key can use every channel model.')
               : t(
