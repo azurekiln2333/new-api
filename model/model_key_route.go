@@ -774,6 +774,25 @@ func SaveModelKeyRouteSettings(modelName, group, revision string, entryID int64,
 	})
 }
 
+// SaveModelKeyRouteSettingsBatch stores the same priority/weight overrides for
+// every stable allocation named in entryIDs, atomically under one revision.
+func SaveModelKeyRouteSettingsBatch(modelName, group, revision string, entryIDs []int64, priority *int64, weight *uint) (ModelKeyRouteOrder, error) {
+	if len(entryIDs) == 0 || !validKeyRoutingValues(priority, weight) {
+		return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+	}
+	settings := make(map[int64]modelKeyRouteSettingsChange, len(entryIDs))
+	for _, entryID := range entryIDs {
+		if entryID <= 0 {
+			return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+		}
+		if _, exists := settings[entryID]; exists {
+			return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+		}
+		settings[entryID] = modelKeyRouteSettingsChange{Priority: cloneInt64Pointer(priority), Weight: cloneUintPointer(weight)}
+	}
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, false, settings)
+}
+
 func ResetModelKeyRouteOrder(modelName, group, revision string) (ModelKeyRouteOrder, error) {
 	return mutateModelKeyRouteOrder(modelName, group, revision, nil, true, nil)
 }
