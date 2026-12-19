@@ -823,6 +823,49 @@ function renderModelsPage(
       }
       throw new Error(`Unexpected Key action ${request.action}`)
     }
+    if (url === '/api/channel/model_key_route/settings/batch') {
+      if (options.failKeySettings) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      const request = body as {
+        model: string
+        group: string
+        revision: string
+        entry_ids: string[]
+        priority: number | null
+        weight: number | null
+      }
+      if (request.revision !== serverOrder.revision) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      serverOrder = {
+        ...serverOrder,
+        revision: `${request.revision}-batch`,
+        items: serverOrder.items.map((item) =>
+          request.entry_ids.includes(item.entry_id)
+            ? {
+                ...item,
+                priority_override: request.priority,
+                weight_override: request.weight,
+                effective_priority:
+                  request.priority ?? item.entry_priority ?? 0,
+                effective_weight: request.weight ?? item.entry_weight ?? 1,
+              }
+            : item
+        ),
+      }
+      return { data: { success: true, data: serverOrder } }
+    }
     if (url === '/api/channel/model_key_route/settings') {
       if (options.failKeySettings) {
         return {
@@ -2842,8 +2885,8 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
   let editor = await screen.findByRole('dialog', {
     name: 'Edit Model Key routing',
   })
-  let priority = within(editor).getByRole('textbox', { name: 'Model priority' })
-  let weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  let priority = within(editor).getByRole('textbox', { name: 'Key priority' })
+  let weight = within(editor).getByRole('textbox', { name: 'Key weight' })
   expect(priority).toHaveValue('5')
   expect(weight).toHaveValue('2')
   await user.clear(priority)
@@ -2860,8 +2903,8 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
     within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
   )
   editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
-  priority = within(editor).getByRole('textbox', { name: 'Model priority' })
-  weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  priority = within(editor).getByRole('textbox', { name: 'Key priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Key weight' })
   await user.clear(priority)
   await user.type(priority, '0')
   await user.clear(weight)
@@ -2916,8 +2959,8 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
     within(row).getByRole('button', { name: 'Edit routing for Key Primary' })
   )
   editor = await screen.findByRole('dialog', { name: 'Edit Model Key routing' })
-  priority = within(editor).getByRole('textbox', { name: 'Model priority' })
-  weight = within(editor).getByRole('textbox', { name: 'Model weight' })
+  priority = within(editor).getByRole('textbox', { name: 'Key priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Key weight' })
   await user.clear(priority)
   await user.clear(weight)
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
@@ -2930,6 +2973,219 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
         revision: 'alpha-default-v2',
         entry_id: '9007199254740993',
         priority: null,
+        weight: null,
+      },
+      expect.anything()
+    )
+  )
+})
+
+test('the card weight input saves the effective weight on blur and Enter without opening the channel editor', async () => {
+  const user = userEvent.setup()
+  const { post } = renderModelsPage()
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const row = within(list).getAllByRole('listitem')[0] as HTMLElement
+  const weight = within(row).getByRole('spinbutton', {
+    name: 'Weight for Key Primary',
+  })
+  expect(weight).toHaveValue(1)
+  await user.clear(weight)
+  await user.type(weight, '4')
+  await user.tab()
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/settings/batch',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: ['9007199254740993'],
+        priority: null,
+        weight: 4,
+      },
+      expect.anything()
+    )
+  )
+  // The empty intermediate state must stay editable, then Enter commits.
+  await waitFor(() =>
+    expect(
+      within(row).getByRole('spinbutton', { name: 'Weight for Key Primary' })
+    ).toHaveValue(4)
+  )
+  const refreshed = within(row).getByRole('spinbutton', {
+    name: 'Weight for Key Primary',
+  })
+  await user.clear(refreshed)
+  await user.type(refreshed, '0')
+  await user.keyboard('{Enter}')
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/model_key_route/settings/batch',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1-batch',
+        entry_ids: ['9007199254740993'],
+        priority: null,
+        weight: 0,
+      },
+      expect.anything()
+    )
+  )
+  expect(
+    screen.queryByRole('dialog', { name: 'Edit Model Key routing' })
+  ).not.toBeInTheDocument()
+})
+
+test('selecting Keys exposes one bulk priority toolbar and applies the shared priority', async () => {
+  const user = userEvent.setup()
+  const { post } = renderModelsPage()
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  const [first, second] = within(list).getAllByRole('listitem')
+  await user.click(
+    within(first as HTMLElement).getByRole('checkbox', {
+      name: 'Select Key Primary',
+    })
+  )
+  const toolbar = screen.getByRole('toolbar', { name: 'Selected Keys' })
+  expect(within(toolbar).getByText('1 selected')).toBeVisible()
+  await user.click(
+    within(second as HTMLElement).getByRole('checkbox', {
+      name: 'Select Key Backup',
+    })
+  )
+  expect(within(toolbar).getByText('2 selected')).toBeVisible()
+  const priority = within(toolbar).getByRole('spinbutton', {
+    name: 'Batch priority',
+  })
+  await user.type(priority, '7')
+  await user.click(
+    within(toolbar).getByRole('button', { name: 'Set same priority' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/settings/batch',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: ['9007199254740993', '9007199254740995'],
+        priority: 7,
+        weight: null,
+      },
+      expect.anything()
+    )
+  )
+  // Both Keys must now render in the same visible tier.
+  await waitFor(() =>
+    expect(
+      within(list)
+        .getAllByText('7')
+        .some((node) => node.hasAttribute('data-key-route-tier'))
+    ).toBe(true)
+  )
+  await user.click(within(toolbar).getByRole('button', { name: 'Select all' }))
+  expect(
+    within(toolbar).getByRole('button', { name: 'Select all' })
+  ).toBeDisabled()
+  await user.click(
+    within(toolbar).getByRole('button', { name: 'Clear selection' })
+  )
+  expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+})
+
+test('dragging a Key into a lower tier saves the order and the matching priority', async () => {
+  const user = userEvent.setup()
+  const high: ModelKeyRouteItem = {
+    ...firstKey,
+    priority_override: 20,
+    effective_priority: 20,
+  }
+  const low: ModelKeyRouteItem = {
+    ...secondKey,
+    priority_override: 10,
+    effective_priority: 10,
+  }
+  const { post } = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [high, low],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  class KeyRoutePointerEvent extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: PointerEventInit) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 1
+    }
+  }
+  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+  for (const method of [
+    'setPointerCapture',
+    'releasePointerCapture',
+    'hasPointerCapture',
+  ]) {
+    Object.defineProperty(list, method, {
+      configurable: true,
+      value: () => false,
+    })
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(
+        this
+      )
+      return index < 0
+        ? new DOMRect(0, 0, 1000, 500)
+        : new DOMRect(index * 240, 100, 200, 100)
+    }
+  )
+  const handle = within(list).getByRole('button', {
+    name: 'Reorder Key Primary',
+  })
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 100,
+    clientY: 150,
+  })
+  // Drop after the lower tier: the dragged Key must outrank nothing and lose.
+  fireEvent.pointerMove(list, { pointerId: 1, clientX: 340, clientY: 150 })
+  fireEvent.pointerUp(list, { pointerId: 1, clientX: 340, clientY: 150 })
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: ['9007199254740995', '9007199254740993'],
+      },
+      expect.anything()
+    )
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/settings',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v2',
+        entry_id: '9007199254740993',
+        priority: 0,
         weight: null,
       },
       expect.anything()
