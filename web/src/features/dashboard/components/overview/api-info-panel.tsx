@@ -238,10 +238,10 @@ export function ApiInfoPanel() {
         empty={!list.length}
         emptyMessage={t('No API routes configured')}
         height='h-72'
-        contentClassName='p-0'
+        contentClassName='p-0 sm:p-0'
       >
         <ScrollArea className='h-72'>
-          <div className='grid grid-cols-1 items-start gap-3 p-4 sm:p-5 @xl/api-info:grid-cols-2 @4xl/api-info:grid-cols-3'>
+          <div className='grid grid-cols-1 items-start gap-2.5 p-3 @xl/api-info:grid-cols-2 @4xl/api-info:grid-cols-3'>
             {groups.map((group) => (
               <ApiInfoItemComponent
                 key={group.key}

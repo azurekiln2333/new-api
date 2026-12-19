@@ -16,10 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { NoticeSection } from '../maintenance/notice-section'
 import type { ContentSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
-import { AnnouncementsSection } from './announcements-section'
+import { AnnouncementsTabs } from './announcements-tabs'
 import { ApiInfoSection } from './api-info-section'
 import { ChatSettingsSection } from './chat-settings-section'
 import { DashboardSection } from './dashboard-section'
@@ -58,14 +57,11 @@ const CONTENT_SECTIONS = [
     id: 'announcements',
     titleKey: 'Announcements',
     build: (settings: ContentSettings) => (
-      <div className='space-y-8'>
-        <NoticeSection defaultValue={settings.Notice} showTitle />
-        <AnnouncementsSection
-          enabled={settings['console_setting.announcements_enabled']}
-          data={settings['console_setting.announcements']}
-          showTitle
-        />
-      </div>
+      <AnnouncementsTabs
+        notice={settings.Notice}
+        announcementsEnabled={settings['console_setting.announcements_enabled']}
+        announcementsData={settings['console_setting.announcements']}
+      />
     ),
   },
   {
