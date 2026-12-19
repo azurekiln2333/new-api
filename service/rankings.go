@@ -241,29 +241,33 @@ const (
 	rankingPrewarmPeriod   = "rolling_7d"
 	rankingPrewarmInterval = 4 * time.Minute
 	rankingPrewarmLead     = 90 * time.Second
-	rankingPrewarmDelay    = 3 * time.Second
+	rankingPrewarmDelay    = time.Second
 )
 
 var rankingPrewarmOnce sync.Once
 
 // StartRankingsPrewarm warms the default rolling_7d snapshot shortly after
-// startup and then on one low-frequency tick, so the first visitor never pays
-// for the full aggregation. Failures leave the previous snapshot in place.
+// startup when historical data already exists, and then keeps an already-warm
+// snapshot fresh on one low-frequency tick without pre-populating an unread
+// cache on a brand-new server. Failures leave the previous snapshot in place.
 func StartRankingsPrewarm() {
 	rankingPrewarmOnce.Do(func() {
 		go func() {
 			timer := time.NewTimer(rankingPrewarmDelay)
 			defer timer.Stop()
-			for {
-				<-timer.C
-				prewarmRankingsSnapshot()
-				timer.Reset(rankingPrewarmInterval)
+			<-timer.C
+			prewarmRankingsSnapshot(false)
+
+			ticker := time.NewTicker(rankingPrewarmInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				prewarmRankingsSnapshot(true)
 			}
 		}()
 	})
 }
 
-func prewarmRankingsSnapshot() {
+func prewarmRankingsSnapshot(onlyIfCached bool) {
 	if model.DB == nil {
 		return
 	}
@@ -281,6 +285,9 @@ func prewarmRankingsSnapshot() {
 	rankingCacheMu.Lock()
 	item, cached := rankingCache[cacheKey]
 	rankingCacheMu.Unlock()
+	if onlyIfCached && !cached {
+		return
+	}
 	if cached && item.expiresAt.Sub(now) > rankingPrewarmLead {
 		return
 	}

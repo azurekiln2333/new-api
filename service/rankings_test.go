@@ -949,14 +949,44 @@ func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, 2, builds.Load())
 
-	// 3. Startup prewarm must not cache an empty snapshot, so newly recorded
-	// usage appears on the first read without waiting for the cache TTL.
+	// 3. Startup prewarm must not cache an empty snapshot, and subsequent
+	// periodic ticks must not pre-populate an unread cache even after usage
+	// appears, so newly recorded usage is visible on the first read.
 	resetCache()
 	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 		return &RankingsResponse{}, nil
 	}
-	prewarmRankingsSnapshot()
+	prewarmRankingsSnapshot(false)
 	rankingCacheMu.Lock()
-	assert.Empty(t, rankingCache, "prewarm skips caching an empty snapshot")
+	assert.Empty(t, rankingCache, "startup prewarm skips caching an empty snapshot")
 	rankingCacheMu.Unlock()
+
+	var tickBuilds atomic.Int32
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		tickBuilds.Add(1)
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 42}}, nil
+	}
+	prewarmRankingsSnapshot(true)
+	assert.Zero(t, tickBuilds.Load(), "periodic prewarm must not build an unread cache")
+	rankingCacheMu.Lock()
+	assert.Empty(t, rankingCache, "periodic prewarm must leave an unread cache empty")
+	rankingCacheMu.Unlock()
+
+	// Once a snapshot is cached and nearing expiry, periodic prewarm refreshes it.
+	first, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 42, first.Totals.TotalTokens)
+	rankingCacheMu.Lock()
+	for k, v := range rankingCache {
+		v.expiresAt = time.Now().Add(30 * time.Second)
+		rankingCache[k] = v
+	}
+	rankingCacheMu.Unlock()
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 84}}, nil
+	}
+	prewarmRankingsSnapshot(true)
+	refreshedSnap, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 84, refreshedSnap.Totals.TotalTokens)
 }
