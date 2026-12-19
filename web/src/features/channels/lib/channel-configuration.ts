@@ -48,6 +48,10 @@ export type ChannelConfigurationStatus =
 
 const CONFIGURATION_BLOCKS = {
   modelMapping: { section: 'routing', fields: ['model_mapping'] },
+  modelRouting: {
+    section: 'connection',
+    fields: ['model_endpoints', 'gemini_upstream_auth'],
+  },
   routingStrategy: {
     section: 'routing',
     fields: [
@@ -170,6 +174,11 @@ export function getChannelConfigurationState(
     relays && CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
   const configured: Record<ChannelConfigurationBlock, boolean> = {
     modelMapping: hasConfiguredJson(values.model_mapping),
+    modelRouting: Boolean(
+      (values.model_endpoints &&
+        Object.keys(values.model_endpoints).length > 0) ||
+      values.gemini_upstream_auth === 'bearer'
+    ),
     routingStrategy: Boolean(
       values.priority ||
       values.weight ||

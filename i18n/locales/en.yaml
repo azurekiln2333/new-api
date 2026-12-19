@@ -100,6 +100,7 @@ channel.capacity_unavailable: "Channel concurrency coordination is unavailable. 
 relay.upstream_first_byte_timeout: "Timed out waiting for the first upstream response body byte."
 relay.channel_endpoint_invalid: "The channel upstream endpoint configuration is invalid"
 relay.channel_endpoint_unsupported: "This channel does not support a compatible upstream endpoint for this request"
+relay.channel_endpoint_unsupported_with_endpoints: "This channel does not support a compatible upstream endpoint for this request; available endpoints: {{.Endpoints}}"
 relay.channel_endpoint_passthrough_conflict: "Request body passthrough cannot be used when the channel requires protocol conversion"
 relay.playground_web_search_unavailable: "The selected channel cannot preserve web search. Choose a channel with hosted search support or disable search."
 channel.test_completed_content: "All channel tests have completed"

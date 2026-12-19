@@ -65,15 +65,15 @@ func TestChannelSupportedEndpointsChooseOutboundRequest(t *testing.T) {
 		{name: "responses-only forces conversion", endpoints: []string{"responses"}, wantPath: "/v1/responses"},
 		{name: "chat-only constrains global conversion", endpoints: []string{"chat"}, globalResponses: true, wantPath: "/v1/chat/completions"},
 		{name: "both preserves native chat", endpoints: []string{"chat", "responses"}, wantPath: "/v1/chat/completions"},
-		{name: "both honors supported global preference", endpoints: []string{"chat", "responses"}, globalResponses: true, wantPath: "/v1/responses"},
+		{name: "native chat precedes global preference", endpoints: []string{"chat", "responses"}, globalResponses: true, wantPath: "/v1/chat/completions"},
 		{name: "messages to responses", inputPath: "/v1/messages", endpoints: []string{"responses"}, wantPath: "/v1/responses"},
 		{name: "messages to chat", inputPath: "/v1/messages", endpoints: []string{"chat"}, globalResponses: true, wantPath: "/v1/chat/completions"},
 		{name: "messages to declared messages", inputPath: "/v1/messages", endpoints: []string{"messages"}, wantPath: "/v1/messages"},
 		{name: "messages prefers declared messages over responses", inputPath: "/v1/messages", endpoints: []string{"messages", "responses"}, wantPath: "/v1/messages"},
 		{name: "messages-only converts a chat client", endpoints: []string{"messages"}, wantPath: "/v1/messages"},
 		{name: "playground to responses", inputPath: "/pg/chat/completions", endpoints: []string{"responses"}, wantPath: "/v1/responses"},
-		{name: "responses-only rejects global passthrough", endpoints: []string{"responses"}, globalPassthrough: true, wantLocalError: true},
-		{name: "messages rejects global passthrough", inputPath: "/v1/messages", endpoints: []string{"chat", "responses"}, globalPassthrough: true, wantLocalError: true},
+		{name: "responses-only converts despite global passthrough", endpoints: []string{"responses"}, globalPassthrough: true, wantPath: "/v1/responses"},
+		{name: "messages converts despite global passthrough", inputPath: "/v1/messages", endpoints: []string{"chat", "responses"}, globalPassthrough: true, wantPath: "/v1/responses"},
 		{name: "native chat permits global passthrough", endpoints: []string{"chat", "responses"}, globalResponses: true, globalPassthrough: true, wantPath: "/v1/chat/completions"},
 		{name: "legacy global passthrough", globalResponses: true, globalPassthrough: true, wantPath: "/v1/chat/completions"},
 		{name: "legacy channel passthrough", globalResponses: true, channelPassthrough: true, wantPath: "/v1/chat/completions"},
@@ -349,8 +349,12 @@ func TestKeyProtocolConvertsDiagnosticRepliesAndStreams(t *testing.T) {
 		"event: response.output_text.delta\ndata: " + `{"type":"response.output_text.delta","item_id":"item_1","output_index":0,"content_index":0,"delta":"hello"}` + "\n\n" +
 		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + responsesReply + "}\n\n"
 	for _, channelType := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic} {
+		clients := []string{"chat", "messages", "responses"}
+		if channelType == constant.ChannelTypeOpenAI {
+			clients = append(clients, "gemini")
+		}
 		for _, protocol := range []string{"chat", "messages", "responses"} {
-			for _, client := range []string{"chat", "messages", "responses"} {
+			for _, client := range clients {
 				for _, stream := range []bool{false, true} {
 					t.Run(strconv.Itoa(channelType)+"/"+protocol+"/"+client+"/stream="+strconv.FormatBool(stream), func(t *testing.T) {
 						type outbound struct {
@@ -394,6 +398,13 @@ func TestKeyProtocolConvertsDiagnosticRepliesAndStreams(t *testing.T) {
 						var request dto.Request = &dto.GeneralOpenAIRequest{Model: "m", Stream: &stream, MaxTokens: common.GetPointer(uint(32)), Temperature: common.GetPointer(0.0), Messages: []dto.Message{{Role: "user", Content: "hi"}}}
 						format := relaytypes.RelayFormatOpenAI
 						switch client {
+						case "gemini":
+							path, format = "/v1beta/models/m:generateContent", relaytypes.RelayFormatGemini
+							if stream {
+								path = "/v1beta/models/m:streamGenerateContent?alt=sse"
+							}
+							request = &dto.GeminiChatRequest{}
+							require.NoError(t, common.UnmarshalJsonStr(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":32,"temperature":0}}`, request))
 						case "messages":
 							path, format = "/v1/messages", relaytypes.RelayFormatClaude
 							request = &dto.ClaudeRequest{Model: "m", Stream: &stream, MaxTokens: common.GetPointer(uint(32)), Temperature: common.GetPointer(0.0), Messages: []dto.ClaudeMessage{{Role: "user", Content: "hi"}}}
@@ -412,6 +423,9 @@ func TestKeyProtocolConvertsDiagnosticRepliesAndStreams(t *testing.T) {
 						require.NoError(t, err)
 						info.InitChannelMeta(c)
 						info.IsChannelTest, info.DisablePing, info.ShouldIncludeUsage = true, true, true
+						if client == "gemini" {
+							info.IsStream = stream
+						}
 						adaptor := GetAdaptor(info.ApiType)
 						require.NotNil(t, adaptor)
 						adaptor.Init(info)
@@ -449,6 +463,8 @@ func TestKeyProtocolConvertsDiagnosticRepliesAndStreams(t *testing.T) {
 						assert.Contains(t, body, "hello")
 						if stream {
 							switch client {
+							case "gemini":
+								assert.Contains(t, body, `"finishReason":"STOP"`)
 							case "messages":
 								assert.Equal(t, 1, strings.Count(body, "event: message_stop\n"))
 							case "responses":
@@ -460,6 +476,8 @@ func TestKeyProtocolConvertsDiagnosticRepliesAndStreams(t *testing.T) {
 							var reply map[string]any
 							require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &reply))
 							switch client {
+							case "gemini":
+								assert.NotEmpty(t, reply["candidates"])
 							case "messages":
 								assert.Equal(t, "message", reply["type"])
 							case "responses":
@@ -530,7 +548,7 @@ func TestKeyProtocolPassthroughKeepsOnlyNativeWireFormat(t *testing.T) {
 						apiErr = TextHelper(c, relaycommon.GenRelayInfoOpenAI(c, &request))
 					}
 					require.NotNil(t, apiErr)
-					if client != protocol {
+					if client != protocol && !global {
 						assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 						assert.True(t, relaytypes.IsSkipRetryError(apiErr))
 						assert.Empty(t, captured)
@@ -538,7 +556,11 @@ func TestKeyProtocolPassthroughKeepsOnlyNativeWireFormat(t *testing.T) {
 					}
 					assert.Equal(t, http.StatusTeapot, apiErr.StatusCode)
 					require.Len(t, captured, 1)
-					assert.Equal(t, body, string(<-captured))
+					if client == protocol {
+						assert.Equal(t, body, string(<-captured))
+					} else {
+						assert.NotEqual(t, body, string(<-captured))
+					}
 				})
 			}
 		}
@@ -980,6 +1002,7 @@ func TestChannelEndpointDeclarationsRejectUnsupportedAdaptors(t *testing.T) {
 		assert.NoError(t, common.ValidateChannelSupportedEndpoints(channelType, &dto.ChannelSettings{}))
 		assert.ErrorContains(t, common.ValidateChannelSupportedEndpoints(channelType, &dto.ChannelSettings{SupportedEndpoints: []string{"responses"}}), "not supported for this channel type")
 	}
+	assert.NoError(t, common.ValidateChannelSupportedEndpoints(constant.ChannelTypeOpenAI, &dto.ChannelSettings{SupportedEndpoints: []string{"gemini"}}))
 }
 
 func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *testing.T) {
@@ -995,7 +1018,7 @@ func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *
 			wantError bool
 		}{
 			{name: "legacy"},
-			{name: "chat only", endpoints: []string{"chat"}, wantError: true},
+			{name: "chat only", endpoints: []string{"chat"}, wantError: transport != "http"},
 			{name: "responses only", endpoints: []string{"responses"}},
 			{name: "messages only", endpoints: []string{"messages"}, wantError: transport != "http"},
 			{name: "responses and messages", endpoints: []string{"responses", "messages"}},
@@ -1027,7 +1050,7 @@ func TestChannelEndpointDeclarationsConstrainNativeResponsesHTTPAndWebSocket(t *
 						require.Nil(t, apiErr)
 						payload, err := io.ReadAll(body)
 						require.NoError(t, err)
-						if tc.name == "messages only" {
+						if tc.name == "messages only" || tc.name == "chat only" {
 							assert.Contains(t, string(payload), `"messages"`)
 						} else {
 							assert.Contains(t, string(payload), `"input"`)
@@ -1092,27 +1115,53 @@ func TestResponsesRefusalRetainsRetryAfter(t *testing.T) {
 	}
 }
 
-func TestChannelEndpointResponsesOnlyRejectsGeminiBeforeSending(t *testing.T) {
+func TestChannelEndpointGeminiRoutesToDeclaredEndpoint(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	for _, endpoint := range []string{"responses", "messages"} {
-		t.Run(endpoint, func(t *testing.T) {
-			var calls atomic.Int32
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusTeapot) }))
-			defer upstream.Close()
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-4o:generateContent", nil)
-			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
-			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
-			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
-			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{SupportedEndpoints: []string{endpoint}})
-			request := &dto.GeminiChatRequest{}
-			info := relaycommon.GenRelayInfoGemini(c, request)
-			apiErr := GeminiHelper(c, info)
-			require.NotNil(t, apiErr)
-			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-			assert.True(t, relaytypes.IsSkipRetryError(apiErr))
-			assert.Zero(t, calls.Load())
-		})
+	testutil.UseInactiveChannelBudget(t)
+	service.InitHttpClient()
+	for _, endpoint := range []string{"responses", "messages", "chat"} {
+		for _, pin := range []bool{false, true} {
+			t.Run(endpoint+"/key="+strconv.FormatBool(pin), func(t *testing.T) {
+				var calls atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					path := "/v1/" + endpoint
+					if endpoint == "chat" {
+						path = "/v1/chat/completions"
+					}
+					assert.Equal(t, path, r.URL.Path)
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					var data map[string]any
+					assert.NoError(t, common.Unmarshal(body, &data))
+					assert.Equal(t, "gpt-4o", data["model"])
+					if endpoint == "responses" {
+						assert.Contains(t, data, "input")
+					} else {
+						assert.Contains(t, data, "messages")
+					}
+					assert.Contains(t, string(body), "hello")
+					w.WriteHeader(http.StatusTeapot)
+					_, _ = io.WriteString(w, `{"error":{"message":"upstream reached"}}`)
+				}))
+				defer upstream.Close()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-4o:generateContent", nil)
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+				common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+				common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{SupportedEndpoints: []string{endpoint}})
+				if pin {
+					common.SetContextKey(c, constant.ContextKeyChannelKeyProtocol, endpoint)
+				}
+				request := &dto.GeminiChatRequest{Contents: []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: "hello"}}}}}
+				info := relaycommon.GenRelayInfoGemini(c, request)
+				apiErr := GeminiHelper(c, info)
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusTeapot, apiErr.StatusCode, apiErr.Error())
+				assert.Equal(t, int32(1), calls.Load())
+			})
+		}
 	}
 }
 
@@ -2064,4 +2113,32 @@ func TestMessagesEndpointRejectsResponsesWebSocketBeforeUpstreamDial(t *testing.
 			}
 		})
 	}
+}
+
+func TestTextEndpointRoutingRetriesWithNewKey(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{RelayFormat: relaytypes.RelayFormatGemini, RelayMode: relayconstant.RelayModeGemini, OriginModelName: "gemini-3-pro", ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: constant.ChannelTypeOpenAI, ChannelKeyProtocol: "inherit", ChannelSetting: dto.ChannelSettings{SupportedEndpoints: []string{"chat"}, ModelEndpoints: map[string]string{"gemini-*": "gemini"}},
+	}}
+	for _, tc := range []struct {
+		key, model string
+		want       relaytypes.RelayFormat
+	}{
+		{"inherit", "gemini-3-pro", relaytypes.RelayFormatGemini},
+		{"messages", "gemini-3-pro", relaytypes.RelayFormatClaude},
+		{"inherit", "other", relaytypes.RelayFormatOpenAI},
+		{"inherit", "gemini-3-pro", relaytypes.RelayFormatGemini},
+	} {
+		info.ChannelKeyProtocol, info.OriginModelName = tc.key, tc.model
+		got, err := resolveTextUpstreamEndpoint(c, info)
+		require.Nil(t, err)
+		assert.Equal(t, tc.want, got)
+	}
+	info.ChannelSetting = dto.ChannelSettings{}
+	info.OriginModelName = "gpt-5-codex"
+	got, err := resolveTextUpstreamEndpoint(c, info)
+	require.Nil(t, err)
+	// An undeclared legacy channel keeps its native format: the Gemini client
+	// is converted by the ordinary adaptor path, not upgraded to Responses.
+	assert.Equal(t, relaytypes.RelayFormat(relaytypes.RelayFormatGemini), got)
 }

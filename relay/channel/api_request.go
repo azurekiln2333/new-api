@@ -537,6 +537,16 @@ func validateAttemptUpstreamProtocol(c *gin.Context, info *common.RelayInfo, web
 			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointInvalid)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 	}
+	// A resolved text attempt must leave in the chosen wire format. Pins
+	// replace the default set. Other transports retain the Key restrictions.
+	if info.UpstreamTextEndpoint != "" && !websocket {
+		if info.GetFinalRequestRelayFormat() != info.UpstreamTextEndpoint {
+			return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if err := common2.ValidateChannelSupportedEndpoints(info.ChannelType, &info.ChannelSetting); err != nil {
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointInvalid)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	if protocol == dto.ChannelUpstreamProtocolInherit {
 		return nil
 	}
@@ -546,13 +556,14 @@ func validateAttemptUpstreamProtocol(c *gin.Context, info *common.RelayInfo, web
 		target = types.RelayFormatClaude
 	case dto.ChannelEndpointResponses:
 		target = types.RelayFormatOpenAIResponses
+	case dto.ChannelEndpointGemini:
+		target = types.RelayFormatGemini
 	}
 	actual := info.GetFinalRequestRelayFormat()
 	allowed := actual == target || protocol == dto.ChannelEndpointResponses && actual == types.RelayFormatOpenAIResponsesCompaction
 	allowed = allowed && (info.ChannelType == appconstant.ChannelTypeOpenAI || info.ChannelType == appconstant.ChannelTypeAnthropic)
-	allowed = allowed && (len(info.ChannelSetting.SupportedEndpoints) == 0 || slices.Contains(info.ChannelSetting.SupportedEndpoints, protocol))
-	if err := common2.ValidateChannelSupportedEndpoints(info.ChannelType, &info.ChannelSetting); err != nil {
-		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointInvalid)), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	if info.UpstreamTextEndpoint == "" {
+		allowed = allowed && (len(info.ChannelSetting.SupportedEndpoints) == 0 || slices.Contains(info.ChannelSetting.SupportedEndpoints, protocol))
 	}
 	// Non-text requests can share OpenAI's relay format. Matching that format
 	// alone must not authorize embeddings, images, audio or legacy completions.
@@ -560,12 +571,18 @@ func validateAttemptUpstreamProtocol(c *gin.Context, info *common.RelayInfo, web
 	case types.RelayFormatOpenAI:
 		allowed = allowed && (info.RelayMode == constant.RelayModeChatCompletions || info.RelayMode == constant.RelayModeResponses)
 	case types.RelayFormatClaude:
+		allowed = allowed && (info.RelayMode == constant.RelayModeChatCompletions || info.RelayMode == constant.RelayModeResponses || info.RelayMode == constant.RelayModeUnknown || info.RelayMode == constant.RelayModeGemini)
 	case types.RelayFormatOpenAIResponses:
 		allowed = allowed && info.RelayMode == constant.RelayModeResponses
 	case types.RelayFormatOpenAIResponsesCompaction:
 		allowed = allowed && info.RelayMode == constant.RelayModeResponsesCompact
+	case types.RelayFormatGemini:
+		allowed = allowed && (info.RelayMode == constant.RelayModeGemini || protocol == dto.ChannelEndpointResponses && info.RelayMode == constant.RelayModeResponses)
 	default:
 		allowed = false
+	}
+	if protocol == dto.ChannelEndpointGemini {
+		allowed = allowed && info.ChannelType == appconstant.ChannelTypeOpenAI
 	}
 	if websocket {
 		allowed = allowed && protocol == dto.ChannelEndpointResponses && info.RelayMode == constant.RelayModeResponses

@@ -91,14 +91,17 @@ func TestChatCompletionsResponseToResponsesDropsEmptyNameToolCalls(t *testing.T)
 	assert.Equal(t, usage.BillingUsage, convertedUsage.BillingUsage)
 }
 
-func TestUsageFromChatUsagePreservesCacheCreationInputTokensAlone(t *testing.T) {
+func TestUsageFromChatUsagePreservesCacheCreationAndResponsesOutputDetails(t *testing.T) {
 	usage := dto.Usage{PromptTokens: 12, TotalTokens: 12}
 	usage.PromptTokensDetails.CacheCreationInputTokens = 9
+	usage.CompletionTokenDetails.ReasoningTokens = 3
 
 	converted := UsageFromChatUsage(&usage)
 
 	require.NotNil(t, converted.InputTokensDetails)
 	assert.Equal(t, 9, converted.InputTokensDetails.CacheCreationInputTokens)
+	require.NotNil(t, converted.OutputTokensDetails)
+	assert.Equal(t, 3, converted.OutputTokensDetails.ReasoningTokens)
 }
 
 func TestChatCompletionsResponseToResponsesEmitsReasoningSummaryBeforeText(t *testing.T) {
