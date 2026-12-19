@@ -1155,8 +1155,10 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 				endpoint = "openai-response"
 			}
 			if tc.local {
-				setting = `{"supported_endpoints":["responses"]}`
-				endpoint = "gemini"
+				// Compaction is a Responses-only operation, so a channel that
+				// declares only chat/messages still refuses it locally.
+				setting = `{"supported_endpoints":["chat","messages"]}`
+				endpoint = "openai-response-compact"
 			}
 			mapping := "{}"
 			if tc.mapped != 0 {
@@ -1796,11 +1798,11 @@ func TestChannelDiagnosticEndpointPolicy(t *testing.T) {
 		{name: "manual auto", setting: `{"supported_endpoints":["responses"]}`, wantPath: "/v1/responses"},
 		{name: "scheduled auto", setting: `{"supported_endpoints":["responses"]}`, scheduled: true, wantPath: "/v1/responses"},
 		{name: "no declaration retains chat", setting: `{}`, wantPath: "/v1/chat/completions"},
-		{name: "both follow global preference", setting: `{"supported_endpoints":["chat","responses"]}`, preferResponses: true, wantPath: "/v1/responses"},
+		{name: "both follow declared native chat", setting: `{"supported_endpoints":["chat","responses"]}`, preferResponses: true, wantPath: "/v1/chat/completions"},
 		{name: "chat only overrides global preference", setting: `{"supported_endpoints":["chat"]}`, preferResponses: true, wantPath: "/v1/chat/completions"},
-		{name: "explicit Responses cannot fall back to chat", setting: `{"supported_endpoints":["chat"]}`, endpoint: "openai-response"},
-		{name: "explicit Gemini cannot upgrade to Responses", setting: `{"supported_endpoints":["responses"]}`, endpoint: "gemini"},
-		{name: "automatic conversion conflicts with global passthrough", setting: `{"supported_endpoints":["responses"]}`, passthrough: true},
+		{name: "explicit Responses converts to declared chat", setting: `{"supported_endpoints":["chat"]}`, endpoint: "openai-response", wantPath: "/v1/chat/completions"},
+		{name: "explicit Gemini converts to declared Responses", setting: `{"supported_endpoints":["responses"]}`, endpoint: "gemini", wantPath: "/v1/responses"},
+		{name: "automatic conversion converts despite global passthrough", setting: `{"supported_endpoints":["responses"]}`, passthrough: true, wantPath: "/v1/responses"},
 		{name: "invalid per-channel passthrough combination", setting: `{"supported_endpoints":["responses"],"pass_through_body_enabled":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
