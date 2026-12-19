@@ -422,7 +422,7 @@ export function MultiKeyManageDialog({
     setIsApplyingSync(false)
     setSyncPreview(null)
     setSyncError(null)
-    if (open && currentRow && canOperate) {
+    if (open && currentRow) {
       setKeys([])
       setTotal(0)
       setTotalPages(0)
@@ -442,22 +442,9 @@ export function MultiKeyManageDialog({
       setKeyEditor(null)
       setIsSavingConfiguration(false)
       configurationWrite.current = false
-      setRoutingEditor(null)
-      setIsSavingRouting(false)
-      routingWrite.current = false
       void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     } else {
       setIsLoading(false)
-      if (!canOperate) {
-        setKeys([])
-        setRevision(undefined)
-        setTotal(0)
-        setTotalPages(0)
-        setEnabledCount(0)
-        setManualDisabledCount(0)
-        setAutoDisabledCount(0)
-        setStatusError(null)
-      }
     }
     return () => {
       statusRequest.current += 1
@@ -474,7 +461,6 @@ export function MultiKeyManageDialog({
     currentUser?.id,
     currentUser?.role,
     sessionId,
-    canOperate,
     canEditSensitive,
   ])
 
@@ -485,7 +471,7 @@ export function MultiKeyManageDialog({
       status: number | null = singleKey ? null : statusFilter,
       options?: { signal?: AbortSignal; propagate?: boolean }
     ) => {
-      if (!currentRow || !canOperate) {
+      if (!currentRow) {
         setIsLoading(false)
         return
       }
@@ -516,13 +502,7 @@ export function MultiKeyManageDialog({
           currentRow?.id === channelId &&
           auth.user?.id === actorId &&
           auth.user?.role === actorRole &&
-          auth.session?.sid === sessionId &&
-          !!auth.user &&
-          hasPermission(
-            auth.user,
-            ADMIN_PERMISSION_RESOURCES.CHANNEL,
-            ADMIN_PERMISSION_ACTIONS.OPERATE
-          )
+          auth.session?.sid === sessionId
         )
       }
       setIsLoading(true)
@@ -587,13 +567,11 @@ export function MultiKeyManageDialog({
       currentUser?.id,
       currentUser?.role,
       sessionId,
-      canOperate,
       t,
     ]
   )
-
   useEffect(() => {
-    if (!open || !currentRow || !canOperate) return
+    if (!open || !currentRow) return
     return registerProjection((signal) =>
       loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter, {
         signal,
@@ -603,7 +581,6 @@ export function MultiKeyManageDialog({
   }, [
     open,
     currentRow,
-    canOperate,
     registerProjection,
     loadKeyStatus,
     currentPage,
@@ -899,90 +876,6 @@ export function MultiKeyManageDialog({
     }
   }
 
-  const saveRouting = async (
-    priority: number | null,
-    weight: number | null
-  ) => {
-    const target = routingEditor
-    if (
-      !open ||
-      !target ||
-      !currentRow ||
-      target.channelId !== currentRow.id ||
-      !canEditSensitive ||
-      routingWrite.current ||
-      !target.keyStatus.id ||
-      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
-      target.keyStatus.rev == null ||
-      !Number.isSafeInteger(target.keyStatus.rev) ||
-      target.keyStatus.rev < 1 ||
-      (priority !== null && !Number.isSafeInteger(priority)) ||
-      (weight !== null &&
-        (!Number.isSafeInteger(weight) || weight < 0 || weight > 1000000))
-    ) {
-      return
-    }
-    const session = editorSession.current
-    routingWrite.current = true
-    setIsSavingRouting(true)
-    try {
-      const response = requireServerSuccess(
-        await setMultiKeyRouting({
-          channelId: target.channelId,
-          keyEntryId: target.keyStatus.id,
-          expectedRev: target.keyStatus.rev,
-          priority,
-          weight,
-        })
-      )
-      if (session !== editorSession.current) return
-      const saved = response.data
-      if (
-        !saved ||
-        saved.key_entry_id !== target.keyStatus.id ||
-        !Number.isSafeInteger(saved.revision) ||
-        saved.revision < 1 ||
-        !Number.isSafeInteger(saved.rev) ||
-        saved.rev <= target.keyStatus.rev ||
-        saved.priority !== priority ||
-        saved.weight !== weight
-      ) {
-        throw new Error('Channel key configuration changed, reload and retry')
-      }
-      setRevision(saved.revision)
-      setKeys((current) =>
-        current.map((key) =>
-          key.id === saved.key_entry_id && key.rev === target.keyStatus.rev
-            ? {
-                ...key,
-                rev: saved.rev,
-                priority: saved.priority,
-                weight: saved.weight,
-              }
-            : key
-        )
-      )
-      setRoutingEditor(null)
-      toast.success(getServerMessage(response) || t('Operation successful'))
-      invalidateChannelRoutingQueries(queryClient)
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.lists(),
-      })
-      void queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
-      })
-    } catch (error: unknown) {
-      if (session !== editorSession.current) return
-      if (isQuotaConflict(error)) await reloadAfterConflict()
-      else handleServerError(error, t('Operation failed'))
-    } finally {
-      if (session === editorSession.current) {
-        routingWrite.current = false
-        setIsSavingRouting(false)
-      }
-    }
-  }
-
   const openModelMapping = (
     draft?: Omit<ModelMappingDraftRequest, 'token'>,
     models?: string[]
@@ -1178,6 +1071,90 @@ export function MultiKeyManageDialog({
         session === editorSession.current
       ) {
         setIsSavingMapping(false)
+      }
+    }
+  }
+
+  const saveRouting = async (
+    priority: number | null,
+    weight: number | null
+  ) => {
+    const target = routingEditor
+    if (
+      !open ||
+      !target ||
+      !currentRow ||
+      target.channelId !== currentRow.id ||
+      !canEditSensitive ||
+      routingWrite.current ||
+      !target.keyStatus.id ||
+      !/^[1-9]\d*$/.test(target.keyStatus.id) ||
+      target.keyStatus.rev == null ||
+      !Number.isSafeInteger(target.keyStatus.rev) ||
+      target.keyStatus.rev < 1 ||
+      (priority !== null && !Number.isSafeInteger(priority)) ||
+      (weight !== null &&
+        (!Number.isSafeInteger(weight) || weight < 0 || weight > 1000000))
+    ) {
+      return
+    }
+    const session = editorSession.current
+    routingWrite.current = true
+    setIsSavingRouting(true)
+    try {
+      const response = requireServerSuccess(
+        await setMultiKeyRouting({
+          channelId: target.channelId,
+          keyEntryId: target.keyStatus.id,
+          expectedRev: target.keyStatus.rev,
+          priority,
+          weight,
+        })
+      )
+      if (session !== editorSession.current) return
+      const saved = response.data
+      if (
+        !saved ||
+        saved.key_entry_id !== target.keyStatus.id ||
+        !Number.isSafeInteger(saved.revision) ||
+        saved.revision < 1 ||
+        !Number.isSafeInteger(saved.rev) ||
+        saved.rev <= target.keyStatus.rev ||
+        saved.priority !== priority ||
+        saved.weight !== weight
+      ) {
+        throw new Error('Channel key configuration changed, reload and retry')
+      }
+      setRevision(saved.revision)
+      setKeys((current) =>
+        current.map((key) =>
+          key.id === saved.key_entry_id && key.rev === target.keyStatus.rev
+            ? {
+                ...key,
+                rev: saved.rev,
+                priority: saved.priority,
+                weight: saved.weight,
+              }
+            : key
+        )
+      )
+      setRoutingEditor(null)
+      toast.success(getServerMessage(response) || t('Operation successful'))
+      invalidateChannelRoutingQueries(queryClient)
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.multiKeyStatus(target.channelId),
+      })
+    } catch (error: unknown) {
+      if (session !== editorSession.current) return
+      if (isQuotaConflict(error)) await reloadAfterConflict()
+      else handleServerError(error, t('Operation failed'))
+    } finally {
+      if (session === editorSession.current) {
+        routingWrite.current = false
+        setIsSavingRouting(false)
       }
     }
   }
@@ -1728,14 +1705,7 @@ export function MultiKeyManageDialog({
         keyEditor.channelId === currentRow.id
       }
       onOpenChange={(next) => {
-        if (
-          next ||
-          isSavingConfiguration ||
-          isSavingMapping ||
-          isSavingRouting
-        ) {
-          return
-        }
+        if (next || isSavingConfiguration || isSavingMapping) return
         if (showModelMapping && !modelsEditor) {
           mappingRequest.current += 1
           setShowModelMapping(false)
@@ -1757,6 +1727,7 @@ export function MultiKeyManageDialog({
           ? undefined
           : `${t('Key ID')}: ${keyEditor?.keyStatus.id || '-'}`
       }
+      contentClassName='h-[min(80dvh,var(--dialog-available-height))] min-h-0 overflow-hidden [&>div.overscroll-contain]:flex-1 [&>div.overscroll-contain]:overflow-hidden'
       bodyClassName='flex h-full min-h-0 flex-col'
     >
       <div
@@ -1872,22 +1843,6 @@ export function MultiKeyManageDialog({
           <Label>{t('Key ID')}</Label>
           <span className='font-mono text-sm'>{singleKeyStatus.id || '-'}</span>
         </div>
-        <dl className='flex flex-wrap gap-x-5 gap-y-2 text-sm'>
-          <div>
-            <dt className='text-muted-foreground'>{t('Priority')}</dt>
-            <dd className='font-mono'>
-              {formatNumber(singleKeyStatus.priority ?? 0, locale)}
-              {singleKeyStatus.priority == null ? ` · ${t('Default')}` : ''}
-            </dd>
-          </div>
-          <div>
-            <dt className='text-muted-foreground'>{t('Weight')}</dt>
-            <dd className='font-mono'>
-              {formatNumber(singleKeyStatus.weight ?? 1, locale)}
-              {singleKeyStatus.weight == null ? ` · ${t('Default')}` : ''}
-            </dd>
-          </div>
-        </dl>
         <div className='grid gap-2'>
           <Label>{t('Name')}</Label>
           <div className='flex items-center gap-2'>
@@ -1921,6 +1876,22 @@ export function MultiKeyManageDialog({
             </Button>
           </div>
         </div>
+        <dl className='flex flex-wrap gap-x-5 gap-y-2 text-sm'>
+          <div>
+            <dt className='text-muted-foreground'>{t('Priority')}</dt>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.priority ?? 0, locale)}
+              {singleKeyStatus.priority == null ? ` · ${t('Default')}` : ''}
+            </dd>
+          </div>
+          <div>
+            <dt className='text-muted-foreground'>{t('Weight')}</dt>
+            <dd className='font-mono'>
+              {formatNumber(singleKeyStatus.weight ?? 1, locale)}
+              {singleKeyStatus.weight == null ? ` · ${t('Default')}` : ''}
+            </dd>
+          </div>
+        </dl>
         {canEditSensitive ? (
           <div className='grid gap-3'>
             {canAppend && (
@@ -2444,7 +2415,6 @@ export function MultiKeyManageDialog({
           </Dialog>
 
           {renderKeyEditorDialog()}
-
           <Dialog
             open={
               open &&

@@ -902,11 +902,19 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 			keys := []string{channelWaitGlobalKey, channelWaitUserKey(entry.userID)}
 			for _, candidate := range entry.candidates {
 				keys = append(keys, channelWaitQueueKey(candidate.ChannelID))
-				if owners[i] != "" {
-					// Ambiguous pipeline writes may have granted a lease. Remove
-					// only this generated owner, including its probe handle.
-					cleanup.Eval(context.Background(), channelCapacityOwnerLua+`return capacityRemove(KEYS[1],ARGV[1])`, []string{channelCapacityKey(candidate.ChannelID)}, owners[i])
-					cleanup.Eval(context.Background(), channelWaitProbeLua, []string{channelWaitBusyKey(candidate.ChannelID)}, owners[i], "release", channelWaitNotifications)
+			}
+			// The acquire script may have committed a pool owner, probe, receipt
+			// or queue removal before its reply was lost. Remove only this
+			// generated owner through the shared release script, which also drops the
+			// node owner index, and never replay admission.
+			if err != nil {
+				for _, candidate := range entry.candidates {
+					member := owners[i]
+					if member == "" {
+						continue
+					}
+					_, _ = channelCapacityReleaseScript.Run(context.Background(), c.client, []string{channelCapacityKey(candidate.ChannelID)}, member).Result()
+					cleanup.Eval(context.Background(), channelWaitProbeLua, []string{channelWaitBusyKey(candidate.ChannelID)}, member, "release", channelWaitNotifications)
 				}
 			}
 			cleanup.Eval(context.Background(), channelWaitRemoveLua, keys, entry.id, channelWaitNotifications)

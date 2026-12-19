@@ -2009,14 +2009,15 @@ func TestChannelCapacityFailover(t *testing.T) {
 		require.NotNil(t, lease)
 		defer lease.Release()
 		assert.Equal(t, channel.Id, got.Id)
-		// SQLite reads the channel before and after the Key projection because a
-		// BEGIN IMMEDIATE writer can interleave; every locking database reads it
-		// once inside the repeatable-read transaction.
-		expectedReads := int32(1)
+		// SQLite fences the projection with a before/after row comparison instead
+		// of a row lock, because the production DSN starts GORM transactions with
+		// BEGIN IMMEDIATE. That pair is the only extra read; MySQL/PostgreSQL
+		// still read the channel exactly once under repeatable-read MVCC.
+		wantReads := int32(1)
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			expectedReads = 2
+			wantReads = 2
 		}
-		assert.Equal(t, expectedReads, channelReads.Load(), "admission performs only its own authoritative policy read")
+		assert.Equal(t, wantReads, channelReads.Load(), "only admission's authoritative policy read is needed")
 		current, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		assert.Equal(t, selected, current)
 		for _, changed := range []string{"revision", "credential"} {

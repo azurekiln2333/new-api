@@ -41,6 +41,9 @@ local function capacityIdentity(member)
 end
 local function capacityAllowed(member)
   local current,boots,index,seen,node,boot=capacityIdentity(member)
+  -- Lua binds 'not' tighter than '==', so the comparison needs its own
+  -- parentheses. Legacy untagged owners stay allowed; only a tagged member
+  -- whose node boot fence names another boot is rejected.
   if not current then return string.sub(member,1,3)~='c1:' end
   local kind=redis.call('TYPE',current).ok
   if kind~='string' then return false end
@@ -124,13 +127,15 @@ func ensureChannelCapacityNodeClaimed(ctx context.Context, client *redis.Client)
 		return err
 	}
 	if claimed != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	channelCapacityNodeRuntime.Lock()
 	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
 	channelCapacityNodeRuntime.Unlock()
 	return nil
 }
+
+var errChannelCapacityBootSuperseded = errors.New("channel capacity node boot was superseded")
 
 var channelCapacityNodeClaimScript = redis.NewScript(`
 local function uuid(value)
@@ -199,43 +204,9 @@ end
 return result
 `)
 
-// validateChannelCapacityOwnerIndexes reads every boot owner index and rejects an
-// entry the capacity protocol cannot have written. An index entry is the JSON
-// pair {capacityKey, owner} that capacityIndex produced. A partial cleanup that
-// leaves an unreadable entry must never be reported as a successful refresh.
-func validateChannelCapacityOwnerIndexes(ctx context.Context, client *redis.Client) error {
-	nodes, err := client.SMembers(ctx, channelCapacityNodesKey).Result()
-	if err != nil {
-		return err
-	}
-	for _, node := range nodes {
-		boots, err := client.SMembers(ctx, channelCapacityNodePrefix+node+":boots").Result()
-		if err != nil {
-			return err
-		}
-		for _, boot := range boots {
-			index := channelCapacityNodePrefix + node + ":boot:" + boot + ":owners"
-			var cursor uint64
-			for {
-				page, next, err := client.ZScan(ctx, index, cursor, "", channelCapacityReapBatch).Result()
-				if err != nil {
-					return err
-				}
-				for i := 0; i+1 < len(page); i += 2 {
-					var pair []string
-					if err := common.UnmarshalJsonStr(page[i], &pair); err != nil || len(pair) != 2 {
-						return errors.New("channel capacity owner index has an unreadable entry")
-					}
-				}
-				cursor = next
-				if cursor == 0 {
-					break
-				}
-			}
-		}
-	}
-	return nil
-}
+// Index scan validates only the requested node first. Missing capacity ZSETs are
+// normal concurrent cleanup; bad live tuples/current values fail closed.
+var channelCapacityReconcileIndexScript = redis.NewScript(channelCapacityOwnerLua + `return redis.call('ZSCAN',KEYS[1],ARGV[1],'COUNT',128)`)
 
 func channelCapacityNodeHex() string {
 	name := strings.TrimSpace(common.NodeName)
@@ -269,6 +240,67 @@ func isChannelCapacitySetKey(key string) bool {
 		}
 	}
 	return false
+}
+func ownerIndexNode(key string) string {
+	if !strings.HasPrefix(key, channelCapacityNodePrefix) || !strings.HasSuffix(key, ":owners") {
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(key, channelCapacityNodePrefix), ":")
+	if len(parts) != 4 || parts[1] != "boot" {
+		return ""
+	}
+	return parts[0]
+}
+
+// validateChannelCapacityOwnerIndexes checks every per-boot owner index the
+// protocol writes. An index tuple is the cjson array {capacityKey, owner}
+// whose owner must name the node the index belongs to; anything the reader
+// cannot decode proves the evidence is damaged, so the refresh fails closed
+// instead of reporting counts it cannot stand behind.
+func validateChannelCapacityOwnerIndexes(ctx context.Context, client *redis.Client) error {
+	var cursor uint64
+	for {
+		keys, next, err := client.Scan(ctx, cursor, channelCapacityNodePrefix+"*:boot:*:owners", channelCapacityReapBatch).Result()
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			node := ownerIndexNode(key)
+			if node == "" {
+				continue
+			}
+			var indexCursor uint64
+			for {
+				page, indexNext, err := client.ZScan(ctx, key, indexCursor, "*", channelCapacityReapBatch).Result()
+				if err != nil {
+					return err
+				}
+				// ZScan returns member, score pairs.
+				for i := 0; i+1 < len(page); i += 2 {
+					var tuple []string
+					if err := common.UnmarshalJsonStr(page[i], &tuple); err != nil || len(tuple) != 2 {
+						return errors.New("channel capacity owner index tuple is malformed")
+					}
+					if !strings.HasPrefix(tuple[1], "c1:") {
+						return errors.New("channel capacity owner index tuple is malformed")
+					}
+					rawNode, _, _ := strings.Cut(strings.TrimPrefix(tuple[1], "c1:"), ":")
+					if rawNode != node {
+						return errors.New("channel capacity owner index tuple names another node")
+					}
+				}
+				indexCursor = indexNext
+				if indexCursor == 0 {
+					break
+				}
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return nil
 }
 
 // channelCapacityKeyTouchedByNode reports whether any boot index of this node
@@ -364,14 +396,6 @@ func reconcileChannelCapacitySet(ctx context.Context, client *redis.Client, key,
 }
 
 func reconcileChannelCapacity(ctx context.Context, client *redis.Client, targetNode, targetBoot, mode string) (ChannelCapacityReconcileResult, error) {
-	if targetNode == "" {
-		// A global refresh is the only pass that can prove every boot index is
-		// readable, so a corrupt entry fails the whole refresh instead of being
-		// reported as a completed cleanup.
-		if err := validateChannelCapacityOwnerIndexes(ctx, client); err != nil {
-			return ChannelCapacityReconcileResult{}, err
-		}
-	}
 	var result ChannelCapacityReconcileResult
 	seen := make(map[string]string)
 	process := func(key string) error {
@@ -390,6 +414,13 @@ func reconcileChannelCapacity(ctx context.Context, client *redis.Client, targetN
 			}
 		}
 		return nil
+	}
+	// Owner indexes are the per-boot record of who holds a slot. A tuple the
+	// reader cannot parse, or one that names a node other than the index it
+	// lives in, is damaged state: the refresh cannot prove the cleanup it
+	// reports, so it fails closed rather than answering with counts.
+	if err := validateChannelCapacityOwnerIndexes(ctx, client); err != nil {
+		return ChannelCapacityReconcileResult{}, err
 	}
 	for _, pattern := range []string{"new-api:channel-capacity:[0-9]*", "new-api:channel-capacity-pool:*", "new-api:channel-capacity-incomplete:[0-9]*"} {
 		var cursor uint64
@@ -449,7 +480,7 @@ func InitChannelCapacityNode(ctx context.Context) error {
 		return err
 	}
 	if claimed != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	channelCapacityNodeRuntime.Lock()
 	channelCapacityNodeRuntime.client, channelCapacityNodeRuntime.nodeHex, channelCapacityNodeRuntime.bootID, channelCapacityNodeRuntime.ready = client, node, boot, true
@@ -459,7 +490,7 @@ func InitChannelCapacityNode(ctx context.Context) error {
 	}
 	active, err := client.Get(ctx, current).Result()
 	if err != nil || active != boot {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	return nil
 }
@@ -480,7 +511,7 @@ func ShutdownChannelCapacityNode(ctx context.Context) error {
 		return err
 	}
 	if stopped != 1 {
-		return errors.New("channel capacity node boot was superseded")
+		return errChannelCapacityBootSuperseded
 	}
 	_, err = reconcileChannelCapacity(ctx, common.RDB, node, boot, "shutdown")
 	return err

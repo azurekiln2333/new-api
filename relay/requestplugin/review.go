@@ -27,7 +27,6 @@ import (
 type ReviewActor struct {
 	UserID          int
 	SourceRequestID string
-	DryRun          bool
 }
 
 // ReviewModel is the guarded Go host entry for on-path and background review.
@@ -68,7 +67,7 @@ func ReviewModel(ctx context.Context, actor ReviewActor, instanceID, selectedTex
 	}
 	ctx, cancel := context.WithTimeout(context.WithValue(ctx, common.RequestIdKey, actor.SourceRequestID), time.Duration(request.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	plan := &Plan{instances: []request_plugin_setting.Instance{*instance}, reviewDryRun: actor.DryRun}
+	plan := &Plan{instances: []request_plugin_setting.Instance{*instance}}
 	result, err := plan.reviewModel(ctx, jsplugin.TransformContext{User: jsplugin.TransformUser{ID: actor.UserID}, Instance: jsplugin.TransformInstance{ID: instanceID}}, request)
 	if ctx.Err() != nil {
 		return jsplugin.ReviewFailure("timeout")
@@ -157,9 +156,6 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	if ctx.Err() != nil {
 		return jsplugin.ReviewFailure("timeout"), nil
 	}
-	if p.reviewDryRun {
-		return jsplugin.ReviewFailure("dry_run"), nil
-	}
 	if tctx.User.ID <= 0 {
 		return jsplugin.ReviewFailure("invalid_request"), nil
 	}
@@ -177,7 +173,14 @@ func (p *Plan) reviewModel(ctx context.Context, tctx jsplugin.TransformContext, 
 	if !ok {
 		return jsplugin.ReviewFailure("unavailable"), nil
 	}
-	token, err := model.GetReviewTokenByID(id, instance.ReviewOwnerID)
+	// A dry run's unsaved instance has no stored binding yet: bind it to the
+	// caller for the trial, exactly as saving it would bind the administrator
+	// who saved it. Saved instances keep their saved ReviewOwnerID.
+	ownerID := instance.ReviewOwnerID
+	if ownerID == 0 && p.reviewByCaller {
+		ownerID = tctx.User.ID
+	}
+	token, err := model.GetReviewTokenByID(id, ownerID)
 	if err != nil {
 		return jsplugin.ReviewFailure("unavailable"), nil
 	}

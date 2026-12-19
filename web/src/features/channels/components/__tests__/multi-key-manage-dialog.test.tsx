@@ -533,22 +533,16 @@ test.each([
 )
 
 test('operating permission controls power separately from sensitive menu edits', async () => {
-  // Reading Key status needs channel.operate, so an operator without it sees no
-  // rows at all. Granting operate loads the rows; the power action then works
-  // while the sensitive menu edits stay disabled.
-  const setOperator = (operate: boolean) => {
-    useAuthStore.getState().auth.setUser({
-      id: 2,
-      username: 'operator',
-      role: ROLE.ADMIN,
-      permissions: {
-        admin_permissions: {
-          channel: { operate, sensitive_write: false },
-        },
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'operator',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        channel: { operate: false, sensitive_write: false },
       },
-    })
-  }
-  setOperator(false)
+    },
+  })
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue(keyStatusResponse([editableAllocation]))
@@ -560,16 +554,40 @@ test('operating permission controls power separately from sensitive menu edits',
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  await screen.findByRole('dialog', { name: /Multi-Key Management/ })
-  expect(screen.queryByRole('row')).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Disable' })
-  ).not.toBeInTheDocument()
-  expect(post).not.toHaveBeenCalled()
-
-  await act(async () => setOperator(true))
   const power = await screen.findByRole('button', { name: 'Disable' })
-  expect(power).toBeEnabled()
+  expect(power).toBeDisabled()
+  await user.click(power)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  const menu = await screen.findByRole('menu')
+  for (const name of [
+    'Edit',
+    'Model Mapping',
+    'Edit Key routing',
+    'Bind User',
+  ]) {
+    expect(within(menu).getByRole('menuitem', { name })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    )
+  }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  )
+  await act(async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'operator',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { operate: true, sensitive_write: false },
+        },
+      },
+    })
+  })
+  expect(screen.getByRole('button', { name: 'Disable' })).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
   for (const name of [
@@ -1244,16 +1262,9 @@ test('protocol controls require sensitive permission and canonical stable identi
   expect(await editItem('32')).toHaveAttribute('aria-disabled', 'true')
   expect(await editItem('33')).not.toHaveAttribute('aria-disabled', 'true')
   await act(async () => {
-    useAuthStore.getState().auth.setUser({
-      id: 2,
-      username: 'operator',
-      role: ROLE.ADMIN,
-      permissions: {
-        admin_permissions: {
-          channel: { operate: true, sensitive_write: false },
-        },
-      },
-    })
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'viewer', role: ROLE.USER })
   })
   await waitFor(async () =>
     expect(await editItem('33')).toHaveAttribute('aria-disabled', 'true')
@@ -1266,9 +1277,6 @@ test('protocol controls require sensitive permission and canonical stable identi
 })
 
 test('translates the disabled reasons the server writes and shows upstream text as written', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   i18next.addResourceBundle('zh', 'translation', {
     'Plugin credential needs a new login': '插件凭证需要重新登录',
   })
@@ -4709,9 +4717,6 @@ test('a late remark result from a previous channel does not update the new chann
 })
 
 test('a plugin channel shows each key its own balance', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
   vi.spyOn(api, 'post').mockResolvedValue(
     keyStatusResponse([
       { index: 0, status: 1 },
@@ -5097,6 +5102,220 @@ test('a late append result cannot close the new channel addition or reload its p
     'new-secret'
   )
   expect(post).toHaveBeenCalledTimes(callsBeforeCompletion)
+})
+
+test('Key routing defaults preserve null inheritance, explicit zero, safe priority bounds and cancel', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let key: KeyStatus = {
+    ...editableAllocation,
+    priority: null,
+    weight: null,
+  }
+  const sibling: KeyStatus = {
+    ...editableAllocation,
+    id: '9007199254740993',
+    rev: 2,
+    index: 0,
+    priority: 8,
+    weight: 3,
+  }
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as {
+      action: string
+      priority?: number | null
+      weight?: number | null
+      expected_rev?: number
+    }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([sibling, key])
+    }
+    if (request.action === 'set_key_routing') {
+      key = {
+        ...key,
+        rev: (key.rev ?? 4) + 1,
+        priority: request.priority,
+        weight: request.weight,
+      }
+      return {
+        data: {
+          success: true,
+          data: {
+            revision: 11,
+            key_entry_id: key.id,
+            rev: key.rev,
+            priority: key.priority,
+            weight: key.weight,
+          },
+        },
+      }
+    }
+    throw new Error(`Unexpected allocation action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  const headers = screen.getAllByRole('columnheader')
+  const priorityColumn = headers.findIndex(
+    (header) => header.textContent === 'Priority'
+  )
+  const weightColumn = headers.findIndex(
+    (header) => header.textContent === 'Weight'
+  )
+  expect(priorityColumn).toBeGreaterThanOrEqual(0)
+  expect(weightColumn).toBeGreaterThanOrEqual(0)
+  expect(within(row).getAllByRole('cell')[priorityColumn]).toHaveTextContent(
+    '0 · Default'
+  )
+  expect(within(row).getAllByRole('cell')[weightColumn]).toHaveTextContent(
+    '1 · Default'
+  )
+  await selectKeyMenuAction(user, 'Edit Key routing', row)
+  let editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
+  let priority = within(editor).getByRole('textbox', { name: 'Priority' })
+  let weight = within(editor).getByRole('textbox', { name: 'Weight' })
+  expect(priority).toHaveValue('')
+  expect(weight).toHaveValue('')
+  await user.type(priority, '-9007199254740992')
+  expect(priority).toHaveAttribute('aria-invalid', 'true')
+  expect(within(editor).getByRole('button', { name: 'Save' })).toBeDisabled()
+  await user.clear(priority)
+  await user.type(priority, '9')
+  await user.type(weight, '0')
+  await user.click(within(editor).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
+  )
+  expect(
+    post.mock.calls.filter(
+      ([, body]) => (body as { action: string }).action === 'set_key_routing'
+    )
+  ).toHaveLength(0)
+
+  await selectKeyMenuAction(user, 'Edit Key routing', row)
+  editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
+  priority = within(editor).getByRole('textbox', { name: 'Priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Weight' })
+  await user.type(priority, '-9007199254740991')
+  await user.type(weight, '0')
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_routing',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 4,
+        priority: -9007199254740991,
+        weight: 0,
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
+  )
+  expect(key).toMatchObject({ priority: -9007199254740991, weight: 0, rev: 5 })
+  expect(sibling).toMatchObject({ priority: 8, weight: 3, rev: 2 })
+
+  await selectKeyMenuAction(user, 'Edit Key routing', row)
+  editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
+  priority = within(editor).getByRole('textbox', { name: 'Priority' })
+  weight = within(editor).getByRole('textbox', { name: 'Weight' })
+  expect(priority).toHaveValue('-9007199254740991')
+  expect(weight).toHaveValue('0')
+  await user.clear(priority)
+  await user.clear(weight)
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/multi_key/manage',
+      {
+        channel_id: 7,
+        action: 'set_key_routing',
+        key_entry_id: editableAllocation.id,
+        expected_rev: 5,
+        priority: null,
+        weight: null,
+      },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test('a stale Key routing revision returns the authoritative values', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const error = vi.spyOn(toast, 'error')
+  let conflicted = false
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const action = (body as { action: string }).action
+    if (action === 'get_key_status') {
+      return keyStatusResponse([
+        {
+          ...editableAllocation,
+          rev: conflicted ? 8 : 4,
+          priority: conflicted ? 17 : null,
+          weight: conflicted ? 6 : null,
+        },
+      ])
+    }
+    conflicted = true
+    return {
+      data: {
+        success: false,
+        error_code: 'channel_key_revision_conflict',
+        message: 'Channel key configuration changed, reload and retry',
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const row = await screen.findByRole('row', { name: /^9007199254740995 / })
+  await selectKeyMenuAction(user, 'Edit Key routing', row)
+  const editor = await screen.findByRole('dialog', { name: 'Edit Key routing' })
+  await user.type(
+    within(editor).getByRole('textbox', { name: 'Priority' }),
+    '12'
+  )
+  await user.click(within(editor).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit Key routing' })
+    ).not.toBeInTheDocument()
+  )
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith(
+      'Channel key configuration changed, reload and retry'
+    )
+  )
+  expect(within(row).getByRole('cell', { name: '17' })).toBeVisible()
+  expect(within(row).getByRole('cell', { name: '6' })).toBeVisible()
+  expect(
+    post.mock.calls.filter(
+      ([, request]) =>
+        (request as { action: string }).action === 'set_key_routing'
+    )
+  ).toHaveLength(1)
 })
 
 test.each(['rejected', 'conflict'] as const)(

@@ -29,11 +29,16 @@ func GetLogStorageTables(ctx context.Context) []LogStorageTable {
 		{Name: "log_request_chunk_refs", Database: string(common.LogDatabaseType())},
 		{Name: "log_request_blobs", Database: string(common.LogDatabaseType())},
 		{Name: "log_request_content_protections", Database: string(common.MainDatabaseType())},
+		// R92: the usage fact tables live in the primary database and are the
+		// largest unbounded growth measured in production.
+		{Name: "usage_events", Database: string(common.MainDatabaseType())},
+		{Name: "usage_event_archive_hours", Database: string(common.MainDatabaseType())},
+		{Name: "usage_legacy_acknowledgements", Database: string(common.MainDatabaseType())},
 	}
 	for i := range tables {
 		db := LOG_DB
 		using := common.UsingLogDatabase
-		if tables[i].Name == "log_request_content_protections" {
+		if tables[i].Database == string(common.MainDatabaseType()) {
 			db = DB
 			using = common.UsingMainDatabase
 		}

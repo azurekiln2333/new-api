@@ -240,7 +240,6 @@ export function useRefreshChannelConcurrency() {
     },
   })
   const reset = mutation.reset
-  const mutateAsync = mutation.mutateAsync
   useEffect(() => {
     return () => {
       activeAttempt.current++
@@ -250,6 +249,7 @@ export function useRefreshChannelConcurrency() {
     }
   }, [user?.id, user?.role, sessionId, canOperate, reset])
 
+  const mutateAsync = mutation.mutateAsync
   const refresh = useCallback(async () => {
     if (!canOperate || controller.current) return
     if (!activeActorMatches(sessionId, user?.id, user?.role, canOperate)) return

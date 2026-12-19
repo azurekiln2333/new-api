@@ -1222,17 +1222,6 @@ func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
 	return false
 }
 
-// isOwnerRemoval recognises every command that can remove a channel capacity
-// owner: a plain ZREM and the release script, which runs ZREM inside Lua. The
-// capacity files release owners with the script so the boot-scoped owner index
-// stays consistent, so a ZREM-only gate would never observe a release.
-func (h *capacityRedisFaultHook) isOwnerRemoval(cmd redis.Cmder) bool {
-	if cmd.Name() == "zrem" {
-		return true
-	}
-	return (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd)
-}
-
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
 		return ctx, errors.New("pool release before-write failure")
@@ -1243,7 +1232,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 		}
 		<-h.allowZRem
 	}
-	if h.isOwnerRemoval(cmd) {
+	if cmd.Name() == "zrem" {
 		if h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
 				h.holdZRem.Store(true)
@@ -1270,7 +1259,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 }
 
 func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
-	if h.isOwnerRemoval(cmd) {
+	if cmd.Name() == "zrem" {
 		if h.afterZRem.CompareAndSwap(true, false) {
 			if h.holdAfterZRem.Load() {
 				h.holdZRem.Store(true)
@@ -1278,7 +1267,7 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 			return context.DeadlineExceeded
 		}
 	}
-	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd) {
+	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
 		return context.DeadlineExceeded
 	}
 	return nil

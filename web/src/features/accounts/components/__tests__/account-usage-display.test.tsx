@@ -9,7 +9,7 @@ import {
 
 afterEach(cleanup)
 
-test('Claude and Codex keep a known zero and distinguish missing usage', () => {
+test('Claude and Codex keep a known zero while absent provider windows stay absent', () => {
   const view = render(
     <AccountUsageDisplay
       provider='anthropic'
@@ -39,15 +39,11 @@ test('Claude and Codex keep a known zero and distinguish missing usage', () => {
       }}
     />
   )
-  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
-    'aria-valuenow',
-    '0'
-  )
-  expect(screen.getByRole('group', { name: '7d' })).toHaveTextContent(
-    'Quota is unknown'
-  )
   expect(
-    screen.queryByRole('progressbar', { name: '7d' })
+    screen.getByRole('progressbar', { name: 'Primary window' })
+  ).toHaveAttribute('aria-valuenow', '0')
+  expect(
+    screen.queryByRole('progressbar', { name: 'Secondary window' })
   ).not.toBeInTheDocument()
 })
 

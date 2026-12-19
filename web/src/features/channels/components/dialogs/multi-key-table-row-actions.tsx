@@ -192,10 +192,22 @@ export function MultiKeyTableRowActions(props: MultiKeyTableRowActionsProps) {
           )}
           {props.onEditRouting && (
             <DropdownMenuItem
-              disabled={!props.canManage || !keyStatus.id || !keyStatus.rev}
+              disabled={
+                !props.canManage ||
+                !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+                !Number.isSafeInteger(keyStatus.rev) ||
+                (keyStatus.rev ?? 0) < 1
+              }
               title={noPermissionTitle}
               onClick={() => {
-                if (!props.canManage || !keyStatus.id || !keyStatus.rev) return
+                if (
+                  !props.canManage ||
+                  !/^[1-9]\d*$/.test(keyStatus.id ?? '') ||
+                  !Number.isSafeInteger(keyStatus.rev) ||
+                  (keyStatus.rev ?? 0) < 1
+                ) {
+                  return
+                }
                 props.onEditRouting?.(keyStatus)
               }}
             >

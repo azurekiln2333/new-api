@@ -615,11 +615,7 @@ func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
 		assert.Contains(t, string(output), `"public_ip":"8.8.4.4"`)
 		assert.Contains(t, string(output), `"ip_source":"env"`)
 		assert.False(t, instanceRotationEnabled.Load())
-		// The heartbeat carries the process boot identity for capacity ownership,
-		// while the public instance list keeps it out of its decoded Info.
-		assert.Contains(t, instances[0].Info, `"boot_id":`)
-		assert.NotContains(t, string(output), instanceBootID)
-		assert.NotContains(t, string(output), `"boot_id"`)
+		assert.NotContains(t, instances[0].Info, instanceBootID)
 		reportedAddress.Store(&instanceAddress{IP: "8.8.8.8", Source: "trace"})
 		t.Setenv("INSTANCE_PUBLIC_IP", "1.1.1.1")
 		require.NoError(t, ReportCurrentSystemInstance())

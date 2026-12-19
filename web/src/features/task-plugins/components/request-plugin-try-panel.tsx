@@ -375,6 +375,14 @@ function TryResult(props: {
   const entries = (result.record ?? []).filter(
     (item): item is RequestPluginRecordEntry => 'plugin' in item
   )
+  const adminSteps = (result.steps ?? []).filter((step) =>
+    Boolean(
+      step.review ||
+      step.judgment ||
+      step.rule ||
+      (step.findings && step.findings.length > 0)
+    )
+  )
   const duration = (result.steps ?? []).reduce(
     (total, step) => total + (step.duration_ms ?? 0),
     0
@@ -531,11 +539,7 @@ function TryResult(props: {
           </div>
         </div>
       )}
-      {(result.steps ?? []).some((step) => step.review) && (
-        <RequestPluginAdminSteps
-          steps={(result.steps ?? []).filter((step) => step.review)}
-        />
-      )}
+      {adminSteps.length > 0 && <RequestPluginAdminSteps steps={adminSteps} />}
       <p className='text-muted-foreground pt-1 text-[11px]'>
         {t('Took {{ms}} ms', {
           ms: formatNumber(duration, locale),
@@ -699,12 +703,6 @@ export function RequestPluginTryPanel(props: RequestPluginTryPanelProps) {
           {t('Run')}
         </Button>
       </div>
-      {previewInstance?.plugin === 'request-filter' &&
-        previewInstance.config.reviewEnabled === true && (
-          <p className='text-muted-foreground text-xs'>
-            {t('Dry runs do not call or charge the review model.')}
-          </p>
-        )}
       <Tabs
         value={mode}
         onValueChange={(value) =>

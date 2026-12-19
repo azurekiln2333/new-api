@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -850,4 +851,142 @@ func prepareRankingBoundaryFact(t *testing.T, input model.UsageEventInput) *mode
 	require.NoError(t, model.PrepareUsageSourceReport(t.Context(), report))
 	require.NoError(t, model.ConfirmUsageEvent(t.Context(), report.Receipt, model.UsageEventOutcome{State: model.UsageEventSourceReady, EvidenceRef: "ranking-boundary-fixture"}))
 	return report
+}
+
+func TestGetRankingsSnapshotSingleflightAndSWR(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.UsageStatisticsLineage{}))
+	oldDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = oldDB })
+
+	resetCache := func() {
+		rankingCacheMu.Lock()
+		clear(rankingCache)
+		rankingCacheMu.Unlock()
+		rankingRefreshMu.Lock()
+		clear(rankingRefreshFlight)
+		rankingRefreshMu.Unlock()
+	}
+	resetCache()
+	oldBuilder := rankingSnapshotBuilder
+	t.Cleanup(func() {
+		rankingSnapshotBuilder = oldBuilder
+		resetCache()
+	})
+
+	// 1. Concurrent cold callers share one detached rebuild; cancelling the
+	// first caller must not abort the build for the second caller.
+	var builds atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		n := builds.Add(1)
+		if n == 1 {
+			close(started)
+			<-release
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: int64(n * 100)}}, nil
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var (
+		res1, res2 *RankingsResponse
+		err1, err2 error
+	)
+	caller1Done := make(chan struct{})
+	go func() {
+		defer close(caller1Done)
+		res1, err1 = GetRankingsSnapshot(ctx1, "rolling_7d")
+	}()
+	<-started
+	// Cancel caller 1 while the build is still blocked on release; caller 1
+	// returns immediately while the detached build stays alive for caller 2.
+	cancel1()
+	<-caller1Done
+
+	caller2Done := make(chan struct{})
+	go func() {
+		defer close(caller2Done)
+		res2, err2 = GetRankingsSnapshot(context.Background(), "rolling_7d")
+	}()
+	close(release)
+	<-caller2Done
+
+	require.ErrorIs(t, err1, context.Canceled)
+	assert.Nil(t, res1)
+	require.NoError(t, err2)
+	require.NotNil(t, res2)
+	assert.EqualValues(t, 100, res2.Totals.TotalTokens)
+	assert.EqualValues(t, 1, builds.Load())
+
+	// 2. Expired snapshot serves stale data immediately and refreshes once in
+	// the background (stale-while-revalidate).
+	refreshed := make(chan struct{})
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		n := builds.Add(1)
+		defer close(refreshed)
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: int64(n * 100)}}, nil
+	}
+	rankingCacheMu.Lock()
+	for k, v := range rankingCache {
+		v.expiresAt = time.Now().Add(-time.Minute)
+		rankingCache[k] = v
+	}
+	rankingCacheMu.Unlock()
+
+	stale, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 100, stale.Totals.TotalTokens)
+	<-refreshed
+	require.Eventually(t, func() bool {
+		fresh, getErr := GetRankingsSnapshot(context.Background(), "rolling_7d")
+		return getErr == nil && fresh.Totals.TotalTokens == 200
+	}, 2*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 2, builds.Load())
+
+	// 3. Startup prewarm must not cache an empty snapshot, and subsequent
+	// periodic ticks must not pre-populate an unread cache even after usage
+	// appears, so newly recorded usage is visible on the first read.
+	resetCache()
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		return &RankingsResponse{}, nil
+	}
+	prewarmRankingsSnapshot(false)
+	rankingCacheMu.Lock()
+	assert.Empty(t, rankingCache, "startup prewarm skips caching an empty snapshot")
+	rankingCacheMu.Unlock()
+
+	var tickBuilds atomic.Int32
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		tickBuilds.Add(1)
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 42}}, nil
+	}
+	prewarmRankingsSnapshot(true)
+	assert.Zero(t, tickBuilds.Load(), "periodic prewarm must not build an unread cache")
+	rankingCacheMu.Lock()
+	assert.Empty(t, rankingCache, "periodic prewarm must leave an unread cache empty")
+	rankingCacheMu.Unlock()
+
+	// Once a snapshot is cached and nearing expiry, periodic prewarm refreshes it.
+	first, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 42, first.Totals.TotalTokens)
+	rankingCacheMu.Lock()
+	for k, v := range rankingCache {
+		v.expiresAt = time.Now().Add(30 * time.Second)
+		rankingCache[k] = v
+	}
+	rankingCacheMu.Unlock()
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 84}}, nil
+	}
+	prewarmRankingsSnapshot(true)
+	refreshedSnap, err := GetRankingsSnapshot(context.Background(), "rolling_7d")
+	require.NoError(t, err)
+	assert.EqualValues(t, 84, refreshedSnap.Totals.TotalTokens)
 }

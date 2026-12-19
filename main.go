@@ -156,6 +156,9 @@ func main() {
 	// 数据看板
 	go model.UpdateQuotaData()
 
+	// 排行榜默认周期预热
+	service.StartRankingsPrewarm()
+
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
 	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
@@ -476,6 +479,11 @@ func InitResources() error {
 	// node may drain: the per-row lease keeps concurrent drains from
 	// double-delivering the rows they claim.
 	model.StartAuditOutboxDrain(context.Background())
+
+	// Async session review (C2): runs after the request completed, pauses
+	// itself while the CPU sample is above the review gate, and stores any
+	// flagged finding with its own copied evidence in the primary audit store.
+	go requestplugin.StartAsyncReviewWorker(context.Background(), 0, nil)
 
 	return nil
 }

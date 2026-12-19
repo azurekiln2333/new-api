@@ -71,6 +71,8 @@ function Fixture(props: {
       'log_setting.user_export_enabled': true,
       'log_setting.max_range_days': 30,
       'log_setting.retention_days': 0,
+      'log_setting.usage_event_retention_days': 0,
+      'log_setting.usage_event_cleanup_batch': 500,
       'log_setting.request_content_retention_days': 0,
       'log_setting.request_content_enabled': true,
       'log_setting.request_content_max_bytes': 262144,
@@ -1143,10 +1145,40 @@ test.each([256, 134217728])(
   }
 )
 
+test('saves usage event archive retention and cleanup batch', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  fireEvent.change(
+    screen.getByRole('spinbutton', {
+      name: 'Usage event detail retention (days)',
+    }),
+    { target: { value: '14' } }
+  )
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: 'Usage event cleanup batch' }),
+    { target: { value: '250' } }
+  )
+  await user.click(screen.getByRole('button', { name: 'Save log settings' }))
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1))
+  expect(api.put).toHaveBeenCalledWith('/api/option/batch', {
+    options: [
+      { key: 'log_setting.usage_event_retention_days', value: 14 },
+      { key: 'log_setting.usage_event_cleanup_batch', value: 250 },
+    ],
+  })
+})
+
 test.each([
   ['negative usage retention', 'Usage log retention (days)', '-1'],
   ['fractional usage retention', 'Usage log retention (days)', '1.5'],
   ['excessive usage retention', 'Usage log retention (days)', '36501'],
+  [
+    'excessive usage event retention',
+    'Usage event detail retention (days)',
+    '36501',
+  ],
+  ['undersized usage event cleanup batch', 'Usage event cleanup batch', '0'],
+  ['excessive usage event cleanup batch', 'Usage event cleanup batch', '2001'],
   ['negative content retention', 'Request content retention (days)', '-1'],
   ['fractional content retention', 'Request content retention (days)', '1.5'],
   ['excessive content retention', 'Request content retention (days)', '36501'],

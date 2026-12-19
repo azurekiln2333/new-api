@@ -16,6 +16,8 @@ const (
 	RequestContentEnabledOptionKey       = "log_setting.request_content_enabled"
 	RequestContentMaxBytesOptionKey      = "log_setting.request_content_max_bytes"
 	RequestContentCapacityBytesOptionKey = "log_setting.request_content_capacity_bytes"
+	UsageEventRetentionDaysOptionKey     = "log_setting.usage_event_retention_days"
+	UsageEventCleanupBatchOptionKey      = "log_setting.usage_event_cleanup_batch"
 
 	// Keep byte values exact in the web console as well as in Go.
 	MaxRequestContentCapacityBytes int64 = 9007199254740991
@@ -47,6 +49,11 @@ type LogSetting struct {
 	RequestContentEnabled       bool  `json:"request_content_enabled"`
 	RequestContentMaxBytes      int   `json:"request_content_max_bytes"`
 	RequestContentCapacityBytes int64 `json:"request_content_capacity_bytes"`
+	// UsageEventRetentionDays rolls applied usage_events detail older than this
+	// many days into usage_event_archive_hours. Zero keeps every detail row.
+	UsageEventRetentionDays int `json:"usage_event_retention_days"`
+	// UsageEventCleanupBatch bounds rows per short cleanup transaction.
+	UsageEventCleanupBatch int `json:"usage_event_cleanup_batch"`
 }
 
 // DefaultLogSetting returns the shipped configuration. The startup path and the
@@ -61,6 +68,7 @@ func DefaultLogSetting() LogSetting {
 		RequestContentEnabled:       true,
 		RequestContentMaxBytes:      common.RequestContentDefaultMaxBytes,
 		RequestContentCapacityBytes: DefaultRequestContentCapacityBytes,
+		UsageEventCleanupBatch:      500,
 	}
 }
 
@@ -110,6 +118,29 @@ func LogRequestContentCapacityBytes() int64 {
 	return logSetting.RequestContentCapacityBytes
 }
 
+// UsageEventRetention snapshots the usage-event detail window and per-batch
+// row limit under the same lock as option writes. Days of zero keeps every raw
+// fact; the batch is clamped to a small bound so one transaction never holds a
+// long table lock.
+func UsageEventRetention() (days, batch int) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	batch = logSetting.UsageEventCleanupBatch
+	if batch <= 0 || batch > 2000 {
+		batch = 500
+	}
+	return logSetting.UsageEventRetentionDays, batch
+}
+
+// SetUsageEventRetentionDays updates the in-memory setting. Tests use it;
+// production writes the option through the option store, which fills the same
+// struct through config.GlobalConfig.
+func SetUsageEventRetentionDays(days int) {
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
+	logSetting.UsageEventRetentionDays = days
+}
+
 func ValidateLogStorageOption(key, value string) error {
 	switch key {
 	case LogRetentionDaysOptionKey, RequestContentRetentionDaysOptionKey, AuditRetentionDaysOptionKey:
@@ -120,6 +151,16 @@ func ValidateLogStorageOption(key, value string) error {
 	case RequestContentEnabledOptionKey:
 		if value != "true" && value != "false" {
 			return common.NewMessage("Invalid parameters")
+		}
+	case UsageEventRetentionDaysOptionKey:
+		days, err := strconv.Atoi(value)
+		if err != nil || days < 0 || days > MaxLogRetentionDays {
+			return common.NewMessage("Usage event retention must be a whole number of days between 0 and 36500")
+		}
+	case UsageEventCleanupBatchOptionKey:
+		batch, err := strconv.Atoi(value)
+		if err != nil || batch < 1 || batch > 2000 {
+			return common.NewMessage("Usage event cleanup batch must be a whole number between 1 and 2000")
 		}
 	case RecordIPLogOptionKey:
 		if value != "true" && value != "false" {

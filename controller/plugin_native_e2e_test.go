@@ -191,20 +191,29 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 			if scenario == "allowed and cached" {
 				wantOriginal = 2
 			}
-			if scenario == "retryable upstream failure" || scenario == "dry run" {
+			if scenario == "retryable upstream failure" {
 				wantReviewCharge = 0
 			}
 			if scenario == "dry run" {
 				for _, unsaved := range []bool{false, true} {
+					dryRunID := fmt.Sprintf("dry-run-%t", unsaved)
+					originalRequestIDs = append(originalRequestIDs, dryRunID)
+					dryRunCtx := context.WithValue(t.Context(), common.RequestIdKey, dryRunID)
 					input := requestplugin.DryRunInput{Format: "openai", Model: "site-original-model", User: pluginruntime.TransformUser{ID: user.Id}, Body: []byte(payload)}
 					if unsaved {
 						input.Instance = &instances[0]
 					}
-					preview := requestplugin.DryRun(t.Context(), input)
-					require.NotNil(t, preview.Rejected)
+					preview := requestplugin.DryRun(dryRunCtx, input)
 					previewJSON, err := common.Marshal(preview)
 					require.NoError(t, err)
-					assert.Equal(t, "dry_run", gjson.GetBytes(previewJSON, "steps.0.review.failure").Str)
+					// The trial runs the saved rules, review model included, so the
+					// verdict and the judgment are the ones a relay would record.
+					assert.NotContains(t, string(previewJSON), "dry_run")
+					assert.Equal(t, "site-review-model", gjson.GetBytes(previewJSON, "steps.0.review.model").Str)
+					assert.Equal(t, "allowed", gjson.GetBytes(previewJSON, "steps.0.review.verdict").Str)
+					assert.Equal(t, "allow", gjson.GetBytes(previewJSON, "steps.0.review.policy").Str)
+					assert.Equal(t, "review_passed", gjson.GetBytes(previewJSON, "steps.0.judgment").Str)
+					assert.Nil(t, preview.Rejected, "the review model allowed the text")
 				}
 			} else {
 				engine := gin.New()
@@ -245,9 +254,6 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 				}
 			}
 			wantReviews := int32(1)
-			if scenario == "dry run" {
-				wantReviews = 0
-			}
 			assert.Equal(t, wantReviews, actualReviews.Load())
 			assert.EqualValues(t, wantOriginal, originalCalls.Load())
 			assert.Zero(t, fallbackReviews.Load(), "review must not dispatch another channel even when the global retry budget is positive")
@@ -312,12 +318,10 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 				require.NoError(t, err)
 				assert.Contains(t, string(detail.Payload), "Defensive malware analysis")
 			}
-			if scenario != "dry run" {
-				require.NotEmpty(t, internalReviewRequestIDs, "a real internal review must own a consume/error log")
-				var reviewPayloads int64
-				require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ? AND request_id IN ?", reviewer.Id, internalReviewRequestIDs).Count(&reviewPayloads).Error)
-				assert.Zero(t, reviewPayloads, "diagnostics runs on the internal route; only its trusted review guard prevents stored review text")
-			}
+			require.NotEmpty(t, internalReviewRequestIDs, "a real internal review must own a consume/error log")
+			var reviewPayloads int64
+			require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ? AND request_id IN ?", reviewer.Id, internalReviewRequestIDs).Count(&reviewPayloads).Error)
+			assert.Zero(t, reviewPayloads, "diagnostics runs on the internal route; only its trusted review guard prevents stored review text")
 			if scenario == "allowed and cached" {
 				var publicPayloads int64
 				require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ?", reviewer.Id).Count(&publicPayloads).Error)
