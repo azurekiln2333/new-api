@@ -73,14 +73,32 @@ func rankingLegacyOwnershipInvalidSQL() string {
 		THEN 1 ELSE 0 END`, UsageEventSourceReady, UsageEventKindConsume, UsageEventProjectionVersion, usageDashboardOwnershipVersion, known)
 }
 
+type rankingLegacyScanBounds struct {
+	start        int64
+	end          int64
+	boundaryOnly bool
+}
+
 // rankingLegacyUsageQuery preserves quota_data's original row-time visibility.
 // Only boundary rows lose their proven, acknowledged live contributions. The
 // caller applies the original range for values, or all overlapping boundary
 // hours for coverage, including a start-hour row excluded from the values.
-func rankingLegacyUsageQuery(ctx context.Context, lineage UsageReadLineage, boundaryHours []int64) *gorm.DB {
+// Pushing the time bounds into the quota_data scan lets idx_qdt_created_at skip
+// out-of-range rows before the boundary ownership join and row projection run.
+func rankingLegacyUsageQuery(ctx context.Context, lineage UsageReadLineage, boundaryHours []int64, bounds rankingLegacyScanBounds) *gorm.DB {
 	query := DB.WithContext(ctx).Table("quota_data AS q")
 	if lineage.IncludeLegacyQuotaData {
 		query = query.Where("q.id <= ?", lineage.LegacyQuotaDataMaxID)
+	}
+	if bounds.boundaryOnly {
+		query = rankingUsageBoundaryQuery(query, "q.created_at", boundaryHours)
+	} else {
+		if bounds.start > 0 {
+			query = query.Where("q.created_at >= ?", bounds.start)
+		}
+		if bounds.end > 0 {
+			query = query.Where("q.created_at <= ?", bounds.end)
+		}
 	}
 	columns := []string{"q.user_id", "q.username", "q.model_name", "q.created_at", "q.use_group", "q.token_id", "q.channel_id", "q.node_name"}
 	invalid := make([]string, 0, 12)
@@ -177,82 +195,93 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 		return nil, err
 	}
 	for range 2 {
-		legacy := rankingLegacyUsageQuery(ctx, lineage, boundaryHours)
-		legacy = DB.WithContext(ctx).Table("(?) AS legacy_rows", legacy)
-		if start > 0 {
-			legacy = legacy.Where("created_at >= ?", start)
+		legacy := rankingLegacyUsageQuery(ctx, lineage, boundaryHours, rankingLegacyScanBounds{start: start, end: end})
+
+		type rankingUsagePart struct {
+			alias     string
+			query     *gorm.DB
+			isPending bool
 		}
-		if end > 0 {
-			legacy = legacy.Where("created_at <= ?", end)
+		activeParts := make([]rankingUsagePart, 0, 4)
+		activeParts = append(activeParts, rankingUsagePart{alias: "legacy", query: legacy})
+
+		if lineage.IncludeLegacyQuotaData {
+			hourColumns := []string{"h.user_id", "h.username", "h.model_name", "h.hour_start", "h.group_name", "h.token_id", "h.channel_id", "h.export_node", "h.dimension_known_mask"}
+			ownershipInvalid := []string{"owned.dimension_key IS NOT NULL AND (owned.projection_version <> h.projection_version OR owned.source_namespace <> h.source_namespace OR owned.collection_epoch <> h.collection_epoch)"}
+			for _, column := range []string{"consume_count", "gross_quota", "prompt_tokens", "completion_tokens", "ranking_tokens", "cache_read_tokens", "cache_write_tokens", "input_denominator", "cache_unknown_count", "semantic_unknown_count"} {
+				owned := "COALESCE(owned." + column + ", 0)"
+				if column == "cache_unknown_count" || column == "semantic_unknown_count" {
+					// Removing baseline-owned values never removes their unknownness.
+					hourColumns = append(hourColumns, "h."+column)
+				} else {
+					hourColumns = append(hourColumns, "CASE WHEN h."+column+" < 0 OR "+owned+" < 0 OR h."+column+" < "+owned+" THEN -1 ELSE h."+column+" - "+owned+" END AS "+column)
+				}
+				ownershipInvalid = append(ownershipInvalid, "h."+column+" < 0", owned+" < 0", "h."+column+" < "+owned)
+			}
+			hourColumns = append(hourColumns, "CASE WHEN "+strings.Join(ownershipInvalid, " OR ")+" THEN 1 ELSE 0 END AS ownership_invalid")
+			netHours := DB.WithContext(ctx).Table("usage_hours AS h").
+				Joins("LEFT JOIN usage_legacy_hours AS owned ON owned.dimension_key = h.dimension_key").
+				Select(strings.Join(hourColumns, ", ")).
+				Where("h.projection_version = ? AND h.source_namespace = ? AND h.collection_epoch = ?", UsageEventProjectionVersion, lineage.LiveSourceNamespace, lineage.LiveCollectionEpoch)
+			if start > 0 {
+				netHours = netHours.Where("h.hour_start >= ?", start)
+			}
+			if end > 0 {
+				netHours = netHours.Where("h.hour_start <= ?", end)
+			}
+			if len(boundaryHours) > 0 {
+				netHours = netHours.Where("h.hour_start NOT IN ?", boundaryHours)
+			}
+			hours := DB.WithContext(ctx).Table("(?) AS unowned", netHours).
+				Select("user_id, username, model_name, hour_start AS created_at, group_name AS use_group, token_id, channel_id, export_node AS node_name, consume_count AS count, gross_quota AS quota, ranking_tokens AS token_used, cache_read_tokens, cache_write_tokens AS cache_creation_tokens, dimension_known_mask, 0 AS pending, CASE WHEN ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", dimensionMask, dimensionMask).
+				Where("consume_count <> 0 OR ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ?", dimensionMask, dimensionMask)
+			activeParts = append(activeParts, rankingUsagePart{alias: "hours", query: hours})
 		}
 
-		hourColumns := []string{"h.user_id", "h.username", "h.model_name", "h.hour_start", "h.group_name", "h.token_id", "h.channel_id", "h.export_node", "h.dimension_known_mask"}
-		ownershipInvalid := []string{"owned.dimension_key IS NOT NULL AND (owned.projection_version <> h.projection_version OR owned.source_namespace <> h.source_namespace OR owned.collection_epoch <> h.collection_epoch)"}
-		for _, column := range []string{"consume_count", "gross_quota", "prompt_tokens", "completion_tokens", "ranking_tokens", "cache_read_tokens", "cache_write_tokens", "input_denominator", "cache_unknown_count", "semantic_unknown_count"} {
-			owned := "COALESCE(owned." + column + ", 0)"
-			if column == "cache_unknown_count" || column == "semantic_unknown_count" {
-				// Removing baseline-owned values never removes their unknownness.
-				hourColumns = append(hourColumns, "h."+column)
-			} else {
-				hourColumns = append(hourColumns, "CASE WHEN h."+column+" < 0 OR "+owned+" < 0 OR h."+column+" < "+owned+" THEN -1 ELSE h."+column+" - "+owned+" END AS "+column)
+		if len(boundaryHours) > 0 || lineage.IncludeLegacyQuotaData {
+			factTimestamp := "e.occurred_at - (e.occurred_at % 3600)"
+			if len(dayStarts) > 0 {
+				factTimestamp = "e.occurred_at"
 			}
-			ownershipInvalid = append(ownershipInvalid, "h."+column+" < 0", owned+" < 0", "h."+column+" < "+owned)
+			factColumns := "e.user_id, e.username, e.model_name, " + factTimestamp + " AS created_at, e.group_name AS use_group, e.token_id, e.channel_id, e.export_node AS node_name, 1 AS count, e.quota_magnitude AS quota, " + rankingUsageEventTokensSQL() + " AS token_used, e.cache_read_tokens, e.cache_write_tokens AS cache_creation_tokens, e.known_mask AS dimension_known_mask"
+			facts := DB.WithContext(ctx).Table("usage_events AS e").
+				Select(factColumns+", CASE WHEN (e.known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", required, required).
+				Where("e.source_namespace = ? AND e.collection_epoch = ? AND (e.eligibility & ?) <> 0", lineage.LiveSourceNamespace, lineage.LiveCollectionEpoch, UsageEventProjectHours)
+			if start > 0 {
+				facts = facts.Where("e.occurred_at >= ?", start)
+			}
+			if end > 0 {
+				facts = facts.Where("e.occurred_at <= ?", end)
+			}
+			if len(boundaryHours) > 0 {
+				// Session clones keep the common immutable fact selection
+				// without mutating the other component's predicates.
+				applied := facts.Session(&gorm.Session{})
+				if lineage.IncludeLegacyQuotaData {
+					applied = applied.Where("e.source_state = ? AND e.kind = ? AND e.applied_version = ?", UsageEventSourceReady, UsageEventKindConsume, UsageEventProjectionVersion)
+				} else {
+					// Capture alone must not change the selected legacy history. Only
+					// acknowledged occurrences already in its actual quota row can
+					// resolve a partial hour; unowned hours/tail wait for cutover.
+					// Keep ready/applied/protocol checks in the error sentinel, not
+					// WHERE, and retain a missing quota row as an invalid proof.
+					applied = applied.
+						Joins("JOIN usage_legacy_acknowledgements AS a ON a.event_key = e.event_key").
+						Joins("LEFT JOIN quota_data AS q ON q.id = a.quota_data_id").
+						Select(factColumns + ", " + rankingLegacyOwnershipInvalidSQL() + " AS invalid")
+				}
+				applied = rankingUsageBoundaryQuery(applied, "e.occurred_at", boundaryHours)
+				activeParts = append(activeParts, rankingUsagePart{alias: "boundary", query: applied})
+			}
+			if lineage.IncludeLegacyQuotaData {
+				tail := facts.Session(&gorm.Session{}).
+					Where("e.source_state = ? AND e.kind = ? AND e.applied_version = 0", UsageEventSourceReady, UsageEventKindConsume)
+				activeParts = append(activeParts, rankingUsagePart{alias: "pending", query: tail, isPending: true})
+			}
 		}
-		hourColumns = append(hourColumns, "CASE WHEN "+strings.Join(ownershipInvalid, " OR ")+" THEN 1 ELSE 0 END AS ownership_invalid")
-		netHours := DB.WithContext(ctx).Table("usage_hours AS h").
-			Joins("LEFT JOIN usage_legacy_hours AS owned ON owned.dimension_key = h.dimension_key").
-			Select(strings.Join(hourColumns, ", ")).
-			Where("h.projection_version = ? AND h.source_namespace = ? AND h.collection_epoch = ?", UsageEventProjectionVersion, lineage.LiveSourceNamespace, lineage.LiveCollectionEpoch)
-		if start > 0 {
-			netHours = netHours.Where("h.hour_start >= ?", start)
-		}
-		if end > 0 {
-			netHours = netHours.Where("h.hour_start <= ?", end)
-		}
-		if len(boundaryHours) > 0 {
-			netHours = netHours.Where("h.hour_start NOT IN ?", boundaryHours)
-		}
-		hours := DB.WithContext(ctx).Table("(?) AS unowned", netHours).
-			Select("user_id, username, model_name, hour_start AS created_at, group_name AS use_group, token_id, channel_id, export_node AS node_name, consume_count AS count, gross_quota AS quota, ranking_tokens AS token_used, cache_read_tokens, cache_write_tokens AS cache_creation_tokens, dimension_known_mask, 0 AS pending, CASE WHEN ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", dimensionMask, dimensionMask).
-			Where("consume_count <> 0 OR ownership_invalid <> 0 OR cache_unknown_count <> 0 OR semantic_unknown_count <> 0 OR (dimension_known_mask & ?) <> ?", dimensionMask, dimensionMask)
-		factTimestamp := "e.occurred_at - (e.occurred_at % 3600)"
-		if len(dayStarts) > 0 {
-			factTimestamp = "e.occurred_at"
-		}
-		factColumns := "e.user_id, e.username, e.model_name, " + factTimestamp + " AS created_at, e.group_name AS use_group, e.token_id, e.channel_id, e.export_node AS node_name, 1 AS count, e.quota_magnitude AS quota, " + rankingUsageEventTokensSQL() + " AS token_used, e.cache_read_tokens, e.cache_write_tokens AS cache_creation_tokens, e.known_mask AS dimension_known_mask"
-		facts := DB.WithContext(ctx).Table("usage_events AS e").
-			Select(factColumns+", CASE WHEN (e.known_mask & ?) <> ? THEN 1 ELSE 0 END AS invalid", required, required).
-			Where("e.source_namespace = ? AND e.collection_epoch = ? AND (e.eligibility & ?) <> 0", lineage.LiveSourceNamespace, lineage.LiveCollectionEpoch, UsageEventProjectHours)
-		if start > 0 {
-			facts = facts.Where("e.occurred_at >= ?", start)
-		}
-		if end > 0 {
-			facts = facts.Where("e.occurred_at <= ?", end)
-		}
-		// Session clones keep the common immutable fact selection without
-		// mutating the other component's source-membership predicates.
-		applied := facts.Session(&gorm.Session{})
-		tail := facts.Session(&gorm.Session{}).
-			Where("e.source_state = ? AND e.kind = ? AND e.applied_version = 0", UsageEventSourceReady, UsageEventKindConsume)
-		if lineage.IncludeLegacyQuotaData {
-			applied = applied.Where("e.source_state = ? AND e.kind = ? AND e.applied_version = ?", UsageEventSourceReady, UsageEventKindConsume, UsageEventProjectionVersion)
-		} else {
-			// Capture alone must not change the selected legacy history. Only
-			// acknowledged occurrences already in its actual quota row can
-			// resolve a partial hour; unowned hours/tail wait for cutover.
-			// Keep ready/applied/protocol checks in the error sentinel, not
-			// WHERE, and retain a missing quota row as an invalid proof.
-			hours = hours.Where("1 = 0")
-			tail = tail.Where("1 = 0")
-			applied = applied.
-				Joins("JOIN usage_legacy_acknowledgements AS a ON a.event_key = e.event_key").
-				Joins("LEFT JOIN quota_data AS q ON q.id = a.quota_data_id").
-				Select(factColumns + ", " + rankingLegacyOwnershipInvalidSQL() + " AS invalid")
-		}
-		applied = rankingUsageBoundaryQuery(applied, "e.occurred_at", boundaryHours)
-		parts := []*gorm.DB{legacy, hours, applied, tail}
-		for i, part := range parts {
-			part = DB.WithContext(ctx).Table("(?) AS ranking_part", part)
+
+		for i := range activeParts {
+			part := DB.WithContext(ctx).Table("(?) AS ranking_part", activeParts[i].query)
 			// Uncertain attribution stays only in the dimension being filtered;
 			// it cannot widen a different, known dimension.
 			if filter.UserID != 0 {
@@ -271,13 +300,24 @@ func readRankingUsage(ctx context.Context, start, end int64, filter usageDashboa
 				part = part.Where("(model_name <> '' OR (dimension_known_mask & ?) = 0)", UsageEventKnownModelName)
 			}
 			pending := "0"
-			if i == 3 {
+			if activeParts[i].isPending {
 				pending = "1"
 				part = part.Limit(usageReadPendingLimit + 1)
 			}
-			parts[i] = part.Select("user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name, count, quota, token_used, cache_read_tokens, cache_creation_tokens, dimension_known_mask, " + pending + " AS pending, CASE WHEN invalid <> 0 OR count < 0 OR quota < 0 OR token_used < 0 OR cache_read_tokens < 0 OR cache_creation_tokens < 0 THEN 1 ELSE 0 END AS invalid")
+			activeParts[i].query = part.Select("user_id, username, model_name, created_at, use_group, token_id, channel_id, node_name, count, quota, token_used, cache_read_tokens, cache_creation_tokens, dimension_known_mask, " + pending + " AS pending, CASE WHEN invalid <> 0 OR count < 0 OR quota < 0 OR token_used < 0 OR cache_read_tokens < 0 OR cache_creation_tokens < 0 THEN 1 ELSE 0 END AS invalid")
 		}
-		combined := DB.WithContext(ctx).Raw("SELECT "+rankingUsageColumns+" FROM (?) AS legacy UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS hours UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS boundary UNION ALL SELECT "+rankingUsageColumns+" FROM (?) AS pending", parts[0], parts[1], parts[2], parts[3])
+		var combined *gorm.DB
+		if len(activeParts) == 1 {
+			combined = activeParts[0].query
+		} else {
+			unionClauses := make([]string, 0, len(activeParts))
+			unionArgs := make([]any, 0, len(activeParts))
+			for _, part := range activeParts {
+				unionClauses = append(unionClauses, "SELECT "+rankingUsageColumns+" FROM (?) AS "+part.alias)
+				unionArgs = append(unionArgs, part.query)
+			}
+			combined = DB.WithContext(ctx).Raw(strings.Join(unionClauses, " UNION ALL "), unionArgs...)
+		}
 		selection := append([]string{}, dimensions...)
 		selection = append(selection, "COALESCE(SUM(count), 0) AS count", "COALESCE(SUM(quota), 0) AS quota", "COALESCE(SUM(token_used), 0) AS token_used",
 			"COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens", "COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens", "COALESCE(SUM(pending), 0) AS pending", "COALESCE(SUM(invalid), 0) AS invalid")
@@ -366,14 +406,13 @@ func GetRankingUsageCoverage(ctx context.Context, start, end int64) (UsageStatis
 	for range 2 {
 		var readErr error
 		view, readErr = GetUsageStatisticsCoverage(ctx, UsageStatisticsDashboard, start, end)
-		legacy := DB.WithContext(ctx).Table("(?) AS legacy_residue", rankingLegacyUsageQuery(ctx, lineage, boundaryHours))
-		legacy = rankingUsageBoundaryQuery(legacy, "created_at", boundaryHours)
-		legacy = legacy.Select("CASE WHEN count <> 0 OR quota <> 0 OR token_used <> 0 OR cache_read_tokens <> 0 OR cache_creation_tokens <> 0 THEN 1 ELSE 0 END AS residue, invalid")
 		var boundary struct {
 			Residue int64
 			Invalid int64
 		}
-		if readErr == nil {
+		if readErr == nil && len(boundaryHours) > 0 {
+			legacy := DB.WithContext(ctx).Table("(?) AS legacy_residue", rankingLegacyUsageQuery(ctx, lineage, boundaryHours, rankingLegacyScanBounds{boundaryOnly: true}))
+			legacy = legacy.Select("CASE WHEN count <> 0 OR quota <> 0 OR token_used <> 0 OR cache_read_tokens <> 0 OR cache_creation_tokens <> 0 THEN 1 ELSE 0 END AS residue, invalid")
 			readErr = DB.WithContext(ctx).Table("(?) AS boundary", legacy).
 				Select("COALESCE(SUM(residue), 0) AS residue, COALESCE(SUM(invalid), 0) AS invalid").Scan(&boundary).Error
 			if readErr == nil && boundary.Invalid != 0 {
