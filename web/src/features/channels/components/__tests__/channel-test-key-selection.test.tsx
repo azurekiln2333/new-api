@@ -1871,3 +1871,92 @@ test('reopening a test dialog restores streaming without starting a probe', asyn
   ).toBeChecked()
   expect(get).not.toHaveBeenCalled()
 })
+
+test.each([
+  {
+    label: 'name',
+    key: {
+      index: 0,
+      status: 1,
+      name: 'Primary account',
+      remark: 'Backup note',
+      key_preview: 'sk-…mnop',
+    },
+    expected: '1 · Primary account · Enabled',
+  },
+  {
+    label: 'remark',
+    key: {
+      index: 0,
+      status: 1,
+      name: '   ',
+      remark: 'Backup note',
+      key_preview: 'sk-…mnop',
+    },
+    expected: '1 · Backup note · Enabled',
+  },
+  {
+    label: 'masked preview',
+    key: {
+      index: 0,
+      status: 1,
+      name: '',
+      remark: ' ',
+      key_preview: 'sk-…mnop',
+    },
+    expected: '1 · sk-…mnop · Enabled',
+  },
+] as const)(
+  'the tested key picker labels a Key by its $label when available',
+  async ({ key, expected }) => {
+    renderDialog(makeChannel(), [key])
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Tested key' })
+    )
+    expect(await screen.findByRole('option', { name: expected })).toBeVisible()
+  }
+)
+
+test('hiding disabled keys filters the tested key picker and clears a disabled selection', async () => {
+  const { post } = renderDialog(makeChannel(), [
+    { index: 0, status: 1, key_preview: 'sk-…mnop' },
+    { index: 1, status: 2, key_preview: '…67' },
+  ])
+  const user = userEvent.setup()
+  const select = await screen.findByRole('combobox', { name: 'Tested key' })
+  await user.click(select)
+  await user.click(
+    await screen.findByRole('option', { name: '2 · …67 · Disabled' })
+  )
+  expect(select.textContent).not.toBe('Auto (by tested model)')
+
+  const toggle = screen.getByRole('switch', { name: 'Show disabled keys' })
+  expect(toggle).toBeChecked()
+  await user.click(toggle)
+
+  expect(toggle).not.toBeChecked()
+  expect(select).not.toHaveTextContent('2 · …67 · Disabled')
+  expect(
+    post.mock.calls.some(
+      ([, body]) =>
+        (body as { action?: string; status?: number }).action ===
+          'get_key_status' && (body as { status?: number }).status === 1
+    )
+  ).toBe(true)
+  await user.click(select)
+  expect(
+    await screen.findByRole('option', { name: '1 · sk-…mnop · Enabled' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: '2 · …67 · Disabled' })
+  ).not.toBeInTheDocument()
+  await user.keyboard('{Escape}')
+
+  await user.click(toggle)
+  expect(toggle).toBeChecked()
+  await user.click(select)
+  expect(
+    await screen.findByRole('option', { name: '2 · …67 · Disabled' })
+  ).toBeVisible()
+})

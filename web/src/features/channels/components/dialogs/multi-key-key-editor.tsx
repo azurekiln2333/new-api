@@ -238,8 +238,8 @@ export function MultiKeyKeyEditor(props: {
   }
 
   return (
-    <div className='space-y-4'>
-      <div className='space-y-2'>
+    <div className='w-full min-w-0 space-y-4'>
+      <div className='min-w-0 space-y-2'>
         <Label htmlFor='key-config-name'>{t('Name')}</Label>
         <Input
           id='key-config-name'
@@ -444,7 +444,7 @@ export function MultiKeyKeyEditor(props: {
         {errorFor('concurrency')}
       </div>
 
-      <div className='space-y-2'>
+      <div className='min-w-0 space-y-2'>
         <Label className='text-sm font-medium'>{t('Allowed Models')}</Label>
         <MultiKeyModelsEditor
           key={`${keyStatus.id}:${(props.initialModels ?? keyStatus.models ?? []).join(',')}`}
@@ -488,7 +488,7 @@ export function MultiKeyKeyEditor(props: {
         )}
       </div>
 
-      <div className='flex items-center justify-between gap-2'>
+      <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
         <div className='min-w-0 flex-1'>
           {statusBlocked &&
             (props.onRetryLoad ? (
@@ -509,7 +509,7 @@ export function MultiKeyKeyEditor(props: {
               </p>
             ))}
         </div>
-        <div className='flex justify-end gap-2'>
+        <div className='flex min-w-0 justify-end gap-2'>
           {props.onCancel && (
             <Button
               type='button'
