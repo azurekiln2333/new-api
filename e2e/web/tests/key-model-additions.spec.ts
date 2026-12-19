@@ -47,8 +47,8 @@ test('Key model additions preserve inherited models, require Save and survive re
   const manager = page.getByRole('dialog', { name: /Multi-Key Management/ })
   const keyRow = manager.getByRole('row').filter({ hasText: selectedKey.id })
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
-  let editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  let editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
   await expect(editor.getByRole('switch', { name: 'All models', exact: true })).toBeChecked()
   await editor.getByRole('button', { name: 'Fetch from channel', exact: true }).click()
   await expect(editor.getByRole('switch', { name: 'All models', exact: true })).toBeChecked()
@@ -63,8 +63,8 @@ test('Key model additions preserve inherited models, require Save and survive re
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor).toHaveCount(0)
   await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
-  editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
   await expect(editor.getByRole('switch', { name: 'All models', exact: true })).toBeChecked()
   await expect(editor.getByRole('button', { name: 'gpt-6-astra', exact: true })).toHaveCount(0)
   await editor.getByRole('button', { name: 'Add missing models', exact: true }).click()
@@ -81,8 +81,8 @@ test('Key model additions preserve inherited models, require Save and survive re
     .getByRole('row')
     .filter({ hasText: selectedKey.id })
   await savedKeyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
-  editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
   for (const model of ['channel-only', 'gpt-6.2-astra', 'gpt-6-astra']) {
     await expect(editor.getByRole('button', { name: model, exact: true })).toHaveCount(1)
   }
@@ -154,8 +154,8 @@ test('upstream Add all selects only fetched candidates for inherited and explici
       const manager = page.getByRole('dialog', { name: /Multi-Key Management/ })
       const keyRow = manager.getByRole('row').filter({ hasText: key.id })
       await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-      await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
-      const editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+      await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+      const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
       const expectedDraft = key.index === 0 ? [] : ['saved-only']
       const before = await apiRequest<{ keys: SavedKey[] }>(page, '/api/channel/multi_key/manage', {
         method: 'POST', data: { channel_id: channelId, action: 'get_key_status' },
@@ -325,8 +325,8 @@ for (const width of [1440, 375]) {
       for (const [index, model] of ['alpha-model', 'beta-model'].entries()) {
         const keyRow = manager.getByRole('row').filter({ has: page.getByText(keys[index].id, { exact: true }) })
         await keyRow.getByRole('button', { name: 'Open menu', exact: true }).click()
-        await page.getByRole('menuitem', { name: 'Set Models', exact: true }).click()
-        const editor = page.getByRole('dialog', { name: 'Allowed Models', exact: true })
+        await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+        const editor = page.getByRole('dialog', { name: 'Edit Key', exact: true })
         await expect(editor.getByRole('switch', { name: 'All models', exact: true })).not.toBeChecked()
         await expect(editor.locator('[data-slot="combobox-chip"]')).toHaveText([model])
         await withinViewport(editor.getByRole('button', { name: 'Save', exact: true }))

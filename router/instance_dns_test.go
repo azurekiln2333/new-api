@@ -20,6 +20,7 @@ func TestInstanceDNSRoutesRequireRoot(t *testing.T) {
 		{http.MethodPut, "/api/system-info/cloudflare"},
 		{http.MethodPost, "/api/system-info/cloudflare/test"},
 		{http.MethodPost, "/api/system-info/instances/worker-1/rotation"},
+		{http.MethodGet, "/api/system-info/secret-box/status"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"token":"test-only-placeholder"}`))
 		req.Header.Set("Content-Type", "application/json")

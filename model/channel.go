@@ -1745,9 +1745,6 @@ func (channel *Channel) UpdateConfig() error {
 func (channel *Channel) saveConfiguration(omit ...string) error {
 	omit = append(omit, "hidden")
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := LockEgressPolicyTx(tx); err != nil {
-			return err
-		}
 		var current Channel
 		if err := lockForUpdate(tx).First(&current, "id = ?", channel.Id).Error; err != nil {
 			return err
@@ -1757,8 +1754,20 @@ func (channel *Channel) saveConfiguration(omit ...string) error {
 			return err
 		}
 		channel.Setting = current.Setting
-		if err := EgressChannelPolicyChangedTx(tx, &baseline, channel, nil); err != nil {
+		// Only an actual egress policy edit joins the egress write order. Every
+		// other settings save must neither depend on the egress lock anchor row
+		// nor serialize behind egress management writes.
+		egressChanged, err := EgressPolicyChanged(baseline.Setting, channel.Setting)
+		if err != nil {
 			return err
+		}
+		if egressChanged {
+			if err := LockEgressPolicyTx(tx); err != nil {
+				return err
+			}
+			if err := EgressChannelPolicyChangedTx(tx, &baseline, channel, nil); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(channel).Omit(omit...).Updates(channel).Error; err != nil {
 			return err

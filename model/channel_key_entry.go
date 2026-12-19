@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -901,8 +903,44 @@ type ChannelAllocation struct {
 	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
-	Priority              *int64
-	Weight                *uint
+	// AuthorizationFingerprint fingerprints the fields that decide which
+	// upstream credential and traffic this allocation may carry. It stays
+	// stable across presentation and capacity edits so an established
+	// WebSocket pin keeps its credential while CAS still requires Revision.
+	AuthorizationFingerprint string
+	Priority                 *int64
+	Weight                   *uint
+}
+
+// EffectiveKeyAuthorizationModels normalizes a stored scope the way
+// Channel.KeyServesModel routes it: a nonempty list is always restricted
+// (including legacy all+models records), an empty allowlist serves nothing, and
+// only an empty all scope is unrestricted (nil). The result is sorted.
+func EffectiveKeyAuthorizationModels(scopeMode string, models []string) []string {
+	if scopeMode != "" && scopeMode != "all" && scopeMode != "allowlist" {
+		// Channel.KeyServesModel rejects unknown modes outright.
+		return []string{}
+	}
+	if len(models) == 0 && scopeMode != "allowlist" {
+		return nil
+	}
+	sorted := slices.Clone(models)
+	slices.Sort(sorted)
+	if len(sorted) == 0 {
+		return []string{}
+	}
+	return sorted
+}
+
+func channelAllocationAuthorizationFingerprint(entryID int64, key, scopeMode string, models []string, upstreamProtocol string, userID, status int) string {
+	effective := EffectiveKeyAuthorizationModels(scopeMode, models)
+	scope := "all"
+	if effective != nil {
+		scope = "allowlist"
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d",
+		entryID, ChannelKeyFingerprint(key), scope, strings.Join(effective, ","), upstreamProtocol, userID, status)))
+	return hex.EncodeToString(sum[:16])
 }
 
 // KeyUpstreamProtocol reads the authoritative allocation projection. It is a
@@ -920,22 +958,41 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		return ChannelAllocation{}, false
 	}
 	entryID := channel.KeyEntryIDs[position]
+	status := common.ChannelStatusEnabled
+	if value, set := channel.ChannelInfo.MultiKeyStatusList[position]; set {
+		status = value
+	}
+	fingerprint := channelAllocationAuthorizationFingerprint(entryID, keys[position],
+		channelKeyScopeMode(channel, position), channelKeyModels(channel, position),
+		channel.KeyUpstreamProtocol(position), channel.ChannelInfo.MultiKeyUsers[position], status)
 	return ChannelAllocation{
-		ChannelID:             channel.Id,
-		EntryID:               entryID,
-		Position:              position,
-		Key:                   keys[position],
-		CredentialRef:         credentialRefFor(keys[position]),
-		Name:                  channel.KeyEntryNames[entryID],
-		Remark:                channel.KeyEntryRemarks[entryID],
-		UserID:                channel.ChannelInfo.MultiKeyUsers[position],
-		Revision:              channel.KeyEntryRevisions[position],
-		AuthorizationEpoch:    channel.ChannelInfo.AuthorizationEpoch,
-		UpstreamProtocol:      channel.KeyUpstreamProtocol(position),
-		MaxConcurrentRequests: channel.KeyEntryConcurrentRequests[entryID],
-		Priority:              channel.KeyEntryPriorities[entryID],
-		Weight:                channel.KeyEntryWeights[entryID],
+		ChannelID:                channel.Id,
+		EntryID:                  entryID,
+		Position:                 position,
+		Key:                      keys[position],
+		CredentialRef:            credentialRefFor(keys[position]),
+		Name:                     channel.KeyEntryNames[entryID],
+		Remark:                   channel.KeyEntryRemarks[entryID],
+		UserID:                   channel.ChannelInfo.MultiKeyUsers[position],
+		Revision:                 channel.KeyEntryRevisions[position],
+		AuthorizationEpoch:       channel.ChannelInfo.AuthorizationEpoch,
+		UpstreamProtocol:         channel.KeyUpstreamProtocol(position),
+		MaxConcurrentRequests:    channel.KeyEntryConcurrentRequests[entryID],
+		Priority:                 channel.KeyEntryPriorities[entryID],
+		Weight:                   channel.KeyEntryWeights[entryID],
+		AuthorizationFingerprint: fingerprint,
 	}, true
+}
+
+func channelKeyScopeMode(channel *Channel, position int) string {
+	if mode := channel.ChannelInfo.MultiKeyScopeModes[position]; mode != "" {
+		return mode
+	}
+	return "all"
+}
+
+func channelKeyModels(channel *Channel, position int) []string {
+	return channel.ChannelInfo.MultiKeyModels[position]
 }
 
 // UpdateChannelAllocationStatus attributes delayed health evidence only to the

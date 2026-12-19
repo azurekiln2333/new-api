@@ -482,6 +482,7 @@ func SetApiRouter(router *gin.Engine) {
 		systemInfoRoute.Use(middleware.RootAuth())
 		{
 			systemInfoRoute.GET("/instances", controller.ListSystemInstances)
+			systemInfoRoute.GET("/secret-box/status", middleware.DisableCache(), controller.GetSecretBoxStatus)
 			systemInfoRoute.GET("/cloudflare", middleware.DisableCache(), controller.GetInstanceDNS)
 			systemInfoRoute.PUT("/cloudflare", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.UpdateInstanceDNS)
 			systemInfoRoute.POST("/cloudflare/test", middleware.DisableCache(), middleware.CriticalRateLimit(), controller.TestInstanceDNSConnection)
