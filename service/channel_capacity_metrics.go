@@ -238,3 +238,77 @@ func ReadChannelKeyConcurrency(ctx context.Context, channelIDs []int) map[int64]
 	}
 	return samples
 }
+
+// channelCapacityKeyCountLua also attributes owners to their Key entry via the
+// stable "|entryID" suffix. The same read serves group samples: a group pool
+// is keyed by -groupID and shares one Redis ZSET, while each owner keeps its
+// Key entry attribution, so grouping live owners by the channel snapshot's
+// membership is exact without listing pool keys.
+
+// ReadChannelConcurrencyGroups returns live attempt counts for named shared
+// concurrency groups of one channel. members maps each group ID to the Key
+// entry IDs currently assigned to it; the count is the number of live owners
+// in the channel total whose attributed Key entry belongs to the group. A nil
+// Current means the coordinator sample was unavailable, never zero. In memory
+// mode the count comes from localChannelPools under the negated group pool ID.
+func ReadChannelConcurrencyGroups(ctx context.Context, channelID int, groupIDs []int64, members map[int64][]int64) map[int64]ChannelConcurrencySample {
+	samples := make(map[int64]ChannelConcurrencySample, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return samples
+	}
+	now := time.Now()
+	if !common.RedisEnabled {
+		localChannelPools.Lock()
+		active := make(map[int64]int, len(groupIDs))
+		for _, id := range groupIDs {
+			active[id] = localChannelPools.active[channelCapacityPool{channelID: channelID, entryID: -id}]
+		}
+		localChannelPools.Unlock()
+		for _, id := range groupIDs {
+			count := active[id]
+			samples[id] = ChannelConcurrencySample{Current: &count, Scope: ChannelConcurrencyScopeInstance, SampleTime: now}
+		}
+		return samples
+	}
+	unavailable := ChannelConcurrencySample{Scope: ChannelConcurrencyScopeCluster, SampleTime: now}
+	for _, id := range groupIDs {
+		samples[id] = unavailable
+	}
+	client := common.RDB
+	if client == nil {
+		return samples
+	}
+	// The same non-mutating count script ReadChannelKeyConcurrency runs returns
+	// every attributed Key entry's live owner count. Summing the entries of a
+	// group gives the group's live total.
+	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityRedisTimeout)
+	defer cancel()
+	values, err := client.Eval(commandCtx, channelCapacityKeyCountLua, []string{channelCapacityKey(channelID), channelCapacityMarkerKey(channelID)}).Slice()
+	if err != nil || len(values) < 2 || len(values)%2 != 0 {
+		return samples
+	}
+	serverMillis, serverOK := values[0].(int64)
+	incomplete, incompleteOK := values[1].(int64)
+	if !serverOK || !incompleteOK || serverMillis <= 0 || incomplete != 0 || hasLostChannelCapacityOwner(channelID) {
+		return samples
+	}
+	entryCounts := make(map[int64]int, (len(values)-2)/2)
+	for i := 2; i < len(values); i += 2 {
+		entry, entryOK := values[i].(string)
+		current, currentOK := values[i+1].(int64)
+		entryID, parseErr := strconv.ParseInt(entry, 10, 64)
+		if !entryOK || !currentOK || parseErr != nil || entryID <= 0 || current <= 0 {
+			return samples
+		}
+		entryCounts[entryID] = int(current)
+	}
+	sampleTime := time.UnixMilli(serverMillis)
+	for _, id := range groupIDs {
+		count := 0
+		for _, entryID := range members[id] {
+			count += entryCounts[entryID]
+		}
+		samples[id] = ChannelConcurrencySample{Current: &count, Scope: ChannelConcurrencyScopeCluster, SampleTime: sampleTime}
+	}
+	return samples
+}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2980,3 +2981,170 @@ func TestChannelCapacityRedisLeaseRenewsAcrossOldTTL(t *testing.T) {
 	assert.Greater(t, client.ZScore(t.Context(), key, owner).Val(), initial+float64(limit), "the renewed score passed the original TTL")
 	assert.Equal(t, []string{owner}, client.ZRange(t.Context(), key, 0, -1).Val(), "healthy owner records stay exact")
 }
+
+// newConcurrencyGroupTestChannel builds a three-Key multi-key channel whose
+// first two Keys share group 1 (limit 2) and whose third Key keeps an
+// independent pool (limit 1). Keys 1 and 2 must share one pool identity
+// (-1); Key 3 uses its own positive entry ID.
+func newConcurrencyGroupTestChannel(t *testing.T, channelID int, groupLimit, independentLimit int) model.Channel {
+	t.Helper()
+	database, err := gorm.Open(sqlite.Open(t.TempDir()+"/groups.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.Ability{}, &model.Option{}))
+	previousDB, previousType := model.DB, common.MainDatabaseType()
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	model.DB = database
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		common.RedisEnabled, common.RDB = previousRedis, previousClient
+		channelPoolPolicies.Lock()
+		for id, policy := range channelPoolPolicies.entries {
+			if policy.database == database {
+				delete(channelPoolPolicies.entries, id)
+			}
+		}
+		channelPoolPolicies.Unlock()
+		require.NoError(t, sqlDB.Close())
+	})
+	channel := model.Channel{Id: channelID, Type: 1, Name: t.Name(), Key: "group-key-a\ngroup-key-b\nindependent-key",
+		Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3}}
+	channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(9)})
+	require.NoError(t, channel.Insert())
+	require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[2]).Update("max_concurrent_requests", independentLimit).Error)
+	channel.ChannelInfo.ConcurrencyGroups = []model.ChannelConcurrencyGroup{{ID: 1, Name: "Shared", MaxConcurrentRequests: groupLimit}}
+	channel.ChannelInfo.ConcurrencyGroupSequence = 1
+	channel.ChannelInfo.KeyConcurrencyGroups = map[string]int64{
+		strconv.FormatInt(channel.KeyEntryIDs[0], 10): 1,
+		strconv.FormatInt(channel.KeyEntryIDs[1], 10): 1,
+	}
+	require.NoError(t, database.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("channel_info", channel.ChannelInfo).Error)
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+	return *loaded
+}
+
+func TestChannelConcurrencyGroupSharesPoolAcrossKeys(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, backend := range []string{"memory", "miniredis"} {
+		t.Run(backend, func(t *testing.T) {
+			channel := newConcurrencyGroupTestChannel(t, 72001, 2, 1)
+			if backend == "miniredis" {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				require.NoError(t, client.Ping(t.Context()).Err())
+				common.RedisEnabled, common.RDB = true, client
+				t.Cleanup(func() { require.NoError(t, client.Close()) })
+			} else {
+				common.RedisEnabled, common.RDB = false, nil
+			}
+			memberA, ok := channel.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			memberB, ok := channel.ChannelAllocationByPosition(1)
+			require.True(t, ok)
+			independent, ok := channel.ChannelAllocationByPosition(2)
+			require.True(t, ok)
+			require.Equal(t, int64(-1), memberA.CapacityPoolID())
+			require.Equal(t, int64(-1), memberB.CapacityPoolID())
+
+			ctx := context.Background()
+			first, apiErr := AcquireAllocationChannelCapacity(ctx, memberA)
+			require.Nil(t, apiErr)
+			second, apiErr := AcquireAllocationChannelCapacity(ctx, memberB)
+			require.Nil(t, apiErr)
+			// Third admission to the same shared group is saturated, whichever
+			// member asks for it: the two Keys share one limit of 2.
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, memberA)
+			require.NotNil(t, apiErr)
+			assert.True(t, IsChannelCapacityError(apiErr))
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			// A group member never spends the channel pool's slots.
+			channelSample := ReadChannelConcurrency(ctx, []int{channel.Id})[channel.Id]
+			require.NotNil(t, channelSample.Current)
+			assert.Equal(t, 2, *channelSample.Current)
+
+			// The independent Key has its own positive pool and limit 1.
+			ind, apiErr := AcquireAllocationChannelCapacity(ctx, independent)
+			require.Nil(t, apiErr)
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, independent)
+			require.NotNil(t, apiErr)
+			assert.True(t, IsChannelCapacityError(apiErr))
+
+			// Group samples attribute live owners by member entry IDs.
+			samples := ReadChannelConcurrencyGroups(ctx, channel.Id, []int64{1}, map[int64][]int64{1: {memberA.EntryID, memberB.EntryID}})
+			require.NotNil(t, samples[1].Current)
+			assert.Equal(t, 2, *samples[1].Current)
+			if backend == "memory" {
+				assert.Equal(t, ChannelConcurrencyScopeInstance, samples[1].Scope)
+			} else {
+				assert.Equal(t, ChannelConcurrencyScopeCluster, samples[1].Scope)
+			}
+
+			first.Release()
+			// Releasing one member frees exactly one slot: the next admission
+			// by the other member succeeds while the group still holds one.
+			third, apiErr := AcquireAllocationChannelCapacity(ctx, memberB)
+			require.Nil(t, apiErr)
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, memberA)
+			require.NotNil(t, apiErr)
+			third.Release()
+			second.Release()
+			ind.Release()
+			sample := ReadChannelConcurrencyGroups(ctx, channel.Id, []int64{1}, map[int64][]int64{1: {memberA.EntryID, memberB.EntryID}})
+			require.NotNil(t, sample[1].Current)
+			assert.Equal(t, 0, *sample[1].Current)
+		})
+	}
+}
+
+func TestChannelConcurrencyGroupMembershipTakesEffectOnNextRequest(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	common.RedisEnabled, common.RDB = false, nil
+	channel := newConcurrencyGroupTestChannel(t, 72002, 1, 5)
+	ctx := context.Background()
+	first, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	second, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	independent, ok := channel.ChannelAllocationByPosition(2)
+	require.True(t, ok)
+	lease, apiErr := AcquireAllocationChannelCapacity(ctx, first)
+	require.Nil(t, apiErr)
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, second)
+	require.NotNil(t, apiErr, "both members share limit 1")
+
+	// Remove the second Key from the group and give it an independent limit:
+	// no drain or restart is involved; its next request resolves a new pool.
+	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", second.EntryID).Update("max_concurrent_requests", 1).Error)
+	updated, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	delete(updated.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(second.EntryID, 10))
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", updated.Id).Update("channel_info", updated.ChannelInfo).Error)
+	fresh, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+	newSecond, ok := fresh.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	assert.Equal(t, second.EntryID, newSecond.CapacityPoolID())
+	assert.Zero(t, newSecond.ConcurrencyGroupID)
+
+	use, apiErr := AcquireAllocationChannelCapacity(ctx, newSecond)
+	require.Nil(t, apiErr)
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, independent)
+	require.Nil(t, apiErr, "independent Key's limit 5 is untouched")
+	// The group member still holds the shared pool.
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, first)
+	require.NotNil(t, apiErr)
+	lease.Release()
+	use.Release()
+	reacquired, apiErr := AcquireAllocationChannelCapacity(ctx, first)
+	require.Nil(t, apiErr)
+	reacquired.Release()
+}
+
