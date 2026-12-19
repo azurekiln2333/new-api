@@ -705,6 +705,16 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			}
 		case "set_key_concurrency":
 			entry.MaxConcurrentRequests = concurrency
+			// An independent Key pool and a shared group are mutually exclusive
+			// capacity identities; setting one clears the other so a Key never
+			// spends two pools at once. The membership map is pruned here, inside
+			// the same locked mutation that persists the new limit.
+			if concurrency != nil {
+				delete(current.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(entry.Id, 10))
+				if len(current.ChannelInfo.KeyConcurrencyGroups) == 0 {
+					current.ChannelInfo.KeyConcurrencyGroups = nil
+				}
+			}
 		case "set_key_routing":
 			entry.Priority = routingPriority
 			entry.Weight = routingWeight
