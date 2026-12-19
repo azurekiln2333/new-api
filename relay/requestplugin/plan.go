@@ -400,6 +400,18 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Record = append(outcome.Record, entry)
 			continue
 		}
+		// C4: a message already on the global flagged list is blocked here, before
+		// the instance's own filter and before any site-model review. The step
+		// records the `prehash` rule so the interception projection classifies it.
+		if prehash, blocked := p.prehashCheck(ctx, call.messageScanContext, call, instance, outcome.Body); blocked {
+			step.Action, step.RuleID = "reject", prehash.RuleID
+			outcome.Steps = append(outcome.Steps, step)
+			entry.Rejected = &relaycommon.RequestPluginRejected{Code: prehash.Code}
+			outcome.Record = append(outcome.Record, entry)
+			outcome.Rejected = &Rejection{Instance: instance.ID, Code: prehash.Code, Message: prehash.Message}
+			observeConfirmedViolations(call.messageScanContext, call, outcome)
+			return outcome
+		}
 		started := time.Now()
 		next, class, err := p.runInstance(ctx, call, instance, plugin, outcome.Body, outcome.Headers)
 		step.DurationMS = time.Since(started).Milliseconds()
@@ -462,6 +474,8 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			next.record.Rejected = &relaycommon.RequestPluginRejected{Code: next.reject.Code}
 			outcome.Record = append(outcome.Record, next.record)
 			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message}
+			// C3: only after the outcome is decided; the outcome itself never changes.
+			observeConfirmedViolations(call.messageScanContext, call, outcome)
 			return outcome
 		}
 		step.Action, step.Effects = "continue", next.effects
