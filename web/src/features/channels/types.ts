@@ -857,4 +857,15 @@ export interface ChannelConcurrencyEntry {
   scope: ChannelConcurrencyScope
   /** Coordinator/server clock, Unix milliseconds. */
   sample_time: number
+  /** Shared-pool live count when requested; null means the requested sample is unavailable. */
+  shared?: number | null
+  /** Per-Key samples when requested; omitted when not sampled. */
+  keys?: ChannelConcurrencyKeyEntry[]
+}
+
+export interface ChannelConcurrencyKeyEntry {
+  id: string
+  current: number | null
+  limit: number | null
+  pool: 'key' | 'shared' | 'unlimited'
 }

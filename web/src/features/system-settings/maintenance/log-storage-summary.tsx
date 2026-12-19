@@ -42,6 +42,7 @@ export function LogStorageSummary() {
   })
 
   const capacity = summary.data?.request_content_capacity
+  const usageRetention = summary.data?.usage_event_retention
   let maintenance = t('Request content maintenance is pending')
   let maintenanceToneClass = 'border-border bg-background text-muted-foreground'
   if (capacity?.reclaim_state === 'reclaimed') {
@@ -163,6 +164,57 @@ export function LogStorageSummary() {
                 </div>
               ))}
             </dl>
+          )}
+          {usageRetention && (
+            <div className='bg-background/70 flex min-w-0 flex-col gap-1 rounded-md border px-3 py-2 text-xs'>
+              <p>
+                {t('Usage event detail: {{events}} events, oldest {{oldest}}', {
+                  events: usageRetention.retained_events.toLocaleString(locale),
+                  oldest:
+                    usageRetention.oldest_occurred_at > 0
+                      ? formatTimestampToDate(usageRetention.oldest_occurred_at)
+                      : t('None'),
+                })}
+              </p>
+              <p>
+                {t(
+                  'Hourly archive: {{rows}} rows; archive boundary: {{boundary}}',
+                  {
+                    rows: usageRetention.archive_rows.toLocaleString(locale),
+                    boundary:
+                      usageRetention.raw_boundary > 0
+                        ? formatTimestampToDate(usageRetention.raw_boundary)
+                        : t('Not started'),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Legacy acknowledgements: {{acks}}, {{stale}} without a backing row',
+                  {
+                    acks: usageRetention.legacy_acknowledgements.toLocaleString(
+                      locale
+                    ),
+                    stale:
+                      usageRetention.stale_legacy_acknowledgements.toLocaleString(
+                        locale
+                      ),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Usage event retention: {{days}} days, cleanup batch {{batch}}',
+                  {
+                    days:
+                      usageRetention.retention_days === 0
+                        ? t('Unlimited')
+                        : usageRetention.retention_days,
+                    batch: usageRetention.cleanup_batch,
+                  }
+                )}
+              </p>
+            </div>
           )}
         </>
       )}
