@@ -436,14 +436,18 @@ func TestChannel429AvoidPinsAffinityAndSavedRoutesKeepTheirPrecedence(t *testing
 				if hard {
 					want = first.Id
 				}
-				assert.Equal(t, want, selected.Id)
+				if mode == "saved route" {
+					// With equal-priority saved Keys across channels, the drawn Key
+					// lands on whichever healthy channel carries it.
+					assert.NotEqual(t, first.Id, selected.Id, "the whole cooled channel is skipped")
+					assert.Contains(t, append(slices.Clone(second.KeyEntryIDs), fixture.channels[2].KeyEntryIDs...), RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and pick an eligible Key on a healthy channel")
+				} else {
+					assert.Equal(t, want, selected.Id)
+				}
 				if hard {
 					assert.True(t, slices.ContainsFunc(RequestPolicy(c).Events(), func(event PolicyEvent) bool {
 						return event.ChannelID == first.Id && event.Decision.Reason == "channel_429_cooldown_pinned"
 					}))
-				}
-				if mode == "saved route" {
-					assert.Contains(t, second.KeyEntryIDs, RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and pick an eligible Key on the healthy channel")
 				}
 				if affinityKey != "" {
 					bound, found, err := getChannelAffinityCache().Get(affinityKey)

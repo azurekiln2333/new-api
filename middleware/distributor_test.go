@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -916,6 +917,126 @@ func seedDistributorModelKeyRouteAffinity(t *testing.T, mode, group string, chan
 	}
 }
 
+// distributorKeyRouteRequest builds a session-scoped request context for the
+// model Key route fixture with an explicit activation flag.
+func distributorKeyRouteRequest(t *testing.T, session string) *gin.Context {
+	t.Helper()
+	c := newDistributorModelKeyRouteContext()
+	c.Request.Header.Set("X-Session", session)
+	return c
+}
+
+func TestModelKeyRouteSessionKeyPinning(t *testing.T) {
+	for _, mode := range []string{"prefer", "strict"} {
+		t.Run(mode, func(t *testing.T) {
+			db, first, second := setupDistributorModelKeyRoute(t, true, true)
+			// All four Keys start in one top Priority tier, so every window's first
+			// turn is the equal-weight draw across the whole tier.
+			for _, entryID := range append(append([]int64{}, first.KeyEntryIDs...), second.KeyEntryIDs...) {
+				order, err := model.GetModelKeyRouteOrder("key-route-model", "default")
+				require.NoError(t, err)
+				priority := int64(0)
+				_, err = model.SaveModelKeyRouteSettings("key-route-model", "default", order.Revision, entryID, &priority, nil)
+				require.NoError(t, err)
+			}
+			require.NoError(t, db.Model(&model.ChannelKeyEntry{}).Where("id IN ?", append(first.KeyEntryIDs, second.KeyEntryIDs...)).Update("priority", int64(0)).Error)
+			require.NoError(t, model.ReloadChannelCache(t.Context()))
+			*operation_setting.GetChannelAffinitySetting() = operation_setting.ChannelAffinitySetting{
+				Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100, SwitchOnSuccess: true,
+				RetryAvoidFailedChannels: true, FailureThreshold: 2,
+				Rules: []operation_setting.ChannelAffinityRule{{
+					Name: t.Name(), ModelRegex: []string{"^key-route-model$"}, SessionMode: mode,
+					KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Session"}},
+				}},
+			}
+
+			// Each window's first turn draws a Key from the equal top tier; every
+			// later turn of that window must reuse the same (channel, Key).
+			for window := range 4 {
+				session := fmt.Sprintf("window-%d", window)
+				c := distributorKeyRouteRequest(t, session)
+				selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"})
+				require.Nil(t, selectErr)
+				require.NotNil(t, selected)
+				boundEntryID := service.RequestPolicy(c).KeyRouteEntryID
+				require.Positive(t, boundEntryID)
+				require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+				allocation, ok := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+				require.True(t, ok)
+				assert.Equal(t, boundEntryID, allocation.EntryID)
+				assert.Equal(t, selected.GetKeys()[slices.Index(selected.KeyEntryIDs, boundEntryID)], common.GetContextKeyString(c, constant.ContextKeyChannelKey))
+				service.RequestPolicy(c).BeginAttempt(selected, "default")
+				service.MarkRequestPolicySuccess(c, nil)
+				service.RecordChannelAffinity(c, selected.Id)
+				t.Cleanup(func() { service.ClearCurrentChannelAffinityCache(c) })
+
+				for turn := range 2 {
+					next := distributorKeyRouteRequest(t, session)
+					nextSelected, _, nextErr := service.SelectChannelForRequest(next, "key-route-model", &service.RetryParam{Ctx: next, TokenGroup: "default", ModelName: "key-route-model"})
+					require.Nil(t, nextErr)
+					require.NotNil(t, nextSelected)
+					assert.Equal(t, selected.Id, nextSelected.Id)
+					assert.Equal(t, boundEntryID, service.RequestPolicy(next).KeyRouteEntryID, "turn %d keeps the window Key", turn)
+					require.Nil(t, SetupContextForSelectedChannel(next, nextSelected, "key-route-model"))
+					assert.Equal(t, common.GetContextKeyString(c, constant.ContextKeyChannelKey), common.GetContextKeyString(next, constant.ContextKeyChannelKey))
+				}
+			}
+		})
+	}
+}
+
+func TestModelKeyRouteSessionKeyRetrySwitch(t *testing.T) {
+	// A strict session stops after an affinity failure by design, so the retry
+	// that changes Keys only exists in the preferred session mode.
+	t.Run("prefer", func(t *testing.T) {
+		_, _, second := setupDistributorModelKeyRoute(t, true, true)
+		*operation_setting.GetChannelAffinitySetting() = operation_setting.ChannelAffinitySetting{
+			Enabled: true, DefaultTTLSeconds: 60, MaxEntries: 100, SwitchOnSuccess: true,
+			RetryAvoidFailedChannels: true, FailureThreshold: 3,
+			Rules: []operation_setting.ChannelAffinityRule{{
+				Name: t.Name(), ModelRegex: []string{"^key-route-model$"}, SessionMode: "prefer",
+				KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-Session"}},
+			}},
+		}
+		_ = second
+
+		c := distributorKeyRouteRequest(t, t.Name())
+		retry := &service.RetryParam{Ctx: c, TokenGroup: "default", ModelName: "key-route-model"}
+		state := service.RequestPolicy(c)
+		selected, _, selectErr := service.SelectChannelForRequest(c, "key-route-model", retry)
+		require.Nil(t, selectErr)
+		require.NotNil(t, selected)
+		firstEntryID := state.KeyRouteEntryID
+		require.Nil(t, SetupContextForSelectedChannel(c, selected, "key-route-model"))
+		state.BeginAttempt(selected, "default")
+		service.MarkRequestPolicySuccess(c, nil)
+		service.RecordChannelAffinity(c, selected.Id)
+		t.Cleanup(func() { service.ClearCurrentChannelAffinityCache(c) })
+		bound, found := service.GetPreferredKeyEntryByAffinity(c)
+		require.True(t, found)
+		require.Equal(t, firstEntryID, bound)
+
+		// The bound Key fails upstream: its allocation is excluded for the rest
+		// of this request, so the retry selects a different Key of the same
+		// channel, and the successful retry rebinds the window to it.
+		service.RecordChannelFailure(c)
+		retry.IncreaseRetry()
+		retried, _, retryErr := service.CacheGetRandomSatisfiedChannel(retry)
+		require.NoError(t, retryErr)
+		require.NotNil(t, retried)
+		retryEntryID := state.KeyRouteEntryID
+		require.NotZero(t, retryEntryID)
+		require.NotEqual(t, firstEntryID, retryEntryID, "a retry must not replay the failed Key")
+		require.Nil(t, SetupContextForSelectedChannel(c, retried, "key-route-model"))
+		state.BeginAttempt(retried, "default")
+		service.MarkRequestPolicySuccess(c, nil)
+		service.RecordChannelAffinity(c, retried.Id)
+		switched, found := service.GetPreferredKeyEntryByAffinity(c)
+		require.True(t, found)
+		assert.Equal(t, retryEntryID, switched, "SwitchOnSuccess rebinds the window to the Key that succeeded")
+	})
+}
+
 func TestModelKeyRouteKeyPriorityWeight(t *testing.T) {
 	t.Run("equal-priority positive-weight keys draw across the tier and Key default priority wins", func(t *testing.T) {
 		for _, cached := range []bool{false, true} {
@@ -1410,7 +1531,9 @@ func TestModelKeyRouteRuntime(t *testing.T) {
 						require.Nil(t, selectErr)
 						require.NotNil(t, selected)
 						assert.Equal(t, second.Id, selected.Id, "without a saved route the successful affinity still applies")
-						assert.Zero(t, service.RequestPolicy(withoutRoute).KeyRouteEntryID)
+						assert.Equal(t, second.KeyEntryIDs[1], service.RequestPolicy(withoutRoute).KeyRouteEntryID, "without a saved route the bound Key keeps its session")
+						require.Nil(t, SetupContextForSelectedChannel(withoutRoute, selected, "key-route-model"))
+						assert.Equal(t, "key-4", common.GetContextKeyString(withoutRoute, constant.ContextKeyChannelKey))
 					}
 				})
 			}
