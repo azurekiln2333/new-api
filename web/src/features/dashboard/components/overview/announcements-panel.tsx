@@ -74,7 +74,7 @@ export function AnnouncementsPanel() {
       empty={!list.length}
       emptyMessage={t('No announcements at this time')}
       height='h-72'
-      contentClassName='p-0'
+      contentClassName='p-0 sm:p-0'
     >
       <ScrollArea className='h-72'>
         <div>
@@ -84,7 +84,7 @@ export function AnnouncementsPanel() {
               <div
                 key={key}
                 className={cn(
-                  'group hover:bg-muted/40 px-3 py-3 transition-colors sm:px-5 sm:py-3.5',
+                  'group hover:bg-muted/40 px-3.5 py-2.5 transition-colors sm:px-4 sm:py-3',
                   idx < list.length - 1 && 'border-border/60 border-b'
                 )}
               >
