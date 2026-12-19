@@ -17,8 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -39,12 +48,29 @@ const settings = {
     verified_rows: 10,
     total_rows: 10,
     generation: 2,
+    anchor_seq: 10,
+    previous_key_rows: undefined as number | undefined,
+    reason: undefined as string | undefined,
+    first_broken_seq: undefined as number | undefined,
   },
 }
 const envelope = (data: unknown) => ({ data: { success: true, data } })
 
 function mockSettings(patch: Partial<typeof settings> = {}) {
-  return vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  return vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/verify/methods') {
+      return envelope({
+        scope:
+          typeof config?.params === 'object' &&
+          config.params !== null &&
+          'scope' in config.params
+            ? config.params.scope
+            : 'audit.segment.start',
+        methods: [{ method: 'password', available: true }],
+        oauth_providers: [],
+        password_encryption_enabled: false,
+      })
+    }
     if (url !== '/api/security-audit/settings') {
       throw new Error(`Unexpected GET ${url}`)
     }
@@ -209,6 +235,248 @@ describe('settings read states', () => {
       screen.queryByText('Failed to load audit settings')
     ).not.toBeInTheDocument()
   })
+})
+
+describe('audit chain recovery', () => {
+  it('lets only root step up for a secret-changed chain and refreshes retained history after starting a segment', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    let chain: typeof settings.chain & {
+      previous_key_rows?: number
+      reason?: string
+      first_broken_seq?: number
+    } = {
+      ...settings.chain,
+      verifiable: false,
+      reason: 'secret_changed',
+      total_rows: 12,
+      generation: 7,
+      anchor_seq: 12,
+    }
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === '/api/security-audit/settings') {
+        return envelope({ ...settings, chain })
+      }
+      if (url === '/api/verify/methods') {
+        expect(config?.params).toEqual({ scope: 'audit.segment.start' })
+        return envelope({
+          scope: 'audit.segment.start',
+          methods: [{ method: 'password', available: true }],
+          oauth_providers: [],
+          password_encryption_enabled: false,
+        })
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') {
+        return envelope({
+          proof_token: 'single-use-segment-proof',
+          scope: 'audit.segment.start',
+          method: 'password',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        })
+      }
+      if (url === '/api/security-audit/chain/segment') {
+        chain = {
+          ...settings.chain,
+          verified_rows: 1,
+          total_rows: 13,
+          previous_key_rows: 12,
+          generation: 8,
+          anchor_seq: 1,
+        }
+        return envelope({ generation: 8, event_id: 'evt-segment-started' })
+      }
+      throw new Error(`Unexpected POST ${url}`)
+    })
+    renderTab()
+
+    expect(
+      await screen.findByText(
+        'The signing key changed. The audit chain cannot be verified.'
+      )
+    ).toBeVisible()
+    const start = await screen.findByRole('button', {
+      name: 'Start a new audit segment',
+    })
+    await userEvent.click(start)
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Start a new audit segment',
+    })
+    expect(
+      within(dialog).getByText(
+        'Confirm your identity before starting a new audit segment.'
+      )
+    ).toBeVisible()
+    expect(get).toHaveBeenCalledWith(
+      '/api/verify/methods',
+      expect.objectContaining({ params: { scope: 'audit.segment.start' } })
+    )
+    expect(post).not.toHaveBeenCalled()
+
+    const passwordPanel = within(dialog).getByRole('tabpanel', {
+      name: 'Password',
+    })
+    await userEvent.type(
+      within(passwordPanel).getByLabelText('Password', { selector: 'input' }),
+      'fresh-root-password'
+    )
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Verify' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/security-audit/chain/segment',
+        { generation: 7 },
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'single-use-segment-proof' },
+          singleUseAuthorization: true,
+        })
+      )
+    )
+    expect(
+      post.mock.calls.filter(([url]) => url === '/api/verify')
+    ).toHaveLength(1)
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        method: 'password',
+        scope: 'audit.segment.start',
+        context: { generation: 7 },
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(([url]) => url === '/api/security-audit/settings')
+      ).toHaveLength(2)
+    )
+    expect(await screen.findByText('12')).toBeVisible()
+    expect(
+      await screen.findByText(
+        'Only the current segment is verified. 12 earlier rows remain stored but cannot be verified without the previous key.'
+      )
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Start a new audit segment' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('refreshes audit settings and shows a refresh prompt when the chain changed before confirmation', async () => {
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+    const get = mockSettings({
+      chain: {
+        ...settings.chain,
+        verifiable: false,
+        reason: 'secret_changed',
+        generation: 7,
+        anchor_seq: 12,
+      },
+    })
+    vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') {
+        return envelope({
+          proof_token: 'single-use-segment-proof',
+          scope: 'audit.segment.start',
+          method: 'password',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        })
+      }
+      if (url === '/api/security-audit/chain/segment') {
+        throw new AxiosError(
+          'Request failed with status code 409',
+          'ERR_BAD_REQUEST',
+          undefined,
+          undefined,
+          {
+            status: 409,
+            statusText: 'Conflict',
+            headers: {},
+            config: {} as InternalAxiosRequestConfig,
+            data: {
+              success: false,
+              code: 'AUDIT_SEGMENT_UNAVAILABLE',
+              message: 'Please try again later.',
+            },
+          }
+        )
+      }
+      throw new Error(`Unexpected POST ${url}`)
+    })
+    const errorToast = vi.spyOn(toast, 'error')
+    renderTab()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Start a new audit segment' })
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Start a new audit segment',
+    })
+    const passwordPanel = within(dialog).getByRole('tabpanel', {
+      name: 'Password',
+    })
+    await userEvent.type(
+      within(passwordPanel).getByLabelText('Password', { selector: 'input' }),
+      'fresh-root-password'
+    )
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Verify' })
+    )
+
+    expect(errorToast).toHaveBeenCalledWith(
+      'Audit chain state changed. Refresh and try again.'
+    )
+    await waitFor(() =>
+      expect(
+        get.mock.calls.filter(([url]) => url === '/api/security-audit/settings')
+      ).toHaveLength(2)
+    )
+  })
+
+  it.each([
+    [
+      'reader',
+      { id: 2, username: 'auditor', role: 10 },
+      { reason: 'secret_changed' },
+    ],
+    [
+      'checkpoint with no signed rows',
+      { id: 1, username: 'root', role: 100 },
+      { reason: 'secret_changed', anchor_seq: 0, verified_rows: 0 },
+    ],
+    [
+      'broken chain',
+      { id: 1, username: 'root', role: 100 },
+      { reason: 'secret_changed', first_broken_seq: 3 },
+    ],
+    [
+      'partial scan',
+      { id: 1, username: 'root', role: 100 },
+      { reason: 'secret_changed', partial: true },
+    ],
+    [
+      'unstable key',
+      { id: 1, username: 'root', role: 100 },
+      { reason: 'unstable_secret' },
+    ],
+  ])(
+    'does not offer segment recovery to a %s',
+    async (_name, user, chainPatch) => {
+      useAuthStore.getState().auth.setUser(user)
+      mockSettings({
+        chain: {
+          ...settings.chain,
+          verifiable: false,
+          ...chainPatch,
+        },
+      })
+      renderTab()
+      await screen.findByText('Clear audit records', { selector: 'h3' })
+      expect(
+        screen.queryByRole('button', { name: 'Start a new audit segment' })
+      ).not.toBeInTheDocument()
+    }
+  )
 })
 
 describe('canonical IP policy composition', () => {

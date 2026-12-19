@@ -19,6 +19,17 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Audit-chain verification reasons passed through the shared labels map.
+  'No persistent signing key is configured. The audit chain cannot be verified.',
+  'The signing key changed. The audit chain cannot be verified.',
+  'An audit chain row is missing',
+  'An audit row does not link to the preceding row',
+  'An audit row failed its integrity check',
+  'The audit chain checkpoint is behind retained rows',
+  'The audit chain checkpoint is invalid',
+  'The audit chain checkpoint is missing',
+  'The audit chain has a sequence gap',
+  'The audit chain tail is missing',
   'Hidden_channel',
   'Not hidden',
   // Console forwarding and release-source errors returned by the backend.

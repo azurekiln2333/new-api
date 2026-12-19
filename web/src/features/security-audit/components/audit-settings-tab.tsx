@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, ShieldX, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Loader2, ShieldCheck, ShieldX, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -34,9 +34,18 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import {
+  getServerErrorMessage,
+  getServerErrorSources,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { clearAudit, getAuditSettings, updateAuditRetention } from '../api'
+import {
+  clearAudit,
+  getAuditSettings,
+  startAuditSegment,
+  updateAuditRetention,
+} from '../api'
 import { resolveChainStatus } from '../lib/chain'
 import { chainReasonLabel } from '../lib/labels'
 import type { AuditSettings } from '../types'
@@ -78,6 +87,7 @@ function isAuditSettings(value: unknown): value is ValidatedAuditSettings {
     isNonNegativeInteger(chain.total_rows) &&
     isNonNegativeInteger(chain.generation) &&
     isOptionalNonNegativeInteger(chain.legacy_rows) &&
+    isOptionalNonNegativeInteger(chain.previous_key_rows) &&
     isOptionalNonNegativeInteger(chain.first_broken_seq) &&
     isOptionalNonNegativeInteger(chain.missing_to_seq) &&
     isOptionalNonNegativeInteger(chain.retained_from_seq) &&
@@ -114,15 +124,15 @@ export function AuditSettingsTab() {
     },
     retry: false,
   })
-  const [retention, setRetention] = useState('')
+  const [retentionEdit, setRetentionEdit] = useState<{
+    saved: number
+    value: string
+  } | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [cleared, setCleared] = useState<number | null>(null)
-
-  useEffect(() => {
-    if (query.data) setRetention(String(query.data.retention_days))
-  }, [query.data])
+  const [startingSegment, setStartingSegment] = useState(false)
 
   if (query.isPending) {
     return (
@@ -141,7 +151,21 @@ export function AuditSettingsTab() {
   }
   const settings = query.data
   const chain = settings.chain
+  // The draft only applies to the saved value it was typed against, so a
+  // refetch or a save replaces it without an effect writing state.
+  const retention =
+    retentionEdit && retentionEdit.saved === settings.retention_days
+      ? retentionEdit.value
+      : String(settings.retention_days)
   const resolved = resolveChainStatus(chain)
+  const canStartSegment =
+    isRoot &&
+    chain.supported &&
+    chain.reason === 'secret_changed' &&
+    chain.generation > 0 &&
+    (chain.anchor_seq ?? 0) > 0 &&
+    resolved.state === 'unverified' &&
+    !chain.partial
   const maximum = settings.retention_max_days
   const parsed = Number(retention)
   const retentionValid =
@@ -164,7 +188,10 @@ export function AuditSettingsTab() {
       })
       if (!proof) return
       const saved = await updateAuditRetention(parsed, proof.proof_token)
-      setRetention(String(saved.retention_days))
+      setRetentionEdit({
+        saved: saved.retention_days,
+        value: String(saved.retention_days),
+      })
       toast.success(t('Retention updated'))
       await queryClient.invalidateQueries({
         queryKey: ['security-audit-settings'],
@@ -178,6 +205,49 @@ export function AuditSettingsTab() {
       )
     } finally {
       setSaving(false)
+    }
+  }
+
+  const runStartSegment = async () => {
+    if (!canStartSegment || startingSegment) return
+    setStartingSegment(true)
+    try {
+      const proof = await verification.requestVerification({
+        scope: 'audit.segment.start',
+        context: { generation: chain.generation },
+        title: t('Start a new audit segment'),
+        description: t(
+          'Confirm your identity before starting a new audit segment.'
+        ),
+      })
+      if (!proof) return
+      await startAuditSegment(chain.generation, proof.proof_token)
+      toast.success(t('New audit segment started'))
+      await queryClient.invalidateQueries({
+        predicate: (cachedQuery) =>
+          Array.isArray(cachedQuery.queryKey) &&
+          typeof cachedQuery.queryKey[0] === 'string' &&
+          cachedQuery.queryKey[0].startsWith('security-audit-'),
+      })
+    } catch (error) {
+      const segmentUnavailable = getServerErrorSources(error).some(
+        (source) => source.code === 'AUDIT_SEGMENT_UNAVAILABLE'
+      )
+      if (segmentUnavailable) {
+        await queryClient.invalidateQueries({
+          predicate: (cachedQuery) =>
+            Array.isArray(cachedQuery.queryKey) &&
+            typeof cachedQuery.queryKey[0] === 'string' &&
+            cachedQuery.queryKey[0].startsWith('security-audit-'),
+        })
+        toast.error(t('Audit chain state changed. Refresh and try again.'))
+      } else {
+        toast.error(
+          getServerErrorMessage(error, t('Failed to start a new audit segment'))
+        )
+      }
+    } finally {
+      setStartingSegment(false)
     }
   }
 
@@ -237,7 +307,12 @@ export function AuditSettingsTab() {
               className='h-8 w-32 text-sm'
               value={retention}
               disabled={!isRoot || saving}
-              onChange={(event) => setRetention(event.target.value)}
+              onChange={(event) =>
+                setRetentionEdit({
+                  saved: settings.retention_days,
+                  value: event.target.value,
+                })
+              }
             />
           </label>
           <Button
@@ -302,6 +377,12 @@ export function AuditSettingsTab() {
               value={formatNumber(chain.anchor_seq, locale)}
             />
           )}
+          {(chain.previous_key_rows ?? 0) > 0 && (
+            <ChainRow
+              label={t('Previous-key rows')}
+              value={formatNumber(chain.previous_key_rows ?? 0, locale)}
+            />
+          )}
         </dl>
         {(resolved.reason || resolved.state !== 'verified') && (
           <p className='text-muted-foreground mt-2 text-xs'>
@@ -309,11 +390,61 @@ export function AuditSettingsTab() {
               t('The chain is not verified for the current records.')}
           </p>
         )}
+        {chain.reason === 'secret_changed' && resolved.state !== 'broken' && (
+          <p className='text-muted-foreground mt-2 text-xs'>
+            {t(
+              'A signing-key change does not by itself mean the audit data was tampered with. Starting a new segment keeps existing rows; rows signed with the previous key remain stored but cannot be verified without that key.'
+            )}
+          </p>
+        )}
+        {(chain.previous_key_rows ?? 0) > 0 && (
+          <p className='text-muted-foreground mt-2 text-xs'>
+            {resolved.state === 'verified'
+              ? t(
+                  'Only the current segment is verified. {{count}} earlier rows remain stored but cannot be verified without the previous key.',
+                  { count: formatNumber(chain.previous_key_rows ?? 0, locale) }
+                )
+              : t(
+                  '{{count}} earlier rows signed with the previous key remain stored but cannot be verified without that key.',
+                  { count: formatNumber(chain.previous_key_rows ?? 0, locale) }
+                )}
+          </p>
+        )}
         {!chain.supported && (
           <p className='text-muted-foreground mt-2 text-xs'>
             {t('This log database cannot verify the audit chain.')}
           </p>
         )}
+        {canStartSegment && (
+          <div className='mt-3 space-y-2'>
+            <Button
+              type='button'
+              size='sm'
+              disabled={startingSegment || !verification}
+              onClick={() => void runStartSegment()}
+              className='gap-1'
+            >
+              {startingSegment ? (
+                <Loader2 className='size-3.5 animate-spin' />
+              ) : (
+                <ShieldCheck className='size-3.5' />
+              )}
+              {t('Start a new audit segment')}
+            </Button>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'This starts a new signing segment without deleting old audit rows. The previous segment cannot be verified without its signing key.'
+              )}
+            </p>
+          </div>
+        )}
+        {!isRoot &&
+          resolved.state === 'unverified' &&
+          chain.reason === 'secret_changed' && (
+            <p className='text-muted-foreground mt-2 text-xs'>
+              {t('Only a root administrator can start a new audit segment.')}
+            </p>
+          )}
       </section>
 
       <section className='border-destructive/40 bg-card rounded-xl border p-3 sm:p-4'>
