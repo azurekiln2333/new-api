@@ -44,7 +44,6 @@ import { ChannelMutateDrawer } from '@/features/channels/components/drawers/chan
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import {
   createServerError,
   getServerErrorMessage,
@@ -72,8 +71,7 @@ import { ModelKeyRouteCard } from './model-key-route-card'
 export function ModelRoutingSection() {
   const user = useAuthStore((state) => state.auth.user)
   const sessionId = useAuthStore((state) => state.auth.session?.sid)
-  const canRead =
-    (user?.role ?? 0) >= ROLE.ADMIN && hasPermission(user, 'channel', 'read')
+  const canRead = hasPermission(user, 'channel', 'read')
   const canWrite = canRead && hasPermission(user, 'channel', 'write')
   const identity = useMemo<ModelChannelPriorityQueryIdentity>(
     () => ({

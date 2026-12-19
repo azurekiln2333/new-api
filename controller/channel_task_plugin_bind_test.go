@@ -88,15 +88,20 @@ export function parseTaskResult() { return {}; }
 	taskPluginBody := `{"mode":"single","channel":{"type":61,"name":"plugin-channel","key":"sk","models":"doc","group":"default","base_url":"https://example.com","setting":"{\"task_plugin_key\":\"channel-bind\"}"}}`
 	openaiBody := `{"mode":"single","channel":{"type":1,"name":"openai-channel","key":"sk","models":"gpt","group":"default"}}`
 
-	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, taskPluginBody)
+	adminDenied := postAddChannel(t, 2, common.RoleSupport, taskPluginBody)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
 	assert.Contains(t, adminDenied.Body.String(), `"success":false`)
+
+	// The senior-admin preset binds task plugins, so a tenured administrator may
+	// create the same channel without an explicit grant.
+	seniorAllowed := postAddChannel(t, 3, common.RoleAdminUser, taskPluginBody)
+	assert.Contains(t, seniorAllowed.Body.String(), `"success":true`)
 
 	rootAllowed := postAddChannel(t, 1, common.RoleRootUser, taskPluginBody)
 	assert.Contains(t, rootAllowed.Body.String(), `"success":true`)
 	assert.NotContains(t, rootAllowed.Body.String(), "task_plugin.bind")
 
-	adminOtherType := postAddChannel(t, 2, common.RoleAdminUser, openaiBody)
+	adminOtherType := postAddChannel(t, 2, common.RoleSupport, openaiBody)
 	assert.Contains(t, adminOtherType.Body.String(), `"success":true`)
 	assert.NotContains(t, adminOtherType.Body.String(), "task_plugin.bind")
 }
@@ -137,7 +142,7 @@ export function parseTaskResult() { return {}; }
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	context.Set("id", 2)
-	context.Set("role", common.RoleAdminUser)
+	context.Set("role", common.RoleSupport)
 	context.Request = httptest.NewRequest(http.MethodPut, "/api/channel", strings.NewReader(payload))
 	context.Request.Header.Set("Content-Type", "application/json")
 	UpdateChannel(context)
@@ -210,11 +215,13 @@ export function parseTaskResult() { return {}; }
 
 	bound := `{"mode":"single","channel":{"type":60,"name":"gateway","key":"sk","models":"gateway-doc","group":"default","base_url":"https://gateway.example","setting":"{\"task_extend_plugin_keys\":[\"gateway-bind\"]}"}}`
 	unbound := `{"mode":"single","channel":{"type":60,"name":"plain-gateway","key":"sk","models":"gpt","group":"default","base_url":"https://gateway.example"}}`
-	adminDenied := postAddChannel(t, 2, common.RoleAdminUser, bound)
+	adminDenied := postAddChannel(t, 2, common.RoleSupport, bound)
 	assert.Contains(t, adminDenied.Body.String(), "task plugin channels require the task_plugin.bind permission")
+	seniorAllowed := postAddChannel(t, 3, common.RoleAdminUser, bound)
+	assert.Contains(t, seniorAllowed.Body.String(), `"success":true`, "the senior-admin preset binds task plugins")
 	rootAllowed := postAddChannel(t, 1, common.RoleRootUser, bound)
 	assert.Contains(t, rootAllowed.Body.String(), `"success":true`)
-	adminUnbound := postAddChannel(t, 2, common.RoleAdminUser, unbound)
+	adminUnbound := postAddChannel(t, 2, common.RoleSupport, unbound)
 	assert.Contains(t, adminUnbound.Body.String(), `"success":true`, "a gateway channel without plugin bindings needs no bind permission")
 
 	baseURL := "https://gateway.example"
@@ -227,7 +234,7 @@ export function parseTaskResult() { return {}; }
 	unchanged := putUpdateChannel(t, 2, common.RoleAdminUser, update("renamed-gateway", setting))
 	assert.Contains(t, unchanged.Body.String(), `"success":true`, "resubmitting the stored bindings does not need the bind permission")
 	assert.NotContains(t, unchanged.Body.String(), "task_plugin.bind")
-	rebound := putUpdateChannel(t, 2, common.RoleAdminUser, update("renamed-gateway", `{"task_extend_plugin_keys":[]}`))
+	rebound := putUpdateChannel(t, 2, common.RoleSupport, update("renamed-gateway", `{"task_extend_plugin_keys":[]}`))
 	assert.Contains(t, rebound.Body.String(), "task plugin channels require the task_plugin.bind permission")
 	rootRebound := putUpdateChannel(t, 1, common.RoleRootUser, update("renamed-gateway", `{"task_extend_plugin_keys":[]}`))
 	assert.Contains(t, rootRebound.Body.String(), `"success":true`)
@@ -243,6 +250,6 @@ export function parseTaskResult() { return {}; }
 		CopyChannel(context)
 		return recorder
 	}
-	assert.Contains(t, copyChannel(2, common.RoleAdminUser).Body.String(), "task plugin channels require the task_plugin.bind permission")
+	assert.Contains(t, copyChannel(2, common.RoleSupport).Body.String(), "task plugin channels require the task_plugin.bind permission")
 	assert.Contains(t, copyChannel(1, common.RoleRootUser).Body.String(), `"success":true`)
 }

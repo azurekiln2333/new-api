@@ -26,6 +26,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	sqlmysql "github.com/go-sql-driver/mysql"
@@ -2240,4 +2241,70 @@ func TestFlushLogRequestRawWriter(t *testing.T) {
 			assert.Equal(t, common.RequestContentStatusRecorded, manifest.Status)
 		})
 	}
+}
+
+func TestRequestContentCapacityHardLimitBackpressure(t *testing.T) {
+	assert.EqualValues(t, 2<<30, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+
+	settings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.RLock()
+	previous := *settings
+	common.OptionMapRWMutex.RUnlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		*settings = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	previousDB, previousLogs := DB, LOG_DB
+	DB, LOG_DB = db, db
+	t.Cleanup(func() {
+		DB, LOG_DB = previousDB, previousLogs
+		requestContentCapacity.Lock()
+		requestContentCapacity.store = nil
+		requestContentCapacity.status = LogRequestCapacityStatus{}
+		requestContentCapacity.approxDelta = 0
+		requestContentCapacity.Unlock()
+	})
+
+	// Drain any prior signal.
+	select {
+	case <-LogRequestCapacityPressureNotify():
+	default:
+	}
+
+	const capBytes int64 = 2 << 20 // 2 MiB -> high watermark 1.8 MiB, hard limit 2.2 MiB
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentCapacityBytes = capBytes
+	common.OptionMapRWMutex.Unlock()
+
+	used := int64(1900 << 10) // 1.9 MiB: above 90% high watermark, below 2.2 MiB hard limit
+	requestContentCapacity.Lock()
+	requestContentCapacity.store = LOG_DB
+	requestContentCapacity.status = LogRequestCapacityStatus{UsedBytes: &used}
+	requestContentCapacity.approxDelta = 0
+	requestContentCapacity.Unlock()
+
+	assert.False(t, requestContentShouldDropForCapacity(64<<10), "above high watermark wakes sweeper without dropping yet")
+	select {
+	case <-LogRequestCapacityPressureNotify():
+	default:
+		t.Fatal("expected pressure notification above 90% high watermark")
+	}
+
+	// Pushing live delta past hard limit (2.2 MiB) trips write-side protection
+	// so bursts drop raw capture cleanly instead of filling disk.
+	recordRequestContentWriteBytes(400 << 10)
+	assert.True(t, requestContentShouldDropForCapacity(1024))
+	raw := &common.RequestContentRaw{Ref: "0000000000000000000000000000cafe", TotalBytes: 1024}
+	err = storeRequestRaw(t.Context(), raw, bytes.NewReader(make([]byte, 1024)))
+	assert.ErrorIs(t, err, errRequestContentCapacityExceeded)
+
+	// Explicit 0 disables backpressure.
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentCapacityBytes = 0
+	common.OptionMapRWMutex.Unlock()
+	assert.False(t, requestContentShouldDropForCapacity(1024))
 }

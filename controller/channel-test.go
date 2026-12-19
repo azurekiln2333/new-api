@@ -1709,7 +1709,7 @@ func TestChannel(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		if allowOutOfScope && (c.GetInt("id") <= 0 || c.GetInt("role") < common.RoleAdminUser) {
+		if allowOutOfScope && (c.GetInt("id") <= 0 || !common.IsAdminRole(c.GetInt("role"))) {
 			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("You don't have necessary permission"), nil)
 			return
 		}

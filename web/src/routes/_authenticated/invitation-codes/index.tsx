@@ -20,13 +20,15 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 
 import { InvitationCodes } from '@/features/invitation-codes'
-import { ROLE } from '@/lib/roles'
+import { hasPermission } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/invitation-codes/')({
   beforeLoad: () => {
     const user = useAuthStore.getState().auth.user
-    if (!user || user.role < ROLE.ADMIN) throw redirect({ to: '/403' })
+    if (!hasPermission(user, 'invitation', 'read')) {
+      throw redirect({ to: '/403' })
+    }
   },
   validateSearch: z.object({
     page: z.number().optional().catch(1),

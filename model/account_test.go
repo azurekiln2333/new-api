@@ -38,9 +38,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -54,9 +54,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
 
 			credentials := map[string]common.RawMessage{
@@ -346,8 +346,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
 			var storedEscrow AccountProxyEscrow
 			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)

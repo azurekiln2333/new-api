@@ -177,6 +177,11 @@ func main() {
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()
 
+	// Renew the session signing-key read lease in the background so request
+	// paths never take the authority head lock. Must start before the server
+	// begins serving requests; reads fail closed until the first lease exists.
+	model.StartUserSessionSigningKeyRenewer()
+
 	// Revoke login sessions the active SESSION_SECRET can no longer verify. A
 	// rotated secret leaves every already-issued session unusable while its row
 	// still counts as active in the session list. This never touches audit_logs.
@@ -463,6 +468,9 @@ func InitResources() error {
 
 	service.StartAuthArtifactCleanup()
 	service.StartLogRequestContentCleanup()
+	// C3 runs off the request hot path: confirmed review verdicts are queued and
+	// applied here, so a ban never delays the response that produced it.
+	service.StartAuditRiskWorker(context.Background())
 	go service.RunChannelBudgetReconciliation(context.Background())
 	// Audit events are enqueued into the primary outbox and delivered here. Every
 	// node may drain: the per-row lease keeps concurrent drains from

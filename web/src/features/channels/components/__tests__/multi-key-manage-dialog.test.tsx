@@ -572,7 +572,12 @@ test('operating permission controls power separately from sensitive menu edits',
   expect(power).toBeEnabled()
   await user.click(screen.getByRole('button', { name: 'Open menu' }))
   const restrictedMenu = await screen.findByRole('menu')
-  for (const name of ['Edit', 'Model Mapping', 'Bind User']) {
+  for (const name of [
+    'Edit',
+    'Model Mapping',
+    'Edit Key routing',
+    'Bind User',
+  ]) {
     expect(
       within(restrictedMenu).getByRole('menuitem', { name })
     ).toHaveAttribute('aria-disabled', 'true')

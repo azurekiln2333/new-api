@@ -36,11 +36,11 @@ type AccountCodexRateLimit struct {
 }
 
 type AccountUsageSnapshot struct {
+	QuotaBuckets []AccountQuotaBucket   `json:"quota_buckets,omitempty"`
 	FiveHour     *AccountUsageWindow    `json:"five_hour,omitempty"`
 	SevenDay     *AccountUsageWindow    `json:"seven_day,omitempty"`
 	SevenDayOpus *AccountUsageWindow    `json:"seven_day_opus,omitempty"`
 	RateLimit    *AccountCodexRateLimit `json:"rate_limit,omitempty"`
-	QuotaBuckets []AccountQuotaBucket   `json:"quota_buckets,omitempty"`
 	ErrorClass   string                 `json:"error_class,omitempty"`
 	Message      string                 `json:"message,omitempty"`
 	FetchedAt    int64                  `json:"fetched_at"`
@@ -150,6 +150,9 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	account, err := model.GetAccount(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if account.Platform == "cnb" {
+		return RefreshCNBAccountQuota(ctx, account)
 	}
 	credentials, err := account.OpenCredentials()
 	if err != nil {

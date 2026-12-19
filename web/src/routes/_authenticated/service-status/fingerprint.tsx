@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { ChannelFingerprint } from '@/features/service-status/fingerprint'
+import { hasPermission } from '@/lib/admin-permissions'
 import { isSidebarModuleEnabled } from '@/lib/nav-modules'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute(
@@ -29,7 +29,7 @@ export const Route = createFileRoute(
   beforeLoad: () => {
     // A check spends the channel's upstream quota, so only an admin may open it.
     const { auth } = useAuthStore.getState()
-    if (!auth.user || auth.user.role < ROLE.ADMIN) {
+    if (!hasPermission(auth.user, 'channel', 'operate')) {
       throw redirect({ to: '/403' })
     }
     if (!isSidebarModuleEnabled('service-status', 'fingerprint')) {

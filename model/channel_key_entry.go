@@ -811,17 +811,12 @@ func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 	return persistKeyEntries(tx, channel, entries, nil)
 }
 
-func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel, error) {
-	return readChannelKeyEntriesSnapshot(ctx, channelID, true)
-}
-
 // ReadChannelKeyEntriesForAdmission is read-only, including legacy channels.
 // Allocation migration belongs to startup or explicit management, not traffic.
+// SQLite reads optimistically so capacity admission never queues behind a
+// channel edit; MySQL/PostgreSQL read an MVCC snapshot instead of taking
+// SELECT ... FOR UPDATE on the traffic path.
 func ReadChannelKeyEntriesForAdmission(ctx context.Context, channelID int) (*Channel, error) {
-	return readChannelKeyEntriesSnapshot(ctx, channelID, false)
-}
-
-func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLegacy bool) (*Channel, error) {
 	if channelID <= 0 {
 		return nil, ErrChannelKeyEntryNotFound
 	}
@@ -832,10 +827,6 @@ func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLe
 	scope := dbWithContext(projectionContext).Session(&gorm.Session{Logger: logger.Discard})
 	var channel Channel
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		// SQLite's production DSN starts GORM transactions with BEGIN IMMEDIATE.
-		// Use optimistic autocommit reads so capacity admission never queues as
-		// a writer behind a channel edit. The revision/row comparison fences an
-		// allocation edit that overlaps the projection.
 		consistent := false
 		for range 3 {
 			var before, after Channel
@@ -865,8 +856,6 @@ func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLe
 			return nil, ErrChannelKeyEntryRevisionStale
 		}
 	} else {
-		// MVCC snapshot isolation reads the channel and authoritative Key rows
-		// consistently without SELECT ... FOR UPDATE blocking the traffic path.
 		if err := scope.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Where("id = ?", channelID).First(&channel).Error; err != nil {
 				return err
@@ -877,9 +866,40 @@ func readChannelKeyEntriesSnapshot(ctx context.Context, channelID int, migrateLe
 		}
 	}
 	if channel.ChannelInfo.KeyEntryRevision == 0 {
-		if !migrateLegacy {
-			return nil, ErrChannelAllocationsInactive
+		return nil, ErrChannelAllocationsInactive
+	}
+	return &channel, nil
+}
+
+// ReadChannelKeyEntriesSnapshot reads current channel configuration and its
+// authoritative allocations together. The owning row lock fences allocation
+// writers on MySQL/PostgreSQL; SQLite keeps one read snapshot in the transaction.
+// Migrated reads never run reconciliation or publish routing/cache state.
+func ReadChannelKeyEntriesSnapshot(ctx context.Context, channelID int) (*Channel, error) {
+	if channelID <= 0 {
+		return nil, ErrChannelKeyEntryNotFound
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var channel Channel
+	err := dbWithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		projectionContext := WithBatchedChannelKeyEntries(ctx)
+		scope := tx.Session(&gorm.Session{Context: projectionContext, Logger: logger.Discard})
+		if err := lockForUpdate(scope).Where("id = ?", channelID).First(&channel).Error; err != nil {
+			return err
 		}
+		if channel.ChannelInfo.KeyEntryRevision == 0 {
+			return nil
+		}
+		return ProjectChannelKeyEntries(scope, projectionContext, []*Channel{&channel}, false)
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Only a legacy row needs the existing migration transaction, which reloads
+	// under its own lock before creating entries. Never migrate a stale snapshot.
+	if channel.ChannelInfo.KeyEntryRevision == 0 {
 		if err := ensureChannelKeyEntries(ctx, &channel); err != nil {
 			return nil, err
 		}

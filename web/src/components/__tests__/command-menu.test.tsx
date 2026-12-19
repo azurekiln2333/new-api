@@ -80,7 +80,25 @@ afterEach(() => {
 })
 
 async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
+  // Search gates admin pages on the server-issued capability matrix, so the
+  // fixture grants the Senior Admin preset's grants for every role.
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'alice',
+    role,
+    permissions: {
+      admin_permissions: {
+        audit: { read: true, export: true },
+        channel: { read: true, write: true },
+        invitation: { read: true, write: true },
+        log: { read: true },
+        model: { read: true, write: true },
+        redemption: { read: true, write: true },
+        request_plugin: { read: true, write: true },
+        user_admin: { read: true, operate: true, quota: true },
+      },
+    },
+  })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -107,7 +125,9 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
 
   await userEvent.click(await screen.findByRole('button', { name: 'Search' }))
   const options = await screen.findAllByRole('option')
-  return options.map((option) => option.textContent?.replace(/\s+/g, ' ').trim())
+  return options.map((option) =>
+    option.textContent?.replaceAll(/\s+/g, ' ').trim()
+  )
 }
 
 test('regular users only find their own console pages in search', async () => {
