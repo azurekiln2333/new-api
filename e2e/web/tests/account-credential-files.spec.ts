@@ -152,7 +152,65 @@ test('credential source ZIP rejection, verification cancellation and failed down
   const lateFinished = new Promise<void>((resolve) => { finishLate = resolve })
   const lateEntered = new Promise<void>((resolve) => { enterLate = resolve })
   page.on('download', (download) => downloads.push(download))
-  await page.route('**/api/account/?*', (route) => route.fulfill({ json: { success: true, data: { items: [{ id: 4101, name: 'Synthetic source account', platform: 'codearts', type: 'oauth', credentials_masked: {}, extra: {}, proxy_id: null, proxy_pending: false, status: 'active', schedulable: true, concurrency: 0, priority: 0, rate_multiplier: 1, expires_at: 0, auto_pause_on_expired: false, usage_snapshot: null, usage_fetched_at: 1, created_time: 1, updated_time: 1 }], total: 1 } } }))
+  // The unified Accounts table lists from /api/account/credentials; the
+  // legacy /api/account/ list shape no longer drives the page.
+  await page.route(/\/api\/account\/credentials(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          items: [
+            {
+              kind: 'local',
+              row_id: 'local:4101',
+              source_key: 'local',
+              source_label: 'Local',
+              name: 'Synthetic source account',
+              platform: 'codearts',
+              type: 'oauth',
+              status: 'active',
+              pinned: false,
+              hidden: false,
+              group_name: '',
+              tags: [],
+              account: {
+                id: 4101,
+                name: 'Synthetic source account',
+                notes: '',
+                platform: 'codearts',
+                type: 'oauth',
+                credentials_masked: {},
+                extra: {},
+                extra_json: '{}',
+                proxy_id: null,
+                proxy_pending: false,
+                concurrency: 0,
+                priority: 0,
+                rate_multiplier: 1,
+                status: 'active',
+                error_message: '',
+                schedulable: true,
+                expires_at: 0,
+                auto_pause_on_expired: false,
+                usage_snapshot: null,
+                usage_fetched_at: 1,
+                created_time: 1,
+                updated_time: 1,
+              },
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 20,
+          groups: [],
+          errors: [],
+        },
+      },
+    })
+  )
+  await page.route('**/api/account/groups**', (route) =>
+    route.fulfill({ json: { success: true, data: { items: [] } } })
+  )
   await page.route('**/api/account/export/credentials**', async (route) => {
     exports.push(new URL(route.request().url()).searchParams.get('ids') ?? '')
     proofs.push(route.request().headers()['x-security-proof'] ?? '')

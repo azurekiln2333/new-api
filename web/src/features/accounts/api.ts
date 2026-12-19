@@ -3,9 +3,15 @@ import { authRequestOptions, authResult } from '@/lib/secure-verification'
 
 import type {
   Account,
+  AccountCredentialsParams,
+  AccountCredentialListResponse,
+  AccountCredentialIdentity,
+  AccountGroupOption,
   AccountImportResult,
   AccountInput,
   AccountListParams,
+  AccountMetadataPatch,
+  AccountMetadataPatchResponse,
   AccountUsage,
 } from './types'
 
@@ -15,6 +21,45 @@ export async function getAccounts(
 ) {
   return authResult<{ items: Account[]; total: number }>(
     api.get('/api/account/', { params, signal })
+  )
+}
+
+// Unified server-filtered credential list (local + CPA rows with metadata).
+export async function getAccountCredentials(
+  params: AccountCredentialsParams,
+  signal?: AbortSignal
+) {
+  return authResult<AccountCredentialListResponse>(
+    api.get('/api/account/credentials', { params, signal })
+  )
+}
+
+export async function getAccountGroups(
+  source: string | undefined,
+  signal?: AbortSignal
+) {
+  return authResult<{ items: AccountGroupOption[] }>(
+    api.get('/api/account/groups', {
+      params: source ? { source } : undefined,
+      signal,
+    })
+  )
+}
+
+// Sparse metadata patch: only the supplied fields are written; omitted fields,
+// priority, weight and scheduler state are never sent or overwritten.
+export async function patchAccountMetadata(
+  items: AccountCredentialIdentity[],
+  patch: AccountMetadataPatch,
+  signal?: AbortSignal
+) {
+  const body: Record<string, unknown> = { items }
+  if ('pinned' in patch) body.pinned = patch.pinned
+  if ('hidden' in patch) body.hidden = patch.hidden
+  if ('group_name' in patch) body.group_name = patch.group_name
+  if ('tags' in patch) body.tags = patch.tags
+  return authResult<AccountMetadataPatchResponse>(
+    api.patch('/api/account/credentials/metadata', body, { signal })
   )
 }
 

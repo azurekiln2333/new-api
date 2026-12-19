@@ -89,7 +89,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	database := model.DB
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
-	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.Ability{}, &model.User{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.Log{}, &model.QuotaData{}, &model.AuditLog{}, &model.ChannelKeyEntry{}, &model.ChannelCapacityPolicy{}, &model.ChannelCapacityParticipant{}, &model.AuditEventOutbox{}, &model.ChannelBudgetAccount{}, &model.ChannelBudgetReservation{}, &model.ChannelBudgetReservationItem{}, &model.ChannelBudgetOperation{}, &model.Task{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.EgressEndpoint{}, &model.EgressGroup{}, &model.EgressGroupMember{}))
 	root := &model.User{Username: "channel-create-review-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
 	require.NoError(t, database.Create(root).Error)
 	t.Cleanup(func() { require.NoError(t, database.Unscoped().Delete(root).Error) })
@@ -101,6 +101,233 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, database.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database=%s version=%s", common.MainDatabaseType(), version)
 	return root.Id
+}
+
+func newChannelBrowserIdentity(t *testing.T, userID int) service.AuthIdentity {
+	t.Helper()
+	var user model.User
+	require.NoError(t, model.DB.First(&user, userID).Error)
+	require.Positive(t, user.AuthVersion)
+	now := common.GetTimestamp()
+	session := &model.UserSession{
+		SID:             fmt.Sprintf("channel-egress-session-%d", userID),
+		UserID:          userID,
+		Version:         1,
+		UserAuthVersion: user.AuthVersion,
+		Status:          model.UserSessionStatusActive,
+		RefreshHash:     "test-refresh-hash",
+		LoginMethod:     "test",
+		CreatedAt:       now,
+		LastActiveAt:    now,
+		ExpiresAt:       now + 3600,
+	}
+	require.NoError(t, model.DB.Create(session).Error)
+	return service.AuthIdentity{UserID: userID, SessionID: session.SID, UserAuthVersion: session.UserAuthVersion, SessionVersion: session.Version}
+}
+
+func channelRequestContext(t *testing.T, method, path, body string, userID, role int, identity *service.AuthIdentity, useAccessToken bool) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Set("id", userID)
+	c.Set("role", role)
+	c.Set("use_access_token", useAccessToken)
+	if identity != nil {
+		c.Set("session_id", identity.SessionID)
+		c.Set("auth_version", identity.UserAuthVersion)
+		c.Set("session_version", identity.SessionVersion)
+	}
+	c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	return c, recorder
+}
+
+func postAddChannelWithIdentity(t *testing.T, userID, role int, identity *service.AuthIdentity, useAccessToken bool, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	c, recorder := channelRequestContext(t, http.MethodPost, "/api/channel", body, userID, role, identity, useAccessToken)
+	AddChannel(c)
+	return recorder
+}
+
+func putUpdateChannelWithIdentity(t *testing.T, userID, role int, identity *service.AuthIdentity, useAccessToken bool, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	c, recorder := channelRequestContext(t, http.MethodPut, "/api/channel", body, userID, role, identity, useAccessToken)
+	UpdateChannel(c)
+	return recorder
+}
+
+func copyChannelWithIdentity(t *testing.T, userID, role int, identity *service.AuthIdentity, useAccessToken bool, channelID int, suffix string) *httptest.ResponseRecorder {
+	t.Helper()
+	c, recorder := channelRequestContext(t, http.MethodPost, fmt.Sprintf("/api/channel/copy/%d?suffix=%s", channelID, suffix), "", userID, role, identity, useAccessToken)
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(channelID)}}
+	CopyChannel(c)
+	return recorder
+}
+
+func TestChannelEgressPolicyRequiresRootBrowserSessionAndCurrentReferences(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	identity := newChannelBrowserIdentity(t, rootID)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "channel-egress-root")
+	require.NoError(t, err)
+	memberRef := fmt.Sprintf("member:%d", endpoint.Id)
+
+	createPayload, err := common.Marshal(map[string]any{
+		"mode": "single",
+		"channel": map[string]any{
+			"name":    "restricted-channel",
+			"type":    constant.ChannelTypeOpenAI,
+			"key":     "sk-restricted-channel",
+			"models":  "restricted-model",
+			"group":   "default",
+			"setting": fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":[%q]}`, memberRef),
+		},
+	})
+	require.NoError(t, err)
+	createdResponse := postAddChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(createPayload))
+	var created struct {
+		Success bool `json:"success"`
+		Data    struct {
+			IDs []int `json:"ids"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(createdResponse.Body.Bytes(), &created))
+	require.True(t, created.Success, createdResponse.Body.String())
+	require.Len(t, created.Data.IDs, 1)
+	channelID := created.Data.IDs[0]
+	t.Cleanup(func() {
+		_, deleteErr := model.BatchDeleteChannels([]int{channelID})
+		require.NoError(t, deleteErr)
+		model.CacheRemoveChannel(channelID)
+	})
+
+	stored, err := model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":[%q]}`, memberRef), *stored.Setting)
+
+	updateSetting, err := common.Marshal(map[string]any{"egress_node_mode": "exclude", "egress_node_refs": []string{memberRef}})
+	require.NoError(t, err)
+	updatePayloadBytes, err := common.Marshal(map[string]any{"id": channelID, "name": "restricted-channel-updated", "setting": string(updateSetting)})
+	require.NoError(t, err)
+	updatedResponse := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(updatePayloadBytes))
+	var updated struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(updatedResponse.Body.Bytes(), &updated))
+	require.True(t, updated.Success, updatedResponse.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, "restricted-channel-updated", stored.Name)
+	assert.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"exclude","egress_node_refs":[%q]}`, memberRef), *stored.Setting)
+
+	invalidReferencePayload := fmt.Sprintf(`{"id":%d,"name":"must-not-save-invalid-reference","setting":"{\"egress_node_mode\":\"include\",\"egress_node_refs\":[\"member:999999\"]}"}`, channelID)
+	invalidResponse := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, invalidReferencePayload)
+	var invalidResult struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(invalidResponse.Body.Bytes(), &invalidResult))
+	assert.False(t, invalidResult.Success, invalidResponse.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, "restricted-channel-updated", stored.Name)
+	assert.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"exclude","egress_node_refs":[%q]}`, memberRef), *stored.Setting)
+
+	noSessionResponse := putUpdateChannelWithIdentity(t, rootID, common.RoleRootUser, nil, false, fmt.Sprintf(`{"id":%d,"name":"must-not-save-without-session","setting":"{\"egress_node_mode\":\"include\",\"egress_node_refs\":[%q]}"}`, channelID, memberRef))
+	var noSessionResult struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(noSessionResponse.Body.Bytes(), &noSessionResult))
+	assert.False(t, noSessionResult.Success, noSessionResponse.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, "restricted-channel-updated", stored.Name)
+	assert.JSONEq(t, fmt.Sprintf(`{"egress_node_mode":"exclude","egress_node_refs":[%q]}`, memberRef), *stored.Setting)
+
+	invalidCreatePayload, err := common.Marshal(map[string]any{
+		"mode": "single",
+		"channel": map[string]any{
+			"name":    "invalid-restricted-channel",
+			"type":    constant.ChannelTypeOpenAI,
+			"key":     "sk-invalid-restricted-channel",
+			"models":  "restricted-model",
+			"group":   "default",
+			"setting": `{"egress_node_mode":"include","egress_node_refs":["member:999999"]}`,
+		},
+	})
+	require.NoError(t, err)
+	invalidCreateResponse := postAddChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, string(invalidCreatePayload))
+	var invalidCreate struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(invalidCreateResponse.Body.Bytes(), &invalidCreate))
+	assert.False(t, invalidCreate.Success, invalidCreateResponse.Body.String())
+	var invalidCount int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "invalid-restricted-channel").Count(&invalidCount).Error)
+	assert.Zero(t, invalidCount)
+
+	noSessionCreatePayload, err := common.Marshal(map[string]any{
+		"mode": "single",
+		"channel": map[string]any{
+			"name":    "no-session-restricted-channel",
+			"type":    constant.ChannelTypeOpenAI,
+			"key":     "sk-no-session-restricted-channel",
+			"models":  "restricted-model",
+			"group":   "default",
+			"setting": fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":[%q]}`, memberRef),
+		},
+	})
+	require.NoError(t, err)
+	noSessionCreateResponse := postAddChannelWithIdentity(t, rootID, common.RoleRootUser, nil, false, string(noSessionCreatePayload))
+	var noSessionCreate struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(noSessionCreateResponse.Body.Bytes(), &noSessionCreate))
+	assert.False(t, noSessionCreate.Success, noSessionCreateResponse.Body.String())
+	var noSessionCount int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "no-session-restricted-channel").Count(&noSessionCount).Error)
+	assert.Zero(t, noSessionCount)
+}
+
+func TestChannelEgressPolicyCopyUsesRootBrowserIdentity(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	identity := newChannelBrowserIdentity(t, rootID)
+	endpoint, _, err := model.RegisterEgressEndpoint(t.Context(), model.EgressEndpointKindClusterNode, "channel-egress-copy")
+	require.NoError(t, err)
+	setting := fmt.Sprintf(`{"egress_node_mode":"include","egress_node_refs":["member:%d"]}`, endpoint.Id)
+	channel := &model.Channel{
+		Name:    "restricted-copy-source",
+		Type:    constant.ChannelTypeOpenAI,
+		Key:     "sk-restricted-copy-source",
+		Models:  "restricted-copy-model",
+		Group:   "default",
+		Setting: common.GetPointer(setting),
+	}
+	require.NoError(t, channel.InsertWithEgressIdentity(&identity))
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+
+	denied := copyChannelWithIdentity(t, rootID, common.RoleRootUser, nil, false, channel.Id, "_denied")
+	var deniedResult struct {
+		Success bool `json:"success"`
+	}
+	require.NoError(t, common.Unmarshal(denied.Body.Bytes(), &deniedResult))
+	assert.False(t, deniedResult.Success, denied.Body.String())
+	var deniedCount int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "restricted-copy-source_denied").Count(&deniedCount).Error)
+	assert.Zero(t, deniedCount)
+
+	allowed := copyChannelWithIdentity(t, rootID, common.RoleRootUser, &identity, false, channel.Id, "_allowed")
+	var allowedResult struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(allowed.Body.Bytes(), &allowedResult))
+	require.True(t, allowedResult.Success, allowed.Body.String())
+	require.Positive(t, allowedResult.Data.ID)
+	t.Cleanup(func() { require.NoError(t, (&model.Channel{Id: allowedResult.Data.ID}).Delete()) })
+	copied, err := model.GetChannelById(allowedResult.Data.ID, true)
+	require.NoError(t, err)
+	assert.JSONEq(t, setting, *copied.Setting)
 }
 
 func TestChannelUpdateCheckinSiteType(t *testing.T) {

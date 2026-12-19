@@ -76,6 +76,7 @@ func ParseClaudeAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapsho
 		FiveHour     *AccountUsageWindow `json:"five_hour"`
 		SevenDay     *AccountUsageWindow `json:"seven_day"`
 		SevenDayOpus *AccountUsageWindow `json:"seven_day_opus"`
+		ErrorClass   string              `json:"error_class"`
 	}
 	if common.Unmarshal(body, &parsed) != nil {
 		return nil, ErrAccountUsageResponse
@@ -97,7 +98,9 @@ func ParseClaudeAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapsho
 	if !valid {
 		return nil, ErrAccountUsageResponse
 	}
-	return &AccountUsageSnapshot{FiveHour: parsed.FiveHour, SevenDay: parsed.SevenDay, SevenDayOpus: parsed.SevenDayOpus, FetchedAt: fetchedAt}, nil
+	snapshot := &AccountUsageSnapshot{FiveHour: parsed.FiveHour, SevenDay: parsed.SevenDay, SevenDayOpus: parsed.SevenDayOpus, FetchedAt: fetchedAt}
+	applyAccountUsageWarning(snapshot, parsed.ErrorClass)
+	return snapshot, nil
 }
 
 // ParseCodexAccountUsage shares the same bounded, value-free projection with
@@ -107,7 +110,8 @@ func ParseCodexAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapshot
 		return nil, ErrAccountUsageResponse
 	}
 	var parsed struct {
-		RateLimit *AccountCodexRateLimit `json:"rate_limit"`
+		RateLimit  *AccountCodexRateLimit `json:"rate_limit"`
+		ErrorClass string                 `json:"error_class"`
 	}
 	if common.Unmarshal(body, &parsed) != nil || parsed.RateLimit == nil {
 		return nil, ErrAccountUsageResponse
@@ -124,7 +128,40 @@ func ParseCodexAccountUsage(body []byte, fetchedAt int64) (*AccountUsageSnapshot
 	if !valid {
 		return nil, ErrAccountUsageResponse
 	}
-	return &AccountUsageSnapshot{RateLimit: parsed.RateLimit, FetchedAt: fetchedAt}, nil
+	snapshot := &AccountUsageSnapshot{RateLimit: parsed.RateLimit, FetchedAt: fetchedAt}
+	applyAccountUsageWarning(snapshot, parsed.ErrorClass)
+	return snapshot, nil
+}
+
+// applyAccountUsageWarning re-attaches the latest refresh failure to a stored
+// snapshot that kept its last successful windows. Only known classes survive,
+// so a stale cache can never reflect arbitrary upstream text.
+func applyAccountUsageWarning(snapshot *AccountUsageSnapshot, class string) {
+	message := accountUsageErrorMessage(class)
+	if message == "" {
+		return
+	}
+	snapshot.ErrorClass, snapshot.Message = class, message
+}
+
+func accountUsageErrorMessage(class string) string {
+	switch class {
+	case "auth":
+		return "Access token expired"
+	case "proxy":
+		return "Account proxy is unavailable"
+	case "timeout":
+		return "Account usage request timed out"
+	case "network", "upstream":
+		return "Failed to fetch account usage"
+	case "rate_limit":
+		return "Account usage is rate limited"
+	case "response":
+		return ErrAccountUsageResponse.Error()
+	case "unsupported":
+		return "Plan usage is not supported for this account"
+	}
+	return ""
 }
 
 // Endpoints are server-owned constants in production. Tests inject an httptest
@@ -206,6 +243,15 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// A transient failure (rate limit, timeout, network, upstream 5xx, bad
+	// body) must not erase the last successful windows: keep them and attach
+	// the short warning so the UI still shows the previous quota alongside it.
+	if keepPreviousUsageWindows(snapshot.ErrorClass) {
+		if previous := previousAccountUsage(account); previous != nil {
+			previous.ErrorClass, previous.Message = snapshot.ErrorClass, snapshot.Message
+			snapshot = previous
+		}
+	}
 	encoded, err := common.Marshal(snapshot)
 	if err != nil {
 		return nil, model.ErrAccountStorage
@@ -214,6 +260,32 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+func keepPreviousUsageWindows(class string) bool {
+	switch class {
+	case "rate_limit", "timeout", "network", "upstream", "response":
+		return true
+	}
+	return false
+}
+
+// previousAccountUsage decodes the stored snapshot only when it still holds at
+// least one valid window; its original fetched_at is preserved.
+func previousAccountUsage(account *model.Account) *AccountUsageSnapshot {
+	if account.UsageSnapshot == "" {
+		return nil
+	}
+	body := []byte(account.UsageSnapshot)
+	defer clear(body)
+	fetchedAt := max(int64(0), account.UsageFetchedAt)
+	var previous *AccountUsageSnapshot
+	if account.Platform == "openai" {
+		previous, _ = ParseCodexAccountUsage(body, fetchedAt)
+	} else {
+		previous, _ = ParseClaudeAccountUsage(body, fetchedAt)
+	}
+	return previous
 }
 
 func (fetcher AccountUsageFetcher) fetch(ctx context.Context, account *model.Account, accessToken, accountID string, snapshot *AccountUsageSnapshot) {
