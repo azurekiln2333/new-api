@@ -14,11 +14,7 @@ import (
 )
 
 func (c ChannelWaitCandidate) poolIdentity() channelCapacityPool {
-	entryID := int64(0)
-	if c.Allocation.MaxConcurrentRequests != nil {
-		entryID = c.Allocation.EntryID
-	}
-	return channelCapacityPool{channelID: c.ChannelID, entryID: entryID}
+	return channelCapacityPool{channelID: c.ChannelID, entryID: c.Allocation.CapacityPoolID()}
 }
 
 func (c ChannelWaitCandidate) queueKey() string {
