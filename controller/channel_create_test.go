@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -99,6 +101,295 @@ func setupChannelCreateTest(t *testing.T) int {
 	require.NoError(t, database.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database=%s version=%s", common.MainDatabaseType(), version)
 	return root.Id
+}
+
+func TestChannelUpdateCheckinSiteType(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCheckinState{}))
+	common.MemoryCacheEnabled = true
+	channel := &model.Channel{
+		Name: t.Name(), Type: constant.ChannelTypeOpenAI, Models: "checkin-test", Key: "test-channel-key",
+		Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer("https://site.example"),
+	}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { assert.NoError(t, channel.Delete()); model.CacheRemoveChannel(channel.Id) })
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+
+	for _, tc := range []struct {
+		name, input, want string
+		invalid           bool
+	}{
+		{name: "select Sub2API", input: "sub2api", want: "sub2api"},
+		{name: "legacy editor omits site type", want: "sub2api"},
+		{name: "unknown type rejects the whole edit", input: "unknown", want: "sub2api", invalid: true},
+		{name: "switch to New API", input: "newapi", want: "newapi"},
+		{name: "disable check-in", input: "none", want: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := gin.H{"id": channel.Id, "name": tc.name}
+			if tc.input != "" {
+				patch["site_type"] = tc.input
+			}
+			body, err := common.Marshal(patch)
+			require.NoError(t, err)
+			response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					SiteType string `json:"site_type"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			assert.Equal(t, !tc.invalid, result.Success)
+			if !tc.invalid {
+				assert.Equal(t, tc.want, result.Data.SiteType)
+			}
+			assert.NotContains(t, response.Body.String(), channel.Key)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			cached, err := model.CacheGetChannel(channel.Id)
+			require.NoError(t, err)
+			for _, current := range []*model.Channel{stored, cached} {
+				data, err := common.Marshal(current)
+				require.NoError(t, err)
+				var projection struct {
+					SiteType string `json:"site_type"`
+				}
+				require.NoError(t, common.Unmarshal(data, &projection))
+				assert.Equal(t, tc.want, projection.SiteType)
+				if tc.invalid {
+					assert.NotEqual(t, tc.name, current.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestChannelUpdateCheckinBindingLifecycle(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	const site = "https://site.example/path"
+	var bindings []model.ChannelCheckinState
+	for i := range 2 {
+		channel := &model.Channel{
+			Name: fmt.Sprintf("checkin-%d", i), Type: constant.ChannelTypeOpenAI, Models: "checkin-test",
+			Key: "test-key", Group: "default", Status: common.ChannelStatusEnabled,
+			BaseURL: common.GetPointer(site), SiteType: common.GetPointer("newapi"),
+		}
+		require.NoError(t, channel.Insert())
+		state := model.ChannelCheckinState{ChannelID: channel.Id, AccountID: 17, SiteURL: site,
+			BindingID: common.GetUUID(), PendingAction: "checkin", NextRunAt: 1797200000}
+		require.NoError(t, db.Create(&state).Error)
+		bindings = append(bindings, state)
+	}
+	type reservation struct {
+		won bool
+		err error
+	}
+	results := make(chan reservation, len(bindings))
+	start := make(chan struct{})
+	for _, binding := range bindings {
+		go func() {
+			<-start
+			var won bool
+			err := db.Transaction(func(tx *gorm.DB) error {
+				var err error
+				won, err = binding.ReserveAttemptTx(tx, "2026-12-14", 1797200000)
+				return err
+			})
+			results <- reservation{won, err}
+		}()
+	}
+	close(start)
+	winners := 0
+	for range bindings {
+		result := <-results
+		assert.NoError(t, result.err)
+		if result.won {
+			winners++
+		}
+	}
+	require.Equal(t, 1, winners)
+	// Repeated migration must preserve both the queued work and the original intent.
+	require.NoError(t, db.AutoMigrate(&model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}))
+	for _, tc := range []struct {
+		patch    gin.H
+		retained bool
+	}{
+		{gin.H{"name": "renamed"}, true},
+		{gin.H{"base_url": "https://new.example"}, false},
+	} {
+		tc.patch["id"] = bindings[0].ChannelID
+		body, err := common.Marshal(tc.patch)
+		require.NoError(t, err)
+		response := putUpdateChannel(t, rootID, common.RoleRootUser, string(body))
+		var result struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		var state model.ChannelCheckinState
+		err = db.First(&state, bindings[0].ChannelID).Error
+		if tc.retained {
+			require.NoError(t, err)
+			assert.Equal(t, bindings[0], state)
+		} else {
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		}
+	}
+	for _, period := range []string{"2026-12-14", "2026-12-15"} {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			won, err := bindings[1].ReserveAttemptTx(tx, period, 1797200100)
+			assert.Equal(t, period == "2026-12-15", won)
+			return err
+		}))
+	}
+	deleted, err := model.BatchDeleteChannels([]int{bindings[0].ChannelID, bindings[1].ChannelID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), deleted)
+	var count int64
+	require.NoError(t, db.Model(&model.ChannelCheckinState{}).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, db.Model(&model.ChannelCheckinAttempt{}).Count(&count).Error)
+	assert.Equal(t, int64(2), count)
+}
+
+func TestChannelCheckinEndpointsQueueAndAuthorize(t *testing.T) {
+	t.Setenv("CRYPTO_SECRET", "synthetic-controller-checkin-key")
+	rootID := setupChannelCreateTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.ChannelCheckinState{}, &model.ChannelCheckinAttempt{}, &model.AuditEventOutbox{}))
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", rootID).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(rootID))
+	const site = "https://site.example/path"
+	channel := &model.Channel{
+		Name: "checkin-api", Type: constant.ChannelTypeOpenAI, Models: "checkin-test", Key: "checkin-key",
+		Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer(site), SiteType: common.GetPointer("newapi"),
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	var accounts []*model.Account
+	for i := range 3 {
+		account, createErr := model.CreateAccount(t.Context(), model.AccountInput{
+			Name: common.GetPointer("checkin-account-" + strconv.Itoa(i)), Platform: common.GetPointer("newapi"), Type: common.GetPointer("upstream"),
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-checkin-token"`), "user_id": common.RawMessage(`"42"`)},
+		})
+		require.NoError(t, createErr)
+		accounts = append(accounts, account)
+	}
+
+	// First-time binding is a sensitive operation: an ordinary operator can
+	// queue actions only for a binding an administrator already saved. Without
+	// a binding (no rows, or a row naming another site) nothing is persisted.
+	for _, tc := range []struct {
+		name string
+		role int
+	}{
+		{"operator-no-binding", common.RoleAdminUser},
+		{"operator-stale-binding", common.RoleAdminUser},
+	} {
+		t.Run("first-binding-rejected-"+tc.name, func(t *testing.T) {
+			channelToBind := &model.Channel{
+				Name: "checkin-api-denied-" + tc.name, Type: constant.ChannelTypeOpenAI, Models: "checkin-test", Key: "checkin-denied-" + tc.name,
+				Group: "default", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer(site), SiteType: common.GetPointer("newapi"),
+			}
+			require.NoError(t, model.DB.Create(channelToBind).Error)
+			if tc.name == "operator-stale-binding" {
+				stale := model.ChannelCheckinState{ChannelID: channelToBind.Id, AccountID: accounts[0].Id, BindingID: "stale-binding", SiteURL: "https://other.example/path", TimeZone: "UTC", DailyTime: "08:00", PlanVersion: 1}
+				require.NoError(t, model.DB.Create(&stale).Error)
+			}
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			body := `{"account_id":` + strconv.Itoa(accounts[0].Id) + `}`
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/"+strconv.Itoa(channelToBind.Id)+"/checkin", strings.NewReader(body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channelToBind.Id)}}
+			ctx.Set("id", rootID)
+			ctx.Set("role", tc.role)
+			RequestChannelCheckin(ctx)
+			assert.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+			var stored []model.ChannelCheckinState
+			require.NoError(t, model.DB.Where("channel_id = ?", channelToBind.Id).Find(&stored).Error)
+			if tc.name == "operator-stale-binding" {
+				require.Len(t, stored, 1)
+				assert.Equal(t, "stale-binding", stored[0].BindingID)
+				assert.Empty(t, stored[0].PendingAction)
+				return
+			}
+			assert.Empty(t, stored, "a rejected binding must persist nothing")
+		})
+	}
+
+	state := model.ChannelCheckinState{ChannelID: channel.Id, AccountID: accounts[2].Id, BindingID: common.GetUUID(), SiteURL: site, TimeZone: "UTC", DailyTime: "08:00", PlanVersion: 1}
+	require.NoError(t, model.DB.Create(&state).Error)
+
+	// Once an administrator has authorized a binding, ordinary channel
+	// operators may queue status checks and check-ins against it.
+	for _, action := range []struct {
+		name    string
+		handler func(*gin.Context)
+	}{
+		{"status", RequestChannelCheckinStatus},
+		{"checkin", RequestChannelCheckin},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/"+strconv.Itoa(channel.Id)+"/checkin", nil)
+			ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+			ctx.Set("id", rootID)
+			ctx.Set("role", common.RoleAdminUser)
+			action.handler(ctx)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					RequestID string `json:"request_id"`
+					Pending   bool   `json:"pending"`
+					Summary   struct {
+						ChannelID int `json:"channel_id"`
+					} `json:"summary"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+			assert.True(t, result.Success)
+			assert.NotEmpty(t, result.Data.RequestID)
+			assert.True(t, result.Data.Pending)
+			assert.Equal(t, channel.Id, result.Data.Summary.ChannelID)
+		})
+	}
+	var queued model.ChannelCheckinState
+	require.NoError(t, model.DB.First(&queued, channel.Id).Error)
+	assert.NotEmpty(t, queued.PendingAction)
+	assert.NotEmpty(t, queued.RequestID)
+	// Manual requests are due immediately in their own field; the daily plan
+	// keeps its own next_run_at for the automatic slot.
+	assert.GreaterOrEqual(t, queued.PendingNextRunAt, int64(0))
+	assert.LessOrEqual(t, queued.PendingNextRunAt, time.Now().Unix(), "manual request must be due immediately")
+
+	// A second identical action while pending keeps the same request ID and
+	// does not create a second request.
+	require.NoError(t, model.DB.First(&queued, channel.Id).Error)
+	repeatedRecorder := httptest.NewRecorder()
+
+	repeatedCtx, _ := gin.CreateTestContext(repeatedRecorder)
+	repeatedCtx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/"+strconv.Itoa(channel.Id)+"/checkin/status", nil)
+	repeatedCtx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(channel.Id)}}
+	repeatedCtx.Set("id", rootID)
+	repeatedCtx.Set("role", common.RoleAdminUser)
+	RequestChannelCheckin(repeatedCtx)
+	require.Equal(t, http.StatusOK, repeatedRecorder.Code, repeatedRecorder.Body.String())
+	var repeated struct {
+		Data struct {
+			RequestID string `json:"request_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(repeatedRecorder.Body.Bytes(), &repeated))
+	assert.NotEmpty(t, repeated.Data.RequestID)
+	var after model.ChannelCheckinState
+	require.NoError(t, model.DB.First(&after, channel.Id).Error)
+	assert.Equal(t, queued.RequestID, after.RequestID)
+	assert.Equal(t, string(service.ChannelCheckinActionSubmit), after.PendingAction)
 }
 
 func TestChannelUpdate429AvoidSettingsAndDisabledStatePublication(t *testing.T) {
@@ -1103,6 +1394,13 @@ func TestChannelUpdatePersistsOverridesAndPublishesCache(t *testing.T) {
 	})
 }
 
+func TestChannelTestEndpointHonorsExplicitChatModel(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI}
+	channel.SetSetting(dto.ChannelSettings{SupportedEndpoints: []string{"chat", "responses"}, ModelEndpoints: map[string]string{"codex-chat": "chat"}})
+	assert.Equal(t, constant.EndpointTypeOpenAI, autoChannelTestEndpoint(channel, "codex-chat"))
+	assert.Equal(t, constant.EndpointTypeOpenAIResponse, autoChannelTestEndpoint(channel, "codex-default"))
+}
+
 func TestChannelSupportedEndpointsPersistThroughCreateAndUpdate(t *testing.T) {
 	rootID := setupChannelCreateTest(t)
 	for _, tc := range []struct {
@@ -1126,7 +1424,12 @@ func TestChannelSupportedEndpointsPersistThroughCreateAndUpdate(t *testing.T) {
 		{name: "all to messages", initial: `{"supported_endpoints":["chat","responses","messages"]}`, update: `{"supported_endpoints":["messages"]}`, wantEndpoints: []string{"messages"}},
 		{name: "chat messages to responses messages", initial: `{"supported_endpoints":["chat","messages"]}`, update: `{"supported_endpoints":["responses","messages"]}`, wantEndpoints: []string{"responses", "messages"}},
 		{name: "partial update to messages", initial: `{"supported_endpoints":["chat"]}`, update: `{"supported_endpoints":["messages"]}`, omitType: true, wantEndpoints: []string{"messages"}},
-		{name: "invalid create", initial: `{"supported_endpoints":["realtime"]}`, createError: "supported_endpoints must contain only chat, responses or messages"},
+		{name: "gemini to all four", initial: `{"supported_endpoints":["gemini"]}`, update: `{"supported_endpoints":["gemini","messages","chat","responses"]}`, wantEndpoints: []string{"gemini", "messages", "chat", "responses"}},
+		{name: "gemini with bearer auth and model pin", initial: `{"supported_endpoints":["chat","responses","messages","gemini"]}`, update: `{"supported_endpoints":["gemini"],"gemini_upstream_auth":"bearer","model_endpoints":{"test-model":"gemini"}}`, wantEndpoints: []string{"gemini"}},
+		{name: "invalid gemini auth", initial: `{"supported_endpoints":["gemini"],"gemini_upstream_auth":"query"}`, createError: "gemini_upstream_auth must be x-goog-api-key or bearer"},
+		{name: "invalid model endpoint pin", initial: `{"model_endpoints":{"test-model":"realtime"}}`, createError: "model_endpoints must contain only chat, responses, messages or gemini"},
+		{name: "model endpoint pin persists without channel list", initial: `{"model_endpoints":{"gemini-3-pro":"gemini","gpt-5.2":"responses"}}`, update: `{"model_endpoints":{"gemini-3-pro":"gemini","gpt-5.2":"responses"}}`, wantEndpoints: nil},
+		{name: "invalid create", initial: `{"supported_endpoints":["realtime"]}`, createError: "supported_endpoints must contain only chat, responses, messages or gemini"},
 		{name: "messages create rejects azure", initial: `{"supported_endpoints":["messages"]}`, initialType: constant.ChannelTypeAzure, createError: "supported_endpoints messages is only supported for the OpenAI channel type"},
 		{name: "messages update rejects azure", initial: `{"supported_endpoints":["responses"]}`, update: `{"supported_endpoints":["messages"]}`, updateType: constant.ChannelTypeAzure, updateError: "supported_endpoints messages is only supported for the OpenAI channel type", wantEndpoints: []string{"responses"}},
 		{name: "messages update rejects openai max", initial: `{"supported_endpoints":["responses"]}`, update: `{"supported_endpoints":["messages"]}`, updateType: constant.ChannelTypeOpenAIMax, updateError: "supported_endpoints messages is only supported for the OpenAI channel type", wantEndpoints: []string{"responses"}},

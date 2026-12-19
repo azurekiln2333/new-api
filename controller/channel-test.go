@@ -1132,6 +1132,20 @@ func detectErrorMessageFromJSONBytes(jsonBytes []byte) string {
 func autoChannelTestEndpoint(channel *model.Channel, model string) constant.EndpointType {
 	lower := strings.ToLower(model)
 	settings := channel.GetSetting()
+	// A model-level endpoint pin decides the test shape, matching the protocol
+	// the runtime converts to for this model. Channel-level declarations keep
+	// the default Chat test: the runtime routes it through conversion.
+	pinned := settings.ModelEndpoint(model)
+	switch pinned {
+	case dto.ChannelEndpointChat:
+		return constant.EndpointTypeOpenAI
+	case dto.ChannelEndpointResponses:
+		return constant.EndpointTypeOpenAIResponse
+	case dto.ChannelEndpointMessages:
+		return constant.EndpointTypeAnthropic
+	case dto.ChannelEndpointGemini:
+		return constant.EndpointTypeGemini
+	}
 	switch {
 	case strings.Contains(lower, "codex") && (len(settings.SupportedEndpoints) == 0 || slices.Contains(settings.SupportedEndpoints, dto.ChannelEndpointResponses)):
 		return constant.EndpointTypeOpenAIResponse

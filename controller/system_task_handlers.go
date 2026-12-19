@@ -26,6 +26,56 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(usageProjectionRecoveryHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 	service.RegisterSystemTaskHandler(channelFingerprintHandler{})
+	service.RegisterSystemTaskHandler(channelCheckinHandler{})
+	service.RegisterSystemTaskHandler(channelCheckinWakeHandler{})
+	service.RegisterChannelCheckinExecutor(service.NewChannelCheckinSiteAdapter())
+}
+
+const (
+	systemTaskTypeChannelCheckin     = "channel_checkin"
+	systemTaskTypeChannelCheckinWake = "channel_checkin_wake"
+)
+
+// channelCheckinHandler registers the channel_checkin task type used by the
+// manual and scheduled check-in queue. The runner claims and executes rows of
+// this type; the queue wake handler below creates a row when work is due.
+type channelCheckinHandler struct{}
+
+func (channelCheckinHandler) Type() string { return systemTaskTypeChannelCheckin }
+
+func (channelCheckinHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	ctx = service.WithChannelCheckinLease(ctx, model.ChannelCheckinTaskLease{TaskID: task.TaskID, RunnerID: runnerID})
+	processed, err := service.RunDueChannelCheckins(ctx, 20)
+	summary := map[string]any{"processed": processed}
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+}
+
+// channelCheckinWakeHandler is scheduled by the existing system-task runner.
+// Enabled() folds the due-query into enablement so an idle system creates no
+// empty task rows; when a pending check-in is due it enqueues one bounded
+// channel_checkin task for the runner to claim.
+type channelCheckinWakeHandler struct{}
+
+func (channelCheckinWakeHandler) Type() string { return systemTaskTypeChannelCheckinWake }
+
+func (channelCheckinWakeHandler) Enabled() bool {
+	return service.ChannelCheckinHasDue(context.Background(), time.Unix(common.GetTimestamp(), 0))
+}
+
+func (channelCheckinWakeHandler) Interval() time.Duration { return 15 * time.Second }
+
+func (channelCheckinWakeHandler) NewPayload() any { return nil }
+
+func (channelCheckinWakeHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	if _, _, err := service.EnqueueSystemTask(systemTaskTypeChannelCheckin, nil); err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, map[string]any{"enqueued": true}, nil)
 }
 
 // usageProjectionRecoveryHandler retries only a bounded page of ready facts.

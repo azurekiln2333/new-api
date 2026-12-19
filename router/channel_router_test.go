@@ -45,6 +45,9 @@ func TestChannelStatusRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/reset", authz.ChannelWrite, controller.ResetModelKeyRouteOrder)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/vllm/status", authz.ChannelRead, controller.GetVLLMChannelStatus)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/sglang/status", authz.ChannelRead, controller.GetSGLangChannelStatus)
+	assertChannelRoutePermission(t, http.MethodGet, "/:id/checkin", authz.ChannelRead, controller.GetChannelCheckin)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/checkin/status", authz.ChannelOperate, controller.RequestChannelCheckinStatus)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/checkin", authz.ChannelOperate, controller.RequestChannelCheckin)
 	assertChannelRoutePermission(t, http.MethodPost, "/:id/status", authz.ChannelOperate, controller.UpdateChannelStatus)
 	assertChannelRoutePermission(t, http.MethodPost, "/:id/hidden", authz.ChannelOperate, controller.UpdateChannelHidden)
 	assertChannelRoutePermission(t, http.MethodPost, "/status/batch", authz.ChannelOperate, controller.BatchUpdateChannelStatus)
@@ -113,6 +116,25 @@ func TestChannelConcurrencyRefreshRequiresOperate(t *testing.T) {
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
 		assert.Equal(t, true, body["success"], response.Body.String())
 		assert.Equal(t, map[string]any{"expired_owners": float64(0), "retired_boot_owners": float64(0)}, body["data"])
+	}
+}
+
+func TestChannelCheckinRoutesRequireAuthenticationAndPermissions(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodGet, "/:id/checkin", authz.ChannelRead, controller.GetChannelCheckin)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/checkin/status", authz.ChannelOperate, controller.RequestChannelCheckinStatus)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/checkin", authz.ChannelOperate, controller.RequestChannelCheckin)
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	registerChannelRoutes(engine.Group("/api"))
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		target := "/api/channel/1/checkin"
+		if method == http.MethodPost {
+			target = "/api/channel/1/checkin/status"
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(method, target, nil))
+		assert.Equal(t, http.StatusUnauthorized, recorder.Code, "%s %s must reject anonymous callers", method, target)
 	}
 }
 

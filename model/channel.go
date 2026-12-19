@@ -49,6 +49,7 @@ type Channel struct {
 	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
 	TestTime           int64   `json:"test_time" gorm:"bigint"`
 	ResponseTime       int     `json:"response_time"` // in milliseconds
+	SiteType           *string `json:"site_type,omitempty" gorm:"type:varchar(16)"`
 	BaseURL            *string `json:"base_url" gorm:"column:base_url;default:''"`
 	Other              string  `json:"other"`
 	Balance            float64 `json:"balance"` // in USD
@@ -1493,6 +1494,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 			tx.Rollback()
 			return 0, err
 		}
+		if err := pruneChannelCheckinsTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
 			tx.Rollback()
@@ -1528,7 +1533,7 @@ func (channel *Channel) GetWeight() int {
 }
 
 func (channel *Channel) GetBaseURL() string {
-	if channel.BaseURL == nil {
+	if channel == nil || channel.BaseURL == nil {
 		return ""
 	}
 	url := *channel.BaseURL
@@ -1536,6 +1541,19 @@ func (channel *Channel) GetBaseURL() string {
 		url = constant.GetChannelBaseURL(channel.Type)
 	}
 	return url
+}
+
+// SiteTypeValue returns the configured site check-in provider or an empty string.
+func (channel *Channel) SiteTypeValue() string {
+	if channel == nil || channel.SiteType == nil {
+		return ""
+	}
+	return *channel.SiteType
+}
+
+// IsMultiKey reports whether the channel owns multiple upstream key entries.
+func (channel *Channel) IsMultiKey() bool {
+	return channel != nil && len(channel.KeyEntryIDs) > 0
 }
 
 // GetBaseURLs returns a fresh ordered pool without selecting an attempt URL.
@@ -1772,6 +1790,9 @@ func (channel *Channel) saveConfiguration(omit ...string) error {
 		if err := tx.First(&updated, "id = ?", channel.Id).Error; err != nil {
 			return err
 		}
+		if err := invalidateChannelCheckinTx(tx, &current, &updated); err != nil {
+			return err
+		}
 		if err := updated.ReconcileAuthorizationEpoch(&current); err != nil {
 			return err
 		}
@@ -1834,6 +1855,9 @@ func (channel *Channel) Delete() error {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
+			return err
+		}
+		if err := pruneChannelCheckinsTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
 		return tx.Delete(&Channel{}, channel.Id).Error
@@ -2388,6 +2412,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
 			return err
 		}
+		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
+			return err
+		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})
 		deletedCount = result.RowsAffected
 		return result.Error
@@ -2423,6 +2450,9 @@ func DeleteDisabledChannel() (int64, error) {
 			return err
 		}
 		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
+			return err
+		}
+		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
 			return err
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Channel{})

@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -24,6 +28,7 @@ import {
   RouterContextProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -32,7 +37,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
-import { useEffect } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,7 +45,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
-import { formatNumber, formatTimestampToDate, formatTokens } from '@/lib/format'
+import {
+  formatCurrencyUSD,
+  formatNumber,
+  formatTimestampToDate,
+  formatTokens,
+} from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -48,6 +58,7 @@ import { channelsQueryKeys } from '../../../lib/channel-actions'
 import type {
   Channel,
   ChannelConcurrencyEntry,
+  ChannelCheckinSummary,
   ChannelUsageDetail,
 } from '../../../types'
 import { ChannelConcurrencyContext } from '../../channel-concurrency-context'
@@ -59,7 +70,18 @@ import { ChannelMutateDrawer } from '../channel-mutate-drawer'
 const i18n = createInstance()
 await i18n.init({
   lng: 'en',
-  resources: { en: { translation: {} } },
+  resources: {
+    en: { translation: {} },
+    zh: {
+      translation: {
+        'Site type': '站点类型',
+        'New API': 'New API',
+        None: '无',
+        'Select an account': '选择账号',
+        'Bind account and continue': '绑定账号并继续',
+      },
+    },
+  },
   initAsync: false,
 })
 
@@ -167,6 +189,10 @@ const mismatchedFingerprint: ChannelFingerprintSnapshot = {
 function mockDetailApi(
   payload: ChannelUsageDetail,
   currentChannel: () => Channel = () => channel,
+  checkin?:
+    | ChannelCheckinSummary
+    | { status: number }
+    | (() => ChannelCheckinSummary | { status: number }),
   fingerprints: (channelId: number) => ChannelFingerprintSnapshot[] = () => [],
   fingerprintJobs: (channelId: number) => {
     id: string
@@ -200,6 +226,30 @@ function mockDetailApi(
     if (jobMatch) {
       return {
         data: { success: true, data: fingerprintJobs(Number(jobMatch[1])) },
+      }
+    }
+    if (url === '/api/channel/7/checkin' && checkin) {
+      const summary = typeof checkin === 'function' ? checkin() : checkin
+      if ('status' in summary) {
+        throw Object.assign(new Error('Channel check-in is not configured'), {
+          response: { status: summary.status },
+        })
+      }
+      return { data: { success: true, data: summary } }
+    }
+    if (url === '/api/verify/methods') {
+      // Binding an account asks for a step-up proof. A live root session in
+      // these fixtures answers it without an interactive dialog.
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'admin.account.manage',
+            methods: [{ method: 'session', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
       }
     }
     if (url === '/api/channel/test/7') {
@@ -247,6 +297,7 @@ function mockDetailApi(
 
 type DrawerTestProps = {
   channel: Channel | null
+  sibling?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
   showEditor?: boolean
@@ -285,12 +336,14 @@ function DrawerHarness(props: DrawerTestProps) {
   )
 }
 
-function renderDrawer(props: DrawerTestProps) {
-  const router = createRouter({
-    routeTree: createRootRoute(),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
-  })
-  const tree = (next: DrawerTestProps) => (
+function DrawerTestView(props: DrawerTestProps) {
+  const [router] = useState(() =>
+    createRouter({
+      routeTree: createRootRoute(),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+  )
+  return (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
         <RouterContextProvider router={router}>
@@ -298,7 +351,7 @@ function renderDrawer(props: DrawerTestProps) {
             <TooltipProvider>
               <ChannelConcurrencyContext.Provider
                 value={
-                  next.concurrency ?? {
+                  props.concurrency ?? {
                     entriesById: {},
                     isPending: false,
                     stale: false,
@@ -307,9 +360,10 @@ function renderDrawer(props: DrawerTestProps) {
                 }
               >
                 <ChannelConfiguredGroupsContext.Provider
-                  value={next.configuredGroups}
+                  value={props.configuredGroups}
                 >
-                  <DrawerHarness {...next} />
+                  <DrawerHarness {...props} />
+                  {props.sibling}
                 </ChannelConfiguredGroupsContext.Provider>
               </ChannelConcurrencyContext.Provider>
             </TooltipProvider>
@@ -318,10 +372,14 @@ function renderDrawer(props: DrawerTestProps) {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  const result = render(tree(props))
+}
+
+function renderDrawer(props: DrawerTestProps) {
+  const view = render(<DrawerTestView {...props} />)
   return {
-    ...result,
-    rerender: (next: DrawerTestProps) => result.rerender(tree(next)),
+    ...view,
+    rerenderDrawer: (next: DrawerTestProps) =>
+      view.rerender(<DrawerTestView {...next} />),
   }
 }
 
@@ -338,6 +396,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   useAuthStore.getState().auth.setUser(null)
   localStorage.clear()
+  if (i18n.language !== 'en') void i18n.changeLanguage('en')
 })
 
 describe('ChannelDetailsDrawer actions', () => {
@@ -637,6 +696,1716 @@ describe('ChannelDetailsDrawer actions', () => {
 })
 
 describe('ChannelDetailsDrawer', () => {
+  beforeEach(() => {
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'root',
+      role: ROLE.SUPER_ADMIN,
+    })
+  })
+
+  function checkinSummary(
+    overrides: Partial<ChannelCheckinSummary> = {}
+  ): ChannelCheckinSummary {
+    return {
+      channel_id: channel.id,
+      pending_action: '',
+      request_id: 'checkin-request-fixture',
+      result: 'eligible',
+      last_checked_at: 1_700_000_100,
+      last_confirmed_at: 0,
+      next_run_at: 1_700_100_000,
+      ...overrides,
+    }
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  function checkinReceipt(summary: ChannelCheckinSummary, pending: boolean) {
+    return {
+      data: {
+        success: true,
+        data: { request_id: summary.request_id, pending, summary },
+      },
+    }
+  }
+
+  // The one-time proof the server issues for binding this channel's account.
+  const bindProofToken = 'channel-checkin-bind-proof'
+
+  function verificationProof() {
+    return {
+      data: {
+        success: true,
+        data: {
+          proof_token: bindProofToken,
+          scope: 'admin.account.manage',
+          method: 'session',
+          expires_at: Math.floor(Date.now() / 1000) + 60,
+        },
+      },
+    }
+  }
+
+  function httpError(status: number, message: string) {
+    return Object.assign(new Error(message), { response: { status } })
+  }
+
+  // The channel list entry the details drawer reads after a check-in settles.
+  const listKey = channelsQueryKeys.list({ p: 1 })
+
+  type AccountPage = {
+    items: { id: number; name: string; platform: string; status: string }[]
+    total: number
+  }
+
+  function mockAccounts(
+    items: { id: number; name: string; platform: string; status: string }[],
+    total = items.length,
+    options: {
+      paged?: (params: Record<string, unknown>) => AccountPage
+    } = {}
+  ) {
+    const baseGet = vi.mocked(api.get).getMockImplementation()
+    if (!baseGet) throw new Error('mockDetailApi must be installed first')
+    const accountCalls: Record<string, unknown>[] = []
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/account/') {
+        const params = (config?.params ?? {}) as Record<string, unknown>
+        accountCalls.push(params)
+        if (options.paged) {
+          return { data: { success: true, data: options.paged(params) } }
+        }
+        return { data: { success: true, data: { items, total } } }
+      }
+      if (url.startsWith('/api/account/')) {
+        return {
+          data: { success: false, message: 'account directory is root only' },
+        }
+      }
+      return baseGet(url, config)
+    })
+    return accountCalls
+  }
+
+  it('polls the GET summary while a queued status check is pending and unlocks the actions once it settles', async () => {
+    let summary = checkinSummary()
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+      summary = checkinSummary({ pending_action: 'check' })
+      return checkinReceipt(summary, true)
+    })
+    client.setQueryData(listKey, { items: [channel], total: 1 })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    const status = within(panel).getByRole('button', { name: 'Check status' })
+    const submit = within(panel).getByRole('button', { name: 'Check in' })
+    expect(status).toBeEnabled()
+    expect(submit).toBeEnabled()
+
+    await userEvent.setup().click(status)
+    await waitFor(() =>
+      expect(within(panel).getByText('Check-in pending')).toBeVisible()
+    )
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/channel/7/checkin/status',
+      {},
+      expect.any(Object)
+    )
+    expect(status).toBeDisabled()
+    expect(submit).toBeDisabled()
+
+    // While the worker is pending, the stored eligible result is not offered
+    // as ready and the actions stay locked.
+    expect(
+      within(panel).queryByText('Ready to check in')
+    ).not.toBeInTheDocument()
+    expect(status).toBeDisabled()
+    expect(submit).toBeDisabled()
+
+    // The durable worker result only arrives through the GET polling.
+    summary = checkinSummary({
+      pending_action: '',
+      result: 'checked_in',
+      last_confirmed_at: 1_700_000_200,
+      next_run_at: 1_700_200_000,
+    })
+    await waitFor(
+      () => expect(within(panel).getByText('Already checked in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/channel/7/checkin')
+    ).toHaveLength(2)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      within(panel).queryByText('Check-in pending')
+    ).not.toBeInTheDocument()
+    expect(status).toBeEnabled()
+    expect(submit).toBeDisabled()
+    await userEvent.setup().click(submit)
+    expect(post).toHaveBeenCalledTimes(1)
+  }, 15_000)
+
+  it('shows a safe setup message for an unbound site without offering check-in', async () => {
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    mockAccounts([])
+    const post = vi.spyOn(api, 'post')
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+    expect(
+      await within(panel).findByText(
+        'No active account is available for this site type.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check status' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Bind account and continue' })
+    ).not.toBeInTheDocument()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('shows an account loading error with a working retry', async () => {
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    let failed = 0
+    const baseGetImpl = vi.mocked(api.get).getMockImplementation()
+    if (!baseGetImpl) throw new Error('detail mock is not installed')
+    const baseGet = baseGetImpl
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/account/') {
+        if (failed === 0) {
+          failed += 1
+          throw httpError(500, 'account store is unavailable')
+        }
+        return {
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 41,
+                  name: 'site-account',
+                  platform: 'newapi',
+                  status: 'active',
+                },
+              ],
+              total: 1,
+            },
+          },
+        }
+      }
+      return baseGet(url, config)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText(
+        'Accounts could not be loaded. Retry after checking the account store.'
+      )
+    ).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(within(panel).getByRole('button', { name: 'Retry' }))
+    expect(
+      await within(panel).findByRole('button', {
+        name: 'Bind account and continue',
+      })
+    ).toBeVisible()
+    expect(failed).toBe(1)
+  })
+
+  it('lets a root operator bind the matching site account from the drawer and then finish a check-in', async () => {
+    let bound = false
+    let summary = checkinSummary({ result: 'eligible' })
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => (bound ? summary : { status: 409 })
+    )
+    mockAccounts([
+      { id: 41, name: 'sub2api-primary', platform: 'newapi', status: 'active' },
+      { id: 42, name: 'other-site', platform: 'sub2api', status: 'active' },
+      { id: 43, name: 'disabled-site', platform: 'newapi', status: 'disabled' },
+    ])
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
+      bound = true
+      summary = checkinSummary({ pending_action: 'check', result: '' })
+      return checkinReceipt(summary, true)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const setup = await within(panel).findByText(
+      'This site check-in is not configured. Bind an authorized account before using it.'
+    )
+    expect(setup).toBeVisible()
+    const bind = await within(panel).findByRole('button', {
+      name: 'Bind account and continue',
+    })
+    expect(bind).toBeDisabled()
+    const user = userEvent.setup()
+    await user.click(
+      within(panel).getByRole('combobox', { name: 'Select an account' })
+    )
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      'sub2api-primary',
+    ])
+    await user.click(options[0])
+    expect(bind).toBeEnabled()
+    await user.click(bind)
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/status?account_id=41',
+        {},
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': bindProofToken },
+        })
+      )
+    )
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(await within(panel).findByText('Check-in pending')).toBeVisible()
+
+    // The bound summary (queued) replaced the binder; the actions stay locked
+    // until the worker's GET settles.
+    await waitFor(
+      () =>
+        expect(
+          get.mock.calls.filter(([url]) => url === '/api/channel/7/checkin')
+        ).toHaveLength(2),
+      { timeout: 8_000 }
+    )
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(await within(panel).findByText('Check-in pending')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(
+      within(panel).queryByRole('combobox', { name: 'Select an account' })
+    ).not.toBeInTheDocument()
+
+    // The worker settles the read-only check; the stored binding is now live.
+    summary = checkinSummary({ result: 'eligible', pending_action: '' })
+    await waitFor(
+      () => expect(within(panel).getByText('Ready to check in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    const submit = within(panel).getByRole('button', { name: 'Check in' })
+    expect(submit).toBeEnabled()
+
+    // Complete a manual check-in from the same drawer without rebinding.
+    let submitted = false
+    post.mockImplementation(async () => {
+      submitted = true
+      summary = checkinSummary({ pending_action: 'checkin' })
+      return checkinReceipt(summary, true)
+    })
+    await user.click(submit)
+    await waitFor(() => expect(submitted).toBe(true))
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/channel/7/checkin',
+      {},
+      expect.any(Object)
+    )
+    summary = checkinSummary({
+      result: 'checked_in',
+      last_confirmed_at: 1_700_000_200,
+    })
+    await waitFor(
+      () => expect(within(panel).getByText('Already checked in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    const statusPosts = post.mock.calls.filter(
+      ([url]) => url === '/api/channel/7/checkin/status?account_id=41'
+    )
+    const submitPosts = post.mock.calls.filter(
+      ([url]) => url === '/api/channel/7/checkin'
+    )
+    expect(statusPosts).toHaveLength(1)
+    expect(submitPosts).toHaveLength(1)
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+  }, 20_000)
+
+  it('does not list accounts or offer binding to an operator without root and keeps the panel read-only', async () => {
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    mockAccounts([
+      { id: 41, name: 'site-account', platform: 'newapi', status: 'active' },
+    ])
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'limited-admin',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: { channel: { read: true, operate: true } },
+      },
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+    expect(
+      within(panel).queryByRole('button', { name: 'Bind account and continue' })
+    ).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('combobox')).not.toBeInTheDocument()
+    expect(api.get).not.toHaveBeenCalledWith('/api/account/', expect.anything())
+  })
+
+  it('reports a rejected bind without offering check-in', async () => {
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    mockAccounts([
+      { id: 41, name: 'site-account', platform: 'sub2api', status: 'active' },
+    ])
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
+      throw httpError(409, 'Channel check-in binding is invalid')
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'sub2api' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    // The root bind button is the only active submit; check-in stays absent.
+    const bind = await within(panel).findByRole('button', {
+      name: 'Bind account and continue',
+    })
+    const user = userEvent.setup()
+    await user.click(
+      within(panel).getByRole('combobox', { name: 'Select an account' })
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'site-account' })
+    )
+    await user.click(bind)
+    await waitFor(() =>
+      expect(
+        post.mock.calls.some(
+          ([url]) => url === '/api/channel/7/checkin/status?account_id=41'
+        )
+      ).toBe(true)
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/7/checkin/status?account_id=41',
+      {},
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': bindProofToken },
+      })
+    )
+    await waitFor(() =>
+      expect(
+        within(panel).getByText(
+          'This site check-in is not configured. Bind an authorized account before using it.'
+        )
+      ).toBeVisible()
+    )
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check status' })
+    ).not.toBeInTheDocument()
+    expect(
+      await within(panel).findByRole('button', {
+        name: 'Bind account and continue',
+      })
+    ).toBeVisible()
+  })
+
+  it('shows the account name in the trigger after selection and disables binding when the choice is cleared', async () => {
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    mockAccounts([
+      { id: 41, name: 'Site Primary', platform: 'newapi', status: 'active' },
+      { id: 42, name: 'Site Secondary', platform: 'newapi', status: 'active' },
+    ])
+    const post = vi.spyOn(api, 'post')
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const bind = await within(panel).findByRole('button', {
+      name: 'Bind account and continue',
+    })
+    const trigger = within(panel).getByRole('combobox', {
+      name: 'Select an account',
+    })
+    const user = userEvent.setup()
+    expect(bind).toBeDisabled()
+    await user.click(trigger)
+    await user.click(
+      await screen.findByRole('option', { name: 'Site Primary' })
+    )
+    // The collapsed trigger shows the account name, not the numeric id.
+    expect(trigger).toHaveTextContent('Site Primary')
+    expect(trigger).not.toHaveTextContent('41')
+    expect(bind).toBeEnabled()
+
+    // Changing the search resets the selected account and disables binding.
+    await user.type(
+      within(panel).getByRole('searchbox', { name: 'Search accounts' }),
+      'x'
+    )
+    await waitFor(() => expect(bind).toBeDisabled())
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('finds an account beyond the first 100 through search and pagination', async () => {
+    const all = Array.from({ length: 101 }, (_, index) => ({
+      id: index + 1,
+      name: `site-account-${String(index + 1).padStart(3, '0')}`,
+      platform: 'newapi',
+      status: 'active',
+    }))
+    const paged = (params: Record<string, unknown>) => {
+      const page = Number(params.p ?? 1)
+      const keyword = String(params.keyword ?? '')
+      const filtered = all.filter((account) => account.name.includes(keyword))
+      const start = (page - 1) * 100
+      return {
+        items: filtered.slice(start, start + 100),
+        total: filtered.length,
+      }
+    }
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    const calls = mockAccounts([], all.length, { paged })
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return verificationProof()
+      const summary = checkinSummary({ pending_action: 'check', result: '' })
+      return checkinReceipt(summary, true)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    const user = userEvent.setup()
+    // Confirm the bounded first page requests exactly 100 accounts.
+    await waitFor(() =>
+      expect(
+        calls.some((params) => params.p === 1 && params.page_size === 100)
+      ).toBe(true)
+    )
+
+    // The list is bounded to 100 per page; the 101st account is on page 2.
+    expect(await within(panel).findByText('1 / 2')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Previous page' })
+    ).toBeDisabled()
+    await user.click(within(panel).getByRole('button', { name: 'Next page' }))
+    await waitFor(() =>
+      expect(
+        calls.some((params) => params.p === 2 && params.page_size === 100)
+      ).toBe(true)
+    )
+    expect(await within(panel).findByText('2 / 2')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Next page' })
+    ).toBeDisabled()
+    await user.click(
+      within(panel).getByRole('combobox', { name: 'Select an account' })
+    )
+    const nextOptions = await screen.findAllByRole('option')
+    expect(nextOptions.map((option) => option.textContent)).toEqual([
+      'site-account-101',
+    ])
+    await user.click(nextOptions[0])
+    expect(
+      within(panel).getByRole('combobox', { name: 'Select an account' })
+    ).toHaveTextContent('site-account-101')
+    await user.click(
+      within(panel).getByRole('button', { name: 'Bind account and continue' })
+    )
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/channel/7/checkin/status?account_id=101',
+        {},
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': bindProofToken },
+        })
+      )
+    )
+    expect(
+      post.mock.calls.filter(
+        ([url]) => url === '/api/channel/7/checkin/status?account_id=101'
+      )
+    ).toHaveLength(1)
+
+    // The server-side keyword filter reaches accounts on any page without
+    // manual paging; page 2 of the unfiltered list is not reachable.
+    cleanup()
+    vi.restoreAllMocks()
+    mockDetailApi(usageWithModels, () => channel, { status: 409 })
+    const searchCalls = mockAccounts([], all.length, { paged })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const searchPanel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(await within(searchPanel).findByText('1 / 2')).toBeVisible()
+    await user.type(
+      within(searchPanel).getByRole('searchbox', { name: 'Search accounts' }),
+      '101'
+    )
+    await waitFor(() =>
+      expect(
+        searchCalls.some((params) => params.keyword === '101' && params.p === 1)
+      ).toBe(true)
+    )
+    expect(
+      await within(searchPanel).findByRole('combobox', {
+        name: 'Select an account',
+      })
+    ).toBeVisible()
+    expect(within(searchPanel).queryByText('1 / 2')).not.toBeInTheDocument()
+    await user.click(
+      within(searchPanel).getByRole('combobox', { name: 'Select an account' })
+    )
+    const hitOptions = await screen.findAllByRole('option')
+    expect(hitOptions.map((option) => option.textContent)).toEqual([
+      'site-account-101',
+    ])
+    await user.click(hitOptions[0])
+    expect(
+      within(searchPanel).getByRole('combobox', { name: 'Select an account' })
+    ).toHaveTextContent('site-account-101')
+    expect(
+      within(searchPanel).getByRole('button', {
+        name: 'Bind account and continue',
+      })
+    ).toBeEnabled()
+  }, 15_000)
+
+  it('shows unavailable without binding when a POST answers 403 or 404', async () => {
+    for (const status of [403, 404]) {
+      let calls = 0
+      let accountCalls = 0
+      vi.spyOn(api, 'get').mockImplementation(async (url) => {
+        if (url === '/api/channel/7') {
+          return { data: { success: true, data: channel } }
+        }
+        if (url === '/api/channel/7/usage') {
+          return { data: { success: true, data: usageWithModels } }
+        }
+        if (url === '/api/channel/7/checkin') {
+          calls += 1
+          if (calls === 1) {
+            return {
+              data: {
+                success: true,
+                data: checkinSummary({ result: 'eligible' }),
+              },
+            }
+          }
+          throw httpError(status, 'Channel is unavailable')
+        }
+        if (url === '/api/account/') {
+          accountCalls += 1
+          return { data: { success: true, data: { items: [], total: 0 } } }
+        }
+        throw new Error(`unexpected request: ${url}`)
+      })
+      const post = vi
+        .spyOn(api, 'post')
+        .mockRejectedValue(httpError(status, 'Channel is unavailable'))
+      renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+      const panel = await screen.findByRole('region', {
+        name: 'Channel check-in',
+      })
+      await within(panel).findByText('Ready to check in')
+      await userEvent
+        .setup()
+        .click(within(panel).getByRole('button', { name: 'Check status' }))
+      expect(
+        await within(panel).findByText('Check-in status unavailable')
+      ).toBeVisible()
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(
+        within(panel).queryByText('Ready to check in')
+      ).not.toBeInTheDocument()
+      expect(
+        within(panel).queryByText('Check-in pending')
+      ).not.toBeInTheDocument()
+      expect(
+        within(panel).queryByRole('button', { name: 'Bind account' })
+      ).not.toBeInTheDocument()
+      expect(within(panel).queryByRole('combobox')).not.toBeInTheDocument()
+      expect(
+        within(panel).queryByRole('button', { name: 'Check in' })
+      ).not.toBeInTheDocument()
+      expect(
+        within(panel).queryByRole('button', { name: 'Check status' })
+      ).not.toBeInTheDocument()
+      expect(calls).toBeGreaterThanOrEqual(2)
+      expect(accountCalls).toBe(0)
+      cleanup()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('shows the unconfirmed result for the backend result value "pending" while clearing pending_action', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ result: 'pending', pending_action: '' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText('Check-in result unconfirmed')
+    ).toBeVisible()
+    expect(
+      within(panel).queryByText('Check-in pending')
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+  })
+
+  it('unlocks submit immediately when the explicit status after a timed-out submit reports eligible', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('timeout of 30000ms exceeded'))
+      .mockImplementationOnce(async () => {
+        summary = checkinSummary({ result: 'eligible' })
+        return checkinReceipt(summary, false)
+      })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    const user = userEvent.setup()
+    await user.click(within(panel).getByRole('button', { name: 'Check in' }))
+    expect(
+      await within(panel).findByText(
+        'Check-in request could not be confirmed. Check status before submitting again.'
+      )
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+
+    await user.click(
+      within(panel).getByRole('button', { name: 'Check status' })
+    )
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post).toHaveBeenNthCalledWith(
+      2,
+      '/api/channel/7/checkin/status',
+      {},
+      expect.any(Object)
+    )
+    await waitFor(() =>
+      expect(
+        within(panel).getByRole('button', { name: 'Check in' })
+      ).toBeEnabled()
+    )
+    expect(within(panel).queryByRole('alert')).not.toBeInTheDocument()
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-opens submit only after a queued status check settles as eligible', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('timeout of 30000ms exceeded'))
+      .mockImplementationOnce(async () => {
+        summary = checkinSummary({ pending_action: 'check', result: '' })
+        return checkinReceipt(summary, true)
+      })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    const user = userEvent.setup()
+    await user.click(within(panel).getByRole('button', { name: 'Check in' }))
+    expect(post).toHaveBeenCalledTimes(1)
+    await user.click(
+      within(panel).getByRole('button', { name: 'Check status' })
+    )
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(await within(panel).findByText('Check-in pending')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+
+    // The queued status read is itself unconfirmed, so the submit lock survives
+    // the GET poll that reports eligible. Only a terminal status read settles it.
+    summary = checkinSummary({ result: 'eligible', pending_action: '' })
+    await waitFor(
+      () => expect(within(panel).getByText('Ready to check in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    post.mockImplementationOnce(async () => {
+      summary = checkinSummary({ result: 'eligible', pending_action: '' })
+      return checkinReceipt(summary, false)
+    })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Check status' })
+    )
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(3))
+    await waitFor(() =>
+      expect(
+        within(panel).getByRole('button', { name: 'Check in' })
+      ).toBeEnabled()
+    )
+  }, 15_000)
+
+  it('keeps a queued submit locked until the GET summary confirms it, then refreshes the channel list and balance', async () => {
+    let summary = checkinSummary()
+    let listBalance = 0
+    const listFetches: number[] = []
+    const listFetch = vi.fn(async () => {
+      listFetches.push(listBalance)
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [{ ...channel, site_type: 'sub2api', balance: listBalance }],
+            total: 1,
+          },
+        },
+      }
+    })
+    const listObserverKey = channelsQueryKeys.list({ p: 1 })
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const baseGetImpl = vi.mocked(api.get).getMockImplementation()
+    if (!baseGetImpl) throw new Error('detail mock is not installed')
+    const baseGet = baseGetImpl
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/channel/') return listFetch()
+      return baseGet(url, config)
+    })
+    client.setQueryData(listObserverKey, {
+      items: [{ ...channel, site_type: 'sub2api', balance: 0 }],
+      total: 1,
+    })
+    function ListObserver() {
+      const list = useQuery({
+        queryKey: listObserverKey,
+        queryFn: async () => {
+          const response = await api.get('/api/channel/', {
+            params: { p: 1 },
+            skipErrorHandler: true,
+          } as never)
+          const payload = response.data as unknown as {
+            data: { items: Channel[]; total: number }
+          }
+          return payload.data
+        },
+      })
+      return (
+        <span data-testid='list-balance'>
+          {list.data?.items[0]?.balance ?? '-'}
+        </span>
+      )
+    }
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+      // The queued POST returns before the worker has checked the site.
+      summary = checkinSummary({ pending_action: 'checkin' })
+      return checkinReceipt(summary, true)
+    })
+    renderDrawer({
+      channel: { ...channel, site_type: 'sub2api' },
+      sibling: <ListObserver />,
+    })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    await waitFor(() =>
+      expect(screen.getByTestId('list-balance')).toBeVisible()
+    )
+    expect(screen.getByTestId('list-balance')).toHaveTextContent('0')
+    // A mounted active list query is what invalidateQueries(refetchType
+    // 'active') refreshes; a bare setQueryData would not fetch.
+    const fetchesBefore = listFetches.length
+
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole('button', { name: 'Check in' }))
+    await waitFor(() =>
+      expect(within(panel).getByText('Check-in pending')).toBeVisible()
+    )
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/channel/7/checkin',
+      {},
+      expect.any(Object)
+    )
+    expect(
+      within(panel).queryByText('Ready to check in')
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(listFetches.length).toBe(fetchesBefore)
+
+    // A queued poll that still reports the pending action keeps the panel
+    // locked and leaves the list balance unchanged.
+    const checkinReads = () =>
+      get.mock.calls.filter(([url]) => url === '/api/channel/7/checkin').length
+    const readsAfterPost = checkinReads()
+    await waitFor(
+      () => expect(checkinReads()).toBeGreaterThanOrEqual(readsAfterPost + 1),
+      { timeout: 6_500 }
+    )
+    // The poll returned a still-pending summary; the panel remains locked.
+    expect(within(panel).getByText('Check-in pending')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(listFetches.length).toBe(fetchesBefore)
+    expect(screen.getByTestId('list-balance')).toHaveTextContent('0')
+
+    // The worker settles: the next GET returns the confirmed result and the
+    // list refreshes to the new balance, without a second submit POST.
+    summary = checkinSummary({
+      pending_action: '',
+      result: 'checked_in',
+      last_confirmed_at: 1_700_000_200,
+      next_run_at: 1_700_200_000,
+      balance: 12.5,
+      balance_unit: 'USD',
+    })
+    listBalance = 12.5
+    await waitFor(
+      () => expect(within(panel).getByText('Already checked in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(within(panel).getByText(formatCurrencyUSD(12.5))).toBeVisible()
+    await waitFor(() =>
+      expect(screen.getByTestId('list-balance')).toHaveTextContent('12.5')
+    )
+    expect(listFetches.length).toBeGreaterThan(fetchesBefore)
+    expect(listFetch).toHaveBeenCalled()
+  }, 25_000)
+
+  it('keeps submit locked when a queued submit settles as still eligible and only Check status re-opens it', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementationOnce(async () => {
+        summary = checkinSummary({ pending_action: 'checkin' })
+        return checkinReceipt(summary, true)
+      })
+      .mockImplementationOnce(async () => {
+        summary = checkinSummary({ result: 'eligible' })
+        return checkinReceipt(summary, false)
+      })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    const user = userEvent.setup()
+    await user.click(within(panel).getByRole('button', { name: 'Check in' }))
+    await waitFor(() =>
+      expect(within(panel).getByText('Check-in pending')).toBeVisible()
+    )
+    // The worker finished without confirming; the GET poll reports eligible.
+    summary = checkinSummary({ result: 'eligible' })
+    await waitFor(
+      () => expect(within(panel).getByText('Ready to check in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(
+      within(panel).queryByText('Check-in pending')
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(post).toHaveBeenCalledTimes(1)
+    // The lock survives a plain GET refetch.
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ['channels', 'detail', channel.id],
+      })
+    })
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(post).toHaveBeenCalledTimes(1)
+    // Only the operator's explicit Check status re-opens submit.
+    const status = within(panel).getByRole('button', { name: 'Check status' })
+    expect(status).toBeEnabled()
+    await user.click(status)
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post).toHaveBeenNthCalledWith(
+      2,
+      '/api/channel/7/checkin/status',
+      {},
+      expect.any(Object)
+    )
+    await waitFor(() =>
+      expect(
+        within(panel).getByRole('button', { name: 'Check in' })
+      ).toBeEnabled()
+    )
+    expect(post).toHaveBeenCalledTimes(2)
+  }, 15_000)
+
+  it('keeps eligible actions locked after an unconfirmed submit result until check status reports', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+      summary = checkinSummary({ result: 'pending' })
+      return checkinReceipt(summary, false)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole('button', { name: 'Check in' }))
+    expect(
+      await within(panel).findByText('Check-in result unconfirmed')
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+
+    // A later poll or refetch that reports eligible without a status check
+    // must not re-offer submit.
+    summary = checkinSummary({ result: 'eligible' })
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ['channels', 'detail', channel.id],
+      })
+    })
+    expect(await within(panel).findByText('Ready to check in')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+
+    post.mockImplementation(async () => {
+      summary = checkinSummary({
+        result: 'checked_in',
+        last_confirmed_at: 1_700_000_200,
+      })
+      return checkinReceipt(summary, false)
+    })
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole('button', { name: 'Check status' }))
+    expect(await within(panel).findByText('Already checked in')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+  })
+
+  it('shows requires-human and unavailable as states without offering a submit', async () => {
+    const summary = checkinSummary({ result: 'requires_human' })
+    mockDetailApi(usageWithModels, () => channel, summary)
+    renderDrawer({ channel: { ...channel, site_type: 'sub2api' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(panel).findByText('Requires human verification')
+    ).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+
+    cleanup()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ result: 'unavailable' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'sub2api' } })
+    const unavailable = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(unavailable).findByText('Check-in unavailable')
+    ).toBeVisible()
+    expect(
+      within(unavailable).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+  })
+
+  it('renders confirmed summary details for pending, checked-in, human and unavailable results', async () => {
+    const cases = [
+      { result: 'checked_in', label: 'Already checked in', pending: 'checkin' },
+      {
+        result: 'requires_human',
+        label: 'Requires human verification',
+        pending: '',
+      },
+      { result: 'unavailable', label: 'Check-in unavailable', pending: '' },
+    ] as const
+    for (const item of cases) {
+      mockDetailApi(
+        usageWithModels,
+        () => channel,
+        checkinSummary({
+          result: item.result,
+          pending_action: item.pending,
+          last_checked_at: 1_700_000_100,
+          last_confirmed_at: 1_700_000_200,
+          next_run_at: 1_700_100_000,
+          request_id: 'req-42',
+        })
+      )
+      renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+      const panel = await screen.findByRole('region', {
+        name: 'Channel check-in',
+      })
+      if (item.pending) {
+        expect(await within(panel).findByText('Check-in pending')).toBeVisible()
+        expect(within(panel).queryByText(item.label)).not.toBeInTheDocument()
+      } else {
+        expect(await within(panel).findByText(item.label)).toBeVisible()
+      }
+      expect(
+        within(panel).getAllByText(formatTimestampToDate(1_700_000_100)).length
+      ).toBeGreaterThanOrEqual(1)
+      expect(
+        within(panel).getAllByText(formatTimestampToDate(1_700_000_200)).length
+      ).toBeGreaterThanOrEqual(1)
+      expect(
+        within(panel).getByText(formatTimestampToDate(1_700_100_000))
+      ).toBeVisible()
+      expect(within(panel).getByText('req-42')).toBeVisible()
+      expect(
+        within(panel).getByRole('button', { name: 'Check in' })
+      ).toBeDisabled()
+      cleanup()
+      vi.restoreAllMocks()
+    }
+
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({
+        result: 'eligible',
+        pending_action: '',
+        last_checked_at: 0,
+        last_confirmed_at: 0,
+        next_run_at: 0,
+        request_id: '',
+      })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(await within(panel).findByText('Not checked')).toBeVisible()
+    expect(within(panel).getByText('Not scheduled')).toBeVisible()
+    // An empty confirmation time and an empty request id both render a dash.
+    expect(
+      within(panel).getByText('Last confirmed').parentElement?.textContent
+    ).toContain('-')
+    expect(
+      within(panel).getByText('Request ID').parentElement?.textContent
+    ).toContain('-')
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeEnabled()
+  })
+
+  it('shows a localized site type label in the editor and normalizes the closed select to none', async () => {
+    await i18n.changeLanguage('zh')
+    try {
+      mockDetailApi(usageWithModels, () => ({
+        ...channel,
+        site_type: 'newapi',
+      }))
+      renderDrawer({
+        channel: { ...channel, site_type: 'newapi' },
+        showEditor: true,
+      })
+      const user = userEvent.setup()
+      screen.getByRole('button', { name: 'Edit' }).focus()
+      await user.keyboard('{Enter}')
+      const editor = await screen.findByRole('dialog', { name: 'Edit Channel' })
+      const trigger = within(editor).getByRole('combobox', { name: '站点类型' })
+      // The closed trigger uses the translated label, not the internal value.
+      expect(trigger).toHaveTextContent('New API')
+      expect(trigger).not.toHaveTextContent('newapi')
+      expect(trigger).not.toHaveTextContent('none')
+      await user.click(trigger)
+      await screen.findByRole('option', { name: '无' })
+      await screen.findByRole('option', { name: 'New API' })
+    } finally {
+      await i18n.changeLanguage('en')
+    }
+  })
+
+  it('keeps non-USD balances in their own unit and never fills a missing balance with zero', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ balance: 0, balance_unit: 'USD' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    let panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(await within(panel).findByText('Site balance')).toBeVisible()
+    expect(within(panel).getByText(formatCurrencyUSD(0))).toBeVisible()
+
+    cleanup()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ balance: 1234.5, balance_unit: 'quota' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(await within(panel).findByText('Site quota')).toBeVisible()
+    expect(
+      within(panel).getByText(`${formatNumber(1234.5, 'en')} quota`)
+    ).toBeVisible()
+
+    cleanup()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ balance: null, balance_unit: '' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    panel = await screen.findByRole('region', { name: 'Channel check-in' })
+    expect(await within(panel).findByText('Ready to check in')).toBeVisible()
+    expect(within(panel).queryByText('Site balance')).not.toBeInTheDocument()
+    expect(within(panel).queryByText('Site quota')).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByText(formatCurrencyUSD(0))
+    ).not.toBeInTheDocument()
+  })
+
+  it('replaces the cached summary with the unconfigured state when a 409 arrives, even for the same scope', async () => {
+    let status = 200
+    const get = mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () =>
+        status === 200
+          ? checkinSummary({ result: 'eligible' })
+          : { status: 409 }
+    )
+    mockAccounts([])
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(await within(panel).findByText('Ready to check in')).toBeVisible()
+    const callsBefore = get.mock.calls.filter(
+      ([url]) => url === '/api/channel/7/checkin'
+    ).length
+
+    status = 409
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ['channels', 'detail', channel.id],
+      })
+    })
+    expect(
+      await within(panel).findByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+    expect(
+      get.mock.calls.filter(([url]) => url === '/api/channel/7/checkin').length
+    ).toBe(callsBefore + 1)
+    expect(
+      within(panel).queryByText('Ready to check in')
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check status' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      client.getQueryData([
+        'channels',
+        'detail',
+        channel.id,
+        'checkin',
+        JSON.stringify([channel.id, 'newapi', '', 1, 'admin', '', true, true]),
+      ])
+    ).not.toBeInstanceOf(Object)
+    const cached = client.getQueriesData({
+      queryKey: ['channels', 'detail', channel.id, 'checkin'],
+    })
+    expect(cached.length).toBeGreaterThan(0)
+    for (const [, data] of cached) expect(data).toBeNull()
+  })
+
+  it('drops a late check-in read from a stale actor and shows the successor its own 409 state', async () => {
+    const first = deferred<{
+      data: { success: boolean; data: ChannelCheckinSummary }
+    }>()
+    const second = deferred<{
+      data: { success: boolean; data: ChannelCheckinSummary }
+    }>()
+    let checkinCalls = 0
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/7') {
+        return { data: { success: true, data: channel } }
+      }
+      if (url === '/api/channel/7/usage') {
+        return { data: { success: true, data: usageWithModels } }
+      }
+      if (url === '/api/channel/7/checkin') {
+        checkinCalls += 1
+        if (checkinCalls === 1) return first.promise
+        if (checkinCalls === 2) return second.promise
+        throw httpError(409, 'Channel check-in is not configured')
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    await waitFor(() => expect(checkinCalls).toBe(1))
+
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'second-admin',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: { channel: { read: true, operate: true } },
+      },
+    })
+    await waitFor(() => expect(checkinCalls).toBe(2))
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+
+    // The successor's own read reports 409: the unconfigured state shows
+    // while the stale actor's read is still unresolved.
+    await act(async () => {
+      second.reject(httpError(409, 'Channel check-in is not configured'))
+    })
+    expect(
+      await within(panel).findByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+
+    // The stale actor's late eligible answer is discarded, not shown.
+    await act(async () => {
+      first.resolve({
+        data: { success: true, data: checkinSummary({ result: 'eligible' }) },
+      })
+    })
+    expect(
+      within(panel).queryByText('Ready to check in')
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(panel).getByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+  })
+
+  it('shows an unavailable state for 403 and 404 summaries without stale actions', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ result: 'eligible' })
+    )
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    cleanup()
+    mockDetailApi(usageWithModels, () => channel, { status: 403 })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const forbidden = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(forbidden).findByText('Check-in status unavailable')
+    ).toBeVisible()
+    expect(
+      within(forbidden).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(forbidden).queryByRole('button', {
+        name: 'Bind account and continue',
+      })
+    ).not.toBeInTheDocument()
+    expect(api.get).not.toHaveBeenCalledWith('/api/account/', expect.anything())
+    cleanup()
+    mockDetailApi(usageWithModels, () => channel, { status: 404 })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const missing = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    expect(
+      await within(missing).findByText('Check-in status unavailable')
+    ).toBeVisible()
+    expect(
+      within(missing).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+    expect(
+      within(missing).queryByRole('button', {
+        name: 'Bind account and continue',
+      })
+    ).not.toBeInTheDocument()
+    expect(api.get).not.toHaveBeenCalledWith('/api/account/', expect.anything())
+  })
+
+  it('clears cached actions when a POST answers 409 and reports the safe server message', async () => {
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ result: 'eligible' })
+    )
+    mockAccounts([])
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValue(httpError(409, 'Channel check-in is not configured'))
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole('button', { name: 'Check status' }))
+    expect(
+      await within(panel).findByText(
+        'This site check-in is not configured. Bind an authorized account before using it.'
+      )
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      within(panel).queryByRole('button', { name: 'Check in' })
+    ).not.toBeInTheDocument()
+  })
+
+  it('never reuses a cached eligible summary from a previous actor or session', async () => {
+    const post = vi.spyOn(api, 'post')
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      checkinSummary({ result: 'eligible' })
+    )
+    useAuthStore.getState().auth.setUser({
+      id: 8,
+      username: 'reader',
+      role: ROLE.ADMIN,
+      permissions: { admin_permissions: { channel: { read: true } } },
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('does not show the panel for an unset or disabled site type', async () => {
+    const get = mockDetailApi(usageWithModels, () => channel, checkinSummary())
+    renderDrawer({ channel: { ...channel, site_type: 'none' } })
+    await screen.findByRole('region', { name: 'Model usage' })
+    expect(
+      screen.queryByRole('region', { name: 'Channel check-in' })
+    ).not.toBeInTheDocument()
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/channel/7/checkin',
+      expect.anything()
+    )
+  })
+
+  it('discards a late check-in read after the drawer closes', async () => {
+    const pendingRead = deferred<{
+      data: { success: boolean; data: ChannelCheckinSummary }
+    }>()
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+      if (url === '/api/channel/7') {
+        return { data: { success: true, data: channel } }
+      }
+      if (url === '/api/channel/7/usage') {
+        return { data: { success: true, data: usageWithModels } }
+      }
+      if (url === '/api/channel/7/checkin') {
+        return new Promise((resolve, reject) => {
+          config?.signal?.addEventListener?.('abort', () =>
+            reject(
+              Object.assign(new Error('canceled'), { name: 'CanceledError' })
+            )
+          )
+          void pendingRead.promise.then(resolve, reject)
+        })
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    const view = renderDrawer({
+      channel: { ...channel, site_type: 'newapi' },
+      open: true,
+    })
+    await waitFor(() =>
+      expect(
+        get.mock.calls.some(([url]) => url === '/api/channel/7/checkin')
+      ).toBe(true)
+    )
+    const signal = get.mock.calls.find(
+      ([url]) => url === '/api/channel/7/checkin'
+    )?.[1]?.signal
+    view.rerenderDrawer({
+      channel: { ...channel, site_type: 'newapi' },
+      open: false,
+    })
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {
+      pendingRead.resolve({ data: { success: true, data: checkinSummary() } })
+    })
+    // gcTime 0 drops the unmounted query on the next garbage-collection tick.
+    await waitFor(() =>
+      expect(
+        client.getQueriesData({
+          queryKey: ['channels', 'detail', channel.id, 'checkin'],
+        })
+      ).toHaveLength(0)
+    )
+  })
+
+  it('queues a status read after a submit request times out and unlocks from its result', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi
+      .spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('timeout of 30000ms exceeded'))
+      .mockImplementationOnce(async () => {
+        summary = checkinSummary({ pending_action: 'check' })
+        return checkinReceipt(summary, true)
+      })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    const user = userEvent.setup()
+    await user.click(within(panel).getByRole('button', { name: 'Check in' }))
+    expect(
+      await within(panel).findByText(
+        'Check-in request could not be confirmed. Check status before submitting again.'
+      )
+    ).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    const status = within(panel).getByRole('button', { name: 'Check status' })
+    expect(status).toBeEnabled()
+
+    // A refetch of the GET summary alone does not confirm the uncertain submit.
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: ['channels', 'detail', channel.id],
+      })
+    })
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(post).toHaveBeenCalledTimes(1)
+
+    await user.click(status)
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    expect(post).toHaveBeenNthCalledWith(
+      2,
+      '/api/channel/7/checkin/status',
+      {},
+      expect.any(Object)
+    )
+    expect(await within(panel).findByText('Check-in pending')).toBeVisible()
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeDisabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+
+    summary = checkinSummary({ result: 'pending' })
+    await waitFor(
+      () =>
+        expect(
+          within(panel).getByText('Check-in result unconfirmed')
+        ).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(post).toHaveBeenCalledTimes(2)
+    expect(
+      within(panel).getByRole('button', { name: 'Check status' })
+    ).toBeEnabled()
+    expect(
+      within(panel).getByRole('button', { name: 'Check in' })
+    ).toBeDisabled()
+    expect(within(panel).queryByRole('alert')).toBeInTheDocument()
+
+    // The queued status settled unconfirmed; a follow-up explicit status that
+    // reports eligible is what finally re-opens submit.
+    post.mockImplementationOnce(async () => {
+      summary = checkinSummary({ result: 'eligible' })
+      return checkinReceipt(summary, false)
+    })
+    await user.click(
+      within(panel).getByRole('button', { name: 'Check status' })
+    )
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(3))
+    expect(post).toHaveBeenNthCalledWith(
+      3,
+      '/api/channel/7/checkin/status',
+      {},
+      expect.any(Object)
+    )
+    await waitFor(() =>
+      expect(
+        within(panel).getByRole('button', { name: 'Check in' })
+      ).toBeEnabled()
+    )
+    expect(within(panel).queryByRole('alert')).not.toBeInTheDocument()
+    expect(post).toHaveBeenCalledTimes(3)
+  }, 20_000)
+
+  it('keeps check-in disabled after a queued submit finishes as already checked in', async () => {
+    let summary = checkinSummary()
+    mockDetailApi(
+      usageWithModels,
+      () => channel,
+      () => summary
+    )
+    const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+      summary = checkinSummary({ pending_action: 'checkin' })
+      return checkinReceipt(summary, true)
+    })
+    renderDrawer({ channel: { ...channel, site_type: 'newapi' } })
+    const panel = await screen.findByRole('region', {
+      name: 'Channel check-in',
+    })
+    await within(panel).findByText('Ready to check in')
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole('button', { name: 'Check in' }))
+    await waitFor(() =>
+      expect(within(panel).getByText('Check-in pending')).toBeVisible()
+    )
+    summary = checkinSummary({
+      result: 'checked_in',
+      last_confirmed_at: 1_700_000_200,
+    })
+    await waitFor(
+      () => expect(within(panel).getByText('Already checked in')).toBeVisible(),
+      { timeout: 8_000 }
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    const submit = within(panel).getByRole('button', { name: 'Check in' })
+    expect(submit).toBeDisabled()
+    await userEvent.setup().click(submit)
+    expect(post).toHaveBeenCalledTimes(1)
+  }, 15_000)
+
   it('renders each model with its enabled status and labeled usage metrics', async () => {
     mockDetailApi(usageWithModels)
     renderDrawer({ channel })
@@ -1469,6 +3238,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => [mismatchedFingerprint]
     )
     renderDrawer({ channel })
@@ -1520,6 +3290,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => snapshots
     )
     const post = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
@@ -1603,6 +3374,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => [mismatchedFingerprint]
     )
     const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
@@ -1695,6 +3467,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => [mismatchedFingerprint]
     )
     const post = vi.spyOn(api, 'post')
@@ -1766,6 +3539,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => [mismatchedFingerprint]
     )
     renderDrawer({ channel })
@@ -1811,6 +3585,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => {
         snapshotReads += 1
         // A job can become terminal just before its snapshot write commits.
@@ -1893,6 +3668,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => channel,
+      undefined,
       () => [mismatchedFingerprint]
     )
     const mockGet = get.getMockImplementation()
@@ -1944,6 +3720,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     const get = mockDetailApi(
       usageWithModels,
       () => activeChannel,
+      undefined,
       (channelId) =>
         channelId === 7
           ? [mismatchedFingerprint]
@@ -1981,7 +3758,7 @@ describe('Channel fingerprint snapshots and mapping correction', () => {
     )
 
     activeChannel = { ...channel, id: 8, name: 'prod-openai-backup' }
-    view.rerender({ channel: activeChannel })
+    view.rerenderDrawer({ channel: activeChannel })
 
     // The other channel measures its own model and must not inherit the
     // in-flight run, so its recheck is available immediately.

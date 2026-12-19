@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
@@ -674,6 +676,155 @@ func GetChannel(c *gin.Context) {
 	return
 }
 
+func channelCheckinError(c *gin.Context, status int, message string) {
+	common.ApiErrorStatus(c, status, common.NewMessage(message))
+}
+
+// GetChannelCheckin returns the safe stored check-in summary for one channel.
+// Only administrators with the channel read permission can call it.
+func GetChannelCheckin(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel id")
+		return
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil || channel == nil {
+		channelCheckinError(c, http.StatusNotFound, "Channel not found")
+		return
+	}
+	var state model.ChannelCheckinState
+	if err := model.DB.WithContext(c.Request.Context()).Where("channel_id = ?", id).Take(&state).Error; err != nil {
+		channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": service.ChannelCheckinSummaryOf(state)})
+}
+
+// RequestChannelCheckinStatus queues a read-only site status check for the
+// channel's bound account. The action is durable before any upstream call.
+func RequestChannelCheckinStatus(c *gin.Context) {
+	requestChannelCheckin(c, string(service.ChannelCheckinActionCheck))
+}
+
+// RequestChannelCheckin queues a check-in for the channel's bound account.
+func RequestChannelCheckin(c *gin.Context) {
+	requestChannelCheckin(c, string(service.ChannelCheckinActionSubmit))
+}
+
+func requestChannelCheckin(c *gin.Context, action string) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		channelCheckinError(c, http.StatusBadRequest, "Invalid channel id")
+		return
+	}
+	channel, err := model.GetChannelById(id, false)
+	if err != nil || channel == nil {
+		channelCheckinError(c, http.StatusNotFound, "Channel not found")
+		return
+	}
+	siteType := channel.SiteTypeValue()
+	siteURL := service.ChannelSiteURL(channel)
+	if (siteType != "newapi" && siteType != "sub2api") || siteURL == "" {
+		channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		return
+	}
+	var input struct {
+		AccountID int `json:"account_id"`
+	}
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		body, readErr := io.ReadAll(c.Request.Body)
+		if readErr != nil {
+			channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+			return
+		}
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) > 0 {
+			if decodeErr := common.Unmarshal(trimmed, &input); decodeErr != nil {
+				channelCheckinError(c, http.StatusBadRequest, "Invalid request body")
+				return
+			}
+		}
+	}
+	// The console submits the bound account as a query parameter; API callers
+	// may send it in the JSON body. The body wins when both are present.
+	if input.AccountID <= 0 {
+		if raw := c.Query("account_id"); raw != "" {
+			accountID, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || accountID < 0 {
+				channelCheckinError(c, http.StatusBadRequest, "Invalid account id")
+				return
+			}
+			input.AccountID = accountID
+		}
+	}
+	// Ordinary channel operators may only queue actions for the binding an
+	// authorized administrator already saved; they never choose the account.
+	// Creating or changing the binding is a sensitive channel change together
+	// with an account selection: the caller needs ChannelSensitiveWrite (and a
+	// token scope carrying it), a live root dashboard session, and a fresh
+	// proof for the exact account being bound, matching the account management
+	// boundary. Rejections write a response and persist nothing.
+	actorID, actorRole := c.GetInt("id"), c.GetInt("role")
+	meta := model.CheckinAuditMeta{ActorUserId: actorID, ActorRole: actorRole, AuthMethod: "session"}
+	now := time.Now()
+	bindCtx := c.Request.Context()
+	state, created, err := service.QueueExistingOrBindChannelCheckin(bindCtx, channel, action, input.AccountID, actorID, now, meta, func(accountID int) bool {
+		if !authz.Can(actorID, actorRole, authz.ChannelSensitiveWrite) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		if !middleware.RequireAccessTokenScope(c, authz.ChannelSensitiveWrite) {
+			return false
+		}
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		_, user, verifyErr := service.ValidateLoginSession(identity)
+		if verifyErr != nil || user.Role != common.RoleRootUser {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return false
+		}
+		context, marshalErr := common.Marshal(service.AccountManageContext{Action: "update", IDs: []int{accountID}})
+		if marshalErr != nil {
+			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Channel check-in binding is invalid"))
+			return false
+		}
+		return middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}) != nil
+	})
+	if err != nil {
+		if c.Writer.Written() {
+			return
+		}
+		switch {
+		case errors.Is(err, service.ErrChannelCheckinForbidden):
+			channelCheckinError(c, http.StatusForbidden, "Unauthorized, insufficient privileges")
+		case errors.Is(err, service.ErrChannelCheckinNotConfigured):
+			channelCheckinError(c, http.StatusConflict, "Channel check-in is not configured")
+		default:
+			channelCheckinError(c, http.StatusInternalServerError, "Channel check-in queue is unavailable")
+		}
+		return
+	}
+	if created && state.PendingAction != "" {
+		_, _, _ = service.EnqueueSystemTask(channelCheckinTaskType, nil)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": gin.H{
+			"request_id": state.RequestID,
+			"pending":    state.PendingAction != "",
+			"summary":    service.ChannelCheckinSummaryOf(state),
+		},
+	})
+}
+
+const channelCheckinTaskType = "channel_checkin"
+
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）
 // 此函数依赖 SecureVerificationRequired 中间件，确保用户已通过安全验证
 func GetChannelKey(c *gin.Context) {
@@ -734,6 +885,10 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
+	}
+
+	if channel.SiteType != nil && !slices.Contains([]string{"none", "sub2api", "newapi"}, *channel.SiteType) {
+		return common.NewMessage("Invalid parameters")
 	}
 
 	// 校验 channel settings
@@ -1466,6 +1621,9 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// Unchanged sensitive values carry no edit intent: preserve a concurrent
 	// writer's locked values instead of restoring the pre-lock snapshot.
+	if equalStringPtr(channel.SiteType, originChannel.SiteType) {
+		channel.SiteType = nil
+	}
 	if equalStringPtr(channel.ParamOverride, originChannel.ParamOverride) {
 		channel.ParamOverride = nil
 	}
@@ -1747,6 +1905,9 @@ func applyChannelConfigEdit(request *PatchChannel, stored *model.Channel, models
 	if candidate.Type != 0 {
 		stored.Type = candidate.Type
 	}
+	if candidate.SiteType != nil {
+		stored.SiteType = candidate.SiteType
+	}
 	if candidate.BaseURL != nil {
 		stored.BaseURL = candidate.BaseURL
 	}
@@ -1802,6 +1963,9 @@ func updateAuditParams(stored, baseline *model.Channel) map[string]any {
 	}
 	if stored.Type != baseline.Type {
 		changedFields = append(changedFields, "type")
+	}
+	if !equalStringPtr(stored.SiteType, baseline.SiteType) {
+		changedFields = append(changedFields, "site_type")
 	}
 	if !equalStringPtr(stored.BaseURL, baseline.BaseURL) {
 		changedFields = append(changedFields, "base_url")
@@ -2313,6 +2477,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.SiteType = nil
 	clone.Hidden = false
 	clone.TestTime = 0
 	clone.ResponseTime = 0

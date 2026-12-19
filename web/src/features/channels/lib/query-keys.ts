@@ -54,9 +54,18 @@ export const channelsQueryKeys = {
    * The bounded page of Key allocations the channel test dropdown is showing.
    * The page is part of the key so two pages never share an entry.
    */
-  multiKeyStatusPage: (id: number, page: number, pageSize: number) =>
+  multiKeyStatusPage: (
+    id: number,
+    page: number,
+    pageSize: number,
+    showDisabledKeys = true
+  ) =>
     [
       ...channelsQueryKeys.multiKeyStatus(id),
-      { page, page_size: pageSize },
+      {
+        page,
+        page_size: pageSize,
+        ...(showDisabledKeys ? {} : { status: 1 }),
+      },
     ] as const,
 }

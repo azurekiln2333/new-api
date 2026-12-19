@@ -56,6 +56,7 @@ import { ChannelActions } from '../channel-actions'
 import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
+import { ChannelCheckinPanel } from './channel-checkin-panel'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelFingerprintSection } from './channel-fingerprint-section'
 import { ChannelGroupModels } from './channel-group-models'
@@ -215,19 +216,25 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 />
               ) : null}
               {props.open ? (
-                <ChannelFingerprintSection
-                  key={`fingerprint-${props.channel.id}`}
-                  channelId={props.channel.id}
-                  models={parseModelsList(props.channel.models ?? '')}
-                  onMappingApplied={(saved) => {
-                    if (!props.channel) return
-                    setCurrentRow({
-                      ...props.channel,
-                      models: saved.models.join(','),
-                      model_mapping: JSON.stringify(saved.model_mapping),
-                    })
-                  }}
-                />
+                <>
+                  <ChannelFingerprintSection
+                    key={`fingerprint-${props.channel.id}`}
+                    channelId={props.channel.id}
+                    models={parseModelsList(props.channel.models ?? '')}
+                    onMappingApplied={(saved) => {
+                      if (!props.channel) return
+                      setCurrentRow({
+                        ...props.channel,
+                        models: saved.models.join(','),
+                        model_mapping: JSON.stringify(saved.model_mapping),
+                      })
+                    }}
+                  />
+                  <ChannelCheckinPanel
+                    channel={props.channel}
+                    open={props.open}
+                  />
+                </>
               ) : null}
               {body}
             </div>
