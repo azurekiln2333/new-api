@@ -138,6 +138,26 @@ func UpdateInvitation(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
+// ValidateInvitation is the public, read-only registration hint. The code is
+// accepted only in the POST body so it never appears in access-log query
+// strings. Every rejection reason collapses to a single boolean to keep the
+// response unusable for enumerating codes.
+func ValidateInvitation(c *gin.Context) {
+	var request struct {
+		InvitationCode string `json:"invitation_code"`
+	}
+	if common.DecodeJson(c.Request.Body, &request) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	valid, err := model.IsInvitationValid(request.InvitationCode)
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, gin.H{"valid": valid})
+}
+
 func DeleteInvitation(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {

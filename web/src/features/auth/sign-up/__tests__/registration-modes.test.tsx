@@ -31,13 +31,24 @@ vi.mock('@tanstack/react-router', async (original) => ({
   useNavigate: () => vi.fn(),
 }))
 
+// The live hint is a separate read-only endpoint. These tests own the sign-up
+// contract, so the probe answers deterministically instead of reaching the
+// network through the shared mock.
+const validateInvitationCode = vi.hoisted(() => vi.fn())
+vi.mock('@/features/auth/api', async (original) => ({
+  ...(await original<typeof import('@/features/auth/api')>()),
+  validateInvitationCode,
+}))
+
 const clients: QueryClient[] = []
 afterEach(() => {
   cleanup()
   clients.forEach((client) => client.clear())
   clients.length = 0
   vi.restoreAllMocks()
+  validateInvitationCode.mockReset()
   window.sessionStorage.clear()
+  window.history.replaceState({}, '', '/')
 })
 
 function renderRegistration(open: boolean, invite: boolean) {
@@ -67,6 +78,7 @@ it.each([
 ])(
   'renders registration fields for open=%s and invitation=%s',
   async (open, invite) => {
+    if (invite) validateInvitationCode.mockResolvedValue(true)
     renderRegistration(open, invite)
     expect(screen.queryByLabelText('Username') !== null).toBe(open)
     expect(screen.queryByLabelText('Invitation code') !== null).toBe(invite)
@@ -94,6 +106,7 @@ it.each([
 )
 
 it('sends the invitation to the server OAuth flow and never stores it in browser storage', async () => {
+  validateInvitationCode.mockResolvedValue(true)
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
     if (url === '/api/oauth/state') {
       return {
@@ -137,6 +150,7 @@ it('sends the invitation to the server OAuth flow and never stores it in browser
 })
 
 it('submits password registration with the invitation and preserves the form after rejection', async () => {
+  validateInvitationCode.mockResolvedValue(true)
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: false,
@@ -172,4 +186,208 @@ it('submits password registration with the invitation and preserves the form aft
   expect(screen.getByLabelText('Invitation code')).toHaveValue(
     'private-invitation'
   )
+})
+
+function renderInvitedRegistration(search: string) {
+  window.history.replaceState({}, '', `/sign-up${search}`)
+  validateInvitationCode.mockResolvedValue(true)
+  renderRegistration(true, true)
+  return userEvent.setup()
+}
+
+async function fillPasswordRegistration(
+  user: ReturnType<typeof userEvent.setup>
+) {
+  await user.type(screen.getByLabelText('Username'), 'invited-user')
+  await user.type(
+    screen.getByLabelText('Password', { exact: true }),
+    'safe-password-42'
+  )
+  await user.type(screen.getByLabelText('Confirm password'), 'safe-password-42')
+}
+
+it('prefills and locks the invitation code from a registration link', async () => {
+  renderInvitedRegistration('?invite=link-invitation')
+  const input = screen.getByLabelText('Invitation code')
+  expect(input).toHaveValue('link-invitation')
+  expect(input).toHaveAttribute('readonly')
+  expect(input).toHaveAttribute('aria-readonly', 'true')
+  expect(screen.getByText('Code locked')).toBeVisible()
+
+  // A locked value cannot be typed into or cleared by the invitee.
+  await userEvent.type(input, 'tampered')
+  await userEvent.keyboard('{Control>}a{/Control}{Delete}')
+  expect(input).toHaveValue('link-invitation')
+
+  // The link's code is checked immediately, and the form says where it came from.
+  await waitFor(() =>
+    expect(validateInvitationCode).toHaveBeenCalledWith(
+      'link-invitation',
+      expect.any(AbortSignal)
+    )
+  )
+  expect(await screen.findByText('Invitation code is valid')).toBeVisible()
+})
+
+it('submits the locked link invitation through password registration and OAuth', async () => {
+  const user = renderInvitedRegistration('?invite=link-invitation')
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/oauth/state') {
+      return {
+        data: {
+          success: true,
+          data: {
+            flow_token: 'opaque-flow',
+            authorization_url:
+              'https://github.com/login/oauth/authorize?state=opaque-flow',
+          },
+        },
+      }
+    }
+    if (url === '/api/user/auth/logout') return { data: { success: true } }
+    if (url.endsWith('/api/user/register')) {
+      return { data: { success: false, message: 'Rejected for the assertion' } }
+    }
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  vi.spyOn(window, 'open').mockReturnValue(null)
+  await waitFor(() =>
+    expect(screen.getByText('Invitation code is valid')).toBeVisible()
+  )
+
+  await fillPasswordRegistration(user)
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      expect.stringContaining('/api/user/register'),
+      expect.objectContaining({ invitation_code: 'link-invitation' }),
+      expect.anything()
+    )
+  )
+
+  await user.click(screen.getByRole('button', { name: /Continue with GitHub/ }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/oauth/state',
+      expect.objectContaining({
+        intent: 'login',
+        invitation_code: 'link-invitation',
+      }),
+      expect.anything()
+    )
+  )
+})
+
+it('blocks submission and OAuth while the linked invitation is reported invalid', async () => {
+  window.history.replaceState({}, '', '/sign-up?invite=dead-invitation')
+  validateInvitationCode.mockResolvedValue(false)
+  renderRegistration(true, true)
+  expect(
+    await screen.findByText('Invitation code is invalid or unavailable')
+  ).toBeVisible()
+  expect(screen.getByLabelText('Invitation code')).toHaveAttribute(
+    'aria-invalid',
+    'true'
+  )
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: /Continue with GitHub/ })
+  ).toBeDisabled()
+})
+
+it('never locks or prefills the field when the link carries no usable code', async () => {
+  for (const search of ['', '?invite=%20%20', '?aff=public-referral']) {
+    renderInvitedRegistration(search)
+    const input = screen.getByLabelText('Invitation code')
+    expect(input).toHaveValue('')
+    expect(input).not.toHaveAttribute('readonly')
+    expect(
+      screen.queryByText(
+        'This invitation code comes from your registration link'
+      )
+    ).toBeNull()
+    expect(validateInvitationCode).not.toHaveBeenCalled()
+    cleanup()
+  }
+})
+
+it('keeps the partner referral parameter while the invitation link is used', async () => {
+  window.history.replaceState(
+    {},
+    '',
+    '/sign-up?aff=public-referral&invite=link-invitation'
+  )
+  validateInvitationCode.mockResolvedValue(true)
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: false, message: 'Rejected for the assertion' },
+  })
+  renderRegistration(true, true)
+  const user = userEvent.setup()
+  expect(screen.getByLabelText('Invitation code')).toHaveValue(
+    'link-invitation'
+  )
+  expect(window.localStorage.getItem('aff')).toBe('public-referral')
+  await fillPasswordRegistration(user)
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      expect.stringContaining('/api/user/register'),
+      expect.objectContaining({
+        aff_code: 'public-referral',
+        invitation_code: 'link-invitation',
+      }),
+      expect.anything()
+    )
+  )
+})
+
+it('checks a manually typed invitation on blur and after a pause', async () => {
+  validateInvitationCode.mockResolvedValue(true)
+  renderRegistration(true, true)
+  const user = userEvent.setup()
+  const input = screen.getByLabelText('Invitation code')
+  expect(input).not.toHaveAttribute('readonly')
+
+  await user.type(input, 'typed-invitation')
+  await user.tab()
+  expect(await screen.findByText('Invitation code is valid')).toBeVisible()
+  expect(validateInvitationCode).toHaveBeenCalledWith(
+    'typed-invitation',
+    expect.any(AbortSignal)
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled()
+  )
+})
+
+it('reports an invalid typed invitation and disables submission', async () => {
+  validateInvitationCode.mockResolvedValue(false)
+  renderRegistration(true, true)
+  const user = userEvent.setup()
+  await user.type(
+    screen.getByLabelText('Invitation code'),
+    'revoked-invitation'
+  )
+  await user.tab()
+  expect(
+    await screen.findByText('Invitation code is invalid or unavailable')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeDisabled()
+})
+
+it('never reports a code as valid when the probe request fails', async () => {
+  validateInvitationCode.mockRejectedValue(new Error('Too many requests'))
+  renderRegistration(true, true)
+  const user = userEvent.setup()
+  await user.type(
+    screen.getByLabelText('Invitation code'),
+    'unknown-invitation'
+  )
+  await user.tab()
+  expect(
+    await screen.findByText('Unable to check the invitation code right now')
+  ).toBeVisible()
+  expect(screen.queryByText('Invitation code is valid')).toBeNull()
+  // A failed probe must not block a submission the server can still judge.
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeEnabled()
 })
