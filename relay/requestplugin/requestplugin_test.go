@@ -496,15 +496,11 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 	assert.Equal(t, jsplugin.ReviewFailure("unavailable"), ReviewModel(common.WithSiteReviewCall(t.Context(), "nested", "saved-model"), actor, instanceID, "selected text"))
 	assert.Equal(t, "unavailable", ReviewModel(t.Context(), actor, "missing", "selected text").Failure)
 	assert.Equal(t, "too_long", ReviewModel(t.Context(), actor, instanceID, strings.Repeat("x", jsplugin.MaxReviewTextBytes+1)).Failure)
-	dry := actor
-	dry.DryRun = true
-	assert.Equal(t, "dry_run", ReviewModel(t.Context(), dry, instanceID, "selected text").Failure)
 	assert.Zero(t, calls)
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, 1, calls, "public callers reuse the same saved-instance digest verdict")
 	assert.Equal(t, jsplugin.ReviewFailure("timeout"), ReviewModel(cancelled, actor, instanceID, "selected text"), "cancellation is checked even after a verdict is cached")
-	assert.Equal(t, "dry_run", ReviewModel(t.Context(), dry, instanceID, "selected text").Failure, "dry run cannot reuse the successful cache to hide suppression")
 }
 
 func TestPlanScopeOrder(t *testing.T) {

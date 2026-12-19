@@ -201,7 +201,7 @@ test('running the sample sends the settings being edited and marks the replaced 
   ).toBeVisible()
 })
 
-test('review dry-run omits the unsaved key and shows the fixed unbilled review result only in administrator steps', async () => {
+test('review dry-run omits the unsaved key and shows matched rules, keywords and real review results', async () => {
   const edited = {
     ...instance,
     plugin: 'request-filter',
@@ -221,8 +221,15 @@ test('review dry-run omits the unsaved key and shows the fixed unbilled review r
           stage: 'ingress',
           action: 'reject',
           effects: 0,
-          duration_ms: 0,
-          review: { model: 'review-fixture', failure: 'dry_run' },
+          duration_ms: 15,
+          judgment: 'review_rejected',
+          findings: [{ rule: 'keywords', category: 'malware', count: 1 }],
+          review: {
+            model: 'review-fixture',
+            verdict: 'violates',
+            category: 'malware',
+            policy: 'reject',
+          },
         },
       ],
     }),
@@ -230,8 +237,8 @@ test('review dry-run omits the unsaved key and shows the fixed unbilled review r
     { ...plugin, key: 'request-filter', transform_hooks: ['ingress', 'egress'] }
   )
   expect(
-    within(panel).getByText('Dry runs do not call or charge the review model.')
-  ).toBeVisible()
+    within(panel).queryByText('Dry runs do not call or charge the review model.')
+  ).toBeNull()
   await user.click(within(panel).getByRole('button', { name: 'Run' }))
   await within(panel).findByText('This request would be refused')
   const payload = post.mock.calls[0][1] as { instance: RequestPluginInstance }
@@ -246,10 +253,54 @@ test('review dry-run omits the unsaved key and shows the fixed unbilled review r
     )
   ).not.toContain('sk-UnsavedReviewFixtureOnly1234567890')
   expect(
-    within(panel).getByText('Review failure').parentElement
-  ).toHaveTextContent('dry_run')
+    within(panel).getByText('Review model').parentElement
+  ).toHaveTextContent('review-fixture')
+  expect(
+    within(panel).getByText('Review verdict').parentElement
+  ).toHaveTextContent('AI: Violates')
+  expect(within(panel).getByText('Rules').parentElement).toHaveTextContent(
+    'keywords'
+  )
+  expect(within(panel).getByText('Matched').parentElement).toHaveTextContent(
+    'malware'
+  )
   expect(panel.textContent).not.toContain(
     'sk-UnsavedReviewFixtureOnly1234567890'
+  )
+})
+
+test('keyword-only dry-run shows matched rule IDs and keywords even without AI review', async () => {
+  const edited = {
+    ...instance,
+    plugin: 'request-filter',
+    config: { keywords: 'secret-token', reviewEnabled: false },
+  }
+  const { panel, user } = renderPanel(
+    result({
+      rejected: { instance: 'try', code: 'request_filtered', message: '' },
+      steps: [
+        {
+          instance: 'try',
+          name: 'Filter',
+          plugin: 'request-filter',
+          stage: 'ingress',
+          action: 'reject',
+          effects: 0,
+          duration_ms: 2,
+          findings: [{ rule: 'keywords', category: 'secret-token', count: 1 }],
+        },
+      ],
+    }),
+    edited,
+    { ...plugin, key: 'request-filter', transform_hooks: ['ingress'] }
+  )
+  await user.click(within(panel).getByRole('button', { name: 'Run' }))
+  await within(panel).findByText('This request would be refused')
+  expect(within(panel).getByText('Rules').parentElement).toHaveTextContent(
+    'keywords'
+  )
+  expect(within(panel).getByText('Matched').parentElement).toHaveTextContent(
+    'secret-token'
   )
 })
 

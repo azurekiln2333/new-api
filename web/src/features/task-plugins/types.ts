@@ -187,17 +187,25 @@ export type RequestPluginDryRunStep = {
   instance: string
   name: string
   plugin: string
+  version?: string
   stage: string
   action: string
   effects: number
+  rule?: string
   findings?: Array<{ rule: string; category?: string; count: number }> | null
   duration_ms: number
+  judgment?: string
+  released?: boolean
   review?: {
     model: string
     verdict?: string
     category?: string
+    policy?: string
     failure?: string
+    truncated?: boolean
+    reused?: boolean
   }
+  error_class?: string
   error?: string
 }
 

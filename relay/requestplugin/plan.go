@@ -102,9 +102,10 @@ type Plan struct {
 	// filterScan belongs to this request, never to a shared plugin instance.
 	filterScan  *filterBodyScan
 	filterParts map[[32]byte]filterVerdict
-	// reviewDryRun marks a background review whose verdict is recorded but
-	// never sent as a billed relay.
-	reviewDryRun bool
+	// reviewByCaller binds a request-filter instance with no saved review
+	// owner to the user running a dry run, as saving it would bind the
+	// administrator who saved it. A saved instance keeps its saved owner.
+	reviewByCaller bool
 	// reviewResults caches the verdicts reviewModel already resolved for this
 	// request's plan.
 	reviewResults map[[32]byte]jsplugin.ReviewModelResult

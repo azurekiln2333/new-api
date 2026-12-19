@@ -2256,7 +2256,7 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 		require.True(t, response.Success)
 		require.NotEmpty(t, response.Data.Steps)
-		assert.Equal(t, "dry_run", response.Data.Steps[0].Review.Failure)
+		assert.Equal(t, "unavailable", response.Data.Steps[0].Review.Failure)
 		assert.Equal(t, policy == "reject", response.Data.Rejected != nil)
 		for _, record := range response.Data.Record {
 			assert.NotContains(t, record, "review")

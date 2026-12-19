@@ -185,10 +185,16 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 						input.Instance = &instances[0]
 					}
 					preview := requestplugin.DryRun(t.Context(), input)
-					require.NotNil(t, preview.Rejected)
 					previewJSON, err := common.Marshal(preview)
 					require.NoError(t, err)
-					assert.Equal(t, "dry_run", gjson.GetBytes(previewJSON, "steps.0.review.failure").Str)
+					// The trial runs the saved rules, review model included, so the
+					// verdict and the judgment are the ones a relay would record.
+					assert.NotContains(t, string(previewJSON), "dry_run")
+					assert.Equal(t, "site-review-model", gjson.GetBytes(previewJSON, "steps.0.review.model").Str)
+					assert.Equal(t, "allowed", gjson.GetBytes(previewJSON, "steps.0.review.verdict").Str)
+					assert.Equal(t, "allow", gjson.GetBytes(previewJSON, "steps.0.review.policy").Str)
+					assert.Equal(t, "review_passed", gjson.GetBytes(previewJSON, "steps.0.judgment").Str)
+					assert.Nil(t, preview.Rejected, "the review model allowed the text")
 				}
 			} else {
 				engine := gin.New()
