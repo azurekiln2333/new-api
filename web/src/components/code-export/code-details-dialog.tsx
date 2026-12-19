@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -27,6 +28,8 @@ export function CodeDetailsDialog(props: {
   code: string
   copyLabel: string
   fields: { label: string; value: string }[]
+  /** Extra control rendered beside the copy button, e.g. a share link. */
+  codeActions?: ReactNode
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -47,6 +50,7 @@ export function CodeDetailsDialog(props: {
               {props.code}
             </span>
             <CopyButton value={props.code} aria-label={props.copyLabel} />
+            {props.codeActions}
           </dd>
         </div>
         {props.fields.map((field) => (

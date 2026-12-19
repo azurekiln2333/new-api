@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -596,6 +597,57 @@ func TestCriticalRateLimitScopesRetainGlobalAPICeiling(t *testing.T) {
 			response := performRateLimitRequest(engine, "/logout", ip+":12345")
 			assert.Equal(t, http.StatusTooManyRequests, response.Code, "the aggregate GA cap still covers every scope")
 			assert.Equal(t, "53", response.Header().Get("Retry-After"))
+		})
+	}
+}
+
+func TestInvitationValidationRateLimitIsIndependentOfRegistration(t *testing.T) {
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 47
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+	})
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			noContent := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+			ip := fmt.Sprintf("198.18.7.%d", criticalRateLimitTestIPs.Add(1))
+			engine := gin.New()
+			require.NoError(t, engine.SetTrustedProxies(nil))
+			engine.POST("/validate", InvitationValidationRateLimit(), noContent)
+			engine.POST("/register", CriticalRateLimitFor(CriticalScopeRegistration), noContent)
+			request := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req.RemoteAddr = ip + ":12345"
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, req)
+				return recorder
+			}
+
+			// Form hints never spend the single submit allowance that registration
+			// shares across every anonymous source of the IP.
+			for attempt := range invitationValidationMaxRequests {
+				require.Equal(t, http.StatusNoContent, request("/validate").Code, "probe %d", attempt+1)
+			}
+			limited := request("/validate")
+			assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+			assert.Equal(t, strconv.Itoa(invitationValidationDuration), limited.Header().Get("Retry-After"))
+			assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, limited.Body.String())
+
+			// An exhausted probe bucket leaves the registration allowance intact.
+			registry := gin.New()
+			require.NoError(t, registry.SetTrustedProxies(nil))
+			registry.POST("/register", CriticalRateLimitFor(CriticalScopeRegistration), noContent)
+			for attempt := range 2 {
+				req := httptest.NewRequest(http.MethodPost, "/register", nil)
+				req.RemoteAddr = ip + ":12345"
+				recorder := httptest.NewRecorder()
+				registry.ServeHTTP(recorder, req)
+				require.Equal(t, http.StatusNoContent, recorder.Code, "exhausting the probe bucket must not spend the %d registration permit", attempt+1)
+			}
 		})
 	}
 }
