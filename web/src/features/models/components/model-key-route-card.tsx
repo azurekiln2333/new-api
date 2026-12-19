@@ -190,6 +190,8 @@ export function ModelKeyRouteCard(props: {
           showDisabledKeys={props.showDisabledKeys}
           enabled={canEdit}
           save={order.save}
+          setPriority={order.setPriority}
+          setPriorityBatch={order.settingsBatch}
           onDraggingChange={order.setDragging}
           onOpenChannel={props.onOpenChannel}
           onEditRouting={
@@ -213,8 +215,8 @@ export function ModelKeyRouteCard(props: {
                 key={`${props.model}:${props.group}:${routingEntry.entry_id}`}
                 priority={routingEntry.priority_override ?? null}
                 weight={routingEntry.weight_override ?? null}
-                priorityLabel={t('Model priority')}
-                weightLabel={t('Model weight')}
+                priorityLabel={t('Key priority')}
+                weightLabel={t('Key weight')}
                 description={t(
                   "Blank inherits this Key's within-channel defaults; 0 remains an explicit override."
                 )}

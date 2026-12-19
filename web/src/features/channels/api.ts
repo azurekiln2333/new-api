@@ -58,6 +58,7 @@ import type {
   GetChannelResponse,
   GetChannelsParams,
   GetChannelsResponse,
+  KeyConcurrencyGroup,
   KeyModelMappingMode,
   MultiKeyConfigurationResponse,
   MultiKeyDedupResult,
@@ -702,6 +703,7 @@ export async function manageMultiKeys(
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const write =
     params.action !== 'get_key_status' &&
+    params.action !== 'get_concurrency_groups' &&
     params.action !== 'fetch_key_models' &&
     !(
       (params.action === 'deduplicate_keys' ||
@@ -732,6 +734,7 @@ export async function setMultiKeyConfiguration(params: {
   secret?: string
   upstreamProtocol?: ChannelUpstreamProtocol
   maxConcurrentRequests?: number | null
+  concurrencyGroupId?: string | null
   models?: string[]
   scopeMode?: 'all' | 'allowlist'
 }): Promise<MultiKeyConfigurationResponse> {
@@ -750,6 +753,10 @@ export async function setMultiKeyConfiguration(params: {
       : {}),
     ...(params.maxConcurrentRequests !== undefined
       ? { max_concurrent_requests: params.maxConcurrentRequests }
+      : {}),
+    // Only sent when the editor changed the group; null leaves any group.
+    ...(params.concurrencyGroupId != null
+      ? { concurrency_group_id: params.concurrencyGroupId }
       : {}),
     ...(params.models !== undefined ? { models: params.models } : {}),
     ...(params.scopeMode !== undefined ? { scope_mode: params.scopeMode } : {}),
@@ -1135,6 +1142,22 @@ export async function setMultiKeyRouting(
       weight: number | null
     }
   }>
+}
+
+/** List the channel's named concurrency groups with membership and live samples. */
+export async function getKeyConcurrencyGroups(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<{ revision: number; concurrency_groups: KeyConcurrencyGroup[] }> {
+  const response = await api.post<{
+    success: boolean
+    data: { revision: number; concurrency_groups: KeyConcurrencyGroup[] }
+  }>(
+    '/api/channel/multi_key/manage',
+    { channel_id: channelId, action: 'get_concurrency_groups' },
+    channelActionConfig({ signal, disableDuplicate: true })
+  )
+  return requireServerSuccess(response.data).data
 }
 
 /** Set the stable allocation's independent concurrency or restore inheritance. */

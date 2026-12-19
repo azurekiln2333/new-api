@@ -35,6 +35,7 @@ import {
   resetModelKeyRouteOrder,
   saveModelKeyRouteOrder,
   saveModelKeyRouteSettings,
+  saveModelKeyRouteSettingsBatch,
 } from '../model-key-route-api'
 import type {
   ModelChannelPriorityQueryIdentity,
@@ -42,12 +43,14 @@ import type {
   ModelKeyRouteReset,
   ModelKeyRouteSave,
   ModelKeyRouteSettings,
+  ModelKeyRouteSettingsBatch,
 } from '../types'
 
 type RouteWrite =
   | { kind: 'save'; request: ModelKeyRouteSave }
   | { kind: 'reset'; request: ModelKeyRouteReset }
   | { kind: 'settings'; request: ModelKeyRouteSettings }
+  | { kind: 'settings-batch'; request: ModelKeyRouteSettingsBatch }
 
 // Share read capacity across rendered cards; TanStack Query owns caching,
 // deduplication, retries and cancellation for each exact query identity.
@@ -147,6 +150,7 @@ export function useModelKeyRouteOrder(props: {
     props.available && !query.isError && query.data?.group === props.group
       ? (optimisticOrder ?? query.data)
       : undefined
+  const lastSavedRevision = useRef<string | null>(null)
   const mutation = useMutation({
     mutationFn: (operation: RouteWrite & { signal: AbortSignal }) => {
       if (operation.kind === 'reset') {
@@ -154,6 +158,12 @@ export function useModelKeyRouteOrder(props: {
       }
       if (operation.kind === 'settings') {
         return saveModelKeyRouteSettings(operation.request, operation.signal)
+      }
+      if (operation.kind === 'settings-batch') {
+        return saveModelKeyRouteSettingsBatch(
+          operation.request,
+          operation.signal
+        )
       }
       return saveModelKeyRouteOrder(operation.request, operation.signal)
     },
@@ -177,9 +187,15 @@ export function useModelKeyRouteOrder(props: {
   }
 
   async function persist(operation: RouteWrite): Promise<boolean> {
-    if (!snapshot || busy.current || !props.identity.canWrite || !isCurrent()) {
-      return false
-    }
+    if (!snapshot || busy.current || !props.identity.canWrite) return false
+    if (!isCurrent()) return false
+    // Chained writes in one gesture must carry the revision the previous write
+    // published, not the stale snapshot the component still renders.
+    const revision = lastSavedRevision.current ?? operation.request.revision
+    operation = {
+      ...operation,
+      request: { ...operation.request, revision },
+    } as RouteWrite
     busy.current = true
     setSaving(true)
     const previous = snapshot
@@ -226,9 +242,22 @@ export function useModelKeyRouteOrder(props: {
           throw new Error('Key route changed. Refresh and try again.')
         }
       }
+      if (operation.kind === 'settings-batch') {
+        for (const entryId of operation.request.entry_ids) {
+          const saved = result.items.find((item) => item.entry_id === entryId)
+          if (
+            !saved ||
+            saved.priority_override !== operation.request.priority ||
+            saved.weight_override !== operation.request.weight
+          ) {
+            throw new Error('Key route changed. Refresh and try again.')
+          }
+        }
+      }
       await client.cancelQueries({ queryKey, exact: true })
       if (!isCurrent() || writeController.signal.aborted) return false
       client.setQueryData(queryKey, result)
+      lastSavedRevision.current = result.revision
       return true
     } catch (error: unknown) {
       if (isCurrent() && !isServerErrorCancelled(error)) {
@@ -305,6 +334,57 @@ export function useModelKeyRouteOrder(props: {
     })
   }
 
+  function settingsBatch(
+    entryIds: string[],
+    revision: string,
+    priority: number | null,
+    weight: number | null
+  ): Promise<boolean> {
+    const unique = [...new Set(entryIds)]
+    if (
+      unique.length === 0 ||
+      unique.length !== entryIds.length ||
+      unique.some(
+        (entryId) =>
+          !/^[1-9]\d*$/.test(entryId) ||
+          !snapshot?.items.some((item) => item.entry_id === entryId)
+      ) ||
+      !isKeyRoutingPriority(priority) ||
+      !isKeyRoutingWeight(weight)
+    ) {
+      return Promise.resolve(false)
+    }
+    return persist({
+      kind: 'settings-batch',
+      request: {
+        model: props.model,
+        group: props.group,
+        revision,
+        entry_ids: unique,
+        priority,
+        weight,
+      },
+    })
+  }
+
+  /** Applies a dropped tier's priority to the dragged Key alone. */
+  function setPriority(
+    entryId: string,
+    priority: number,
+    revision: string
+  ): Promise<boolean> {
+    const current = snapshot?.items.find((item) => item.entry_id === entryId)
+    if (!current || !isKeyRoutingPriority(priority)) {
+      return Promise.resolve(false)
+    }
+    return settings(
+      entryId,
+      revision,
+      priority,
+      current.weight_override ?? null
+    )
+  }
+
   function reset(revision: string): Promise<boolean> {
     return persist({
       kind: 'reset',
@@ -315,6 +395,11 @@ export function useModelKeyRouteOrder(props: {
       },
     })
   }
+
+  useEffect(() => {
+    // A committed write owns the newest revision; a fresh read replaces it.
+    lastSavedRevision.current = query.data?.revision ?? null
+  }, [query.data?.revision])
 
   useEffect(() => {
     if (!props.available) controller.current?.abort()
@@ -336,5 +421,7 @@ export function useModelKeyRouteOrder(props: {
     save,
     reset,
     settings,
+    settingsBatch,
+    setPriority,
   }
 }

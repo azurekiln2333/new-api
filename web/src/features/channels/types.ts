@@ -406,6 +406,16 @@ export interface ResetChannelBudgetParams {
   operation_id: string
 }
 
+export interface KeyConcurrencyGroup {
+  id: string
+  name: string
+  max_concurrent_requests: number
+  assigned_keys: number
+  current: number | null
+  scope: 'instance' | 'cluster'
+  sample_time: number
+}
+
 export interface KeyStatus {
   index: number
   /** Stable allocation ID as a decimal string; survives add, reorder, delete. */
@@ -435,6 +445,8 @@ export interface KeyStatus {
   effective_model_mapping?: string
   /** Null inherits the channel pool; zero is unlimited; positive is independent. */
   max_concurrent_requests?: number | null
+  /** Shared named concurrency group ID (decimal string); empty/absent = own policy. */
+  concurrency_group_id?: string
   /** Within-channel routing defaults; null uses priority 0 and weight 1. */
   priority?: number | null
   weight?: number | null
@@ -623,6 +635,11 @@ export interface CopyChannelParams {
 export type MultiKeyManageAction =
   | 'append_keys'
   | 'get_key_status'
+  | 'get_concurrency_groups'
+  | 'create_concurrency_group'
+  | 'update_concurrency_group'
+  | 'delete_concurrency_group'
+  | 'set_key_concurrency_group'
   | 'disable_key'
   | 'enable_key'
   | 'enable_all_keys'
@@ -673,6 +690,10 @@ export interface MultiKeyManageParams {
   remark?: string // set_key_remark: empty clears the note
   reason?: string // set_key_remark: omitted preserves, empty clears; nonempty requires a disabled Key
   max_concurrent_requests?: number | null // set_key_concurrency: explicit null restores inheritance
+  // create/update/delete_concurrency_group and set_key_concurrency_group.
+  group_id?: string
+  concurrency_group_id?: string
+  confirm_assigned?: boolean
   // set_key_routing: both fields are always present; null restores the default.
   priority?: number | null
   weight?: number | null
