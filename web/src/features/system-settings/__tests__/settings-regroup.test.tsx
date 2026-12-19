@@ -893,11 +893,13 @@ describe('settings regrouping', () => {
       })
     ).toBeVisible()
     expect(
-      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
-    ).toBeVisible()
-    expect(
       screen.getByRole('textbox', { name: 'Announcement content' })
     ).toHaveValue(savedNotice)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
+    expect(
+      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+    ).toBeVisible()
     expect(
       screen.getByRole('row', { name: /Saved list announcement/ })
     ).toBeVisible()
