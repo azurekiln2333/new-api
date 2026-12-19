@@ -462,6 +462,12 @@ export type ModelKeyRouteSettings = ModelKeyRouteReset & {
   weight: number | null
 }
 
+export type ModelKeyRouteSettingsBatch = ModelKeyRouteReset & {
+  entry_ids: string[]
+  priority: number | null
+  weight: number | null
+}
+
 // ============================================================================
 // Model Deployments Types
 // ============================================================================

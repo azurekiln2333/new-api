@@ -471,6 +471,35 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				}
 			})
 
+			t.Run("model key route settings batch shares one priority and keeps weight", func(t *testing.T) {
+				const modelName = "settings-batch-model"
+				a := newModelKeyRouteTestChannel(t, "batch-a", modelName, "default", 10, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "batch-b", modelName, "default", 10, 1, 2)
+				initial, err := GetModelKeyRouteOrder(modelName, "default")
+				require.NoError(t, err)
+				priority, weight := int64(-4), uint(3)
+				saved, err := SaveModelKeyRouteSettingsBatch(modelName, "default", initial.Revision, []int64{a.KeyEntryIDs[0], b.KeyEntryIDs[1]}, &priority, &weight)
+				require.NoError(t, err)
+				byID := map[int64]ModelKeyRouteItem{}
+				for _, item := range saved.Items {
+					byID[item.EntryID] = item
+				}
+				assert.Equal(t, int64(-4), byID[a.KeyEntryIDs[0]].EffectivePriority)
+				assert.Equal(t, uint(3), byID[a.KeyEntryIDs[0]].EffectiveWeight)
+				assert.Equal(t, int64(-4), byID[b.KeyEntryIDs[1]].EffectivePriority)
+				assert.Equal(t, uint(3), byID[b.KeyEntryIDs[1]].EffectiveWeight)
+				require.NotNil(t, byID[a.KeyEntryIDs[1]].EffectivePriority)
+				assert.Equal(t, int64(0), byID[a.KeyEntryIDs[1]].EffectivePriority, "unselected Keys keep their defaults")
+				_, err = SaveModelKeyRouteSettingsBatch(modelName, "default", initial.Revision, []int64{a.KeyEntryIDs[0]}, &priority, &weight)
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict, "a stale revision is rejected")
+				_, err = SaveModelKeyRouteSettingsBatch(modelName, "default", saved.Revision, nil, &priority, &weight)
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				_, err = SaveModelKeyRouteSettingsBatch(modelName, "default", saved.Revision, []int64{a.KeyEntryIDs[0], a.KeyEntryIDs[0]}, &priority, &weight)
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				_, err = SaveModelKeyRouteSettingsBatch(modelName, "default", saved.Revision, []int64{999999}, &priority, &weight)
+				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+			})
+
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
 				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
 				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")

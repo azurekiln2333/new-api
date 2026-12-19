@@ -676,7 +676,25 @@ func persistKeyEntries(tx *gorm.DB, channel *Channel, entries, retired []Channel
 			if err := tx.Model(&ChannelKeyEntry{}).Where("id = ? AND channel_id = ? AND retired_at = 0", entry.Id, channel.Id).Updates(map[string]any{"retired_at": now, "merged_into_id": entry.MergedIntoId, "config_revision": entry.ConfigRevision + 1, "updated_time": now}).Error; err != nil {
 				return err
 			}
+			delete(channel.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(entry.Id, 10))
 		}
+	}
+	// A membership must never outlive its allocation: the projection is the
+	// authoritative surviving set, so prune any orphaned reference here rather
+	// than failing a strict document validation on the next write.
+	if len(channel.ChannelInfo.KeyConcurrencyGroups) > 0 {
+		surviving := make(map[int64]bool, len(entries))
+		for i := range entries {
+			surviving[entries[i].Id] = true
+		}
+		for rawID := range channel.ChannelInfo.KeyConcurrencyGroups {
+			if id, err := strconv.ParseInt(rawID, 10, 64); err != nil || !surviving[id] {
+				delete(channel.ChannelInfo.KeyConcurrencyGroups, rawID)
+			}
+		}
+	}
+	if len(channel.ChannelInfo.KeyConcurrencyGroups) == 0 {
+		channel.ChannelInfo.KeyConcurrencyGroups = nil
 	}
 	channel.ChannelInfo.KeyEntryRevision++
 	if err := channel.applyKeyEntryProjection(entries); err != nil {
@@ -959,6 +977,8 @@ type ChannelAllocation struct {
 	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
+	ConcurrencyGroupID    int64
+	ConcurrencyGroupLimit *int
 	// AuthorizationFingerprint fingerprints the fields that decide which
 	// upstream credential and traffic this allocation may carry. It stays
 	// stable across presentation and capacity edits so an established
@@ -1021,6 +1041,15 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 	fingerprint := channelAllocationAuthorizationFingerprint(entryID, keys[position],
 		channelKeyScopeMode(channel, position), channelKeyModels(channel, position),
 		channel.KeyUpstreamProtocol(position), channel.ChannelInfo.MultiKeyUsers[position], status)
+	var groupID int64
+	var groupLimit *int
+	if id := channel.ChannelInfo.KeyConcurrencyGroups[strconv.FormatInt(entryID, 10)]; id > 0 {
+		if group, exists := channel.ConcurrencyGroup(id); exists {
+			groupID = group.ID
+			limit := group.MaxConcurrentRequests
+			groupLimit = &limit
+		}
+	}
 	return ChannelAllocation{
 		ChannelID:                channel.Id,
 		EntryID:                  entryID,
@@ -1038,6 +1067,8 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		AuthorizationEpoch:       channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:         channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests:    channel.KeyEntryConcurrentRequests[entryID],
+		ConcurrencyGroupID:       groupID,
+		ConcurrencyGroupLimit:    groupLimit,
 		Priority:                 channel.KeyEntryPriorities[entryID],
 		Weight:                   channel.KeyEntryWeights[entryID],
 		AuthorizationFingerprint: fingerprint,

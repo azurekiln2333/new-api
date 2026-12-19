@@ -40,6 +40,8 @@ func TestChannelStatusRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/model_priority/reset", authz.ChannelWrite, controller.ResetModelChannelPriority)
 	assertChannelRoutePermission(t, http.MethodGet, "/model_key_route/order", authz.ChannelRead, controller.GetModelKeyRouteOrder)
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/order", authz.ChannelWrite, controller.SaveModelKeyRouteOrder)
+	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/settings", authz.ChannelWrite, controller.SaveModelKeyRouteSettings)
+	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/settings/batch", authz.ChannelWrite, controller.SaveModelKeyRouteSettingsBatch)
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/reset", authz.ChannelWrite, controller.ResetModelKeyRouteOrder)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/vllm/status", authz.ChannelRead, controller.GetVLLMChannelStatus)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/sglang/status", authz.ChannelRead, controller.GetSGLangChannelStatus)
