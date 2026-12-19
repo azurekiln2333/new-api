@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,18 +33,58 @@ const maxLogCount = 1000000
 const (
 	logFileMaxAgeEnv         = "LOG_FILE_MAX_AGE_DAYS"
 	logFileMaxBackupsEnv     = "LOG_FILE_MAX_BACKUPS"
+	logFileMaxSizeMBEnv      = "LOG_FILE_MAX_SIZE_MB"
+	logFileMaxTotalMBEnv     = "LOG_FILE_MAX_TOTAL_MB"
 	defaultLogFileMaxAgeDays = 7
 	defaultLogFileMaxBackups = 10
+	defaultLogFileMaxSizeMB  = 50
+	defaultLogFileMaxTotalMB = 500
 	logFilePrefix            = "oneapi-"
 	logFileSuffix            = ".log"
 )
 
 var logCount atomic.Int64
+var logBytes atomic.Int64
 var setupLogLock sync.Mutex
 var setupLogWorking atomic.Bool
 var currentLogPath string
 var currentLogPathMu sync.RWMutex
 var currentLogFile *os.File
+
+func logFileMaxSizeBytes() int64 {
+	mb := common.GetEnvOrDefault(logFileMaxSizeMBEnv, defaultLogFileMaxSizeMB)
+	if mb <= 0 {
+		return 0
+	}
+	return int64(mb) << 20
+}
+
+func logFileMaxTotalBytes() int64 {
+	mb := common.GetEnvOrDefault(logFileMaxTotalMBEnv, defaultLogFileMaxTotalMB)
+	if mb <= 0 {
+		return 0
+	}
+	return int64(mb) << 20
+}
+
+func nextRotatedLogPath(dir string, now time.Time, previous string) string {
+	stamp := now.Format("20060102150405")
+	candidate := filepath.Join(dir, fmt.Sprintf("%s%s%s", logFilePrefix, stamp, logFileSuffix))
+	if candidate != previous {
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+	for seq := 1; ; seq++ {
+		candidate = filepath.Join(dir, fmt.Sprintf("%s%s-%d%s", logFilePrefix, stamp, seq, logFileSuffix))
+		if candidate == previous {
+			continue
+		}
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+}
 
 func GetCurrentLogPath() string {
 	currentLogPathMu.RLock()
@@ -64,16 +105,25 @@ func SetupLogger() {
 		defer func() {
 			setupLogLock.Unlock()
 		}()
-		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
+		currentLogPathMu.RLock()
+		prevPath := currentLogPath
+		currentLogPathMu.RUnlock()
+		logPath := nextRotatedLogPath(*common.LogDir, time.Now(), prevPath)
 		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 		if err != nil {
 			log.Fatal(common.LogText("failed to open log file"))
+		}
+		var initialBytes int64
+		if info, statErr := fd.Stat(); statErr == nil && info.Size() > 0 {
+			initialBytes = info.Size()
 		}
 		currentLogPathMu.Lock()
 		oldFile := currentLogFile
 		currentLogPath = logPath
 		currentLogFile = fd
 		currentLogPathMu.Unlock()
+		logCount.Store(0)
+		logBytes.Store(initialBytes)
 
 		common.LogWriterMu.Lock()
 		gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
@@ -89,23 +139,34 @@ func SetupLogger() {
 }
 
 // cleanupLogFiles removes expired oneapi-*.log files in dir while keeping the
-// active logPath. LOG_FILE_MAX_AGE_DAYS drops files older than that many days
-// and LOG_FILE_MAX_BACKUPS keeps only that many most recently modified files;
-// a value of zero or below disables its rule. Failures stay silent on purpose:
-// a log rotation must never stop the gateway.
+// active logPath. LOG_FILE_MAX_AGE_DAYS drops files older than that many days,
+// LOG_FILE_MAX_BACKUPS keeps only that many most recently modified files, and
+// LOG_FILE_MAX_TOTAL_MB caps combined rotated+active log bytes by evicting the
+// oldest rotated files first; a value of zero or below disables its rule.
+// Failures stay silent on purpose: a log rotation must never stop the gateway.
 func cleanupLogFiles(dir string, activePath string) {
+	cleanupLogFilesWithTotalLimit(dir, activePath, logFileMaxTotalBytes())
+}
+
+func cleanupLogFilesWithTotalLimit(dir string, activePath string, maxTotalBytes int64) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	maxAgeDays := common.GetEnvOrDefault(logFileMaxAgeEnv, defaultLogFileMaxAgeDays)
 	maxBackups := common.GetEnvOrDefault(logFileMaxBackupsEnv, defaultLogFileMaxBackups)
-	if maxAgeDays <= 0 && maxBackups <= 0 {
+	if maxAgeDays <= 0 && maxBackups <= 0 && maxTotalBytes <= 0 {
 		return
+	}
+	var activeSize int64
+	if info, statErr := os.Stat(activePath); statErr == nil && info.Size() > 0 {
+		activeSize = info.Size()
 	}
 	type logFile struct {
 		path    string
+		name    string
 		modTime time.Time
+		size    int64
 	}
 	files := make([]logFile, 0, len(entries))
 	for _, entry := range entries {
@@ -122,32 +183,45 @@ func cleanupLogFiles(dir string, activePath string) {
 		if statErr != nil {
 			continue
 		}
-		files = append(files, logFile{path: path, modTime: info.ModTime()})
+		files = append(files, logFile{path: path, name: entry.Name(), modTime: info.ModTime(), size: info.Size()})
 	}
 	slices.SortFunc(files, func(a, b logFile) int {
-		return b.modTime.Compare(a.modTime)
+		if cmp := b.modTime.Compare(a.modTime); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(b.name, a.name)
 	})
 	cutoff := time.Now().AddDate(0, 0, -maxAgeDays)
+	keptBytes := activeSize
 	for i, file := range files {
 		expiredByAge := maxAgeDays > 0 && file.modTime.Before(cutoff)
 		expiredByCount := maxBackups > 0 && i >= maxBackups
-		if !expiredByAge && !expiredByCount {
+		expiredByTotal := maxTotalBytes > 0 && keptBytes+file.size > maxTotalBytes
+		if expiredByAge || expiredByCount || expiredByTotal {
+			_ = os.Remove(file.path)
 			continue
 		}
-		_ = os.Remove(file.path)
+		keptBytes += file.size
 	}
 }
 
 // isRotatedLogFileName reports whether name matches the oneapi-<timestamp>.log
-// shape SetupLogger writes. The timestamp check keeps a partially written or
-// user-created name out of the deletion set.
+// or oneapi-<timestamp>-<seq>.log shape SetupLogger writes. The timestamp check
+// keeps a partially written or user-created name out of the deletion set.
 func isRotatedLogFileName(name string) bool {
 	if !strings.HasPrefix(name, logFilePrefix) || !strings.HasSuffix(name, logFileSuffix) {
 		return false
 	}
-	stamp := strings.TrimSuffix(strings.TrimPrefix(name, logFilePrefix), logFileSuffix)
-	_, err := time.Parse("20060102150405", stamp)
-	return err == nil
+	body := strings.TrimSuffix(strings.TrimPrefix(name, logFilePrefix), logFileSuffix)
+	stamp, seq, hasSeq := strings.Cut(body, "-")
+	if _, err := time.Parse("20060102150405", stamp); err != nil {
+		return false
+	}
+	if !hasSeq {
+		return true
+	}
+	n, err := strconv.Atoi(seq)
+	return err == nil && n > 0
 }
 
 func LogInfo(ctx context.Context, msg string) {
@@ -195,10 +269,14 @@ func logHelper(ctx context.Context, level string, msg string) {
 	if level == loggerINFO {
 		writer = gin.DefaultWriter
 	}
-	_, _ = fmt.Fprintf(writer, "[%s] %v | %s | %s \n", level, now.Format("2006/01/02 - 15:04:05"), id, msg)
+	written, _ := fmt.Fprintf(writer, "[%s] %v | %s | %s \n", level, now.Format("2006/01/02 - 15:04:05"), id, msg)
 	common.LogWriterMu.RUnlock()
-	if logCount.Add(1) > maxLogCount && setupLogWorking.CompareAndSwap(false, true) {
+	exceededLines := logCount.Add(1) > maxLogCount
+	maxFileBytes := logFileMaxSizeBytes()
+	exceededBytes := maxFileBytes > 0 && logBytes.Add(int64(written)) >= maxFileBytes
+	if (exceededLines || exceededBytes) && setupLogWorking.CompareAndSwap(false, true) {
 		logCount.Store(0)
+		logBytes.Store(0)
 		gopool.Go(func() {
 			SetupLogger()
 		})
