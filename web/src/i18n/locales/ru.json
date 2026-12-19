@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "Эта ревизия по-прежнему актуальна. Исправьте ввод и сохраните снова.",
     "This revision is still the latest. Resolve the reason above and delete again.": "Эта ревизия по-прежнему актуальна. Устраните причину выше и удалите снова.",
     "Engine listener #{{id}}": "Узел прослушивания движка #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "Создано из подписки узлов и управляется прокси-движком."
+    "Generated from a node subscription and managed by the proxy engine.": "Создано из подписки узлов и управляется прокси-движком.",
+    "Key priority": "Приоритет ключа",
+    "Key weight": "Вес ключа",
+    "New": "Новый",
+    "Some keys could not fetch models": "Некоторые ключи не смогли получить модели"
   },
   "Usage totals cover all requests and ignore the audit filter": "Итоги использования охватывают все запросы и не учитывают фильтр аудита"
 }

@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "当前仍是最新版本，请修正输入后重新保存。",
     "This revision is still the latest. Resolve the reason above and delete again.": "当前仍是最新版本，请先处理上述原因后重新删除。",
     "Engine listener #{{id}}": "引擎监听节点 #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "由节点订阅生成，由代理引擎托管。"
+    "Generated from a node subscription and managed by the proxy engine.": "由节点订阅生成，由代理引擎托管。",
+    "Key priority": "Key 优先级",
+    "Key weight": "Key 权重",
+    "New": "新增",
+    "Some keys could not fetch models": "部分 Key 无法获取模型"
   },
   "Usage totals cover all requests and ignore the audit filter": "用量总计覆盖全部请求，不随审计筛选变化"
 }

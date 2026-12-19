@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "This revision is still the latest. Correct the input and save again.",
     "This revision is still the latest. Resolve the reason above and delete again.": "This revision is still the latest. Resolve the reason above and delete again.",
     "Engine listener #{{id}}": "Engine listener #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "Generated from a node subscription and managed by the proxy engine."
+    "Generated from a node subscription and managed by the proxy engine.": "Generated from a node subscription and managed by the proxy engine.",
+    "Key priority": "Key priority",
+    "Key weight": "Key weight",
+    "New": "New",
+    "Some keys could not fetch models": "Some keys could not fetch models"
   },
   "Usage totals cover all requests and ignore the audit filter": "Usage totals cover all requests and ignore the audit filter"
 }

@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "Phiên bản này vẫn là mới nhất. Hãy sửa nội dung nhập rồi lưu lại.",
     "This revision is still the latest. Resolve the reason above and delete again.": "Phiên bản này vẫn là mới nhất. Hãy xử lý nguyên nhân ở trên rồi xóa lại.",
     "Engine listener #{{id}}": "Nút lắng nghe của engine #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "Được tạo từ gói đăng ký nút và do proxy engine quản lý."
+    "Generated from a node subscription and managed by the proxy engine.": "Được tạo từ gói đăng ký nút và do proxy engine quản lý.",
+    "Key priority": "Độ ưu tiên khóa",
+    "Key weight": "Trọng số khóa",
+    "New": "Mới",
+    "Some keys could not fetch models": "Một số khóa không thể tải mô hình"
   },
   "Usage totals cover all requests and ignore the audit filter": "Tổng sử dụng tính trên tất cả yêu cầu và không phụ thuộc bộ lọc kiểm toán"
 }

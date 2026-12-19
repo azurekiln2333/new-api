@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "Cette révision est toujours la plus récente. Corrigez la saisie puis enregistrez à nouveau.",
     "This revision is still the latest. Resolve the reason above and delete again.": "Cette révision est toujours la plus récente. Résolvez la raison ci-dessus puis supprimez à nouveau.",
     "Engine listener #{{id}}": "Écouteur du moteur #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "Généré depuis un abonnement de nœuds et géré par le moteur proxy."
+    "Generated from a node subscription and managed by the proxy engine.": "Généré depuis un abonnement de nœuds et géré par le moteur proxy.",
+    "Key priority": "Priorité de la clé",
+    "Key weight": "Poids de la clé",
+    "New": "Nouveau",
+    "Some keys could not fetch models": "Certaines clés n’ont pas pu récupérer les modèles"
   },
   "Usage totals cover all requests and ignore the audit filter": "Les totaux d'utilisation couvrent toutes les requêtes et ignorent le filtre d'audit"
 }

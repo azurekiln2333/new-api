@@ -9886,7 +9886,11 @@
     "This revision is still the latest. Correct the input and save again.": "このリビジョンが最新のままです。入力を修正してから再度保存してください。",
     "This revision is still the latest. Resolve the reason above and delete again.": "このリビジョンが最新のままです。上記の理由を解消してから再度削除してください。",
     "Engine listener #{{id}}": "エンジンリスナー #{{id}}",
-    "Generated from a node subscription and managed by the proxy engine.": "ノード購読から生成され、プロキシエンジンによって管理されています。"
+    "Generated from a node subscription and managed by the proxy engine.": "ノード購読から生成され、プロキシエンジンによって管理されています。",
+    "Key priority": "キーの優先度",
+    "Key weight": "キーの重み",
+    "New": "新規",
+    "Some keys could not fetch models": "一部のキーでモデルを取得できませんでした"
   },
   "Usage totals cover all requests and ignore the audit filter": "使用量合計はすべてのリクエストを対象とし、監査フィルターの影響を受けません"
 }
