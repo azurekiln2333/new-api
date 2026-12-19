@@ -191,16 +191,19 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 			if scenario == "allowed and cached" {
 				wantOriginal = 2
 			}
-			if scenario == "retryable upstream failure" || scenario == "dry run" {
+			if scenario == "retryable upstream failure" {
 				wantReviewCharge = 0
 			}
 			if scenario == "dry run" {
 				for _, unsaved := range []bool{false, true} {
+					dryRunID := fmt.Sprintf("dry-run-%t", unsaved)
+					originalRequestIDs = append(originalRequestIDs, dryRunID)
+					dryRunCtx := context.WithValue(t.Context(), common.RequestIdKey, dryRunID)
 					input := requestplugin.DryRunInput{Format: "openai", Model: "site-original-model", User: pluginruntime.TransformUser{ID: user.Id}, Body: []byte(payload)}
 					if unsaved {
 						input.Instance = &instances[0]
 					}
-					preview := requestplugin.DryRun(t.Context(), input)
+					preview := requestplugin.DryRun(dryRunCtx, input)
 					previewJSON, err := common.Marshal(preview)
 					require.NoError(t, err)
 					// The trial runs the saved rules, review model included, so the
@@ -251,9 +254,6 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 				}
 			}
 			wantReviews := int32(1)
-			if scenario == "dry run" {
-				wantReviews = 0
-			}
 			assert.Equal(t, wantReviews, actualReviews.Load())
 			assert.EqualValues(t, wantOriginal, originalCalls.Load())
 			assert.Zero(t, fallbackReviews.Load(), "review must not dispatch another channel even when the global retry budget is positive")
@@ -318,12 +318,10 @@ export function reply(ctx) { if(ctx.model === "site-review-model") return {actio
 				require.NoError(t, err)
 				assert.Contains(t, string(detail.Payload), "Defensive malware analysis")
 			}
-			if scenario != "dry run" {
-				require.NotEmpty(t, internalReviewRequestIDs, "a real internal review must own a consume/error log")
-				var reviewPayloads int64
-				require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ? AND request_id IN ?", reviewer.Id, internalReviewRequestIDs).Count(&reviewPayloads).Error)
-				assert.Zero(t, reviewPayloads, "diagnostics runs on the internal route; only its trusted review guard prevents stored review text")
-			}
+			require.NotEmpty(t, internalReviewRequestIDs, "a real internal review must own a consume/error log")
+			var reviewPayloads int64
+			require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ? AND request_id IN ?", reviewer.Id, internalReviewRequestIDs).Count(&reviewPayloads).Error)
+			assert.Zero(t, reviewPayloads, "diagnostics runs on the internal route; only its trusted review guard prevents stored review text")
 			if scenario == "allowed and cached" {
 				var publicPayloads int64
 				require.NoError(t, logDB.Model(&model.LogRequestDetail{}).Where("user_id = ?", reviewer.Id).Count(&publicPayloads).Error)
