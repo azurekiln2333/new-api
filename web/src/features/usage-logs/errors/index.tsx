@@ -57,7 +57,7 @@ export function ErrorMonitor() {
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
   const canRead = hasPermission(user, 'log', 'read')
-  const authorized = !!user && !!sid && user.role >= ROLE.ADMIN && canRead
+  const authorized = !!user && !!sid && canRead
   const identity = JSON.stringify([user?.id, sid, user?.role, canRead])
 
   return (

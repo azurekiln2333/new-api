@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AxiosRequestConfig } from 'axios'
 
-import type { PermissionCatalog } from '@/lib/admin-permissions'
+import type { PermissionCatalog, RoleCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -31,6 +31,8 @@ import type {
   UserFormData,
   ManageUserAction,
   ManageUserQuotaPayload,
+  SetUserRolePayload,
+  SetUserRoleResult,
   UserRateLimitOverride,
   UserRateLimitState,
   ClearGroupUserRateLimitResult,
@@ -151,7 +153,7 @@ export async function deleteUser(
 /** Role changes, deletion and restoration require a proof; status changes do not. */
 export async function manageUser(
   id: number,
-  action: ManageUserAction,
+  action: Exclude<ManageUserAction, 'set_role'>,
   proofToken?: string
 ): Promise<ApiResponse<Partial<User>>> {
   const res = await api.post(
@@ -165,6 +167,18 @@ export async function manageUser(
 /**
  * Adjust user quota atomically (add/subtract/override)
  */
+export async function setUserRole(
+  payload: SetUserRolePayload,
+  proofToken: string
+): Promise<ApiResponse<SetUserRoleResult>> {
+  const res = await api.post(
+    '/api/user/manage',
+    payload,
+    securityProofConfig(proofToken)
+  )
+  return res.data
+}
+
 export async function adjustUserQuota(
   payload: ManageUserQuotaPayload
 ): Promise<ApiResponse<Partial<User>>> {
@@ -255,6 +269,18 @@ export async function clearGroupUserRateLimits(
  * Get the permission catalog (resources, actions, and role baselines).
  * Source of truth lives in the backend authz package.
  */
+export async function getRoleCatalog(): Promise<RoleCatalog> {
+  const res = await api.get('/api/user/roles')
+  const response = requireServerSuccess(res.data)
+  const data = response.data
+  return {
+    roles: data?.roles ?? [],
+    resources: data?.resources ?? [],
+    grants: data?.grants ?? {},
+    sensitive_actions: data?.sensitive_actions ?? [],
+  }
+}
+
 export async function getPermissionCatalog(): Promise<PermissionCatalog> {
   const res = await api.get('/api/authz/catalog')
   requireServerSuccess(res.data)

@@ -59,6 +59,9 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 	// Public key possession lookup has its own IP/key-hash guards, not PAT auth.
 	"POST /api/key-usage/lookup",
+	// CNB organization registration is called by the CNB platform with its own
+	// X-Reg-Token header and per-IP/token rate limits, not by a dashboard user.
+	"POST /api/account/cnb/register",
 	// Edge node API uses node tokens issued by the handshake, never access tokens.
 	"POST /api/edge-node/handshake",
 	"GET /api/edge-node/snapshot",
@@ -179,6 +182,13 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	setupRelayRouterTestDB(t)
+	// The route is Casbin-guarded (authz.LogRead); seeding the global baselines
+	// only happens on a master node, so the fixture turns that on for this test.
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(model.DB))
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios)) })
@@ -903,7 +913,9 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	}
 	routes := []gin.RouteInfo{}
 	for _, route := range fixture.engine.Routes() {
-		if strings.HasPrefix(route.Path, "/api/account/") {
+		// The CNB registration callback authenticates with the X-Reg-Token header
+		// rather than a console session, so it has its own contract below.
+		if strings.HasPrefix(route.Path, "/api/account/") && route.Path != "/api/account/cnb/register" {
 			routes = append(routes, route)
 		}
 	}
@@ -965,6 +977,12 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, denied.Code, "a previously issued root session cannot retain root access after demotion")
 	assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
 	assert.NotContains(t, denied.Body.String(), account.Name)
+
+	// The CNB registration callback is a machine endpoint keyed on X-Reg-Token;
+	// without the header a session bearer cannot reach it either.
+	register := fixture.request(http.MethodPost, "/api/account/cnb/register", bundle.AccessToken, `{}`)
+	assert.Equal(t, http.StatusUnauthorized, register.Code, register.Body.String())
+	assert.Contains(t, register.Header().Get("Cache-Control"), "no-store")
 }
 
 func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testing.T) {

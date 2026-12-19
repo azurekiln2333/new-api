@@ -454,7 +454,23 @@ test.each([
       useAuthStore.setState({
         auth: {
           ...originalAuth,
-          user: { id: 2, username: 'admin', role: ROLE.ADMIN },
+          user: {
+            id: 2,
+            username: 'admin',
+            role: ROLE.ADMIN,
+            // The Senior Admin preset over channel operations.
+            permissions: {
+              admin_permissions: {
+                channel: {
+                  read: true,
+                  operate: true,
+                  write: true,
+                  sensitive_write: true,
+                  delete: true,
+                },
+              },
+            },
+          },
         },
       })
     }

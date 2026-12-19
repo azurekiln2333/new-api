@@ -55,7 +55,9 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
     const container = document.getElementById(tagsId)
     if (!container) return
     const buttons = [
-      ...container.querySelectorAll<HTMLButtonElement>('button[data-tag-remove]'),
+      ...container.querySelectorAll<HTMLButtonElement>(
+        'button[data-tag-remove]'
+      ),
     ]
     if (target === -1) {
       container

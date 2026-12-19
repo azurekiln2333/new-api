@@ -59,7 +59,6 @@ import { useMediaQuery } from '@/hooks'
 import { useDebounce } from '@/hooks/use-debounce'
 import { hasPermission } from '@/lib/admin-permissions'
 import { getUserGroups } from '@/lib/api'
-import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -164,8 +163,7 @@ function ChannelNameFilter({
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword, 300)
   const searchPending = keyword !== debouncedKeyword
-  const canReadChannels =
-    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'channel', 'read')
+  const canReadChannels = !!user && hasPermission(user, 'channel', 'read')
   const channelsQuery = useInfiniteQuery({
     queryKey: [
       'usage-log-channel-options',

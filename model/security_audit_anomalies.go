@@ -103,7 +103,7 @@ func GetSecurityAuditAnomalies(ctx context.Context, options SecurityAuditAnomaly
 func securityAuditNewIPLogins(ctx context.Context, visible func() *gorm.DB, start int64) ([]SecurityAuditAnomaly, error) {
 	var recent []*AuditLog
 	if err := visible().
-		Where("category = ? AND success = ? AND ip <> ? AND user_id > 0 AND actor_role IN ?", AuditCategoryLogin, true, "", []int{common.RoleAdminUser, common.RoleRootUser}).
+		Where("category = ? AND success = ? AND ip <> ? AND user_id > 0 AND actor_role IN ?", AuditCategoryLogin, true, "", []int{common.RoleLegacyAdminUser, common.RoleAuditor, common.RoleSupport, common.RoleChannelOperator, common.RoleAdminUser, common.RoleRootUser}).
 		Where("created_at >= ?", start).
 		Order("created_at ASC").Order("event_id ASC").Limit(securityAuditEventScanLimit).
 		Find(&recent).Error; err != nil {
@@ -122,7 +122,7 @@ func securityAuditNewIPLogins(ctx context.Context, visible func() *gorm.DB, star
 			continue
 		}
 		severity := SecurityAuditAnomalySeverityMedium
-		if entry.ActorRole >= common.RoleAdminUser {
+		if common.IsAdminRole(entry.ActorRole) {
 			severity = SecurityAuditAnomalySeverityHigh
 		}
 		userID := entry.UserId

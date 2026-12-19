@@ -66,6 +66,18 @@ type Account struct {
 	DeletedAt               gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
+// AccountCNB keeps the registration verifier index on its own table. Adding a
+// unique/plain index to accounts requires ALTER TABLE DDL, which SQLite rejects
+// on an existing table created by a released version. This table is created
+// independently, so fresh and upgraded databases share one migration shape.
+type AccountCNB struct {
+	AccountID    int     `gorm:"primaryKey" json:"-"`
+	Registration string  `gorm:"type:text" json:"-"`
+	Fingerprint  string  `gorm:"type:char(64);index" json:"-"`
+	Organization *string `gorm:"type:varchar(190);index" json:"-"`
+	UpdatedTime  int64   `json:"-"`
+}
+
 // AccountProxyEscrow retains unlinked imported proxies independently of account
 // lifetime until proxy management consumes them. The payload is never API JSON.
 type AccountProxyEscrow struct {
@@ -289,7 +301,7 @@ func CreateAccountTx(tx *gorm.DB, input AccountInput) (*Account, error) {
 }
 
 func createAccountOn(ctx context.Context, database *gorm.DB, input AccountInput) (*Account, error) {
-	account, credentials, err := prepareAccountForCreate(input)
+	account, credentials, registrationFingerprint, err := prepareAccountForCreate(input)
 	if err != nil {
 		return nil, err
 	}
@@ -297,55 +309,84 @@ func createAccountOn(ctx context.Context, database *gorm.DB, input AccountInput)
 		return nil, ErrAccountStorage
 	}
 	err = database.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
-		return writeAccountCreate(tx, account, credentials, input)
+		return writeAccountCreate(tx, account, credentials, registrationFingerprint, input)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return account, nil
+	result := *account
+	return &result, nil
 }
 
 func createAccountInTx(tx *gorm.DB, input AccountInput) (*Account, error) {
-	account, credentials, err := prepareAccountForCreate(input)
+	account, credentials, registrationFingerprint, err := prepareAccountForCreate(input)
 	if err != nil {
 		return nil, err
 	}
-	if err := writeAccountCreate(tx, account, credentials, input); err != nil {
+	if err := writeAccountCreate(tx, account, credentials, registrationFingerprint, input); err != nil {
 		return nil, err
 	}
 	return account, nil
 }
 
-func prepareAccountForCreate(input AccountInput) (*Account, []byte, error) {
+func prepareAccountForCreate(input AccountInput) (*Account, []byte, string, error) {
 	if len(input.Credentials) == 0 || len(input.ClearCredentials) != 0 {
-		return nil, nil, ErrAccountInvalid
+		return nil, nil, "", ErrAccountInvalid
 	}
 	if len(input.ImportData) > 40000 {
-		return nil, nil, ErrAccountInvalid
+		return nil, nil, "", ErrAccountInvalid
 	}
-	credentials, err := common.Marshal(input.Credentials)
-	if err != nil || len(credentials) > 24000 {
-		return nil, nil, ErrAccountInvalid
+	// A CNB registration token is stored as a verifier, never as a credential.
+	credentialValues := maps.Clone(input.Credentials)
+	registrationToken := ""
+	if input.Platform != nil && *input.Platform == "cnb" {
+		var err error
+		registrationToken, err = prepareCNBCredentials(credentialValues)
+		if err != nil || registrationToken != "" && !ValidStoredCNBRegistrationToken(registrationToken) {
+			return nil, nil, "", ErrAccountInvalid
+		}
+	}
+	credentials, err := common.Marshal(credentialValues)
+	if err != nil || len(credentials) == 0 || len(credentials) > 24000 {
+		return nil, nil, "", ErrAccountInvalid
+	}
+	registrationFingerprint := ""
+	if registrationToken != "" {
+		key, err := CNBRegistrationSecretKey()
+		if err != nil {
+			clear(credentials)
+			return nil, nil, "", err
+		}
+		registrationFingerprint = cnbTokenVerifier(key, registrationToken)
 	}
 	// Check configuration before beginning the insert transaction.
 	if _, err := common.SealSecret(nil, "accounts/configuration-check"); err != nil {
 		clear(credentials)
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	account := &Account{Concurrency: 3, Priority: 50, RateMultiplier: 1, Status: "active", Schedulable: true, AutoPauseOnExpired: true, Extra: "{}"}
 	if err := account.applyInput(input); err != nil {
 		clear(credentials)
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	account.CreatedTime = time.Now().Unix()
 	account.UpdatedTime = account.CreatedTime
-	return account, credentials, nil
+	return account, credentials, registrationFingerprint, nil
 }
 
-func writeAccountCreate(tx *gorm.DB, account *Account, credentials []byte, input AccountInput) error {
+func writeAccountCreate(tx *gorm.DB, account *Account, credentials []byte, registrationFingerprint string, input AccountInput) error {
 	defer clear(credentials)
 	if err := tx.Create(account).Error; err != nil {
 		return ErrAccountStorage
+	}
+	sealedRegistration := ""
+	if registrationFingerprint != "" {
+		state := &AccountCNBRegistration{Version: 1, Revision: "1", TokenVerifier: registrationFingerprint}
+		sealed, err := state.seal(account.Id)
+		if err != nil {
+			return err
+		}
+		sealedRegistration = sealed
 	}
 	envelope, err := common.SealSecret(credentials, "accounts/credentials/"+strconv.Itoa(account.Id))
 	if err != nil {
@@ -362,7 +403,20 @@ func writeAccountCreate(tx *gorm.DB, account *Account, credentials []byte, input
 	if tx.Model(account).Updates(map[string]any{"credentials": account.Credentials, "import_data": account.ImportData}).Error != nil {
 		return ErrAccountStorage
 	}
-	return nil
+	if account.Platform != "cnb" {
+		return nil
+	}
+	info, err := account.CNBOrganizationWithDB(tx)
+	if err != nil {
+		return err
+	}
+	organization := strings.ToLower(info.Org)
+	// Upsert instead of insert-then-update so a create never leaves a failed
+	// statement behind in the caller's transaction.
+	return tx.Session(&gorm.Session{Logger: logger.Discard}).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "account_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"registration", "fingerprint", "organization", "updated_time"}),
+	}).Create(&AccountCNB{AccountID: account.Id, Registration: sealedRegistration, Fingerprint: registrationFingerprint, Organization: &organization, UpdatedTime: account.UpdatedTime}).Error
 }
 
 func GetAccount(ctx context.Context, id int) (*Account, error) {
@@ -415,6 +469,9 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 		if err := account.applyInput(input); err != nil {
 			return err
 		}
+		if account.Platform == "cnb" != (previousPlatform == "cnb") {
+			return ErrAccountInvalid
+		}
 		if account.Platform != previousPlatform || account.Type != previousType {
 			account.UsageSnapshot, account.UsageFetchedAt = "", 0
 		}
@@ -434,6 +491,12 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			for _, key := range input.ClearCredentials {
 				delete(values, key)
 			}
+			if account.Platform == "cnb" {
+				newRegistrationToken, err := prepareCNBCredentials(values)
+				if err != nil || newRegistrationToken != "" {
+					return ErrAccountInvalid
+				}
+			}
 			if err := account.redactCredentialEchoes(previous, values); err != nil {
 				return err
 			}
@@ -448,8 +511,35 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			}
 			account.UsageSnapshot, account.UsageFetchedAt = "", 0
 		}
+		if account.Platform == "cnb" {
+			info, err := account.CNBOrganizationWithDB(tx)
+			if err != nil {
+				return err
+			}
+			organization := strings.ToLower(info.Org)
+			existing, err := getAccountCNB(tx, account.Id)
+			if err != nil {
+				return err
+			}
+			if existing.Organization == nil || *existing.Organization != organization {
+				existing.Organization = &organization
+				existing.UpdatedTime = account.UpdatedTime
+				if err := saveAccountCNB(tx, existing); err != nil {
+					return err
+				}
+			}
+		}
 		account.UpdatedTime = time.Now().Unix()
-		if err := tx.Save(&account).Error; err != nil {
+		err := tx.Model(&Account{}).Where("id = ?", account.Id).Updates(map[string]any{
+			"name": account.Name, "notes": account.Notes, "error_message": account.ErrorMessage,
+			"temp_unschedulable_reason": account.TempUnschedulableReason, "extra": account.Extra,
+			"platform": account.Platform, "type": account.Type,
+			"credentials": account.Credentials, "concurrency": account.Concurrency, "priority": account.Priority,
+			"rate_multiplier": account.RateMultiplier, "status": account.Status, "schedulable": account.Schedulable, "expires_at": account.ExpiresAt,
+			"auto_pause_on_expired": account.AutoPauseOnExpired, "usage_snapshot": account.UsageSnapshot, "usage_fetched_at": account.UsageFetchedAt,
+			"updated_time": account.UpdatedTime,
+		}).Error
+		if err != nil || tx.Model(&Account{}).Where("id = ?", account.Id).UpdateColumn("concurrency", account.Concurrency).Error != nil {
 			return ErrAccountStorage
 		}
 		if input.ProxyId != nil && *input.ProxyId == 0 {
@@ -463,7 +553,8 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 	if err != nil {
 		return nil, err
 	}
-	return &account, nil
+	result := account
+	return &result, nil
 }
 
 // Retiring a credential must not reveal its copies in ordinary metadata when
@@ -614,6 +705,9 @@ func DeleteAccounts(ctx context.Context, ids []int) (int64, error) {
 		}
 		if len(locked) != 0 && tx.Model(&Account{}).Where("id IN ?", ids).
 			Updates(map[string]any{"credentials": "", "import_data": "", "extra": "{}", "usage_snapshot": ""}).Error != nil {
+			return ErrAccountStorage
+		}
+		if tx.Where("account_id IN ?", ids).Delete(&AccountCNB{}).Error != nil {
 			return ErrAccountStorage
 		}
 		result := tx.Where("id IN ?", ids).Delete(&Account{})

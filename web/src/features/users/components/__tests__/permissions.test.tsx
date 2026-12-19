@@ -48,6 +48,14 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
     .getState()
     .auth.setUser({ id: 1, username: 'operator', role: viewerRole })
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return {
         data: {
@@ -134,6 +142,14 @@ it('does not submit until the matching user detail has loaded and ignores a late
     resolveSecond = resolve
   })
   vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -224,6 +240,14 @@ it('keeps Retry accessible after a failed detail load and enables saving only af
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   let detailReads = 0
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -274,6 +298,14 @@ it('applies an edited quota as a delta and refreshes only the matching quota fie
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   const detail = { ...target, quota: 1_000_000 }
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -318,6 +350,14 @@ it('sends one quota request when Confirm is pressed twice, then reconciles with 
   let serverQuota = 1_000_000
   const detail = () => ({ ...target, quota: serverQuota })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -374,6 +414,14 @@ it('keeps the delta baseline when the reconciliation read reports a server failu
     .auth.setUser({ id: 1, username: 'operator', role: 100 })
   let detailReads = 0
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }
@@ -498,6 +546,14 @@ it('re-reads the fresh detail for a reopened user so the quota baseline is not t
   let serverQuota = 1_000_000
   const detailCalls: string[] = []
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/roles') {
+      return {
+        data: {
+          success: true,
+          data: { roles: [], resources: [], grants: {}, sensitive_actions: [] },
+        },
+      }
+    }
     if (url === '/api/authz/catalog') {
       return { data: { success: true, data: { resources: [], roles: [] } } }
     }

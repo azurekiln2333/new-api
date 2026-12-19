@@ -62,6 +62,8 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 			snapshot, _ = ParseClaudeAccountUsage(body, fetchedAt)
 		} else if account.Platform == "openai" {
 			snapshot, _ = ParseCodexAccountUsage(body, fetchedAt)
+		} else if account.Platform == "cnb" {
+			snapshot, _ = ParseCNBQuotaSnapshot(body, fetchedAt)
 		}
 		if snapshot == nil {
 			// Old caches and other writers are not trusted presentation sources.

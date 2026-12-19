@@ -280,7 +280,7 @@ func reserveChannelBudgets(ctx context.Context, in BudgetReserveRequest, diagnos
 			if err := tx.Select("id", "role", "status").First(&actor, in.Selection.UserID).Error; err != nil {
 				return err
 			}
-			if actor.Id <= 0 || actor.Role < common.RoleAdminUser || actor.Status != common.UserStatusEnabled {
+			if actor.Id <= 0 || !common.IsAdminRole(actor.Role) || actor.Status != common.UserStatusEnabled {
 				return ErrBudgetAllocationInvalid
 			}
 		}

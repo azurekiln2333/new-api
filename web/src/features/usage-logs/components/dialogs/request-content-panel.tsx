@@ -34,7 +34,6 @@ import { IconBadge } from '@/components/ui/icon-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatBytes } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import { getServerErrorStatus } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -65,8 +64,7 @@ export function RequestContentPanel(
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((state) => state.auth.user)
   const viewerSession = useAuthStore((state) => state.auth.session?.sid)
-  const canRead =
-    !!user && user.role >= ROLE.ADMIN && hasPermission(user, 'log', 'read')
+  const canRead = hasPermission(user, 'log', 'read')
   const viewerKey = [
     user?.id,
     user?.role,

@@ -51,9 +51,9 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			previousDB, previousType := DB, common.MainDatabaseType()
 			DB = db
 			common.SetMainDatabaseType(dbType)
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			t.Cleanup(func() {
-				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+				assert.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				assert.NoError(t, connection.Close())
@@ -67,15 +67,15 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			t.Logf("account store engine=%s version=%s", dialect, version)
 			recorder := &migrationSQLRecorder{}
 			db = db.Session(&gorm.Session{Logger: recorder})
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			assert.Empty(t, recorder.schemaMutations(), "second fresh migration performs no DDL")
-			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.Migrator().DropTable(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			require.NoError(t, db.AutoMigrate(&accountStoreLegacySchema{}))
 			legacy := accountStoreLegacySchema{Id: 900001, Name: "legacy account", Platform: "legacy", Type: "oauth", Credentials: "legacy-sealed-envelope"}
 			require.NoError(t, db.Create(&legacy).Error)
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			var upgraded Account
 			require.NoError(t, DB.First(&upgraded, legacy.Id).Error)
 			assert.Equal(t, legacy.Name, upgraded.Name)
@@ -89,7 +89,7 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, tags, "legacy tag projection defaults to an empty list")
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			assert.Empty(t, recorder.schemaMutations(), "second upgrade migration performs no DDL")
 
 			credentials := map[string]common.RawMessage{
@@ -518,8 +518,8 @@ func TestAccountStoreDatabaseMatrix(t *testing.T) {
 			assert.ErrorIs(t, err, ErrAccountInvalid)
 			before := *changed
 			recorder.reset()
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
-			require.NoError(t, db.AutoMigrate(&Account{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
+			require.NoError(t, db.AutoMigrate(&Account{}, &AccountCNB{}, &AccountProxyEscrow{}, &CPAAccountMetadata{}, &CPASource{}))
 			assert.Empty(t, recorder.schemaMutations(), "migration with existing account data remains idempotent")
 			var storedEscrow AccountProxyEscrow
 			require.NoError(t, DB.First(&storedEscrow, escrow.Id).Error)

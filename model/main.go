@@ -494,6 +494,7 @@ func migrateDB() error {
 		&EgressGroupMember{},
 		&ChannelAffinityBinding{},
 		&Account{},
+		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPAAccountMetadata{},
 		&CPASource{},
@@ -548,6 +549,9 @@ func migrateDB() error {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
+		return err
+	}
+	if err := MigrateAdminRoles(); err != nil {
 		return err
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {

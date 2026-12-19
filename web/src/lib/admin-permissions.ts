@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthUser } from '@/stores/auth-store'
 
-import { ROLE } from './roles'
+import { ROLE, isAdminRole, normalizeRole } from './roles'
+
+export { isAdminRole } from './roles'
 
 export type AdminPermissionMatrix = Record<string, Record<string, boolean>>
 export type AdminCapabilities = AdminPermissionMatrix
@@ -39,7 +41,7 @@ export const ADMIN_PERMISSION_ACTIONS = {
 } as const
 
 // The role whose baseline grants are used as defaults in the permission editor.
-export const ADMIN_ROLE_KEY = 'admin'
+export const ADMIN_ROLE_KEY = 'senior_admin'
 
 // The permission catalog (resources, actions, labels and role baselines) is owned
 // by the backend authz package and fetched from GET /api/authz/catalog. It is
@@ -63,6 +65,9 @@ export interface PermissionRoleDef {
   built_in: boolean
   superuser: boolean
   grants: AdminPermissionMatrix
+  role?: number
+  level?: string
+  rank?: number
 }
 
 export interface PermissionCatalog {
@@ -70,9 +75,51 @@ export interface PermissionCatalog {
   roles: PermissionRoleDef[]
 }
 
+export interface RoleInfo {
+  level: string
+  key: string
+  name: string
+  rank: number
+}
+
+export interface RoleTierDef {
+  role: number
+  level: string
+  key: string
+  name: string
+  rank: number
+  builtin: boolean
+  assignable: boolean
+}
+
+export interface RoleCatalog {
+  roles: RoleTierDef[]
+  resources: PermissionResourceDef[]
+  grants: Record<string, AdminPermissionMatrix>
+  sensitive_actions: string[]
+}
+
+export const EMPTY_ROLE_CATALOG: RoleCatalog = {
+  roles: [],
+  resources: [],
+  grants: {},
+  sensitive_actions: [],
+}
+
 export const EMPTY_PERMISSION_CATALOG: PermissionCatalog = {
   resources: [],
   roles: [],
+}
+
+export function canManageUserTarget(
+  actorRole: number | null | undefined,
+  targetRole: number | null | undefined
+): boolean {
+  const actor = normalizeRole(actorRole)
+  const target = normalizeRole(targetRole)
+  if (actor === ROLE.SUPER_ADMIN) return target !== ROLE.SUPER_ADMIN
+  if (actor <= ROLE.SUPPORT && isAdminRole(target)) return false
+  return actor > target
 }
 
 export function hasPermission(
@@ -81,8 +128,11 @@ export function hasPermission(
   action: string
 ): boolean {
   if (!user) return false
-  if (user.role === ROLE.SUPER_ADMIN) return true
-  return user.permissions?.admin_permissions?.[resource]?.[action] === true
+  if (normalizeRole(user.role) === ROLE.SUPER_ADMIN) return true
+  return (
+    isAdminRole(user.role) &&
+    user.permissions?.admin_permissions?.[resource]?.[action] === true
+  )
 }
 
 // roleGrants returns the baseline grant matrix for the given role key.
@@ -97,9 +147,10 @@ export function roleGrants(
 // value missing from `value` with the admin role's baseline grant.
 export function normalizeAdminPermissions(
   value: AdminPermissionMatrix | null | undefined,
-  catalog: PermissionCatalog
+  catalog: PermissionCatalog,
+  roleKey = ADMIN_ROLE_KEY
 ): AdminPermissionMatrix {
-  const baseline = roleGrants(catalog, ADMIN_ROLE_KEY)
+  const baseline = roleGrants(catalog, roleKey)
   const normalized: AdminPermissionMatrix = {}
   for (const resource of catalog.resources) {
     const actions: Record<string, boolean> = {}
