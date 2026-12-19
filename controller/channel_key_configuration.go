@@ -237,6 +237,15 @@ func handleChannelKeyConfiguration(c *gin.Context, channel *model.Channel, reque
 		if len(request.MaxConcurrentRequests) > 0 {
 			entry.MaxConcurrentRequests = concurrency
 			fields = append(fields, "max_concurrent_requests")
+			// One capacity identity per Key: an explicit independent limit clears
+			// a shared group membership in the same committed write, so admission
+			// can never resolve both pools for one allocation.
+			if concurrency != nil {
+				delete(current.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(entry.Id, 10))
+				if len(current.ChannelInfo.KeyConcurrencyGroups) == 0 {
+					current.ChannelInfo.KeyConcurrencyGroups = nil
+				}
+			}
 		}
 		if request.Models != nil {
 			entry.Models = validated.Models

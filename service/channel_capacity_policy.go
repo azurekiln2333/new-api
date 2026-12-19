@@ -15,8 +15,10 @@ import (
 // configuration snapshot. Admission never depends on durable drain state.
 type channelPoolTarget struct {
 	allocation model.ChannelAllocation
-	// poolEntryID is the Key entry that owns an independent Key pool. It is 0
-	// when the selected allocation inherits the shared channel pool.
+	// poolEntryID is the pool identity used in Redis keys: the Key entry ID for
+	// an independent Key pool, the negated group ID (-groupID) for a named
+	// shared concurrency group, and 0 when the selected allocation inherits
+	// the shared channel pool.
 	poolEntryID int64
 	limit       int
 }
@@ -132,17 +134,29 @@ func (p *channelPoolPolicy) resolveTarget(ctx context.Context, allocation model.
 	if !exists || selected.EntryID != allocation.EntryID || (!matchEntryOnly && (selected.Revision != allocation.Revision || selected.Key != allocation.Key)) {
 		return channelPoolTarget{}, types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithSkipRetry())
 	}
+	// Effective limit and pool identity: an explicit ConcurrencyGroupID shares
+	// the group's named pool (-groupID, limit from the group); otherwise an
+	// independent Key limit owns pool entryID; otherwise the allocation inherits
+	// the shared channel pool (limit from channel settings, pool identity 0).
+	// Membership and group limit changes take effect for the next request
+	// without waiting for any drain: the admission path re-resolves the
+	// requested pool key from the fresh read-only snapshot.
 	limit := 0
-	if selected.MaxConcurrentRequests != nil {
+	poolEntryID := int64(0)
+	if selected.ConcurrencyGroupID > 0 {
+		poolEntryID = -selected.ConcurrencyGroupID
+		if selected.ConcurrencyGroupLimit != nil && *selected.ConcurrencyGroupLimit > 0 {
+			limit = *selected.ConcurrencyGroupLimit
+		}
+	} else if selected.MaxConcurrentRequests != nil {
 		if *selected.MaxConcurrentRequests > 0 {
 			limit = *selected.MaxConcurrentRequests
 		}
+		if limit > 0 {
+			poolEntryID = selected.EntryID
+		}
 	} else if channelLimit := snapshot.GetSetting().MaxConcurrentRequests; channelLimit != nil && *channelLimit > 0 {
 		limit = *channelLimit
-	}
-	poolEntryID := int64(0)
-	if limit > 0 && selected.MaxConcurrentRequests != nil {
-		poolEntryID = selected.EntryID
 	}
 	target := channelPoolTarget{allocation: selected, poolEntryID: poolEntryID, limit: limit}
 	p.mu.Lock()
