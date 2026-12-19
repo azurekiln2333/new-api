@@ -175,7 +175,9 @@ func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Inst
 	normalized := make([]request_plugin_setting.Instance, 0, len(instances))
 	ids := make(map[string]bool, len(instances))
 	savedScopes := map[string]*request_plugin_setting.Scope{}
+	savedInstances := map[string]request_plugin_setting.Instance{}
 	for _, saved := range request_plugin_setting.GetInstances() {
+		savedInstances[saved.ID] = saved
 		if saved.PluginScope != nil {
 			savedScopes[saved.ID] = saved.PluginScope
 		}
@@ -231,14 +233,28 @@ func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Inst
 		if request_plugin_setting.HasLegacyReviewCredential(instance.Plugin, instance.Config) {
 			return nil, common.NewMessage("Invalid parameters")
 		}
-		if instance.Plugin == "request-filter" && !dryRun {
+		if instance.Plugin == "request-filter" {
 			id, selected := request_plugin_setting.ReviewTokenID(instance.Config)
 			if selected {
+				reviewOwnerID := ownerID
 				if _, err := model.GetReviewTokenByID(id, ownerID); err != nil {
-					return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+					saved, hasSaved := savedInstances[instance.ID]
+					savedTokenID, hasSavedToken := request_plugin_setting.ReviewTokenID(saved.Config)
+					if dryRun && hasSaved && hasSavedToken && savedTokenID == id && saved.ReviewOwnerID > 0 {
+						if _, savedErr := model.GetReviewTokenByID(id, saved.ReviewOwnerID); savedErr == nil {
+							reviewOwnerID = saved.ReviewOwnerID
+						} else {
+							return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+						}
+					} else {
+						return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+					}
 				}
-				instance.ReviewOwnerID = ownerID
-			} else if gjson.GetBytes(instance.Config, "reviewTokenId").Exists() || gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
+				// A dry run reviews with the caller's own credential (or the saved
+				// instance's unchanged binding): binding it here matches saving it,
+				// so the trial calls the real review model.
+				instance.ReviewOwnerID = reviewOwnerID
+			} else if !dryRun && (gjson.GetBytes(instance.Config, "reviewTokenId").Exists() || gjson.GetBytes(instance.Config, "reviewEnabled").Bool()) {
 				return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
 			}
 		}
