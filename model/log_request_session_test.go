@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1232,4 +1235,58 @@ func TestRequestSessionPrefixSurvivesWholeBodyCapture(t *testing.T) {
 		assert.Equal(t, int64(1), window.Turns[0].TurnSeq)
 		assert.Equal(t, int64(2), window.Turns[1].TurnSeq)
 	})
+}
+
+func TestRequestRawDropMarkerRecoversAfterFailure(t *testing.T) {
+	main, logs := openRequestLogSQLite(t), openRequestLogSQLite(t)
+	useRequestLogTestStores(t, main, logs, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, migrateLOGDB())
+
+	body := []byte(`{"messages":[{"role":"user","content":"drop marker retry"}]}`)
+	snapshot := newLinkedRequestSessionCapture(t, body, 7, 11, 1000, "drop-marker-retry")
+	var failing sync.Mutex
+	fail := true
+	callback := "test:drop_marker_fail_once"
+	require.NoError(t, main.Callback().Delete().Before("gorm:delete").Register(callback, func(tx *gorm.DB) {
+		failing.Lock()
+		defer failing.Unlock()
+		if fail && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "LogRequestRawPending" {
+			tx.AddError(errRequestContentStorage)
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, main.Callback().Delete().Remove(callback)) })
+
+	raw := *snapshot.Raw
+	raw.Source = nil
+	raw.Segments = nil
+	err := markRequestRawDropped(t.Context(), &raw)
+	require.ErrorIs(t, err, errRequestContentStorage, "a failing marker write returns its error")
+
+	failing.Lock()
+	fail = false
+	failing.Unlock()
+	require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Update("available_at", 0).Error)
+	require.NoError(t, RecoverPendingRequestRaw(context.Background(), 10))
+	var manifest LogRequestManifest
+	require.NoError(t, logs.Where("ref = ?", snapshot.Ref).Take(&manifest).Error)
+	assert.Equal(t, "dropped", manifest.Status)
+	var pending int64
+	require.NoError(t, DB.Model(&LogRequestRawPending{}).Where("ref = ?", snapshot.Ref).Count(&pending).Error)
+	assert.Zero(t, pending)
+}
+
+func TestRequestRawQueueBudgetFollowsCaptureLimit(t *testing.T) {
+	settings := operation_setting.GetLogSetting()
+	old := *settings
+	t.Cleanup(func() { *settings = old })
+
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentMaxBytes = 100 << 20
+	common.OptionMapRWMutex.Unlock()
+	assert.Equal(t, int64(100<<20), requestRawQueueBudget())
+
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentMaxBytes = common.RequestContentDefaultMaxBytes
+	common.OptionMapRWMutex.Unlock()
+	assert.Equal(t, int64(requestRawQueueBytes), requestRawQueueBudget())
 }

@@ -288,7 +288,7 @@ func TestCheckSystemOverload(t *testing.T) {
 	}
 }
 
-func TestSystemResourceSampleValidityRequiresRecentEnabledSample(t *testing.T) {
+func TestSystemResourceSampleValidityRequiresRecentSample(t *testing.T) {
 	status := SystemStatus{
 		SampledAt:      time.Now(),
 		CPUSampled:     true,
@@ -306,11 +306,47 @@ func TestSystemResourceSampleValidityRequiresRecentEnabledSample(t *testing.T) {
 
 	status.MemorySampled = true
 	status.SampledEnabled = false
-	assert.False(t, status.CPUValid(), "a disabled monitor has no valid CPU reading")
-	assert.False(t, status.MemoryValid(), "a disabled monitor has no valid memory reading")
+	assert.True(t, status.CPUValid(), "overload protection off still reports a real CPU reading")
+	assert.True(t, status.MemoryValid(), "overload protection off still reports a real memory reading")
 
 	status.SampledEnabled = true
 	status.SampledAt = time.Now().Add(-systemStatusMaxAge - time.Second)
 	assert.False(t, status.CPUValid(), "an expired sample is unknown")
 	assert.False(t, status.MemoryValid(), "an expired sample is unknown")
+}
+
+func TestSystemMonitorCollectsUsageWithOverloadProtectionOff(t *testing.T) {
+	// No cgroup files in the temp root: CPU/memory fall back to host readings,
+	// which are real samples on every supported platform.
+	tracker := &systemMonitorTracker{usage: newTestContainerUsage(t, 1, nil)}
+	candidate := PerformanceMonitorConfig{Enabled: true, CPUThreshold: 1, MemoryThreshold: 1, DiskThreshold: 1}
+	// A sample that exceeds every threshold: with overload protection on it is
+	// flagged once the consecutive-sample requirement is met.
+	overloaded := SystemStatus{CPUUsage: 99, MemoryUsage: 99, DiskUsage: 99, SampledAt: time.Now(), CPUSampled: true, MemorySampled: true, SampledEnabled: true}
+	for range overloadConsecutiveSamples {
+		tracker.detector.mark(&overloaded, candidate)
+	}
+	assert.True(t, overloaded.CPUOverloaded)
+	assert.True(t, overloaded.MemoryOverloaded)
+	require.NotNil(t, CheckSystemOverload(overloaded, candidate, time.Now()))
+
+	// Switching monitor_enabled off clears the detector and marks nothing
+	// overloaded, while the real reading stays valid for display.
+	disabled := candidate
+	disabled.Enabled = false
+	status := tracker.step(disabled)
+	assert.False(t, status.SampledEnabled)
+	assert.False(t, status.CPUOverloaded)
+	assert.False(t, status.MemoryOverloaded)
+	assert.False(t, status.DiskOverloaded)
+	assert.Nil(t, CheckSystemOverload(status, candidate, time.Now()))
+	assert.True(t, status.CPUSampled)
+	assert.True(t, status.MemorySampled)
+	assert.True(t, status.CPUValid())
+	assert.True(t, status.MemoryValid())
+	assert.NotZero(t, status.SampledAt)
+
+	// Re-enabling starts a fresh consecutive count from the cleared detector.
+	zeroThresholds := PerformanceMonitorConfig{Enabled: true}
+	assert.False(t, tracker.step(zeroThresholds).CPUOverloaded)
 }

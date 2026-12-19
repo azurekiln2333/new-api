@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testutil"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -68,6 +69,92 @@ func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, model.UserSessionStatusActive, stored.Status)
 	}
+}
+
+func TestRefreshAuthSameOriginAcrossFourNodes(t *testing.T) {
+	previousNode, previousSecure := common.NodeName, common.SessionCookieSecure
+	t.Cleanup(func() { common.NodeName, common.SessionCookieSecure = previousNode, previousSecure })
+	common.NodeName, common.SessionCookieSecure = "console-a", true
+	user, _ := setupSecurityEnrollmentTest(t)
+	bundle, err := service.CreateLoginSession(user.Id, "password", "192.0.2.10", "console-browser")
+	require.NoError(t, err)
+	sid := bundle.Session.SID
+	cookie := &http.Cookie{Name: service.RefreshCookieName, Value: bundle.RefreshToken}
+	const origin = "https://console.example.com"
+	router := gin.New()
+	router.GET("/api/user/self", middleware.UserAuth(), func(c *gin.Context) {
+		assert.Equal(t, user.Id, c.GetInt("id"))
+		assert.Equal(t, sid, c.GetString("session_id"))
+		c.Status(http.StatusNoContent)
+	})
+	router.POST("/api/user/auth/refresh", middleware.SessionCookieOriginGuard(), RefreshAuth)
+	access := func() int {
+		req := httptest.NewRequest(http.MethodGet, origin+"/api/user/self", nil)
+		req.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response.Code
+	}
+	refresh := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, origin+"/api/user/auth/refresh", nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-Auth-Session", sid)
+		req.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	// Same browser origin and primary store. Each destination has its own heartbeat.
+	for _, node := range []string{"console-b", "console-c", "console-d", "console-a"} {
+		common.NodeName = node
+		require.NoError(t, model.ReportSystemInstanceHeartbeat(node, nil, common.StartTime))
+		require.Equal(t, http.StatusNoContent, access(), node)
+		response := refresh()
+		require.Equal(t, http.StatusOK, response.Code, node)
+		result := decodeSecurityEnrollmentResponse(t, response)
+		require.True(t, result.Success)
+		var next service.AuthBundle
+		require.NoError(t, common.Unmarshal(result.Data, &next))
+		require.Equal(t, sid, next.Session.SID)
+		bundle = &next
+		cookie = requireConsoleForwardedSessionCookies(t, response, true, false)
+	}
+
+	// A destination that cannot prove its own readiness must deny access, but
+	// has no evidence that the shared session was revoked.
+	common.NodeName = "console-b"
+	model.InvalidateUserSessionSigningKeyLease()
+	denied := access()
+	failed := refresh()
+	require.NoError(t, model.ReportSystemInstanceHeartbeat(common.NodeName, nil, common.StartTime))
+	assert.Equal(t, http.StatusInternalServerError, denied)
+	assert.Equal(t, http.StatusInternalServerError, failed.Code)
+	assert.Empty(t, failed.Header().Values("Set-Cookie"))
+	assert.Equal(t, "AUTH_INTERNAL_ERROR", decodeSecurityEnrollmentResponse(t, failed).Code)
+	require.Equal(t, http.StatusNoContent, access())
+
+	// A missing node lease is not a missing user session. Exercise each path
+	// as the first request so neither can rely on a previously latched failure.
+	for _, node := range []string{"console-c", "console-d"} {
+		common.NodeName = node
+		require.NoError(t, model.DB.Where("lease_node_name = ?", node).Delete(&model.SessionSigningKeyEpoch{}).Error)
+		if node == "console-c" {
+			assert.Equal(t, http.StatusInternalServerError, access())
+		} else {
+			failed = refresh()
+			assert.Equal(t, http.StatusInternalServerError, failed.Code)
+			assert.Empty(t, failed.Header().Values("Set-Cookie"))
+		}
+		require.NoError(t, model.ReportSystemInstanceHeartbeat(node, nil, common.StartTime))
+		require.Equal(t, http.StatusNoContent, access())
+	}
+	require.Equal(t, http.StatusOK, refresh().Code)
+	revoked, err := model.RevokeUserSession(user.Id, sid, "user_logout")
+	require.NoError(t, err)
+	require.True(t, revoked)
+	common.NodeName = "console-c"
+	assert.Equal(t, http.StatusUnauthorized, access())
 }
 
 func TestRefreshAuthRetainsCookieAfterTemporarySessionLookupFailure(t *testing.T) {

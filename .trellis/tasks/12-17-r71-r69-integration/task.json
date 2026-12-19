@@ -1,0 +1,29 @@
+{
+  "id": "r71-r69-integration",
+  "name": "r71-r69-integration",
+  "title": "Integrate reviewed R71 secret rotation and R69 request reservation gaps",
+  "description": "Compare remote R71 and R69 branches against released main, transplant only missing non-conflicting behavior and regression tests, verify focused Go targets, and record evidence.",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-17",
+  "completedAt": null,
+  "branch": "feat/r71-secret-rotation-r69-reservation-20261217",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-17-r71-secret-rotation",
+    "12-17-r69-request-reservation"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

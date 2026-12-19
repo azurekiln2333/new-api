@@ -12,21 +12,36 @@ type Instance = {
   groups: string[]
   models: string[]
   config: Record<string, unknown>
-  review_key_configured?: boolean
 }
 
 // A trace includes HTTP bodies even when PasswordInput masks its value.
-// This whole file, including login and step-up, emits no credential artifacts.
+// This whole file, including login and saves, emits no credential artifacts.
 test.use({ trace: 'off', video: 'off', screenshot: 'off' })
 
 for (const width of [1440, 375]) {
-  test(`site-model review key saves write-only, survives blank editing and clears explicitly at ${width}px`, async ({ page }) => {
+  test(`site-model review selects a site key by ID and reports its deletion at ${width}px`, async ({ page }) => {
+    test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
     const initial = await apiRequest<{ instances: Instance[] }>(page, '/api/request_plugin/instances')
     const name = `Site review fixture ${width}`
+    const tokenName = `review-${width}-${Date.now()}`
+    let tokenID: number | undefined
     let created = false
+    const verificationRequests: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.startsWith('/api/verify')) verificationRequests.push(request.url())
+    })
     try {
+      await apiRequest(page, '/api/token/', {
+        method: 'POST',
+        data: { name: tokenName, expired_time: -1, unlimited_quota: true, group: 'default' },
+      })
+      const options = await apiRequest<{ items: { id: number; name: string }[] }>(page, '/api/request_plugin/review_tokens')
+      const token = options.data?.items.find((item) => item.name === tokenName)
+      if (!token) throw new Error('Missing review token option')
+      tokenID = token.id
+      expect(Object.keys(token).sort()).toEqual(['id', 'name'])
       await page.goto('/request-processing')
       await page.getByRole('button', { name: 'Add', exact: true }).click()
       await page.getByRole('dialog', { name: 'Add request processing' })
@@ -41,14 +56,9 @@ for (const width of [1440, 375]) {
       await editor.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
       await expect(editor.getByText('Selected request text is sent to the review model upstream provider.', { exact: true })).toBeVisible()
       const key = editor.getByLabel('Review API key', { exact: true })
-      await expect(key).toHaveAttribute('type', 'password')
-      await key.fill('sk-SyntheticBrowserReviewFixtureOnly1234567890')
+      await key.click()
+      await page.getByRole('option', { name: new RegExp(tokenName) }).click()
       await editor.getByRole('button', { name: 'Save', exact: true }).click()
-      const verification = page.getByRole('dialog', { name: 'Security verification', exact: true })
-      const password = verification.getByLabel('Password', { exact: true }).and(verification.locator('input'))
-      await expect(verification).toBeVisible()
-      await password.fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
       await expect(page.getByRole('dialog')).toHaveCount(0)
       created = true
       await expect(page.getByRole('button', { name: `Edit ${name}`, exact: true })).toBeVisible()
@@ -56,62 +66,44 @@ for (const width of [1440, 375]) {
       const saved = await apiRequest<{ instances: Instance[] }>(page, '/api/request_plugin/instances')
       const selected = saved.data?.instances.find((item) => item.name === name)
       if (!selected) throw new Error('The review instance must survive the real settings save')
-      expect(selected.review_key_configured).toBe(true)
-      expect(selected.config.reviewApiKey === '').toBe(true)
+      expect(selected.config.reviewTokenId).toBe(tokenID)
+      expect(selected.config).not.toHaveProperty('reviewApiKey')
+      expect(selected).not.toHaveProperty('review_key_configured')
       expect(Object.hasOwn(selected.config, '_review_secret')).toBe(false)
       expect(selected.enabled).toBe(false)
 
       await page.reload()
       await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
       const reopened = page.getByRole('dialog', { name: new RegExp(name) })
-      await expect(reopened.getByLabel('Review API key', { exact: true })).toHaveValue('')
-      await expect(reopened.getByText('Review key configured', { exact: true })).toBeVisible()
-      await reopened.getByRole('button', { name: 'Save', exact: true }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
-      await page.reload()
-      await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
-      await expect(reopened.getByText('Review key configured', { exact: true })).toBeVisible()
-      await expect(reopened.getByLabel('Review API key', { exact: true })).toHaveValue('')
-      await reopened.getByRole('button', { name: 'Clear review key', exact: true }).click()
-      await expect(reopened.getByText('Review key will be cleared when saved', { exact: true })).toBeVisible()
+      await expect(reopened.getByLabel('Review API key', { exact: true })).toContainText(tokenName)
       await reopened.getByRole('button', { name: 'Cancel', exact: true }).click()
-      await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
-      await expect(reopened.getByText('Review key configured', { exact: true })).toBeVisible()
-      await reopened.getByRole('button', { name: 'Clear review key', exact: true }).click()
-      await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
-      await reopened.getByRole('button', { name: 'Save', exact: true }).click()
-      await expect(verification).toBeVisible()
-      await password.fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-      await verification.getByRole('button', { name: 'Verify', exact: true }).click()
-      await expect(page.getByRole('dialog')).toHaveCount(0)
+      if (width === 1440) {
+        for (let index = 0; index < 30; index++) {
+          await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+          await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
+          const savedRow = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/request_plugin/instances' && response.request().method() === 'PUT')
+          await reopened.getByRole('button', { name: 'Save', exact: true }).click()
+          const response = await savedRow
+          expect(response.status()).toBe(200)
+          expect((await response.json()).success).toBe(true)
+          await expect(page.getByRole('dialog')).toHaveCount(0)
+        }
+      }
+      await apiRequest(page, `/api/token/${tokenID}`, { method: 'DELETE' })
+      tokenID = undefined
       await page.reload()
       await page.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
-      await expect(reopened.getByText('Review key configured', { exact: true })).toHaveCount(0)
-      await reopened.getByRole('switch', { name: 'Review keyword hits with a site model', exact: true }).click()
-      await expect(reopened.getByLabel('Review API key', { exact: true })).toHaveValue('')
+      await expect(reopened.getByText('Review API key unavailable. Select another API key.')).toBeVisible()
       await expect.poll(() => reopened.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
       await reopened.getByRole('button', { name: 'Cancel', exact: true }).click()
+      expect(verificationRequests).toEqual([])
     } finally {
-      // Re-authenticate cleanup against the exact saved instance ID, using
-      // the same public verification endpoint as the browser dialog.
+      if (tokenID) await apiRequest(page, `/api/token/${tokenID}`, { method: 'DELETE' })
       const current = await apiRequest<{ instances: Instance[] }>(page, '/api/request_plugin/instances')
       const fixture = current.data?.instances.find((item) => item.name === name)
-      let proof: string | undefined
-      if (fixture?.review_key_configured) {
-        const authorization = await apiRequest<{ proof_token: string }>(page, '/api/verify', {
-          method: 'POST',
-          data: {
-            method: 'password', scope: 'request_plugin.review.update', context: { instance_ids: [fixture.id] },
-            password: process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!',
-          },
-        })
-        proof = authorization.data?.proof_token
-        if (!proof) throw new Error('Cleanup requires an authorized review-key removal')
-      }
       if (created || fixture) {
         await apiRequest(page, '/api/request_plugin/instances', {
           method: 'PUT', data: { instances: initial.data?.instances ?? [] },
-          headers: proof ? { 'X-Security-Proof': proof } : undefined,
         })
       }
     }

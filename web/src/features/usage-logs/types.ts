@@ -58,6 +58,7 @@ export interface CommonLogFilters extends CommonFilters {
   requestId?: string
   upstreamRequestId?: string
   match?: LogTextMatchMode
+  auditFilter?: LogAuditFilter
 }
 
 /**
@@ -197,6 +198,24 @@ export interface GatewayErrorInfo {
   status?: number
 }
 
+/**
+ * The provider's own failure, recorded before the gateway projected a safe
+ * message for the client. `body` is a bounded excerpt (4 KiB) with credentials
+ * removed, so it can be longer than what the client received.
+ */
+export interface UpstreamErrorInfo {
+  /** The received upstream HTTP status. */
+  status: number
+  /** The provider's error code, when its envelope carried one. */
+  code?: string
+  /** The provider's error type. */
+  type?: string
+  /** The provider's own error message. */
+  message?: string
+  /** Bounded, credential-free excerpt of the upstream response body. */
+  body?: string
+}
+
 /** The record ends with a count of the entries left out, when it was cut. */
 export type RequestPluginRecordItem =
   | RequestPluginRecordEntry
@@ -204,22 +223,43 @@ export type RequestPluginRecordItem =
 
 /** One request processing run as administrators see it. */
 export type RequestPluginAdminStep = {
+  /**
+   * What the step itself did: `reject` stopped the request, `continue` let it
+   * through, `stop` ended a reply check, `fail` / `unchecked` did nothing.
+   * Written only under admin_info.
+   */
+  action?: 'reject' | 'continue' | 'stop' | 'fail' | 'unchecked' | string
   instance: string
   name?: string
   plugin: string
   version?: string
   stage: string
-  action?: string
   /**
    * Set only when a rule actually matched: `reject` for a block and `observe`
    * for a hit the rule let through. Absent on every step that did not match.
    * Written by the relay only, under admin_info, never in the public record.
    */
   hit_action?: 'reject' | 'observe' | string
+  /**
+   * How the site model review settled a step: `confirmed` when the model
+   * judged the text violating, `review_passed` when it allowed it,
+   * `review_failed` / `invalid_verdict` when the verdict could not be used.
+   * Written only under admin_info.
+   */
+  judgment?:
+    | 'invalid_verdict'
+    | 'review_failed'
+    | 'confirmed'
+    | 'review_passed'
+    | string
+  /** Set when the relay released the request although a rule matched it. */
+  released?: boolean
+  effects?: number
   duration_ms?: number
   error?: string
   error_class?: string
   rule?: string
+  rule_id?: string
   findings?: { rule: string; category?: string; count: number }[] | null
   /** Fixed server-owned review data, present only in administrator steps. */
   review?: {
@@ -227,6 +267,12 @@ export type RequestPluginAdminStep = {
     verdict?: string
     category?: string
     failure?: string
+    /** The actual handling chosen by the host: reject or allow. */
+    policy?: 'reject' | 'allow' | string
+    /** True when the text sent to the review model was cut to fit. */
+    truncated?: boolean
+    /** True when the verdict came from a cached review of the same text. */
+    reused?: boolean
   }
 }
 
@@ -354,6 +400,8 @@ export interface LogOtherData {
     reject_reason?: string
     // Present only when the gateway recorded a successful error write.
     gateway_error?: GatewayErrorInfo
+    // The provider's own refusal, captured before the client-safe projection.
+    upstream_error?: UpstreamErrorInfo
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
@@ -658,6 +706,29 @@ export interface TaskArtifactsResponse {
 
 export type AdminLogUserScope = 'all' | 'self' | 'others'
 
+/** Administrator security audit outcome filter over recorded request steps. */
+export type LogAuditFilter =
+  | 'word_blocked'
+  | 'word_observed'
+  | 'review_rejected'
+  | 'review_allowed'
+  | 'review_failed'
+
+export const LOG_AUDIT_FILTER_VALUES: readonly LogAuditFilter[] = [
+  'word_blocked',
+  'word_observed',
+  'review_rejected',
+  'review_allowed',
+  'review_failed',
+]
+
+export function isLogAuditFilter(value: unknown): value is LogAuditFilter {
+  return (
+    typeof value === 'string' &&
+    (LOG_AUDIT_FILTER_VALUES as readonly string[]).includes(value)
+  )
+}
+
 export interface GetLogsParams {
   p?: number
   page_size?: number
@@ -673,6 +744,7 @@ export interface GetLogsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  audit_filter?: LogAuditFilter
 }
 
 export interface GetLogsResponse {
@@ -700,6 +772,7 @@ export interface GetLogStatsParams {
   request_id?: string
   upstream_request_id?: string
   match_mode?: LogTextMatchMode
+  audit_filter?: LogAuditFilter
 }
 
 export interface GetLogStatsResponse {

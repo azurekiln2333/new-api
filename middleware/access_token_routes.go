@@ -25,6 +25,9 @@ const (
 type accessTokenRouteRule struct {
 	kind  accessTokenRuleKind
 	scope string
+	// alternates lists every scope a token must carry for a route that admits
+	// one of several permissions; empty when the route has a single scope.
+	alternates []string
 }
 
 var (
@@ -262,11 +265,19 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/system-info/cloudflare":                     accessTokenSessionRule,
 	"POST /api/system-info/cloudflare/test":               accessTokenSessionRule,
 	"POST /api/system-info/instances/:node_name/rotation": accessTokenSessionRule,
+	// Disabling an edge-node instance revokes its node tokens and is a root-only write.
+	"POST /api/system-info/instances/:node_name/edge-disable": accessTokenSessionRule,
+	// The secret-box status exposes only rotation metadata and stays a root-only read.
+	"GET /api/system-info/secret-box/status": accessTokenSessionRule,
 
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
+	// Node updates restart production containers: root browser sessions only.
+	"GET /api/system-info/update/targets": accessTokenSessionRule,
+	"GET /api/system-info/update/status":  accessTokenSessionRule,
+	"POST /api/system-info/update":        accessTokenSessionRule,
 
 	// router/api-router.go: /api/plugin/task
 	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),
@@ -283,14 +294,40 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/plugin/task/:key/dryrun":              accessTokenScopeRule("plugin:write"),
 	"DELETE /api/plugin/task/:key/versions/:version": accessTokenScopeRule("plugin:write"),
 	// router/api-router.go: /api/request_plugin
-	"PUT /api/request_plugin/instances": accessTokenScopeRule("plugin:write"),
-	"POST /api/request_plugin/dry_run":  accessTokenScopeRule("plugin:write"),
+	"GET /api/request_plugin/review_tokens": accessTokenSessionRule,
+	"PUT /api/request_plugin/instances":     accessTokenScopeRule("plugin:write"),
+	"POST /api/request_plugin/dry_run":      accessTokenScopeRule("plugin:write"),
 
 	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
-	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
+	"POST /api/channel/:id/key": accessTokenSessionRule,
+
+	// router/proxy-router.go: managed proxy administration is browser-session
+	// only. A personal access token has no dashboard session to bind a
+	// single-use step-up proof to, and every route exposes write-only proxy
+	// credentials or subscription secrets.
+	"GET /api/proxy/":                        accessTokenSessionRule,
+	"GET /api/proxy/subscriptions":           accessTokenSessionRule,
+	"GET /api/proxy/subscriptions/:id/nodes": accessTokenSessionRule,
+	"GET /api/proxy/mihomo":                  accessTokenSessionRule,
+	"GET /api/proxy/:id":                     accessTokenSessionRule,
+	"GET /api/proxy/:id/stats":               accessTokenSessionRule,
+	"GET /api/proxy/:id/accounts":            accessTokenSessionRule,
+	"POST /api/proxy/":                       accessTokenSessionRule,
+	"PUT /api/proxy/:id":                     accessTokenSessionRule,
+	"DELETE /api/proxy/:id":                  accessTokenSessionRule,
+	"POST /api/proxy/batch/create":           accessTokenSessionRule,
+	"POST /api/proxy/batch/delete":           accessTokenSessionRule,
+	"POST /api/proxy/:id/test":               accessTokenSessionRule,
+	"POST /api/proxy/:id/quality":            accessTokenSessionRule,
+	"POST /api/proxy/import":                 accessTokenSessionRule,
+	"POST /api/proxy/export":                 accessTokenSessionRule,
+	"POST /api/proxy/subscriptions/import":   accessTokenSessionRule,
+	"POST /api/proxy/nodes/:id/enable":       accessTokenSessionRule,
+	"PUT /api/proxy/mihomo":                  accessTokenSessionRule,
+	"POST /api/proxy/mihomo/sync":            accessTokenSessionRule,
 
 	// router/authz-router.go
-	"GET /api/authz/catalog": accessTokenScopeRule("user:read"),
+	"GET /api/authz/catalog": accessTokenSessionRule,
 
 	// router/api-router.go: /api/token
 	"GET /api/token/":            accessTokenScopeRule("api_key:read"),
@@ -417,30 +454,65 @@ var (
 // a route is also the token scope it requires. It runs while routes are
 // registered and panics on conflicting declarations.
 func DeclareAccessTokenPermissionRoute(method, fullPath string, permission authz.Permission) {
-	key := method + " " + fullPath
-	rule := accessTokenScopeRule(service.AccessTokenScopeOf(permission))
-	if _, ok := accessTokenRouteRules[key]; ok {
-		panic(fmt.Sprintf("access token route %s is declared twice", key))
-	}
-	permissionRouteRulesMu.Lock()
-	defer permissionRouteRulesMu.Unlock()
-	if existing, ok := permissionRouteRules[key]; ok && existing != rule {
-		panic(fmt.Sprintf("access token route %s is declared with %s and %s", key, existing.scope, rule.scope))
-	}
-	permissionRouteRules[key] = rule
+	declareAccessTokenRouteRule(method+" "+fullPath, accessTokenScopeRule(service.AccessTokenScopeOf(permission)), false)
 }
 
-// DeclareAccessTokenSessionRoute records that a route is browser-session only:
-// no personal or legacy access token may reach it. It is used for root-only
-// writes that must never obtain a step-up proof from a token identity.
+// DeclareAccessTokenPermissionAlternatives records that a route admits a token
+// only when the token carries every one of the listed permissions. It is used
+// for routes whose handler selects the permission by request content.
+func DeclareAccessTokenPermissionAlternatives(method, fullPath string, permissions ...authz.Permission) {
+	if len(permissions) == 0 {
+		panic("permission alternatives must not be empty")
+	}
+	alternates := make([]string, 0, len(permissions))
+	for _, permission := range permissions {
+		alternates = append(alternates, service.AccessTokenScopeOf(permission))
+	}
+	slices.Sort(alternates)
+	rule := accessTokenRouteRule{kind: accessTokenRuleScope, scope: alternates[0], alternates: alternates}
+	declareAccessTokenRouteRule(method+" "+fullPath, rule, false)
+}
+
+// DeclareAccessTokenSessionRoute records a permission route that only a
+// browser session may call. It may follow DeclareAccessTokenPermissionRoute on
+// the same key, which tightens the rule to session-only; a second session
+// declaration of the same key panics.
 func DeclareAccessTokenSessionRoute(method, fullPath string) {
-	key := method + " " + fullPath
+	declareAccessTokenRouteRule(method+" "+fullPath, accessTokenSessionRule, true)
+}
+
+func declareAccessTokenRouteRule(key string, rule accessTokenRouteRule, sessionOverride bool) {
 	permissionRouteRulesMu.Lock()
 	defer permissionRouteRulesMu.Unlock()
-	if existing, ok := permissionRouteRules[key]; ok && existing != accessTokenSessionRule {
-		panic(fmt.Sprintf("access token route %s is declared twice", key))
+	// Several handlers may guard the same route with one permission; static
+	// declarations keep their shape and declared permission routes accumulate
+	// the scopes they asked for.
+	if existing, ok := accessTokenRouteRules[key]; ok {
+		// A static declaration is authoritative: a permission route declared
+		// later on the same key (GET /api/option/ keeps option:read because the
+		// handler selects per option) follows the static rule. A session request
+		// must match a session static rule; repeating an identical session rule is
+		// idempotent so a test or a second router build may register it again.
+		if sessionOverride && existing.kind != accessTokenRuleSession {
+			panic(fmt.Sprintf("access token route %s is declared twice", key))
+		}
+		return
 	}
-	permissionRouteRules[key] = accessTokenSessionRule
+	if existing, ok := permissionRouteRules[key]; ok {
+		switch {
+		case len(rule.alternates) > 0 && len(existing.alternates) > 0 && slices.Equal(existing.alternates, rule.alternates):
+			return
+		case sessionOverride && existing.kind == accessTokenRuleScope && len(existing.alternates) == 0 && existing.scope != "":
+		case sessionOverride && existing.kind == accessTokenRuleSession:
+			// The same session rule registered again: keep one copy.
+			return
+		case !sessionOverride && len(rule.alternates) == 0 && existing.kind == rule.kind && existing.scope == rule.scope:
+			return
+		default:
+			panic(fmt.Sprintf("access token route %s is declared twice", key))
+		}
+	}
+	permissionRouteRules[key] = rule
 }
 
 // AccessTokenRouteRule returns the rule for "METHOD /full/path".
@@ -457,7 +529,12 @@ func AccessTokenRouteRule(key string) (accessTokenRouteRule, bool) {
 // AccessTokenRouteRuleKeys lists every declared route key, sorted.
 func AccessTokenRouteRuleKeys() []string {
 	permissionRouteRulesMu.RLock()
-	keys := slices.Collect(maps.Keys(permissionRouteRules))
+	var keys []string
+	for key := range permissionRouteRules {
+		if _, static := accessTokenRouteRules[key]; !static {
+			keys = append(keys, key)
+		}
+	}
 	permissionRouteRulesMu.RUnlock()
 	keys = slices.AppendSeq(keys, maps.Keys(accessTokenRouteRules))
 	slices.Sort(keys)

@@ -33,6 +33,15 @@ func handleSessionPermissionRoute(group *gin.RouterGroup, method, relativePath s
 	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequirePermission(permission)}, handlers...)...)
 }
 
+// handlePermissionAlternativesRoute registers a route that admits a caller
+// holding any one of the listed permissions. The handler decides which
+// permission the request actually needs; the access-token rule requires the
+// token to carry every listed scope so a narrow token cannot widen its grant.
+func handlePermissionAlternativesRoute(group *gin.RouterGroup, method, relativePath string, permissions []authz.Permission, handlers ...gin.HandlerFunc) {
+	middleware.DeclareAccessTokenPermissionAlternatives(method, joinPaths(group.BasePath(), relativePath), permissions...)
+	group.Handle(method, relativePath, append([]gin.HandlerFunc{middleware.RequireAnyPermission(permissions...)}, handlers...)...)
+}
+
 // joinPaths matches gin's route path joining, which keeps a trailing slash
 // from the relative path, so declared keys equal c.FullPath().
 func joinPaths(absolutePath, relativePath string) string {
@@ -50,8 +59,10 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
 
+	middleware.DeclareAccessTokenSessionRoute(http.MethodPost, joinPaths(channelRoute.BasePath(), "/:id/key"))
 	channelRoute.POST("/:id/key",
 		middleware.RootAuth(),
+		middleware.RequirePermission(authz.ChannelSecretView),
 		middleware.CriticalRateLimit(),
 		middleware.DisableCache(),
 		middleware.SecureVerificationRequired(),
@@ -72,6 +83,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/model_priority/reset", permission: authz.ChannelWrite, handler: controller.ResetModelChannelPriority},
 	{method: http.MethodGet, path: "/model_key_route/order", permission: authz.ChannelRead, handler: controller.GetModelKeyRouteOrder},
 	{method: http.MethodPost, path: "/model_key_route/order", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteOrder},
+	{method: http.MethodPost, path: "/model_key_route/settings", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteSettings},
 	{method: http.MethodPost, path: "/model_key_route/reset", permission: authz.ChannelWrite, handler: controller.ResetModelKeyRouteOrder},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},
@@ -103,12 +115,12 @@ var channelPermissionRoutes = []permissionRoute{
 	// Clearing a remembered upstream model refusal restores routing only; no
 	// key, model or status changes, so the operate permission is enough.
 	{method: http.MethodPost, path: "/:id/model_unavailable/restore", permission: authz.ChannelOperate, handler: controller.RestoreChannelModelUnavailability},
-	{method: http.MethodDelete, path: "/disabled", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteDisabledChannel},
+	{method: http.MethodDelete, path: "/disabled", permission: authz.ChannelDelete, handler: controller.DeleteDisabledChannel},
 	{method: http.MethodPost, path: "/tag/disabled", permission: authz.ChannelOperate, handler: controller.DisableTagChannels},
 	{method: http.MethodPost, path: "/tag/enabled", permission: authz.ChannelOperate, handler: controller.EnableTagChannels},
 	{method: http.MethodPut, path: "/tag", permission: authz.ChannelWrite, handler: controller.EditTagChannels},
-	{method: http.MethodDelete, path: "/:id", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteChannel},
-	{method: http.MethodPost, path: "/batch", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteChannelBatch},
+	{method: http.MethodDelete, path: "/:id", permission: authz.ChannelDelete, handler: controller.DeleteChannel},
+	{method: http.MethodPost, path: "/batch", permission: authz.ChannelDelete, handler: controller.DeleteChannelBatch},
 	{method: http.MethodPost, path: "/fix", permission: authz.ChannelOperate, handler: controller.FixChannelsAbilities},
 	{method: http.MethodGet, path: "/fetch_models/:id", permission: authz.ChannelOperate, handler: controller.FetchUpstreamModels},
 	{method: http.MethodGet, path: "/:id/vllm/status", permission: authz.ChannelRead, handler: controller.GetVLLMChannelStatus},
@@ -135,7 +147,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/:id/codex/usage/reset", permission: authz.ChannelOperate, handler: controller.ResetCodexChannelUsage},
 	{method: http.MethodPost, path: "/ollama/pull", permission: authz.ChannelSensitiveWrite, handler: controller.OllamaPullModel},
 	{method: http.MethodPost, path: "/ollama/pull/stream", permission: authz.ChannelSensitiveWrite, handler: controller.OllamaPullModelStream},
-	{method: http.MethodDelete, path: "/ollama/delete", permission: authz.ChannelSensitiveWrite, handler: controller.OllamaDeleteModel},
+	{method: http.MethodDelete, path: "/ollama/delete", permission: authz.ChannelDelete, handler: controller.OllamaDeleteModel},
 	{method: http.MethodGet, path: "/ollama/version/:id", permission: authz.ChannelSensitiveWrite, handler: controller.OllamaVersion},
 	{method: http.MethodPost, path: "/batch/tag", permission: authz.ChannelWrite, handler: controller.BatchSetChannelTag},
 	{method: http.MethodGet, path: "/tag/models", permission: authz.ChannelRead, handler: controller.GetTagModels},

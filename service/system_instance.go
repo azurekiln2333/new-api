@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,16 +26,50 @@ var systemInstanceReporterOnce sync.Once
 var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
-	BootID        string                    `json:"boot_id,omitempty"`
-	SchemaVersion int                       `json:"schema_version"`
-	Node          common.NodeIdentity       `json:"node"`
-	Role          SystemInstanceRoleInfo    `json:"role"`
-	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
-	Host          SystemInstanceHostInfo    `json:"host"`
-	Resources     SystemInstanceResources   `json:"resources"`
+	BootID               string                    `json:"boot_id,omitempty"`
+	SchemaVersion        int                       `json:"schema_version"`
+	Node                 common.NodeIdentity       `json:"node"`
+	Role                 SystemInstanceRoleInfo    `json:"role"`
+	Runtime              SystemInstanceRuntimeInfo `json:"runtime"`
+	Host                 SystemInstanceHostInfo    `json:"host"`
+	Resources            SystemInstanceResources   `json:"resources"`
+	SecretBoxFingerprint string                    `json:"secret_box_fingerprint,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
+}
+
+type SecretBoxNodeStatus struct {
+	Mismatched []string `json:"mismatched_nodes"`
+	Unreported []string `json:"unreported_nodes"`
+}
+
+// GetSecretBoxNodeStatus compares live instance heartbeats with the local
+// write-key fingerprint. Stale nodes do not participate in the comparison.
+func GetSecretBoxNodeStatus(current string, now int64) (SecretBoxNodeStatus, error) {
+	instances, err := model.ListSystemInstances()
+	if err != nil {
+		return SecretBoxNodeStatus{}, err
+	}
+	status := SecretBoxNodeStatus{Mismatched: []string{}, Unreported: []string{}}
+	for _, instance := range instances {
+		if now-instance.LastSeenAt > model.SystemInstanceStaleAfterSeconds {
+			continue
+		}
+		var info struct {
+			Fingerprint string `json:"secret_box_fingerprint"`
+		}
+		if common.UnmarshalJsonStr(instance.Info, &info) != nil || info.Fingerprint == "" {
+			status.Unreported = append(status.Unreported, instance.NodeName)
+			continue
+		}
+		if current != "" && info.Fingerprint != current {
+			status.Mismatched = append(status.Mismatched, instance.NodeName)
+		}
+	}
+	slices.Sort(status.Mismatched)
+	slices.Sort(status.Unreported)
+	return status, nil
 }
 
 type SystemInstanceRoleInfo struct {
@@ -106,7 +141,11 @@ func ReportCurrentSystemInstance() error {
 	hostname, hostnameErr := os.Hostname()
 	if strings.TrimSpace(identity.Name) == "" {
 		if hostnameErr != nil || strings.TrimSpace(hostname) == "" {
-			return fmt.Errorf("system instance node name is empty")
+			err := fmt.Errorf("system instance node name is empty")
+			if hostnameErr != nil {
+				err = fmt.Errorf("system instance node name is empty: %w", hostnameErr)
+			}
+			return model.CreateHeartbeatNodeNameError(err)
 		}
 		identity.Name = hostname
 		identity.Source = common.NodeNameSourceHostname
@@ -161,24 +200,34 @@ func ReportCurrentSystemInstance() error {
 		},
 		Sync: NodeSyncStates(),
 	}
-	if address := reportedAddress.Load(); address != nil {
-		info.Host.instanceAddress = *address
+	if keys, err := common.SecretBoxKeyFingerprints(); err == nil {
+		info.SecretBoxFingerprint = keys.Current
+	}
+	// Read the local override on every heartbeat, including before the watcher starts.
+	info.Host.instanceAddress = configuredInstanceAddress()
+	if info.Host.Source == "" && instanceRotationEnabled.Load() {
+		if address := reportedAddress.Load(); address != nil && address.Source != "env" && address.Source != "invalid_override" {
+			info.Host.instanceAddress = *address
+		}
 	}
 	if instanceRotationEnabled.Load() && strings.TrimSpace(os.Getenv("SESSION_SECRET")) != "" {
 		info.BootID = instanceBootID
 	}
-	return model.ReportSystemInstanceHeartbeat(identity.Name, info, common.StartTime)
+	return model.ReportSystemInstanceHeartbeatWithCapabilities(identity.Name, info, common.StartTime, NodeUpdateCapable())
 }
 
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
 		model.InvalidateUserSessionSigningKeyLease()
-		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
+		// Name the failing branch only. The wrapped error can carry driver
+		// text with the SQL statement and bound values, which never belong in
+		// a process log line.
+		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", model.HeartbeatFailureCause(err)))
 		return
 	}
 	// A rotation can initially be deferred while an old instance's heartbeat
 	// remains live. Retry on this existing schedule once the cluster converges.
 	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
-		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", err))
+		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", model.HeartbeatFailureCause(err)))
 	}
 }

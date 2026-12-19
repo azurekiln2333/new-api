@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Protect real billing regressions and keep focused tests in existing files"}
+{"file": ".trellis/spec/backend/secure-verification.md", "reason": "Use safe secret-handling boundaries and never expose credentials"}
+{"file": ".trellis/spec/backend/node-coordination.md", "reason": "Preserve heartbeat and active-node freshness semantics"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Trace status and billing across layers"}

@@ -445,6 +445,21 @@ func TestRankingsReturnsCoverageBesideNumericData(t *testing.T) {
 	require.True(t, payload.Coverage.LegacyBaselineIncluded)
 	require.Greater(t, payload.Coverage.EndTimestamp, payload.Coverage.StartTimestamp)
 	require.Equal(t, payload.Coverage.StartTimestamp-1, payload.PreviousCoverage.EndTimestamp)
+	require.Equal(t, "private, no-cache", recorder.Header().Get("Cache-Control"))
+	etag := recorder.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	// Revalidating with exact or strong-form ETag returns 304 Not Modified with no body.
+	for _, ifNoneMatch := range []string{etag, strings.TrimPrefix(etag, "W/")} {
+		reval := httptest.NewRecorder()
+		revalCtx, _ := gin.CreateTestContext(reval)
+		revalCtx.Request = httptest.NewRequest(http.MethodGet, "/api/rankings?period=today", nil)
+		revalCtx.Request.Header.Set("If-None-Match", ifNoneMatch)
+		GetRankings(revalCtx)
+		require.Equal(t, http.StatusNotModified, reval.Code)
+		require.Empty(t, reval.Body.Bytes())
+		require.Equal(t, etag, reval.Header().Get("ETag"))
+	}
 }
 
 func TestRankingAndModelUsageEndpointsShareCalendarWindow(t *testing.T) {

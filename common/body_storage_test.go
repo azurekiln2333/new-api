@@ -475,6 +475,43 @@ func TestDiskCacheRejectsLinkedCacheDirectory(t *testing.T) {
 	assert.Equal(t, "outside", string(contents))
 }
 
+func TestDiskCacheDirectoryRemovedByOwnerDoesNotBlockLaterWrites(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	// An operator (or a per-test cache path) can remove the whole cache
+	// directory while its registered owner survives. The next admission must
+	// retire that stale owner and reopen the recreated directory instead of
+	// failing every write with the removed directory's ENOENT.
+	parent := t.TempDir()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 1, Path: parent})
+	_, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.NoError(t, os.RemoveAll(parent))
+
+	written, err := WriteDiskCacheFile(DiskCacheTypeBody, []byte(`{"model":"after-stale-owner"}`))
+	require.NoError(t, err)
+	data, err := ReadDiskCacheFile(written)
+	require.NoError(t, err)
+	assert.Equal(t, `{"model":"after-stale-owner"}`, string(data))
+	require.NoError(t, RemoveDiskCacheFile(written))
+}
+
+func TestCleanupOldDiskCacheFilesToleratesRemovedDirectory(t *testing.T) {
+	previous := GetDiskCacheConfig()
+	t.Cleanup(func() { SetDiskCacheConfig(previous) })
+	parent := t.TempDir()
+	SetDiskCacheConfig(DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 1, Path: parent})
+	_, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.NoError(t, os.RemoveAll(parent))
+	// A cleanup pass over a removed directory frees nothing and reports no
+	// error, so the following pass over the recreated directory still works.
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+	require.NoError(t, CleanupOldDiskCacheFiles(time.Minute))
+}
+
 func TestReplayableBodiesOverOneStorageKeepOwnCursors(t *testing.T) {
 	previous := GetDiskCacheConfig()
 	t.Cleanup(func() { SetDiskCacheConfig(previous) })

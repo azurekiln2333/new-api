@@ -56,10 +56,28 @@ var announcementPublicationMutex sync.Mutex
 var requestContentCapacityPublicationMutex sync.Mutex
 
 func AllOption() ([]*Option, error) {
+	if DB == nil {
+		return nil, ErrProxyStorage
+	}
 	var options []*Option
-	var err error
-	err = DB.Find(&options).Error
-	return options, err
+	if DB.Session(&gorm.Session{Logger: logger.Discard}).Not(map[string]any{"key": proxyMihomoOptionKeys}).Find(&options).Error != nil {
+		return nil, ErrProxyStorage
+	}
+	keys := make([]string, 0, len(options))
+	for _, option := range options {
+		keys = append(keys, option.Key)
+	}
+	private, err := proxyMihomoOptionKeysFor(DB, keys)
+	if err != nil {
+		return nil, err
+	}
+	public := options[:0]
+	for _, option := range options {
+		if _, excluded := private[option.Key]; !excluded {
+			public = append(public, option)
+		}
+	}
+	return public, nil
 }
 
 func InitOptionMap() {
@@ -203,6 +221,7 @@ func InitOptionMap() {
 	common.OptionMap["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
 	common.OptionMap["GroupLevels"] = setting.GroupLevels2JSONString()
+	common.OptionMap["GroupDescriptions"] = setting.GroupDescriptions2JSONString()
 	common.OptionMap["CompletionRatio"] = ratio_setting.CompletionRatio2JSONString()
 	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
@@ -254,6 +273,15 @@ func LoadOptionsFromDatabase() error {
 	announcementPublicationMutex.Lock()
 	defer announcementPublicationMutex.Unlock()
 	options, err := AllOption()
+	common.OptionMapRWMutex.RLock()
+	previousOptions := maps.Clone(common.OptionMap)
+	common.OptionMapRWMutex.RUnlock()
+	var publicOptions map[string]string
+	if err == nil {
+		// Classify the old publication too: skipping restored private rows does
+		// not remove an alias which an earlier build already hydrated.
+		publicOptions, err = FilterProxyMihomoOptions(previousOptions)
+	}
 	if err != nil {
 		// An uncertain reload cannot authorize capacity eviction.
 		requestContentCapacityPublicationMutex.Lock()
@@ -263,6 +291,13 @@ func LoadOptionsFromDatabase() error {
 		requestContentCapacityPublicationMutex.Unlock()
 		return err
 	}
+	common.OptionMapRWMutex.Lock()
+	for key := range previousOptions {
+		if _, public := publicOptions[key]; !public {
+			delete(common.OptionMap, key)
+		}
+	}
+	common.OptionMapRWMutex.Unlock()
 	defer func() {
 		if err := refreshRequestPolicySnapshot(); err != nil {
 			common.SysError(common.LogText("invalid request policy: %s", err.Error()))
@@ -321,6 +356,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func validateOptionValueWithUpdates(key string, value string, updates map[string]string) error {
+	if IsProxyMihomoOption(key) {
+		return ErrProxyInvalid
+	}
 	if IsCPAOption(key) || key == requestPolicyRetryDefaultsMigrationKey || key == blockedWordsPresetMigrationKey || IsLoginVerificationUserOption(key) {
 		return common.NewMessage("Invalid parameters")
 	}
@@ -345,12 +383,14 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	case "GroupGroupRatio":
 		var parsed map[string]map[string]float64
 		return common.UnmarshalJsonStr(value, &parsed)
-	case "ModelRequestRateLimitGroup":
-		return setting.CheckModelRequestRateLimitGroup(value)
-	}
-	if key == "GroupLevels" {
+	case "GroupLevels":
 		_, err := setting.ParseGroupLevels(value)
 		return err
+	case "GroupDescriptions":
+		_, err := setting.ParseGroupDescriptions(value)
+		return err
+	case "ModelRequestRateLimitGroup":
+		return setting.CheckModelRequestRateLimitGroup(value)
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
 		_, err := system_setting.ParseOAuthAllowedOrigins(value)
@@ -368,7 +408,13 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	if err := operation_setting.ValidateLogStorageOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateAuditRiskOption(key, value); err != nil {
+		return err
+	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
+		return err
+	}
+	if err := operation_setting.ValidateOpsOption(key, value); err != nil {
 		return err
 	}
 	if err := operation_setting.ValidateEpaySignOptionWithUpdates(key, value, updates); err != nil {
@@ -456,14 +502,14 @@ func UpdateOption(key string, value string) error {
 		}
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
-	if key == "GroupLevels" {
+	if key == "GroupLevels" || key == "GroupDescriptions" {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
 		// Preserve the last working domain list when persistence fails.
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
-	if IsRequestPolicyOption(key) {
+	if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
 	if IsPasskeyDomainOption(key) {
@@ -487,7 +533,7 @@ func UpdateOption(key string, value string) error {
 		writeDB = DB.Session(&gorm.Session{Logger: logger.Discard})
 	}
 	if err := writeDB.Transaction(func(tx *gorm.DB) error {
-		if err := writeNonCPAOption(tx, key, value); err != nil {
+		if err := writeNonProxyMihomoOption(tx, Option{Key: key, Value: value}); err != nil {
 			return err
 		}
 		return bumpSyncTopic(tx, SyncTopicOptions)
@@ -530,12 +576,12 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 	var policySnapshot *RequestPolicySnapshot
 	for key := range values {
-		if IsRequestPolicyOption(key) {
+		if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 			requestPolicyOptionMutex.Lock()
 			defer requestPolicyOptionMutex.Unlock()
 			options := maps.Clone(CurrentRequestPolicy().Options)
 			for key, value := range values {
-				if IsRequestPolicyOption(key) {
+				if IsRequestPolicyOption(key) || IsRelayApiSwitchOption(key) {
 					options[key] = value
 				}
 			}
@@ -552,7 +598,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		for k, v := range values {
 			// Same portable checked upsert as UpdateOption: a failed write aborts
 			// the transaction instead of being silently ignored.
-			if err := writeNonCPAOption(tx, k, v); err != nil {
+			if err := writeNonProxyMihomoOption(tx, Option{Key: k, Value: v}); err != nil {
 				return err
 			}
 		}
@@ -619,7 +665,7 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 			!(allowAuditRetention && option.Key == operation_setting.AuditRetentionDaysOptionKey) {
 			return &OptionUpdateError{Key: option.Key, Err: err}
 		}
-		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) {
+		if option.Key == "" || IsPasskeyDomainOption(option.Key) || IsModelPricingOption(option.Key) || IsRequestPolicyOption(option.Key) || IsRelayApiSwitchOption(option.Key) {
 			return &OptionUpdateError{Key: option.Key, Err: common.NewMessage("Invalid parameters")}
 		}
 		if _, duplicate := values[option.Key]; duplicate {
@@ -643,7 +689,7 @@ func updateOptionsBatch(ctx context.Context, options []Option, audit AuditEventD
 			if allowAuditRetention {
 				err = writeAuditRetentionOption(tx, option.Key, option.Value)
 			} else {
-				err = writeNonCPAOption(tx, option.Key, option.Value)
+				err = writeNonProxyMihomoOption(tx, option)
 			}
 			if err != nil {
 				return &OptionUpdateError{Key: option.Key, Err: err}
@@ -735,6 +781,8 @@ func publishCommittedRequestContentCapacity() error {
 		Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Limit(1).Find(&option)
 	if read.Error != nil {
 		publicationErr = common.NewMessage("Failed to update settings")
+	} else if read.RowsAffected == 0 {
+		value = strconv.FormatInt(operation_setting.DefaultRequestContentCapacityBytes, 10)
 	} else if read.RowsAffected == 1 {
 		if operation_setting.ValidateLogStorageOption(operation_setting.RequestContentCapacityBytesOptionKey, option.Value) != nil {
 			publicationErr = common.NewMessage("Failed to update settings")
@@ -770,9 +818,26 @@ func updateOptionMap(key string, value string) error {
 }
 
 func updateOptionMapLocked(key string, value string) (err error) {
+	if IsProxyMihomoOption(key) {
+		delete(common.OptionMap, key)
+		return nil
+	}
 	if IsCPAOption(key) || key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		delete(common.OptionMap, key)
 		return nil
+	}
+	// A committed ordinary save may publish before the first full hydration
+	// created the runtime snapshot (tests and early startup callers do this).
+	// Deleting from a nil map is safe, assigning to one is not.
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
+	// Reloads bypass save validation. Keep both the console and runtime labels
+	// at their last valid value if a stored description map is malformed.
+	if key == "GroupDescriptions" {
+		if err := setting.UpdateGroupDescriptionsByJSONString(value); err != nil {
+			return err
+		}
 	}
 	common.OptionMap[key] = value
 
@@ -1068,6 +1133,8 @@ func updateOptionMapLocked(key string, value string) (err error) {
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	case "GroupLevels":
 		err = setting.UpdateGroupLevelsByJSONString(value)
+	case "GroupDescriptions":
+		err = setting.UpdateGroupDescriptionsByJSONString(value)
 	case "CompletionRatio":
 		err = ratio_setting.UpdateCompletionRatioByJSONString(value)
 	case "ModelPrice":
@@ -1141,6 +1208,10 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "ops_setting" && configKey == "system_log_capacity" {
+		if capacity, err := strconv.Atoi(value); err == nil && capacity >= operation_setting.OpsMinSystemLogCapacity && capacity <= operation_setting.OpsMaxSystemLogCapacity {
+			common.SetSystemLogCapacity(capacity)
+		}
 	}
 
 	return true // 已处理

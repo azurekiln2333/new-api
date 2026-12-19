@@ -27,6 +27,10 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
+import {
+  isKeyRoutingPriority,
+  isKeyRoutingWeight,
+} from './lib/key-routing-policy'
 import type {
   PluginCredentialSummary,
   PluginLoginInput,
@@ -39,11 +43,12 @@ import type {
   Channel,
   ChannelBalanceResponse,
   ChannelBudgetView,
+  ChannelConcurrencyEntry,
   ChannelOpsResponse,
   ChannelOptionsParams,
   ChannelOptionsResponse,
   ChannelTestResponse,
-  ChannelConcurrencyEntry,
+  ChannelUpstreamProtocol,
   ChannelUpdateRequest,
   ChannelUsageDetail,
   ChannelUsageSummary,
@@ -54,13 +59,13 @@ import type {
   GetChannelsParams,
   GetChannelsResponse,
   KeyModelMappingMode,
+  MultiKeyConfigurationResponse,
   MultiKeyDedupResult,
   MultiKeyManageParams,
   MultiKeyModelSelection,
   MultiKeyModelSyncResult,
   MultiKeyProtocolResponse,
   MultiKeyStatusResponse,
-  ChannelUpstreamProtocol,
   ResetChannelBudgetParams,
   SearchChannelsParams,
   SearchChannelsResponse,
@@ -685,6 +690,52 @@ export async function manageMultiKeys(
   return res.data
 }
 
+/**
+ * Save every editable field of one stable allocation in a single transaction.
+ * The server validates the locked row and returns the new row and list
+ * revisions; a validation failure reports `error_field` naming the input.
+ */
+export async function setMultiKeyConfiguration(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  expectedRevision: number
+  name?: string
+  remark?: string
+  reason?: string
+  secret?: string
+  upstreamProtocol?: ChannelUpstreamProtocol
+  maxConcurrentRequests?: number | null
+  models?: string[]
+  scopeMode?: 'all' | 'allowlist'
+}): Promise<MultiKeyConfigurationResponse> {
+  const body: MultiKeyManageParams = {
+    channel_id: params.channelId,
+    action: 'set_key_configuration',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    expected_revision: params.expectedRevision,
+    ...(params.name !== undefined ? { name: params.name } : {}),
+    ...(params.remark !== undefined ? { remark: params.remark } : {}),
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
+    ...(params.secret !== undefined ? { secret: params.secret } : {}),
+    ...(params.upstreamProtocol !== undefined
+      ? { upstream_protocol: params.upstreamProtocol }
+      : {}),
+    ...(params.maxConcurrentRequests !== undefined
+      ? { max_concurrent_requests: params.maxConcurrentRequests }
+      : {}),
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.scopeMode !== undefined ? { scope_mode: params.scopeMode } : {}),
+  }
+  const res = await api.post<MultiKeyConfigurationResponse>(
+    '/api/channel/multi_key/manage',
+    body,
+    channelActionConfig({ singleUseAuthorization: true })
+  )
+  return res.data
+}
+
 /** Pin one stable allocation's upstream protocol; never mutate by index. */
 export async function setMultiKeyProtocol(params: {
   channelId: number
@@ -999,6 +1050,63 @@ export async function setMultiKeyModelMapping(params: {
       models: string[]
       scope_mode: 'all' | 'allowlist'
       channel_models: string[]
+    }
+  }>
+}
+
+/** Set nullable routing defaults for one allocation, without changing channel policy. */
+export async function setMultiKeyRouting(
+  params: {
+    channelId: number
+    keyEntryId: string
+    expectedRev: number
+    priority: number | null
+    weight: number | null
+  },
+  signal?: AbortSignal
+): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    priority: number | null
+    weight: number | null
+  }
+}> {
+  if (
+    !/^[1-9]\d*$/.test(params.keyEntryId) ||
+    !Number.isSafeInteger(params.expectedRev) ||
+    params.expectedRev < 1
+  ) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  if (!isKeyRoutingPriority(params.priority)) {
+    throw new Error('Priority must be a safe integer.')
+  }
+  if (!isKeyRoutingWeight(params.weight)) {
+    throw new Error('Weight must be an integer between 0 and 1000000.')
+  }
+  return manageMultiKeys(
+    {
+      channel_id: params.channelId,
+      action: 'set_key_routing',
+      key_entry_id: params.keyEntryId,
+      expected_rev: params.expectedRev,
+      priority: params.priority,
+      weight: params.weight,
+    },
+    signal
+  ) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      priority: number | null
+      weight: number | null
     }
   }>
 }

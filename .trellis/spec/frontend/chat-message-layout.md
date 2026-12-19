@@ -132,7 +132,11 @@ loading, editing, streaming and saving of an imported conversation.
 `parseSessionArchive(bytes)` returns validated archive sessions and projects.
 `importConversations(file)` returns `ok`, `cancelled`, or a typed error. ZIP v2
 uses format `new-api-playground`, one manifest and unique conversation files;
-legacy version 1 JSON remains accepted.
+legacy version 1 JSON remains accepted. The later P3 requirement in
+`12-12-ui-navigation-and-playground` and merged PR #139 supersede the old
+`12-05-playground-session-export` single-JSON container wording. Keep ZIP exports
+and ZIP/legacy-JSON import compatibility; archived sessions remain part of whole-
+project export while multi-selection includes only the explicitly selected IDs.
 
 ### 3. Contracts
 

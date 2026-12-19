@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { isAxiosError } from 'axios'
 
-import type { VerificationOperation } from '@/features/auth/secure-verification/types'
 import type { TaskPluginOption } from '@/features/channels/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -226,6 +225,31 @@ export async function listRequestPluginOptions() {
   return requireSuccess(response.data).filter((option) => option.transform)
 }
 
+type ReviewTokenOption = { id: number; name: string }
+
+export async function listReviewTokenOptions(signal: AbortSignal) {
+  const tokens = new Map<number, string>()
+  for (let page = 1; ; page++) {
+    const response = await api.get<
+      ApiResponse<{
+        items: ReviewTokenOption[]
+        total: number
+        page_size: number
+      }>
+    >('/api/request_plugin/review_tokens', {
+      params: { p: page, page_size: 50 },
+      signal,
+    })
+    const data = requireSuccess(response.data)
+    for (const { id, name } of data.items) {
+      tokens.set(id, name)
+    }
+    if (!data.items.length || page * (data.page_size || 50) >= data.total) {
+      return Array.from(tokens, ([id, name]) => ({ id, name }))
+    }
+  }
+}
+
 export async function listRequestPluginInstances() {
   const response = await api.get<
     ApiResponse<{ instances: RequestPluginInstance[] | null }>
@@ -233,17 +257,10 @@ export async function listRequestPluginInstances() {
   return requireSuccess(response.data).instances ?? []
 }
 
-/** Server-selected, non-secret targets for the existing step-up dialog. */
-export class RequestPluginReviewVerificationRequired extends Error {
-  constructor(readonly operation: VerificationOperation) {
-    super('Additional verification required')
-  }
-}
-
 /** Replaces the whole list; its order is the order instances run in. */
 export async function saveRequestPluginInstances(
   instances: RequestPluginInstance[],
-  authorization?: { token?: string; signal?: AbortSignal }
+  options?: { signal?: AbortSignal }
 ) {
   try {
     const response = await api.put<
@@ -254,49 +271,20 @@ export async function saveRequestPluginInstances(
       {
         ...mutationConfig,
         singleUseAuthorization: true,
-        ...(authorization?.token && {
-          headers: { 'X-Security-Proof': authorization.token },
-        }),
-        signal: authorization?.signal,
+        signal: options?.signal,
       }
     )
     return requireSuccess(response.data).instances ?? []
   } catch (error) {
     // Do not retain an Axios config/cause: its request body holds the entered
-    // credential. Only the fixed server challenge crosses into UI state.
+    // credential. Only the safe error message crosses into UI state.
     if (isAxiosError(error)) {
       const response = error.response
       const data = response?.data as
         | {
             code?: string
-            data?: {
-              verification?: {
-                scope?: string
-                context?: { instance_ids?: unknown }
-              }
-            }
           }
         | undefined
-      const operation = data?.data?.verification
-      const ids = operation?.context?.instance_ids
-      if (
-        !authorization?.token &&
-        response?.status === 403 &&
-        data?.code === 'SECURITY_PROOF_REQUIRED' &&
-        operation?.scope === 'request_plugin.review.update' &&
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.length <= 256 &&
-        ids.every(
-          (id): id is string =>
-            typeof id === 'string' && id.length > 0 && id.length <= 128
-        )
-      ) {
-        throw new RequestPluginReviewVerificationRequired({
-          scope: 'request_plugin.review.update',
-          context: { instance_ids: [...ids] },
-        })
-      }
       throw new AuthOperationError(
         getServerErrorMessageKey(error) ||
           getServerMessage(response?.data) ||

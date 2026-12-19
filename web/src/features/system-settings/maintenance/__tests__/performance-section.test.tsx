@@ -82,6 +82,10 @@ test('performance monitor shows the current oldest queued wait from admission st
 
   const lastWait = await screen.findByText('Last queue wait (ms)')
   expect(lastWait.nextElementSibling).toHaveTextContent(formatNumber(481))
+  const queueLimit = screen.getByText('Maximum queue length', {
+    selector: 'dt',
+  })
+  expect(queueLimit.nextElementSibling).toHaveTextContent(formatNumber(3))
   const oldestWait = screen.getByText('Oldest queued wait (ms)')
   expect(oldestWait.nextElementSibling).toHaveTextContent(formatNumber(1723))
   expect(request).toHaveBeenCalledWith('/api/performance/stats')

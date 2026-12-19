@@ -851,7 +851,10 @@ func TestSelectChannelForRequestRoutesBoundUserThenFallsBackOnRetry(t *testing.T
 	require.Nil(t, selectErr)
 	require.NotNil(t, channel)
 	assert.Equal(t, 4302, channel.Id, "a key bound to the user outranks group routing outside the group")
-	assert.Empty(t, group)
+	// A fixed-channel selection records the group it resolved so a saved Key
+	// route can be resolved against that group; the route that served the
+	// bound key is the request's own token group.
+	assert.Equal(t, "default", group)
 	assert.True(t, UserBoundChannelRouted(ctx))
 
 	retryCtx := newRequestAutoGroupsContext()

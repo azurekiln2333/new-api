@@ -38,7 +38,7 @@ type PluginKindSwitchProps = {
 export const SEGMENTED_SWITCH_CLASS =
   'bg-muted h-8 max-w-full shrink-0 overflow-x-auto rounded-lg p-[3px]'
 export const SEGMENTED_SWITCH_ITEM_CLASS =
-  'text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-sm'
+  'text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-none'
 
 /** Task / Provider / Request processing, each with its plugin count. */
 export function PluginKindSwitch(props: PluginKindSwitchProps) {

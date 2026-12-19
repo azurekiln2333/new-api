@@ -121,7 +121,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime && streamStarted &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				writeRelayStreamError(c, relayFormat, newAPIError)
+				helper.StreamErrorData(c, relayFormat, newAPIError)
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
@@ -165,6 +165,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		service.DeferRelayErrorLog(c, 0, newAPIError, ingress)
 		return
 	}
+	if len(ingressSteps) > 0 {
+		// An ingress outcome without a rejection may still carry a hit
+		// decision (for example an observation). Keep it on the request so
+		// a later validation failure or missing log still retains it.
+		service.SetIngressPluginSteps(c, ingressSteps, ingressRecord)
+	}
 
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
@@ -199,7 +205,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				}
 			}
 		}
-		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
+		retry := &service.RetryParam{Ctx: c, TokenGroup: relayInfo.TokenGroup, ModelName: relayInfo.OriginModelName, RequestPath: common.NormalizeRelayPath(c.Request.URL.Path), Retry: common.GetPointer(0)}
 		channel, _, selectErr := service.SelectChannelForRequest(c, relayInfo.OriginModelName, retry)
 		if selectErr != nil {
 			message := selectErr.Message
@@ -246,7 +252,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		Ctx:         c,
 		TokenGroup:  relayInfo.TokenGroup,
 		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
+		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
 	relayInfo.RetryIndex = 0
@@ -277,7 +283,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			// Retry-After belongs to this attempt, never a previous channel.
 			helper.ClearUpstreamRetryAfter(c)
 			originalRequest := c.Request
-			c.Request = originalRequest.WithContext(lease.Context())
+			attemptCtx := lease.Context()
+			// The deferred log snapshots Gin values after the original request is restored.
+			common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, nil)
+			if (constant.ErrorLogEnabled || common.LogConsumeEnabled) && !common.IsSiteReview(c) {
+				attemptCtx = service.WithUpstreamErrorCapture(attemptCtx, func(status int, headers http.Header, body []byte) {
+					detail := upstreamErrorFromResponse(status, body, headers, channel, relayInfo)
+					common.SetContextKey(c, constant.ContextKeyUpstreamErrorDetail, detail)
+				})
+			}
+			c.Request = originalRequest.WithContext(attemptCtx)
 			defer func() {
 				completed := attemptErr == nil && (relayInfo.StreamStatus == nil || relayInfo.StreamStatus.IsNormalEnd() && !relayInfo.StreamStatus.HasErrors())
 				// A nil handler error may carry settled partial usage. A lease
@@ -375,6 +390,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}()
 
 		if newAPIError == nil {
+			// A provider may terminate a stream with a failure after sending
+			// billable output. Log that failure once without retrying or
+			// turning the settled usage into a refundable handler error.
+			if detail, ok := common.GetContextKeyType[upstreamErrorDetail](c, constant.ContextKeyUpstreamErrorDetail); ok && constant.ErrorLogEnabled && relayInfo.IsStream {
+				status := relayInfo.StreamStatus.OutcomeSnapshot().ErrorStatus
+				if status < http.StatusBadRequest || status > 599 {
+					status = http.StatusBadGateway
+				}
+				failure := types.NewErrorWithStatusCode(errors.New("upstream stream failed"), types.ErrorCodeBadResponse, status, types.ErrOptionWithUpstreamStatusCode(detail.Status))
+				service.RecordRelayErrorLog(c, channel.Id, failure, relayInfo)
+			}
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			service.RecordResponsesEncryptedProducer(c)
 			relayInfo.LastError = nil
@@ -457,42 +483,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if len(useChannel) > 1 {
 		retryLogStr := common.LogText("retry: %s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
-	}
-}
-
-func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	// 心跳提交响应头后，最终错误继续通过同一个流返回。
-	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
-	if status == nil {
-		status = relaycommon.NewStreamStatus()
-		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
-	}
-	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
-	clientError := service.PrepareSafeClientError(c, apiError)
-	upstreamURLs := common.UpstreamAddresses(c)
-	if format == types.RelayFormatClaude {
-		payload := gin.H{"type": "error", "error": clientError.ToClaudeError(upstreamURLs...)}
-		service.AddOutboundUpstreamStatus(payload, apiError)
-		if body, err := common.Marshal(payload); err == nil {
-			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(body))
-		}
-		return
-	}
-	if format == types.RelayFormatOpenAIResponses {
-		payload := gin.H{"type": "response.failed", "response": gin.H{
-			"status": "failed", "error": clientError.ToOpenAIError(upstreamURLs...),
-		}}
-		service.AddOutboundUpstreamStatus(payload, apiError)
-		body, err := common.Marshal(payload)
-		if err == nil {
-			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.failed"}, string(body))
-		}
-		return
-	}
-	payload := gin.H{"error": clientError.ToOpenAIError(upstreamURLs...)}
-	service.AddOutboundUpstreamStatus(payload, apiError)
-	if err := helper.ObjectData(c, payload); err == nil {
-		helper.Done(c)
 	}
 }
 
@@ -631,12 +621,26 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					rememberChannelWaitCandidate(c, channel.Id, info.UsingGroup)
-					if c.GetBool("channel_capacity_fixed_key") {
+					routeSelected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					selectedEntryID := routeSelected.EntryID
+					if c.GetBool("channel_capacity_fixed_key") && selectedEntryID <= 0 {
 						break
 					}
-					selected, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
-					if selected.EntryID <= 0 {
+					// The saved model route is the priority order: its next entry is the
+					// first allocation this request tries next. Any other sibling is
+					// admitted only after every earlier route entry is saturated or
+					// ineligible. A pinned/strict or encrypted-producer choice that is
+					// not a saved route entry stays fixed to its own allocation.
+					// When no saved route names the next entry, the saturated entry is
+					// already excluded, so the normal Key selection below binds the next
+					// eligible sibling on this channel instead of abandoning it.
+					nextEntryID, hasNext := middleware.NextModelKeyRouteEntryID(c, channel, info.OriginModelName, info.UsingGroup, excluded)
+					if hasNext {
+						selectedEntryID = nextEntryID
+					} else if c.GetBool("channel_capacity_fixed_key") {
 						break
+					} else {
+						selectedEntryID = 0
 					}
 					snapshot, snapshotErr := channelCapacitySnapshot(c, channel)
 					if snapshotErr != nil {
@@ -644,14 +648,34 @@ func getChannelWithCapacity(c *gin.Context, info *relaycommon.RelayInfo, retry *
 						break
 					}
 					channel = snapshot
-					for _, id := range channel.KeyEntryIDs {
-						if id == selected.EntryID || selected.MaxConcurrentRequests == nil && channel.KeyEntryConcurrentRequests[id] == nil {
-							if !slices.Contains(excluded, id) {
-								excluded = append(excluded, id)
+					if selectedEntryID > 0 {
+						index := slices.Index(snapshot.KeyEntryIDs, selectedEntryID)
+						selected, ok := snapshot.ChannelAllocationByPosition(index)
+						if !ok {
+							if !slices.Contains(excluded, selectedEntryID) {
+								excluded = append(excluded, selectedEntryID)
 							}
+							continue
+						}
+						// Capacity admission only moves within one channel. Bind the
+						// selected allocation's own Revision, credential and pool to the
+						// request context before the next admission check.
+						if !slices.Contains(excluded, selected.EntryID) {
+							excluded = append(excluded, selected.EntryID)
 						}
 					}
-					if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, channel, info.OriginModelName, excluded); setupErr != nil {
+					if setupErr := middleware.SetupContextForSelectedChannelExcluding(c, snapshot, info.OriginModelName, excluded); setupErr != nil {
+						break
+					}
+					channel = snapshot
+					bound, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+					if bound.EntryID == routeSelected.EntryID {
+						// The same allocation is bound again, so no sibling was
+						// excluded: the channel itself is saturated and channel
+						// failover is the only remaining move.
+						break
+					}
+					if routeSelected.EntryID > 0 && selectedEntryID == routeSelected.EntryID {
 						break
 					}
 				}
@@ -1016,14 +1040,25 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		policy.Successful = false
-		statusCode := http.StatusBadRequest
-		if mjErr.Code == 30 {
-			mjErr.Result = i18n.T(c, i18n.MsgRelayGroupSaturated)
+		statusCode := mjErr.StatusCode
+		switch {
+		case mjErr.Code == 30 && (statusCode == 0 || statusCode == http.StatusOK):
 			statusCode = http.StatusTooManyRequests
+		case statusCode == 0:
+			statusCode = http.StatusBadRequest
 		}
-		reportErr = types.NewErrorWithStatusCode(fmt.Errorf("%s %s", mjErr.Description, mjErr.Result), types.ErrorCodeBadResponseStatusCode, statusCode)
+		clientErrorMessage := fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)
+		clientReportErr := types.NewErrorWithStatusCode(errors.New(clientErrorMessage), types.ErrorCodeBadResponseStatusCode, statusCode)
+		if !mjErr.LocalValidation && !mjErr.LocalError {
+			safeError := service.PrepareSafeClientError(c, clientReportErr)
+			clientErrorMessage = safeError.Error()
+			if safeError.StatusCode != 0 {
+				statusCode = safeError.StatusCode
+			}
+		}
+		reportErr = clientReportErr
 		c.JSON(statusCode, gin.H{
-			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
+			"description": clientErrorMessage,
 			"type":        "upstream_error",
 			"code":        mjErr.Code,
 		})
@@ -1264,7 +1299,7 @@ func executeTaskSubmissionWith(
 		Ctx:         c,
 		TokenGroup:  relayInfo.TokenGroup,
 		ModelName:   relayInfo.OriginModelName,
-		RequestPath: c.Request.URL.Path,
+		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
 
@@ -1550,7 +1585,7 @@ func executeTaskSubmissionWith(
 		// the task already recorded.
 		if session, ok := relayInfo.Billing.(*service.BillingSession); ok {
 			session.CommitTaskSubmission(service.TaskSubmissionCharge{
-				Total: result.Quota, Delta: submitCharge.Delta, SubscriptionID: submitCharge.SubscriptionID,
+				Total: result.Quota, Delta: submitCharge.Delta, SubscriptionID: submitCharge.SubscriptionID, SubscriptionDelta: submitCharge.SubscriptionDelta,
 			})
 		}
 		model.PublishCommittedTaskCharge(task.UserId, task.PrivateData.SubscriptionId,
@@ -1708,20 +1743,52 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	if c.Writer.Written() {
 		return
 	}
-	if middleware.RespondTaskPluginError(c, taskErr) {
-		return
+	if _, pinned := c.Get(pluginruntime.ContextKeyPinnedRoute); pinned {
+		nativeError := *taskErr
+		if !service.HasLocalTaskResponse(taskErr) {
+			nativeError = projectedUpstreamTaskError(c, taskErr)
+			if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+				nativeError.Message = strings.TrimSuffix(nativeError.Message, " (request id: "+requestID+")")
+			}
+		}
+		if middleware.RespondTaskPluginError(c, &nativeError) {
+			return
+		}
 	}
 	respondTaskError(c, taskErr)
 }
 
+func projectedUpstreamTaskError(c *gin.Context, taskErr *taskdto.TaskError) taskdto.TaskError {
+	apiErr := types.WithOpenAIError(types.OpenAIError{
+		Message: taskErr.Message,
+		Type:    "upstream_error",
+		Code:    taskErr.Code,
+	}, taskErr.StatusCode)
+	// Preserve timeout identity and the original cause without trusting a
+	// nested error's provenance.
+	if taskErr.Error != nil {
+		apiErr.Err = taskErr.Error
+	}
+	safeError := service.PrepareSafeClientError(c, apiErr)
+	clientError := *taskErr
+	clientError.StatusCode = safeError.StatusCode
+	clientError.Code = string(safeError.GetErrorCode())
+	clientError.Message = safeError.Error()
+	clientError.Data = nil
+	return clientError
+}
+
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
-	if service.IsUpstreamFirstByteTimeout(taskErr.Error) {
-		taskErr.Message = i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout)
+	clientError := *taskErr
+	if !service.HasLocalTaskResponse(taskErr) {
+		clientError = projectedUpstreamTaskError(c, taskErr)
+	} else if service.IsUpstreamFirstByteTimeout(taskErr.Error) {
+		clientError.Message = i18n.T(c, i18n.MsgRelayUpstreamFirstByteTimeout)
 	} else if taskErr.StatusCode == http.StatusTooManyRequests && taskErr.Code != string(types.ErrorCodeChannelCapacitySaturated) {
-		taskErr.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
+		clientError.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
 	}
-	c.JSON(taskErr.StatusCode, taskErr)
+	c.JSON(clientError.StatusCode, clientError)
 }
 
 // taskSubmissionAPIError adapts a task error for the shared relay error paths.

@@ -38,6 +38,7 @@ import type { UserRateLimitState } from '../types'
 
 interface UserRateLimitSectionProps {
   userId: number
+  disabled?: boolean
 }
 
 /**
@@ -139,6 +140,7 @@ export function UserRateLimitSection(props: UserRateLimitSectionProps) {
         <Switch
           id='user-rate-limit-custom'
           checked={customEnabled}
+          disabled={props.disabled}
           onCheckedChange={setCustomEnabled}
         />
       </div>
@@ -154,6 +156,7 @@ export function UserRateLimitSection(props: UserRateLimitSectionProps) {
               type='number'
               min={0}
               step={1}
+              disabled={props.disabled}
               value={maxRequests}
               onChange={(e) => setMaxRequests(Number(e.target.value) || 0)}
             />
@@ -170,6 +173,7 @@ export function UserRateLimitSection(props: UserRateLimitSectionProps) {
               type='number'
               min={1}
               step={1}
+              disabled={props.disabled}
               value={maxSuccess}
               onChange={(e) => setMaxSuccess(Number(e.target.value) || 1)}
             />
@@ -188,7 +192,7 @@ export function UserRateLimitSection(props: UserRateLimitSectionProps) {
           variant='outline'
           size='sm'
           onClick={handleSave}
-          disabled={saving || !state}
+          disabled={saving || !state || props.disabled}
         >
           {saving ? t('Saving...') : t('Save rate limit')}
         </Button>

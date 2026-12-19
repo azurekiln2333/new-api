@@ -194,6 +194,10 @@ func StartSecurityAuditSegment(c *gin.Context) {
 }
 
 func ClearSecurityAuditLogsHandler(c *gin.Context) {
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.AuditClear) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAuditClear}) == nil {
 		return
 	}
@@ -218,6 +222,10 @@ func UpdateSecurityAuditRetention(c *gin.Context) {
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.RetentionDays == nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, model.ErrSecurityAuditRetentionInvalid,
 			gin.H{"code": "AUDIT_RETENTION_INVALID"})
+		return
+	}
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.AuditClear) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
 		return
 	}
 	days := *request.RetentionDays
@@ -270,6 +278,13 @@ func ExportSecurityAuditLogs(c *gin.Context) {
 	filter, err := securityAuditQueryFromRequest(c)
 	if err != nil {
 		securityAuditQueryError(c)
+		return
+	}
+	// Exporting is a separate grant (audit.export, L1/L4) from reading. Root
+	// holds every permission through the superuser baseline. Browser-only
+	// delivery continues to enforce the proof bound to session and version.
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.AuditExport) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAuditExport}) == nil {

@@ -33,24 +33,26 @@ type SystemStatus struct {
 	DiskOverloaded   bool
 
 	// CPUSampled/MemorySampled 记录该次采样是否真正取到值。只在采样成功时为 true，
-	// 采样出错或监控关闭时为 false，因此 0% 空闲 CPU 与“没有采样”可以区分开。
+	// 采样出错时为 false，因此 0% 空闲 CPU 与“没有采样”可以区分开。
 	// 这两个字段只描述采样本身，不参与过载判定或准入决策。
 	CPUSampled    bool
 	MemorySampled bool
-	// SampledEnabled 记录本次采样时监控是否开启，用于区分“监控开启且取到 0%”
-	// 与“监控关闭后写入的空状态”。
+	// SampledEnabled 记录本次采样时过载保护（monitor_enabled）是否开启。
+	// CPU/内存采集与过载保护解耦：关闭过载保护后仍每 5 秒采样并上报，
+	// 只是不再标记过载；该字段随心跳上报为 monitoring，供展示层参考。
 	SampledEnabled bool
 }
 
 // CPUValid and MemoryValid report whether a recent sample contains a real
-// reading. A disabled monitor, an unavailable measurement, or an expired
-// sample is not valid, even when SampledAt is non-zero.
+// reading. The collection runs whether or not overload protection is enabled,
+// so SampledEnabled is not part of validity: only an unavailable measurement or
+// an expired sample is not valid, even when SampledAt is non-zero.
 func (s SystemStatus) CPUValid() bool {
-	return s.SampledEnabled && s.CPUSampled && s.hasRecentSample()
+	return s.CPUSampled && s.hasRecentSample()
 }
 
 func (s SystemStatus) MemoryValid() bool {
-	return s.SampledEnabled && s.MemorySampled && s.hasRecentSample()
+	return s.MemorySampled && s.hasRecentSample()
 }
 
 func (s SystemStatus) hasRecentSample() bool {
@@ -85,27 +87,36 @@ func init() {
 	latestSystemStatus.Store(SystemStatus{})
 }
 
-// StartSystemMonitor 启动系统监控
+// StartSystemMonitor 启动系统监控。CPU / 内存 / 磁盘占用每 5 秒采样一次，
+// 与过载保护开关 monitor_enabled 无关；monitor_enabled=false 时只跳过过载
+// 判定（清空连续计数、不标记 Overloaded），CheckSystemOverload 始终返回 nil。
 func StartSystemMonitor() {
 	go func() {
-		usage := newContainerUsage()
-		var detector overloadDetector
+		tracker := &systemMonitorTracker{usage: newContainerUsage()}
 		for {
-			config := GetPerformanceMonitorConfig()
-			if !config.Enabled {
-				detector = overloadDetector{}
-				latestSystemStatus.Store(SystemStatus{SampledAt: time.Now()})
-				time.Sleep(systemMonitorInterval)
-				continue
-			}
-
-			status := collectSystemStatus(usage)
-			detector.mark(&status, config)
-			latestSystemStatus.Store(status)
-
+			latestSystemStatus.Store(tracker.step(GetPerformanceMonitorConfig()))
 			time.Sleep(systemMonitorInterval)
 		}
 	}()
+}
+
+type systemMonitorTracker struct {
+	usage    *containerUsage
+	detector overloadDetector
+}
+
+// step samples CPU / memory / disk and applies overload protection only when
+// monitor_enabled is on. With it off the reading is still fresh and valid for
+// display, but no overload flag is ever set.
+func (t *systemMonitorTracker) step(config PerformanceMonitorConfig) SystemStatus {
+	status := collectSystemStatus(t.usage)
+	status.SampledEnabled = config.Enabled
+	if !config.Enabled {
+		t.detector = overloadDetector{}
+		return status
+	}
+	t.detector.mark(&status, config)
+	return status
 }
 
 // overloadDetector 为每项资源累计连续超阈值的采样次数：连续 overloadConsecutiveSamples 次
@@ -138,7 +149,7 @@ func exceedsThreshold(usage float64, threshold int) bool {
 
 func collectSystemStatus(usage *containerUsage) SystemStatus {
 	now := time.Now()
-	status := SystemStatus{SampledAt: now, SampledEnabled: true}
+	status := SystemStatus{SampledAt: now}
 
 	// CPU / 内存优先按容器 cgroup 配额计算；容器口径不可用时回退宿主机口径，
 	// 保持对未限制资源或被挂载为宿主 cgroup 的环境的兼容。

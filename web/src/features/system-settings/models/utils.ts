@@ -43,6 +43,37 @@ export function normalizeJsonString(value: string) {
   }
 }
 
+export function isGroupLevels(value: unknown): value is Record<string, number> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([name, level]) =>
+        name !== '' &&
+        name.trim() === name &&
+        name !== 'auto' &&
+        Number.isInteger(level) &&
+        level >= -2147483648 &&
+        level <= 2147483647
+    )
+  )
+}
+
+export function isGroupDescriptions(
+  value: unknown
+): value is Record<string, string> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([name, label]) =>
+        name !== '' && name.trim() === name && typeof label === 'string'
+    )
+  )
+}
+
 type JsonValidationOptions = {
   allowEmpty?: boolean
   predicate?: (value: unknown) => boolean
@@ -72,7 +103,7 @@ function extractErrorPosition(
     const lines = jsonString.substring(0, position).split('\n')
     return {
       line: lines.length,
-      column: lines[lines.length - 1].length + 1,
+      column: (lines.at(-1) ?? '').length + 1,
       position,
     }
   }

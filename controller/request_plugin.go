@@ -5,21 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -56,6 +56,23 @@ func GetRequestPluginInstances(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"instances": publicRequestPluginInstances(request_plugin_setting.GetInstances(), c.GetInt("role") >= common.RoleRootUser)})
 }
 
+func GetRequestPluginReviewTokens(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	page := common.GetPageQuery(c)
+	if page.Page < 1 || page.PageSize < 1 || page.GetStartIdx() < 0 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	items, total, err := model.GetReviewTokenOptions(c.GetInt("id"), page.GetStartIdx(), page.GetPageSize())
+	if err != nil {
+		common.ApiError(c, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage))
+		return
+	}
+	page.SetTotal(int(total))
+	page.SetItems(items)
+	common.ApiSuccess(c, page)
+}
+
 // UpdateRequestPluginInstances replaces the instance list whole, in the order
 // given. Each config is saved as the plugin validated it, with its defaults.
 func UpdateRequestPluginInstances(c *gin.Context) {
@@ -67,27 +84,14 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
-	instances, err := normalizeRequestPluginInstances(request.Instances)
+	instances, err := normalizeRequestPluginInstances(request.Instances, c.GetInt("id"))
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
-	if targets := reviewCredentialMutationIDs(request.Instances, instances); len(targets) > 0 {
-		if c.GetInt("role") != common.RoleRootUser {
-			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
-			return
-		}
-		payload, _ := common.Marshal(map[string]any{"instance_ids": targets})
-		operation := service.VerificationOperation{Scope: service.VerificationScopeRequestPluginReviewUpdate, Context: payload}
-		if strings.TrimSpace(c.GetHeader("X-Security-Proof")) == "" {
-			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Additional verification required"), gin.H{
-				"code": "SECURITY_PROOF_REQUIRED", "data": gin.H{"verification": operation},
-			})
-			return
-		}
-		if middleware.RequireSecurityProof(c, operation) == nil {
-			return
-		}
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+		return
 	}
 	encoded, err := common.Marshal(instances)
 	if err != nil {
@@ -98,7 +102,10 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Request plugin settings must not exceed {{max}} bytes", map[string]any{"max": maxRequestPluginOptionBytes}))
 		return
 	}
-	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{"key": request_plugin_setting.InstancesOption})
+	draft := buildAuditDraft(snapshotAuditActor(c), "option.update", map[string]any{
+		"key":            request_plugin_setting.InstancesOption,
+		"changed_fields": requestPluginChanges(request_plugin_setting.GetInstances(), instances),
+	})
 	if err = model.UpdateOrdinaryOptionsBatch(c.Request.Context(), []model.Option{{Key: request_plugin_setting.InstancesOption, Value: string(encoded)}}, draft); err != nil {
 		common.ApiError(c, common.NewMessage("Failed to update settings"))
 		return
@@ -107,75 +114,70 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 	common.ApiSuccess(c, gin.H{"instances": publicRequestPluginInstances(instances, true)})
 }
 
-// reviewCredentialMutationIDs binds reauthentication to every affected secret
-// owner, including removal and edits that could redirect its paid requests.
-func reviewCredentialMutationIDs(instances, normalized []request_plugin_setting.Instance) []string {
-	saved := map[string]request_plugin_setting.Instance{}
-	for _, instance := range request_plugin_setting.GetInstances() {
-		saved[instance.ID] = instance
+// Record only fixed field names. Arbitrary plugin keys and values may contain secrets.
+func requestPluginChanges(before, after []request_plugin_setting.Instance) []string {
+	changes := make([]string, 0)
+	previous := make(map[string]int, len(before))
+	for i, instance := range before {
+		previous[instance.ID] = i
 	}
-	var targets []string
-	for index, instance := range instances {
-		previous, exists := saved[instance.ID]
-		delete(saved, instance.ID)
-		var fields, before map[string]json.RawMessage
-		_ = common.Unmarshal(normalized[index].Config, &fields)
-		_ = common.Unmarshal(previous.Config, &before)
-		var input map[string]json.RawMessage
-		_ = common.Unmarshal(instance.Config, &input)
-		var key, envelope string
-		_ = common.Unmarshal(input["reviewApiKey"], &key)
-		_ = common.Unmarshal(before[request_plugin_setting.ReviewSecretField], &envelope)
-		changed := instance.Plugin == "request-filter" && (key != "" || instance.ClearReviewKey)
-		if exists && envelope != "" {
-			changed = changed || instance.Plugin != previous.Plugin
-			// Removing a review field can reset a model/policy to its default.
-			// Compare both directions so omission cannot bypass step-up.
-			for name, value := range fields {
-				if strings.HasPrefix(name, "review") && name != "reviewApiKey" && string(value) != string(before[name]) {
-					changed = true
+	for i, instance := range after {
+		index, exists := previous[instance.ID]
+		var old request_plugin_setting.Instance
+		if !exists {
+			changes = append(changes, "instance_added")
+		} else {
+			delete(previous, instance.ID)
+			old = before[index]
+			if i != index {
+				changes = append(changes, "order")
+			}
+			if old.Enabled != instance.Enabled {
+				changes = append(changes, "enabled")
+			}
+			if old.Plugin != instance.Plugin || old.Name != instance.Name {
+				changes = append(changes, "instance")
+			}
+			if old.Global != instance.Global || !slices.Equal(old.Groups, instance.Groups) || !slices.Equal(old.Models, instance.Models) || !reflect.DeepEqual(old.PluginScope, instance.PluginScope) {
+				changes = append(changes, "scope")
+			}
+		}
+		if !slices.Equal(old.Config, instance.Config) {
+			changes = append(changes, "config")
+			var left, right map[string]json.RawMessage
+			if len(old.Config) > 0 {
+				_ = common.Unmarshal(old.Config, &left)
+			}
+			_ = common.Unmarshal(instance.Config, &right)
+			for _, field := range []string{"keywords", "reviewEnabled", "reviewModel", "reviewPrompt", "reviewPolicy", "reviewTokenId"} {
+				if !slices.Equal(left[field], right[field]) {
+					changes = append(changes, field)
 				}
 			}
-			for name, value := range before {
-				if strings.HasPrefix(name, "review") && name != "reviewApiKey" && string(value) != string(fields[name]) {
-					changed = true
-				}
-			}
-		}
-		if changed {
-			id := instance.ID
-			if id == "" {
-				id = "new"
-			}
-			if !slices.Contains(targets, id) {
-				targets = append(targets, id)
-			}
 		}
 	}
-	for id, instance := range saved {
-		var fields map[string]json.RawMessage
-		_ = common.Unmarshal(instance.Config, &fields)
-		if fields[request_plugin_setting.ReviewSecretField] != nil {
-			targets = append(targets, id)
-		}
+	if len(previous) != 0 {
+		changes = append(changes, "instance_removed")
 	}
-	slices.Sort(targets)
-	return targets
+	slices.Sort(changes)
+	return slices.Compact(changes)
 }
 
 // normalizeRequestPluginInstances checks an instance list and returns it as
 // it is saved: ids filled in, names trimmed and configs validated. An enabled
 // instance needs an available plugin; a disabled one may keep a plugin that
 // was removed or switched off, so the rest of the list can still be saved.
-func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance) ([]request_plugin_setting.Instance, error) {
-	return normalizeRequestPluginInstancesMode(instances, false)
+func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance, ownerID int) ([]request_plugin_setting.Instance, error) {
+	return normalizeRequestPluginInstancesMode(instances, false, ownerID)
 }
 
-func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Instance, dryRun bool) ([]request_plugin_setting.Instance, error) {
+func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Instance, dryRun bool, ownerID int) ([]request_plugin_setting.Instance, error) {
 	normalized := make([]request_plugin_setting.Instance, 0, len(instances))
 	ids := make(map[string]bool, len(instances))
 	savedScopes := map[string]*request_plugin_setting.Scope{}
+	savedInstances := map[string]request_plugin_setting.Instance{}
 	for _, saved := range request_plugin_setting.GetInstances() {
+		savedInstances[saved.ID] = saved
 		if saved.PluginScope != nil {
 			savedScopes[saved.ID] = saved.PluginScope
 		}
@@ -227,17 +229,34 @@ func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Inst
 		if len(instance.Config) == 0 || string(instance.Config) == "null" {
 			instance.Config = json.RawMessage("{}")
 		}
-		var previous *request_plugin_setting.Instance
-		for _, stored := range request_plugin_setting.GetInstances() {
-			if stored.ID == instance.ID {
-				previous = &stored
-				break
-			}
+		instance.ReviewOwnerID = 0
+		if request_plugin_setting.HasLegacyReviewCredential(instance.Plugin, instance.Config) {
+			return nil, common.NewMessage("Invalid parameters")
 		}
-		var secretErr error
-		instance, secretErr = request_plugin_setting.NormalizeReviewSecret(instance, previous, dryRun)
-		if secretErr != nil {
-			return nil, secretErr
+		if instance.Plugin == "request-filter" {
+			id, selected := request_plugin_setting.ReviewTokenID(instance.Config)
+			if selected {
+				reviewOwnerID := ownerID
+				if _, err := model.GetReviewTokenByID(id, ownerID); err != nil {
+					saved, hasSaved := savedInstances[instance.ID]
+					savedTokenID, hasSavedToken := request_plugin_setting.ReviewTokenID(saved.Config)
+					if dryRun && hasSaved && hasSavedToken && savedTokenID == id && saved.ReviewOwnerID > 0 {
+						if _, savedErr := model.GetReviewTokenByID(id, saved.ReviewOwnerID); savedErr == nil {
+							reviewOwnerID = saved.ReviewOwnerID
+						} else {
+							return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+						}
+					} else {
+						return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+					}
+				}
+				// A dry run reviews with the caller's own credential (or the saved
+				// instance's unchanged binding): binding it here matches saving it,
+				// so the trial calls the real review model.
+				instance.ReviewOwnerID = reviewOwnerID
+			} else if !dryRun && (gjson.GetBytes(instance.Config, "reviewTokenId").Exists() || gjson.GetBytes(instance.Config, "reviewEnabled").Bool()) {
+				return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
+			}
 		}
 		// Request processing does not follow the plugin master switch.
 		plugin, ok := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch(instance.Plugin)
@@ -272,14 +291,8 @@ func normalizeRequestPluginInstancesMode(instances []request_plugin_setting.Inst
 			}
 			instance.Config = config
 		}
-		if instance.ReviewSecret != "" {
-			var fields map[string]json.RawMessage
-			if common.Unmarshal(instance.Config, &fields) != nil || fields == nil {
-				return nil, common.NewMessage("Invalid parameters")
-			}
-			fields[request_plugin_setting.ReviewSecretField], _ = common.Marshal(instance.ReviewSecret)
-			instance.Config, _ = common.Marshal(fields)
-			instance.ReviewSecret = ""
+		if !dryRun && instance.Plugin == "request-filter" && instance.ReviewOwnerID == 0 && gjson.GetBytes(instance.Config, "reviewEnabled").Bool() {
+			return nil, common.NewMessage(request_plugin_setting.ReviewTokenUnavailableMessage)
 		}
 		normalized = append(normalized, instance)
 	}
@@ -334,7 +347,11 @@ func DryRunRequestPlugins(c *gin.Context) {
 		if strings.TrimSpace(instance.Name) == "" {
 			instance.Name = instance.Plugin
 		}
-		normalized, err := normalizeRequestPluginInstancesMode([]request_plugin_setting.Instance{instance}, true)
+		if request_plugin_setting.HasLegacyReviewCredential(instance.Plugin, instance.Config) {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+		normalized, err := normalizeRequestPluginInstancesMode([]request_plugin_setting.Instance{instance}, true, c.GetInt("id"))
 		if err != nil {
 			common.ApiErrorStatus(c, http.StatusBadRequest, err)
 			return

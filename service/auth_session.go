@@ -130,12 +130,22 @@ func newLoginSession(userID int, authVersion int64, loginMethod, ip, userAgent s
 	return session, refreshSecret, nil
 }
 
+func loadLoginSession(sid string, get func(string) (*model.UserSession, error)) (*model.UserSession, error) {
+	session, err := get(sid)
+	// A node without signing authority must deny the request. Do not expose
+	// its underlying inactive/not-found error as a browser credential failure.
+	if errors.Is(err, model.ErrUserSessionAuthorityUnavailable) {
+		return nil, model.ErrUserSessionAuthorityUnavailable
+	}
+	if errors.Is(err, model.ErrUserSessionInactive) {
+		return nil, ErrLoginSessionRevoked
+	}
+	return session, err
+}
+
 func ValidateLoginSession(identity AuthIdentity) (*model.UserSession, *model.UserBase, error) {
-	session, err := model.GetUserSessionCached(identity.SessionID)
+	session, err := loadLoginSession(identity.SessionID, model.GetUserSessionCached)
 	if err != nil {
-		if errors.Is(err, model.ErrUserSessionInactive) {
-			return nil, nil, ErrLoginSessionRevoked
-		}
 		return nil, nil, err
 	}
 	now := time.Now().Unix()
@@ -242,11 +252,10 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 	if expectedSID = strings.TrimSpace(expectedSID); expectedSID != "" && expectedSID != sid {
 		return nil, nil, ErrLoginSessionMismatch
 	}
-	session, err := model.GetUserSessionCached(sid)
+	// GetUserSessionForRefresh keeps the same authority/revocation mapping as
+	// ValidateLoginSession while skipping the pre-rotation Redis write-back.
+	session, err := loadLoginSession(sid, model.GetUserSessionForRefresh)
 	if err != nil {
-		if errors.Is(err, model.ErrUserSessionInactive) {
-			return nil, nil, ErrLoginSessionRevoked
-		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrRefreshTokenInvalid
 		}
@@ -256,24 +265,36 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 	if session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
 		return nil, nil, ErrLoginSessionRevoked
 	}
-	userCache, err := model.GetUserCache(session.UserID)
-	if err != nil {
+	// The profile row is read once and is authoritative for the response and
+	// the auth-version/status check below. The user cache only fails the
+	// refresh when it proves the account changed; a cache miss or Redis error
+	// is healed by this same database read instead of forcing another round.
+	if userCache, err := model.GetUserCache(session.UserID); err == nil {
+		if userCache.Status != common.UserStatusEnabled || userCache.AuthVersion != session.UserAuthVersion {
+			return nil, nil, revokeChangedSecuritySession(session)
+		}
+	} else if errors.Is(err, model.ErrUserAuthCachePending) {
+		// A pending auth-version fence is a fail-closed verdict on a newer
+		// account state, never a miss.
 		return nil, nil, err
 	}
 	currentUser, err := model.GetSelfUserById(session.UserID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if userCache.Status != common.UserStatusEnabled || userCache.AuthVersion != session.UserAuthVersion ||
-		currentUser.Status != common.UserStatusEnabled || currentUser.AuthVersion != session.UserAuthVersion {
-		_, _ = model.RevokeUserSession(session.UserID, session.SID, "user_security_changed")
-		return nil, nil, ErrLoginSessionRevoked
+	if currentUser.Status != common.UserStatusEnabled || currentUser.AuthVersion != session.UserAuthVersion {
+		return nil, nil, revokeChangedSecuritySession(session)
 	}
 	nextSecret := deriveNextRefreshSecret(sid, secret)
-	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, hashRefreshSecret(secret), hashRefreshSecret(nextSecret), time.Now().Unix(), RefreshReplayWindow)
+	presentedHash := hashRefreshSecret(secret)
+	nextHash := hashRefreshSecret(nextSecret)
+	// The session loaded by GetUserSessionForRefresh already carries the
+	// lifetime the cookie needs, so this response path performs no second
+	// session read.
+	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, presentedHash, nextHash, time.Now().Unix(), RefreshReplayWindow)
 	if err != nil {
 		if errors.Is(err, model.ErrUserSessionRefreshRace) && rotated != nil &&
-			hashRefreshSecret(nextSecret) == rotated.RefreshHash {
+			nextHash == rotated.RefreshHash {
 			bundle, issueErr := issueAuthBundle(rotated, sid+"."+nextSecret, true)
 			if issueErr != nil {
 				return nil, nil, issueErr
@@ -298,6 +319,11 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 		return nil, nil, err
 	}
 	return bundle, currentUser, nil
+}
+
+func revokeChangedSecuritySession(session *model.UserSession) error {
+	_, _ = model.RevokeUserSession(session.UserID, session.SID, "user_security_changed")
+	return ErrLoginSessionRevoked
 }
 
 func RevokeByRefreshToken(rawRefreshToken, expectedSID, reason string) error {
@@ -330,12 +356,32 @@ func ListLoginSessions(userID int, currentSID string) ([]LoginSessionView, error
 }
 
 func WriteRefreshCookie(c *gin.Context, rawToken string) {
-	expiresAt := time.Now().Add(LoginSessionTTL)
+	expiresAt := refreshCookieExpiry(rawToken, 0)
+	writeRefreshCookies(c, rawToken, expiresAt)
+}
+
+// WriteRefreshCookieForBundle sets the refresh cookie using the lifetime of
+// the session that minted the token. RefreshLoginSession already loaded that
+// session, so the response path performs no session lookup or cache read.
+func WriteRefreshCookieForBundle(c *gin.Context, rawToken string, expiresAt int64) {
+	writeRefreshCookies(c, rawToken, refreshCookieExpiry(rawToken, expiresAt))
+}
+
+func refreshCookieExpiry(rawToken string, knownExpiresAt int64) time.Time {
+	now := time.Now()
+	expiresAt := now.Add(LoginSessionTTL)
+	if knownExpiresAt > now.Unix() {
+		return time.Unix(knownExpiresAt, 0)
+	}
 	if sid, _, ok := splitRefreshToken(rawToken); ok {
-		if session, err := model.GetUserSessionCached(sid); err == nil && session.ExpiresAt > time.Now().Unix() {
+		if session, err := model.GetUserSessionCached(sid); err == nil && session.ExpiresAt > now.Unix() {
 			expiresAt = time.Unix(session.ExpiresAt, 0)
 		}
 	}
+	return expiresAt
+}
+
+func writeRefreshCookies(c *gin.Context, rawToken string, expiresAt time.Time) {
 	maxAge := max(int(time.Until(expiresAt)/time.Second), 1)
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     RefreshCookieName,

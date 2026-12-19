@@ -28,14 +28,16 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { AUTH_REQUEST_TIMEOUT_MS } from '@/lib/auth-session'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { User } from '../../types'
 import { DataTableRowActions } from '../data-table-row-actions'
 import { UsersDeleteDialog } from '../users-delete-dialog'
+import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider, useUsers } from '../users-provider'
 
 const target: User = {
@@ -61,6 +63,39 @@ function mockVerification(scope: string, proofToken: string) {
             methods: [{ method: '2fa', available: true }],
             oauth_providers: [],
             password_encryption_enabled: false,
+          },
+        },
+      }
+    }
+    if (url === '/api/user/roles') {
+      // The drawer lists assignable tiers from the server role catalog.
+      return {
+        data: {
+          success: true,
+          data: {
+            roles: [
+              {
+                role: 1,
+                level: 'user',
+                key: 'common_user',
+                name: 'Common User',
+                rank: 10,
+                builtin: true,
+                assignable: true,
+              },
+              {
+                role: 90,
+                level: 'admin',
+                key: 'senior_admin',
+                name: 'Senior Admin',
+                rank: 30,
+                builtin: true,
+                assignable: true,
+              },
+            ],
+            resources: [],
+            grants: {},
+            sensitive_actions: [],
           },
         },
       }
@@ -114,6 +149,17 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset()
+})
+
+// Row actions and drawers gate on the signed-in operator's role and capability
+// matrix; these flows are driven by a Root administrator.
+beforeEach(() => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root-operator',
+    role: 100,
+  })
 })
 
 it('deleting a user sends the request only with a single-use proof for that user', async () => {
@@ -169,7 +215,7 @@ it('cancelling verification leaves the user untouched and returns to the confirm
 })
 
 it.each(['cancel', 'timeout'] as const)(
-  'never dispatches Disable after verification %s or a late proof',
+  'never dispatches Promote after verification %s or a late proof',
   async (outcome) => {
     const proof = mockVerification('admin.user.manage', 'late-manage-proof')
     let finish!: (value: typeof proof) => void
@@ -185,7 +231,7 @@ it.each(['cancel', 'timeout'] as const)(
       <DataTableRowActions row={{ original: target } as Row<User>} />
     )
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Disable' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Promote' }))
     await user.type(
       await screen.findByLabelText('Authenticator code or backup code'),
       '123456'
@@ -220,7 +266,7 @@ it.each(['cancel', 'timeout'] as const)(
   }
 )
 
-it('closes successful verification before the pending Disable request completes', async () => {
+it('closes successful verification before the pending Promote request completes', async () => {
   const proof = mockVerification('admin.user.manage', 'manage-proof')
   let finish!: (value: { data: { success: boolean } }) => void
   const management = new Promise<{ data: { success: boolean } }>((resolve) => {
@@ -236,13 +282,13 @@ it('closes successful verification before the pending Disable request completes'
   )
   await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
   await userEvent.click(
-    await screen.findByRole('menuitem', { name: 'Disable' })
+    await screen.findByRole('menuitem', { name: 'Promote' })
   )
   await completeTwoFactorVerification()
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/user/manage',
-      { id: target.id, action: 'disable' },
+      { id: target.id, action: 'promote' },
       expect.objectContaining({
         headers: { 'X-Security-Proof': 'manage-proof' },
         singleUseAuthorization: true,
@@ -259,32 +305,113 @@ it('closes successful verification before the pending Disable request completes'
   ).toHaveLength(1)
 })
 
-it('disabling a user from the row menu binds the proof to the user and action', async () => {
-  const proof = mockVerification('admin.user.manage', 'manage-proof')
-  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
-    if (url === '/api/verify') return proof
-    if (url === '/api/user/manage') return { data: { success: true } }
-    throw new Error(`Unexpected POST ${url}`)
-  })
-  renderInProvider(
-    <DataTableRowActions row={{ original: target } as Row<User>} />
+it.each([
+  { label: 'Promote', action: 'promote', role: 1 },
+  { label: 'Demote', action: 'demote', role: 10 },
+])(
+  '$label binds the proof to the user and role change',
+  async ({ label, action, role }) => {
+    const proof = mockVerification('admin.user.manage', 'manage-proof')
+    const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+      if (url === '/api/verify') return proof
+      if (url === '/api/user/manage') return { data: { success: true } }
+      throw new Error(`Unexpected POST ${url}`)
+    })
+    renderInProvider(
+      <DataTableRowActions
+        row={{ original: { ...target, role } } as Row<User>}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: label }))
+    expect(post).not.toHaveBeenCalledWith(
+      '/api/user/manage',
+      expect.anything(),
+      expect.anything()
+    )
+    await completeTwoFactorVerification()
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/user/manage',
+        { id: 2, action },
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'manage-proof' },
+          singleUseAuthorization: true,
+        })
+      )
+    )
+    expect(post).toHaveBeenCalledWith(
+      '/api/verify',
+      expect.objectContaining({
+        scope: 'admin.user.manage',
+        context: { user_id: 2, action },
+      }),
+      expect.anything()
+    )
+  }
+)
+
+it.each([
+  { status: 1, label: 'Disable', action: 'disable' },
+  { status: 2, label: 'Enable', action: 'enable' },
+])(
+  '$label changes user status without requesting verification',
+  async ({ status, label, action }) => {
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue({ data: { success: true, data: [] } })
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    renderInProvider(
+      <DataTableRowActions
+        row={{ original: { ...target, status } } as Row<User>}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: label }))
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/user/manage',
+        { id: target.id, action },
+        {}
+      )
+    )
+    expect(get).not.toHaveBeenCalledWith(
+      '/api/verify/methods',
+      expect.anything()
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  }
+)
+
+it('creating an administrator waits for a proof bound to the granted role', async () => {
+  const proof = mockVerification('admin.user.create', 'create-admin-proof')
+  const post = vi.spyOn(api, 'post').mockResolvedValue(proof)
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'operator', role: 100 })
+  renderInProvider(<UsersMutateDrawer open onOpenChange={() => undefined} />)
+  await userEvent.type(await screen.findByLabelText('Username'), 'new-admin')
+  await userEvent.type(
+    screen.getByLabelText('Password', { selector: 'input' }),
+    'Fixture-Password-123!'
   )
-  await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+  await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
   await userEvent.click(
-    await screen.findByRole('menuitem', { name: 'Disable' })
+    await screen.findByRole('option', { name: /Senior Admin$/ })
   )
-  expect(post).not.toHaveBeenCalledWith(
-    '/api/user/manage',
-    expect.anything(),
-    expect.anything()
-  )
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByLabelText('Authenticator code or backup code')
+  expect(post).not.toHaveBeenCalled()
   await completeTwoFactorVerification()
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
-      '/api/user/manage',
-      { id: 2, action: 'disable' },
+      '/api/user/',
+      expect.objectContaining({ role: 90, username: 'new-admin' }),
       expect.objectContaining({
-        headers: { 'X-Security-Proof': 'manage-proof' },
+        headers: { 'X-Security-Proof': 'create-admin-proof' },
         singleUseAuthorization: true,
       })
     )
@@ -292,8 +419,8 @@ it('disabling a user from the row menu binds the proof to the user and action', 
   expect(post).toHaveBeenCalledWith(
     '/api/verify',
     expect.objectContaining({
-      scope: 'admin.user.manage',
-      context: { user_id: 2, action: 'disable' },
+      scope: 'admin.user.create',
+      context: { role: 90 },
     }),
     expect.anything()
   )

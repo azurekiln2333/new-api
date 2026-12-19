@@ -205,7 +205,11 @@ func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
 	_, browserJWT := createAccessTokenTestSession(t, user.Id, "audit-read-session")
 
 	response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
-	require.Equal(t, http.StatusForbidden, response.Code, "an admin without AuditRead is rejected by the server")
+	require.Equal(t, http.StatusOK, response.Code, "the senior-admin preset reads audit logs by default")
+
+	grantSecurityAuditRead(t, user.Id, false)
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, "revoking AuditRead takes effect without a restart")
 
 	grantSecurityAuditRead(t, user.Id, true)
 	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs?page_size=3", browserJWT, "", "")
@@ -223,7 +227,7 @@ func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
 
 	grantSecurityAuditRead(t, user.Id, false)
 	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
-	require.Equal(t, http.StatusForbidden, response.Code, "revoking AuditRead takes effect without a restart")
+	require.Equal(t, http.StatusForbidden, response.Code, "the override is still in force after the list read")
 }
 
 func TestSecurityAuditListRejectsInvalidFilters(t *testing.T) {
@@ -494,7 +498,7 @@ func TestSecurityAuditClearIsRootOnly(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("role", common.RoleAdminUser).Error)
 	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", adminJWT, proof, "")
 	require.NotEqual(t, http.StatusOK, response.Code, "clear is root only")
-	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", errorCodeOf(t, response))
+	assert.Equal(t, "AUTH_INSUFFICIENT_PRIVILEGE", errorCodeOf(t, response))
 	var survivors int64
 	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
 	assert.EqualValues(t, 6, survivors, "a non-root operator deletes nothing")

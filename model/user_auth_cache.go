@@ -50,6 +50,7 @@ func writeUserCache(user *UserBase, includeQuota bool) error {
 		return nil
 	}
 	user.CacheSchema = userCacheSchemaVersion
+	user.Role = common.NormalizeRole(user.Role)
 	if user.AuthVersion <= 0 {
 		return fmt.Errorf("invalid user auth version")
 	}

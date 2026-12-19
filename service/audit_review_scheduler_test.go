@@ -16,7 +16,7 @@ func idleStatus(cpu float64) common.SystemStatus {
 }
 
 func TestReviewSchedulerPausesWhileCPUBusyThenResumes(t *testing.T) {
-	for _, name := range []string{"busy", "unknown", "disabled", "stale"} {
+	for _, name := range []string{"busy", "unknown", "unsampled", "stale"} {
 		t.Run(name, func(t *testing.T) {
 			ticks := make(chan time.Time, 1)
 			checks, runs := 0, 0
@@ -32,8 +32,8 @@ func TestReviewSchedulerPausesWhileCPUBusyThenResumes(t *testing.T) {
 					switch name {
 					case "unknown":
 						return common.SystemStatus{}
-					case "disabled":
-						status.SampledEnabled = false
+					case "unsampled":
+						status.CPUSampled = false
 					case "stale":
 						status.SampledAt = time.Now().Add(-time.Hour)
 					}
@@ -61,7 +61,7 @@ func TestReviewSchedulerPausesWhileCPUBusyThenResumes(t *testing.T) {
 }
 
 func TestReviewSchedulerCancelsActiveWorkerWhenGateCloses(t *testing.T) {
-	for _, name := range []string{"busy", "unknown", "disabled", "stale"} {
+	for _, name := range []string{"busy", "unknown", "unsampled", "stale"} {
 		t.Run(name, func(t *testing.T) {
 			ticks := make(chan time.Time, 1)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -79,8 +79,8 @@ func TestReviewSchedulerCancelsActiveWorkerWhenGateCloses(t *testing.T) {
 							status.CPUUsage = 95
 						case "unknown":
 							return common.SystemStatus{}
-						case "disabled":
-							status.SampledEnabled = false
+						case "unsampled":
+							status.CPUSampled = false
 						case "stale":
 							status.SampledAt = time.Now().Add(-time.Hour)
 						}

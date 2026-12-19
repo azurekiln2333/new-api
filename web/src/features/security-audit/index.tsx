@@ -30,7 +30,6 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getAuditOverview, getAuditSummary } from './api'
@@ -78,14 +77,11 @@ export function SecurityAuditPage(
   const { onSearchChange } = props
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
-  const canRead =
-    !!user &&
-    user.role >= ROLE.ADMIN &&
-    hasPermission(
-      user,
-      ADMIN_PERMISSION_RESOURCES.AUDIT,
-      ADMIN_PERMISSION_ACTIONS.READ
-    )
+  const canRead = hasPermission(
+    user,
+    ADMIN_PERMISSION_RESOURCES.AUDIT,
+    ADMIN_PERMISSION_ACTIONS.READ
+  )
   const [localTab, setLocalTab] = useState<AuditTab>(DEFAULT_TAB)
   const [localDetailId, setLocalDetailId] = useState<string | null>(null)
   const [localSessionId, setLocalSessionId] = useState<string>()

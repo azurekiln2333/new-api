@@ -125,13 +125,19 @@ func setupSecurityEnrollmentTest(t *testing.T) (*model.User, service.AuthIdentit
 }
 
 func securityEnrollmentRequest(method, path, body, proof string, identity service.AuthIdentity, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	return securityEnrollmentRequestAsRole(method, path, body, proof, identity, common.RoleCommonUser, handler)
+}
+
+// securityEnrollmentRequestAsRole runs a handler with the given system role so
+// Root-only option writes can be exercised without a live router.
+func securityEnrollmentRequestAsRole(method, path, body, proof string, identity service.AuthIdentity, role int, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(response)
 	c.Request = httptest.NewRequest(method, path, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Request.Header.Set("X-Security-Proof", proof)
 	c.Set("id", identity.UserID)
-	c.Set("role", common.RoleCommonUser)
+	c.Set("role", role)
 	c.Set("session_id", identity.SessionID)
 	c.Set("auth_version", identity.UserAuthVersion)
 	c.Set("session_version", identity.SessionVersion)
@@ -716,6 +722,52 @@ func TestSecurityEnrollmentMethodPolicy(t *testing.T) {
 	}
 }
 
+func TestSecurityEnrollmentRecentVerification(t *testing.T) {
+	t.Setenv("SECURITY_VERIFICATION_WINDOW_SECONDS", "600")
+	user, identity := setupSecurityEnrollmentTest(t)
+	const next = `{"method":"session","scope":"passkey.register"}`
+	verify := func(actor service.AuthIdentity, payload string) securityEnrollmentResponse {
+		recorder := securityEnrollmentRequest("POST", "/api/verify", payload, "", actor, UniversalVerify)
+		var body securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+		return body
+	}
+	require.False(t, verify(identity, next).Success)
+	require.False(t, verify(identity, `{"method":"password","scope":"2fa.setup","password":"wrong"}`).Success)
+	require.False(t, verify(identity, next).Success)
+	start := time.Now()
+	require.True(t, verify(identity, `{"method":"password","scope":"2fa.setup","password":"enrollment-password"}`).Success)
+	other, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "separate")
+	require.NoError(t, err)
+	otherIdentity, err := service.ParseAccessToken(other.AccessToken)
+	require.NoError(t, err)
+	assert.False(t, verify(otherIdentity, next).Success)
+	methods := securityEnrollmentRequest("GET", "/api/verify/methods?scope=passkey.register", "", "", identity, GetVerificationMethods)
+	require.Contains(t, methods.Body.String(), `"method":"session"`)
+	body := verify(identity, next)
+	require.True(t, body.Success, body.Message)
+	var proof service.SecurityProof
+	require.NoError(t, common.Unmarshal(body.Data, &proof))
+	require.Equal(t, "session", proof.Method)
+	_, err = service.ConsumeOperationProof(proof.ProofToken, identity, service.VerificationOperation{Scope: "2fa.setup"})
+	require.ErrorIs(t, err, service.ErrProofScope)
+	op := service.VerificationOperation{Scope: "passkey.register"}
+	auth, err := service.ConsumeOperationProof(proof.ProofToken, identity, op)
+	require.NoError(t, err)
+	assert.Equal(t, "password", auth.Method)
+	_, err = service.ConsumeOperationProof(proof.ProofToken, identity, op)
+	assert.ErrorIs(t, err, service.ErrProofConsumed)
+	var windows []model.AuthFlow
+	require.NoError(t, model.DB.Where("purpose = ?", "recent_verification").Find(&windows).Error)
+	require.Len(t, windows, 1, "issuing a new operation proof must not extend the window")
+	assert.WithinRange(t, windows[0].ExpiresAt, start.Add(599*time.Second), time.Now().Add(601*time.Second))
+	t.Setenv("SECURITY_VERIFICATION_WINDOW_SECONDS", "0")
+	assert.False(t, verify(identity, next).Success)
+	t.Setenv("SECURITY_VERIFICATION_WINDOW_SECONDS", "600")
+	require.NoError(t, model.DB.Model(&windows[0]).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	assert.False(t, verify(identity, next).Success)
+}
+
 func TestSecurityEnrollmentPasswordProofIsBoundToSessionAndAction(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
 	response := securityEnrollmentRequest("POST", "/api/verify", `{"method":"password","scope":"2fa.setup","password":"wrong"}`, "", identity, UniversalVerify)
@@ -804,7 +856,7 @@ func TestSecurityEnrollmentOperationContext(t *testing.T) {
 		{"admin binding neither", "admin.user.binding.clear", `{"user_id":7}`, service.ErrVerificationContextInvalid},
 		{"admin create administrator", "admin.user.create", `{"role":10}`, nil},
 		{"admin create common user", "admin.user.create", `{"role":1}`, service.ErrVerificationContextInvalid},
-		{"admin create unknown role", "admin.user.create", `{"role":50}`, service.ErrVerificationContextInvalid},
+		{"admin create unknown role", "admin.user.create", `{"role":200}`, service.ErrVerificationContextInvalid},
 		{"unknown scope", "user.email.change", `{}`, service.ErrProofScope},
 	} {
 		t.Run(test.name, func(t *testing.T) {

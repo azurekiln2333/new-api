@@ -22,8 +22,10 @@ env:
   CI_PUSH_BASE: ${{ github.event.before }}
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Only PRs share a queue. The image workflow calls CI under its own run ID.
+  group: ci-${{ github.event_name == 'pull_request' && 'pull-requests' || github.run_id }}
+  cancel-in-progress: false
+  queue: max
 
 # Checkout the event commit in every job. A PR merge ref can disappear while
 # queued runs start, and a base branch can advance after the merge event.
@@ -553,6 +555,54 @@ jobs:
 
       # These packages use process-wide fixtures. Keep them sequential against
       # the isolated service databases, and require configured external engines.
+      - name: Verify managed proxy stores on real SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required proxy MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required proxy PostgreSQL fixture DSN is missing}"
+          # The suite explicitly visits sqlite/mysql/postgres and records each
+          # server version. Configured connection failures are fatal, not skips.
+          go test -p 1 -count=1 -v ./model -run '^TestProxyStoreDatabaseMatrix$'
+
+      - name: Verify managed proxy imports on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required proxy import MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required proxy import PostgreSQL fixture DSN is missing}"
+          EVIDENCE_DIR="$RUNNER_TEMP/proxy-service-matrix"
+          mkdir -p "$EVIDENCE_DIR"
+          git rev-parse HEAD > "$EVIDENCE_DIR/source-sha.txt"
+          for DIALECT in sqlite mysql postgres; do
+            TEST_TASK_DB_DIALECT="$DIALECT" go test -p 1 -count=1 -json ./service -run '^TestManagedProxy' 2>&1 | tee "$EVIDENCE_DIR/$DIALECT.jsonl"
+          done
+          python3 - "$EVIDENCE_DIR" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          required = {
+              "TestManagedProxyClashImportRetainsNodesGroupsAndExactReimport",
+              "TestManagedProxyClashImportRollsBackTheWholeSourceOnStorageFailure",
+          }
+          for dialect in ("sqlite", "mysql", "postgres"):
+              records = [json.loads(line) for line in (root / f"{dialect}.jsonl").read_text().splitlines() if line.startswith("{")]
+              passed = {row.get("Test") for row in records if row.get("Action") == "pass"}
+              failed = [row for row in records if row.get("Action") in ("skip", "fail")]
+              if required - passed or failed:
+                  raise SystemExit(f"{dialect}: required import cases missing, skipped or failed: {sorted(required - passed)}")
+          PY
+
+      - name: Upload managed proxy import matrix evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proxy-service-matrix-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-service-matrix/
+          if-no-files-found: warn
+
       - name: Verify database contracts, channel settings and relay policies
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
         env:
@@ -820,7 +870,7 @@ jobs:
           mkdir -p "$OUTPUT_DIR"
           for DIALECT in sqlite mysql postgres; do
             LOG_FILE="$OUTPUT_DIR/$DIALECT.jsonl"
-            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^(TestCPA|TestPublicKeyUsageLookup)' 2>&1 | tee "$LOG_FILE"
+            TEST_CPA_DIALECT="$DIALECT" go test -race -json -p 1 -count=1 ./router -run '^(TestCPA|TestPublicKeyUsageLookup|TestR90VerifyRoleBranchesThroughRouter$)' 2>&1 | tee "$LOG_FILE"
           done
           python3 - "$OUTPUT_DIR" "$GITHUB_SHA" <<'PY'
           import collections
@@ -850,8 +900,8 @@ jobs:
               "TestCPAClientWaitsForAConcurrentCredentialUsageLease",
               "TestCPACacheRejectsStaleSharedResultsAndHonoursTTL",
               "TestCPASourcesMultiSourceAndDraftProbe",
-              "TestCPACredentialServerImportEncryptsExactFilesAndConsumesOneProof",
-              "TestCPACredentialServerImportRequiresExactFreshBrowserProof",
+              "TestCPACredentialServerImportEncryptsExactFilesWithRootSession",
+              "TestCPACredentialServerImportRequiresRootSessionAndCurrentRevision",
               "TestCPACredentialServerImportPreflightsEverySelectedFile",
               "TestCPACredentialServerImportPreservesSafePartialResults",
               "TestCPACredentialServerImportStopsAfterManagementRefusalOrUnknownSend",
@@ -874,6 +924,9 @@ jobs:
               "TestPublicKeyUsageLookupRejectsIncompleteRedisQuotaWithoutInventingZero/CacheMAC",
               "TestPublicKeyUsageLookupBoundsSlowBodyAtRealHTTPRoute",
               "TestPublicKeyUsageLookupCancelsBeforeReadingAndRejectsURLCredentials",
+              "TestR90VerifyRoleBranchesThroughRouter",
+              "TestR90VerifyRoleBranchesThroughRouter/redis=false",
+              "TestR90VerifyRoleBranchesThroughRouter/redis=true",
           }
           report = {"source_sha": source_sha, "scope": "CPA security, cross-node dispatch, cache, protocol and public Key usage contracts with race detection", "passed": {}}
           for dialect in ("sqlite", "mysql", "postgres"):
@@ -1427,6 +1480,50 @@ jobs:
           for CHANNEL_TEST_DSN in "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelAllocations|TestMultiKeyThreeRowModelScopeEditUsesFreshRevisions|TestManagedKeyAllocation)'
           done
+
+      - name: Verify managed proxy option alias cleanup on SQLite, MySQL and PostgreSQL
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' }}
+        shell: bash
+        run: |
+          : "${TEST_MYSQL_DSN:?Required managed proxy alias MySQL fixture DSN is missing}"
+          : "${TEST_POSTGRES_DSN:?Required managed proxy alias PostgreSQL fixture DSN is missing}"
+          OUTPUT_DIR="$RUNNER_TEMP/proxy-option-alias-tests"
+          mkdir -p "$OUTPUT_DIR"
+          git rev-parse HEAD > "$OUTPUT_DIR/source-sha.txt"
+          STATUS=0
+          for DIALECT in sqlite mysql postgres; do
+            set +e
+            TEST_SECURITY_DIALECT="$DIALECT" go test -json -p 1 -count=1 ./controller -run '^TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings$' 2>&1 | tee "$OUTPUT_DIR/$DIALECT.jsonl"
+            COMMAND_STATUS=("${PIPESTATUS[@]}")
+            set -e
+            if [ "${COMMAND_STATUS[0]}" -ne 0 ] || [ "${COMMAND_STATUS[1]}" -ne 0 ]; then
+              STATUS=1
+            fi
+          done
+          python3 - "$OUTPUT_DIR" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          required = "TestManagedProxyMihomoRestoredAliasesNeverHydrateOrAppearInOrdinarySettings"
+          for dialect in ("sqlite", "mysql", "postgres"):
+              records = [json.loads(line) for line in (root / f"{dialect}.jsonl").read_text().splitlines() if line.startswith("{")]
+              passed = [row for row in records if row.get("Action") == "pass" and row.get("Test") == required]
+              failed = [row for row in records if row.get("Action") in ("skip", "fail")]
+              if len(passed) != 1 or failed:
+                  raise SystemExit(f"{dialect}: alias test missing, skipped or failed; pass_count={len(passed)} failures={failed}")
+          (root / "required-branches.json").write_text(json.dumps({"source_sha": (root / "source-sha.txt").read_text().strip(), "required": required, "dialects": ["sqlite", "mysql", "postgres"]}, indent=2) + "\n")
+          PY
+          exit "$STATUS"
+
+      - name: Upload managed proxy option alias evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: proxy-option-alias-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/proxy-option-alias-tests/
+          if-no-files-found: error
 
       - name: Verify channel priority transactions and local routing on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller') || contains(needs.scope.outputs.db_packages, './model'))) }}
@@ -2438,12 +2535,16 @@ jobs:
           path: ${{ runner.temp }}/frontend-format/
           if-no-files-found: ignore
 
-  e2e_web:
-    name: End-to-end (Playwright)
+  e2e_web_shards:
+    name: Playwright shard ${{ matrix.shard }}/2
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     needs: scope
     if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_e2e_web == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CI_DIFF_BASE: ${{ needs.scope.outputs.diff_base }}
       E2E_BASE_URL: http://127.0.0.1:3000
@@ -2514,6 +2615,7 @@ jobs:
         run: bun install
 
       - name: Upload E2E dependency lockfile
+        if: matrix.shard == 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: e2e-dependency-lock-${{ github.sha }}
@@ -2613,20 +2715,20 @@ jobs:
           fi
 
       - name: Run subscription codes real-browser acceptance
-        if: ${{ !cancelled() && steps.e2e_typecheck.outcome == 'success' && steps.homepage_browser_smoke.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.e2e_typecheck.outcome == 'success' && steps.homepage_browser_smoke.outcome == 'success' }}
         working-directory: e2e/web
         run: bun run test tests/subscription-codes.spec.ts
 
       - name: Run Playwright smoke suite
         if: ${{ !cancelled() && steps.e2e_typecheck.outcome == 'success' && steps.homepage_browser_smoke.outcome == 'success' }}
         working-directory: e2e/web
-        run: bun run test
+        run: bun run test --shard=${{ matrix.shard }}/2
 
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-report-${{ github.sha }}
+          name: playwright-report-${{ github.sha }}-${{ matrix.shard }}
           path: |
             e2e/web/playwright-report/
             e2e/web/test-results/
@@ -2634,6 +2736,18 @@ jobs:
             ${{ runner.temp }}/homepage-candidate/
             ${{ runner.temp }}/homepage-candidate-server.log
           if-no-files-found: warn
+
+  e2e_web:
+    name: End-to-end (Playwright)
+    needs: [scope, e2e_web_shards]
+    if: ${{ always() && !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) && (needs.scope.result == 'failure' || needs.scope.outputs.run_e2e_web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both Playwright shards to succeed
+        run: |
+          test '${{ needs.scope.result }}' = success
+          test '${{ needs.e2e_web_shards.result }}' = success
 
   backend_reused:
     name: Backend vet, build, and test (reused)

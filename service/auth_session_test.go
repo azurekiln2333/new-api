@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -413,6 +415,38 @@ func TestSigningKeyStaleReporterCannotRenewWithReadableAuthorityStore(t *testing
 	require.NoError(t, err, "a successful persisted heartbeat restores the session")
 }
 
+func TestSigningKeyHeartbeatLogNamesCauseWithoutDriverText(t *testing.T) {
+	useTestSessionSecret(t)
+	setupAuthSessionTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	reportSystemInstanceWithLog()
+
+	var logBuffer bytes.Buffer
+	common.LogWriterMu.Lock()
+	previousErrorWriter := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = &logBuffer
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previousErrorWriter
+		common.LogWriterMu.Unlock()
+	})
+
+	const callback = "test:d8-heartbeat-log-driver-text"
+	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_instances" {
+			tx.AddError(errors.New("INSERT INTO system_instances bound secret-123"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Create().Remove(callback)) })
+	reportSystemInstanceWithLog()
+	reportSystemInstanceWithLog()
+	line := logBuffer.String()
+	assert.Contains(t, line, "database_error", "the warning names the failing branch")
+	assert.NotContains(t, line, "INSERT", "the warning never echoes SQL or bound values")
+	assert.NotContains(t, line, "secret-123")
+}
+
 func TestCreateLoginSessionDefaultUnlimitedSkipsActiveCount(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
@@ -809,6 +843,67 @@ func TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestRefreshLoginSessionHotPathAndCookieLifetime(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "refresh-hot-path")
+	require.NoError(t, err)
+
+	// The refresh path answers from the session itself without renewing the
+	// signing-key authority head; only the background renewer does that.
+	const callback = "test:refresh-hot-path-no-lease-renewal"
+	require.NoError(t, model.DB.Callback().Update().Register(callback, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "session_signing_key_epochs" {
+			tx.AddError(errors.New("refresh path must not renew the signing-key head"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Update().Remove(callback)) })
+
+	refreshed, _, err := RefreshLoginSession(bundle.RefreshToken, bundle.Session.SID, "127.0.0.2", "refresh-hot-path-2")
+	require.NoError(t, err)
+	stored, err := model.GetUserSessionBySID(bundle.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, stored.ExpiresAt, refreshed.Session.ExpiresAt, "refresh must rotate the secret without shortening the session lifetime")
+	assert.Equal(t, "127.0.0.2", refreshed.Session.IP)
+	assert.Equal(t, "refresh-hot-path-2", refreshed.Session.UserAgent)
+}
+
+func TestWriteRefreshCookieForBundleAvoidsSessionLookup(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "cookie-expiry")
+	require.NoError(t, err)
+
+	const callback = "test:refresh-cookie-no-session-query"
+	require.NoError(t, model.DB.Callback().Query().Register(callback, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "user_sessions" {
+			tx.AddError(errors.New("cookie write must reuse the refreshed session lifetime"))
+		}
+	}))
+	t.Cleanup(func() { assert.NoError(t, model.DB.Callback().Query().Remove(callback)) })
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	WriteRefreshCookieForBundle(c, bundle.RefreshToken, bundle.Session.ExpiresAt)
+	cookies := recorder.Result().Cookies()
+	var refresh, hint *http.Cookie
+	for _, cookie := range cookies {
+		switch cookie.Name {
+		case RefreshCookieName:
+			refresh = cookie
+		case SessionHintCookieName:
+			hint = cookie
+		}
+	}
+	require.NotNil(t, refresh)
+	require.NotNil(t, hint)
+	assert.Equal(t, RefreshCookieName, refresh.Name)
+	assert.Equal(t, bundle.Session.ExpiresAt, refresh.Expires.Unix())
+	assert.Equal(t, bundle.Session.ExpiresAt, hint.Expires.Unix())
+	assert.Positive(t, refresh.MaxAge)
 }
 
 func TestUserAuthVersionInvalidatesExistingSession(t *testing.T) {

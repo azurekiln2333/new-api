@@ -64,7 +64,7 @@ export function ChannelPriorityDropHint(props: {
       className={cn(
         'text-popover-foreground p-3',
         props.container.dataset.priorityView !== 'table' &&
-          'bg-popover rounded-xl border shadow-xl'
+          'bg-popover rounded-xl border shadow-none'
       )}
     >
       <Badge

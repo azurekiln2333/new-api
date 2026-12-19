@@ -167,6 +167,7 @@ async function submitRootVerification(page: Page, title: string) {
   await expect(dialog).toBeVisible()
   const passwordPanel = dialog.getByRole('tabpanel', { name: 'Password', exact: true })
   await passwordPanel.getByLabel('Password', { exact: true }).fill(rootPassword)
+  await expect(dialog.getByRole('button', { name: 'Verify', exact: true })).toBeEnabled()
   await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
   await expect(dialog).toHaveCount(0)
 }
@@ -327,6 +328,12 @@ test.describe('security audit console', () => {
     const before = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
     const original = before.data!.retention_days
     const target = original === 14 ? 21 : 14
+    const proofs: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname !== `${BASE}/settings/retention`) return
+      const proof = request.headers()['x-security-proof']
+      if (proof) proofs.push(proof)
+    })
 
     try {
       await openAuditPage(page)
@@ -339,8 +346,22 @@ test.describe('security audit console', () => {
           new URL(response.url()).pathname === `${BASE}/settings/retention` &&
           response.request().method() === 'PUT'
       )
+      const verificationResponse = page.waitForResponse((response) => {
+        const request = response.request()
+        return (
+          new URL(request.url()).pathname === '/api/verify' &&
+          request.method() === 'POST'
+        )
+      })
       await page.getByRole('button', { name: 'Save retention', exact: true }).click()
       await submitRootVerification(page, 'Change audit retention')
+      const verification = await verificationResponse
+      const verificationBody = (await verification.json()) as {
+        success?: boolean
+        data?: { method?: string }
+      }
+      expect(verificationBody.success).toBe(true)
+      expect(verificationBody.data?.method).toBe('password')
       const response = await saved
       expect(response.ok()).toBe(true)
       expect(JSON.parse(response.request().postData() ?? '{}')).toEqual({
@@ -348,6 +369,8 @@ test.describe('security audit console', () => {
       })
       expect(response.request().headers()['x-security-proof']).toBeTruthy()
       await expect(page.getByText('Retention updated')).toBeVisible()
+      expect(proofs).toHaveLength(1)
+      expect(proofs[0]).not.toBe('')
 
       await page.reload()
       await page.getByRole('tab', { name: 'Settings', exact: true }).click()
@@ -363,14 +386,40 @@ test.describe('security audit console', () => {
       await page
         .getByRole('spinbutton', { name: 'Retention days' })
         .fill(String(original))
+      const restored = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `${BASE}/settings/retention` &&
+          response.request().method() === 'PUT'
+      )
+      const restoredVerification = page.waitForResponse((response) => {
+        const request = response.request()
+        return (
+          new URL(request.url()).pathname === '/api/verify' &&
+          request.method() === 'POST'
+        )
+      })
       await page.getByRole('button', { name: 'Save retention', exact: true }).click()
-      await submitRootVerification(page, 'Change audit retention')
+      await expect(
+        page.getByRole('dialog', { name: 'Change audit retention', exact: true })
+      ).toHaveCount(0)
+      const restoredVerificationResponse = await restoredVerification
+      const restoredVerificationBody = (await restoredVerificationResponse.json()) as {
+        success?: boolean
+        data?: { method?: string }
+      }
+      expect(restoredVerificationBody.success).toBe(true)
+      expect(restoredVerificationBody.data?.method).toBe('session')
+      expect((await restored).ok()).toBe(true)
       await expect
         .poll(async () => {
           const restored = await apiRequest<AuditSettings>(page, `${BASE}/settings`)
           return restored.data?.retention_days
         })
         .toBe(original)
+      expect(proofs).toHaveLength(2)
+      expect(proofs[0]).not.toBe('')
+      expect(proofs[1]).not.toBe('')
+      expect(proofs[1]).not.toBe(proofs[0])
     }
   })
 

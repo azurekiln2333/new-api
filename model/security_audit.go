@@ -354,7 +354,7 @@ const (
 // NewSecurityAuditViewerRole clamps a viewer role to the two projections this
 // API serves, so an unexpected value can never widen visibility.
 func NewSecurityAuditViewerRole(role int) securityAuditViewerRole {
-	if role >= common.RoleRootUser {
+	if common.NormalizeRole(role) >= common.RoleRootUser {
 		return securityAuditViewerRoleRoot
 	}
 	return securityAuditViewerRoleAdmin
@@ -367,7 +367,7 @@ func securityAuditApplyViewer(query *gorm.DB, viewer securityAuditViewerRole) *g
 	if viewer == securityAuditViewerRoleRoot {
 		return query
 	}
-	return query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+	return query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 }
 
 // securityAuditProjectOther strips the privileged metadata a non-root viewer
@@ -1277,14 +1277,19 @@ func GetSecurityAuditSummary(ctx context.Context, viewerRole int) (SecurityAudit
 	if LOG_DB == nil {
 		return summary, errors.New("log database unavailable")
 	}
-	if err := securityAuditApplyViewer(SecurityAuditExcludeInternal(LOG_DB.WithContext(ctx).Model(&AuditLog{})), NewSecurityAuditViewerRole(viewerRole)).
-		Count(&summary.Total).Error; err != nil {
-		return summary, err
+	// Both counts read the same authorized scan, so one aggregate row carries
+	// them instead of scanning the audit table twice. The threshold binds as a
+	// Go value and the 24h window uses the same inclusive boundary as before.
+	var counts struct {
+		Total   int64
+		Last24h int64
 	}
 	if err := securityAuditApplyViewer(SecurityAuditExcludeInternal(LOG_DB.WithContext(ctx).Model(&AuditLog{})), NewSecurityAuditViewerRole(viewerRole)).
-		Where("created_at >= ?", common.GetTimestamp()-86400).Count(&summary.Last24h).Error; err != nil {
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS last24h", common.GetTimestamp()-86400).
+		Scan(&counts).Error; err != nil {
 		return summary, err
 	}
+	summary.Total, summary.Last24h = counts.Total, counts.Last24h
 	summary.Chain = GetSecurityAuditChainState(ctx)
 	return summary, nil
 }

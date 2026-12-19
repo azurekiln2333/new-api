@@ -132,11 +132,16 @@ func TestReviewGatePausesOnHighOrUnknownCPU(t *testing.T) {
 	assert.True(t, decision.Run)
 	assert.Equal(t, ReviewGateAllowed, decision.Reason)
 
-	// No sample, a disabled monitor, and a stale sample all pause the worker.
+	// No sample, an unsampled CPU, and a stale sample all pause the worker. A
+	// fresh real reading keeps gating the worker even when overload protection
+	// (monitor_enabled) is off, because collection is decoupled from it.
 	assert.Equal(t, ReviewGateCPUUnknown, CheckReviewGate(common.SystemStatus{}, config).Reason)
-	disabled := valid
-	disabled.SampledEnabled = false
-	assert.False(t, CheckReviewGate(disabled, config).Run)
+	unsampled := valid
+	unsampled.CPUSampled = false
+	assert.False(t, CheckReviewGate(unsampled, config).Run)
+	overloadOff := idle
+	overloadOff.SampledEnabled = false
+	assert.True(t, CheckReviewGate(overloadOff, config).Run)
 	stale := idle
 	stale.SampledAt = now.Add(-2 * time.Minute)
 	assert.Equal(t, ReviewGateCPUUnknown, CheckReviewGate(stale, config).Reason)

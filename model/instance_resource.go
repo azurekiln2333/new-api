@@ -172,7 +172,11 @@ func BuildInstanceResourceSummary(instances []*SystemInstance, bindings []ApiInf
 		switch {
 		case summary.Stale:
 			summary.Status = InstanceStatusStale
-		case monitoringDisabled:
+		case monitoringDisabled && summary.Resources.CPUPercent == nil && summary.Resources.MemoryPercent == nil:
+			// Legacy disabled payloads wrote no CPU/memory reading; keep the
+			// disabled verdict. When overload protection is off the node still
+			// samples CPU and memory, so a disabled monitor with real values is
+			// reported healthy alongside the monitoring state.
 			summary.Status = InstanceStatusDisabled
 			summary.Disabled = true
 		case summary.Resources.CPUPercent != nil ||

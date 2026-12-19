@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -117,10 +118,10 @@ func TestPrepareSafeClientError(t *testing.T) {
 
 	timeout := types.NewErrorWithStatusCode(errors.New("private timeout details"), types.ErrorCodeUpstreamFirstByteTimeout, http.StatusGatewayTimeout)
 	assert.Equal(t, "Timed out waiting for the first upstream response body byte. (request id: ws-request)",
-		prepareSafeClientError(timeout, i18n.LangEn, "ws-request").Error())
+		prepareSafeClientError(nil, timeout, i18n.LangEn, "ws-request").Error())
 	timeout.StatusCode = http.StatusTooManyRequests
 	assert.Equal(t, "Timed out waiting for the first upstream response body byte. (request id: ws-request)",
-		prepareSafeClientError(timeout, i18n.LangEn, "ws-request").Error(), "status mapping keeps the known timeout category")
+		prepareSafeClientError(nil, timeout, i18n.LangEn, "ws-request").Error(), "status mapping keeps the known timeout category")
 }
 
 func TestSanitizeUpstreamErrorEvent(t *testing.T) {
@@ -620,5 +621,70 @@ func withDebugEnabled(t *testing.T, enabled bool) {
 	common.DebugEnabled = enabled
 	t.Cleanup(func() {
 		common.DebugEnabled = oldDebug
+	})
+}
+
+func TestUpstreamErrorCustomRuleProjectionRetryAndAutoDisable(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousSnapshot := model.CurrentRequestPolicy()
+	t.Cleanup(func() { model.ReplaceRequestPolicySnapshot(previousSnapshot) })
+	previousAutoDisable := common.AutomaticDisableChannelEnabled
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previousAutoDisable })
+	common.AutomaticDisableChannelEnabled = true
+
+	const ruleMessage = "The conversation reached 100 rounds. Start a new chat or compact the context."
+	rules := `[{"id":"round-limit","name":"Turn limit","enabled":true,"match_status_codes":"400","match_type":"contains","match_pattern":"reached 100 model turns","channel_ids":[89],"response_status":429,"response_code":"conversation_turn_limit","response_message":"` + ruleMessage + `","skip_retry":true,"skip_auto_disable":true}]`
+	options := map[string]string{
+		model.UpstreamErrorCustomRulesOption: rules,
+		model.RelayApiEnabledOption:          "true",
+	}
+	for key, value := range previousSnapshot.Options {
+		if _, exists := options[key]; !exists {
+			options[key] = value
+		}
+	}
+	snapshot, err := model.BuildRequestPolicy(options)
+	require.NoError(t, err)
+	model.ReplaceRequestPolicySnapshot(snapshot)
+
+	newError := func(channelID int) (*gin.Context, *types.NewAPIError) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("Accept-Language", "en")
+		c.Set(common.RequestIdKey, "custom-rule-request")
+		common.SetContextKey(c, constant.ContextKeyChannelId, channelID)
+		body := `{"error":{"message":"This conversation has reached 100 model turns, start a new one.","type":"invalid_request_error","code":"context_length_exceeded"}}`
+		apiErr := RelayErrorHandler(c.Request.Context(), &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, false)
+		require.NotNil(t, apiErr)
+		types.ErrOptionWithNoRecordErrorLog()(apiErr)
+		return c, apiErr
+	}
+
+	t.Run("matching channel projects the custom response", func(t *testing.T) {
+		c, apiErr := newError(89)
+		projected := PrepareSafeClientError(c, apiErr)
+		require.NotNil(t, projected)
+		wire := projected.ToOpenAIError()
+		assert.Equal(t, http.StatusTooManyRequests, projected.StatusCode)
+		assert.Equal(t, "conversation_turn_limit", wire.Code)
+		assert.Equal(t, "upstream_error", wire.Type)
+		assert.Equal(t, ruleMessage+" (request id: custom-rule-request)", wire.Message)
+		assert.True(t, types.IsSkipRetryError(projected))
+		assert.Equal(t, "stop", DecideRelayRetry(c, apiErr, 3).Action, "skip_retry stops the retry policy")
+		assert.Equal(t, "custom_rule_skip_retry", DecideRelayRetry(c, apiErr, 3).Reason)
+		assert.False(t, ShouldDisableChannel(apiErr), "skip_auto_disable keeps the channel healthy")
+	})
+
+	t.Run("other channel keeps the default projection", func(t *testing.T) {
+		c, apiErr := newError(7)
+		projected := PrepareSafeClientError(c, apiErr)
+		wire := projected.ToOpenAIError()
+		assert.NotEqual(t, "conversation_turn_limit", wire.Code)
+		assert.NotContains(t, wire.Message, ruleMessage)
+		assert.False(t, types.IsSkipRetryError(projected))
+		assert.Nil(t, MatchedUpstreamErrorCustomRule(c, apiErr))
 	})
 }

@@ -39,10 +39,12 @@ import (
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"golang.org/x/image/webp"
+	"gorm.io/gorm"
 )
 
 // stagePlugin runs every stage as its instance config says: throw, allocate
@@ -76,6 +78,44 @@ var optionalPlugin = strings.Replace(stagePlugin, `key: "rp-stages", name: "Stag
 // egressPlugin exports egress alone.
 const egressPlugin = `export const meta = {apiVersion: 1, key: "rp-egress", name: "Egress", version: "1.0.0", author: {name: "Test"}};
 export function egress() { return {action: "continue"}; }`
+
+// The two plugins below are the request-filter key, whose configSchema carries
+// the review fields. A hook busy until the engine stops it fails as class
+// "timeout", exactly as a filter whose own scan or review overruns does, so
+// the host's release policy can be tested without waiting for the real one.
+const filterTimeoutMeta = `export const meta = {apiVersion: 1, key: "request-filter", name: "Filter", version: "1.0.0", author: {name: "Test"},`
+const filterTimeoutSchema = `configSchema: {type: "object", properties: {
+  keywords: {type: "string", format: "keywords", title: "Keywords", default: ""},
+  reviewEnabled: {type: "boolean", title: "Review", default: false},
+  reviewModel: {type: "string", title: "Model", default: "deepseek-v4.1-flash"},
+  reviewFailurePolicy: {type: "string", title: "Failure", enum: ["reject", "allow"], default: "reject"}}}};`
+
+// filterTimeoutPlugin spins until the engine's call timeout interrupts it.
+const filterTimeoutPlugin = filterTimeoutMeta + filterTimeoutSchema + `
+export function ingress() { for (;;) {} }`
+
+// optionalTimeoutPlugin declares meta.optional, so the host skips it instead.
+var optionalTimeoutPlugin = strings.Replace(filterTimeoutPlugin, `version: "1.0.0",`, `version: "1.0.0", optional: true,`, 1)
+
+// setupFilterTimeoutPlugin registers the filter stub with a short call
+// timeout and the given list, so a timeout is reached in milliseconds.
+func setupFilterTimeoutPlugin(t *testing.T, instances string) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(filterTimeoutPlugin, jsplugin.Options{Timeout: 20 * time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, instances)
+}
+
+func setupOptionalFilterTimeoutPlugin(t *testing.T, instances string) {
+	t.Helper()
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(optionalTimeoutPlugin, jsplugin.Options{Timeout: 20 * time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+	setInstances(t, instances)
+}
 
 func setupPlugins(t *testing.T, instances string) {
 	t.Helper()
@@ -126,19 +166,33 @@ func stepOf(t *testing.T, steps []relaycommon.RequestPluginStep, instance, stage
 	return relaycommon.RequestPluginStep{}
 }
 
-// Host companions reference the additive review API and therefore travel with
-// its implementation after the baseline-compatible Group A/B/C reds.
+func newReviewToken(t *testing.T, key string) *model.Token {
+	t.Helper()
+	previous := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	model.DB = db
+	t.Cleanup(func() { model.DB = previous; assert.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.User{}))
+	owner := &model.User{Username: "review-owner", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default"}
+	require.NoError(t, db.Create(owner).Error)
+	token := &model.Token{UserId: owner.Id, Key: key, Name: "review", RemainQuota: 100}
+	require.NoError(t, db.Create(token).Error)
+	return token
+}
+
 func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
-	t.Setenv("CRYPTO_SECRET", "review-cache-fixture-stable")
 	previousRedis := common.RedisEnabled
 	common.RedisEnabled = false
 	previousRelay := reviewRelay.Load()
 	t.Cleanup(func() { common.RedisEnabled = previousRedis; reviewRelay.Store(previousRelay) })
-	secret, err := common.SealSecret([]byte("SyntheticReviewCacheCredential1234567890"), request_plugin_setting.ReviewSecretPurpose("cache-review"))
-	require.NoError(t, err)
-	instance := request_plugin_setting.Instance{ID: "cache-review", Plugin: "request-filter", Enabled: true}
+	token := newReviewToken(t, "SyntheticReviewCacheCredential1234567890")
+	instance := request_plugin_setting.Instance{ID: "cache-review", Plugin: "request-filter", ReviewOwnerID: token.UserId, Enabled: true}
 	makePlan := func(policy string) *Plan {
-		encoded, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "cache-model", "reviewFailurePolicy": policy, request_plugin_setting.ReviewSecretField: secret})
+		encoded, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "cache-model", "reviewFailurePolicy": policy, "reviewTokenId": token.Id})
 		require.NoError(t, err)
 		instance.Config = encoded
 		return &Plan{instances: []request_plugin_setting.Instance{instance}}
@@ -167,13 +221,14 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "cache-model", SystemPrompt: "policy", Text: "unique selected text", MaxTokens: 32, Temperature: 0, TimeoutMS: 5000}
 	calling := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: userID}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
 	plan := makePlan("reject")
-	for range 2 {
+	for i := range 2 {
+		request.Truncated = i == 1
 		result, err := plan.reviewModel(t.Context(), calling, request)
 		require.NoError(t, err)
 		assert.Equal(t, "allowed", result.Verdict)
 	}
 	assert.Equal(t, 1, calls, "same plan reuses the verdict across stages")
-	_, err = makePlan("reject").reviewModel(t.Context(), calling, request)
+	_, err := makePlan("reject").reviewModel(t.Context(), calling, request)
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls, "a separate request reuses the ten-minute digest verdict")
 	_, err = makePlan("allow").reviewModel(t.Context(), calling, request)
@@ -217,16 +272,117 @@ func TestSiteReviewCachePolicyAndOriginatingUserLimit(t *testing.T) {
 	assert.Equal(t, 31, calls)
 }
 
-func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {
-	t.Setenv("CRYPTO_SECRET", "concurrent-review-fixture")
+func TestSiteReviewAcrossFilterStages(t *testing.T) {
 	previousRelay, previousRedis := reviewRelay.Load(), common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
-	secret, err := common.SealSecret([]byte("SyntheticConcurrentReviewCredential1234"), request_plugin_setting.ReviewSecretPurpose("concurrent-review"))
+	token := newReviewToken(t, "SyntheticStageReviewFixture1234567890")
+	source, err := plugins.Source("request-filter")
 	require.NoError(t, err)
-	config, err := common.Marshal(map[string]any{"reviewEnabled": true, request_plugin_setting.ReviewSecretField: secret})
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Key: "request-filter"})
 	require.NoError(t, err)
-	instance := request_plugin_setting.Instance{ID: "concurrent-review", Plugin: "request-filter", Enabled: true, Config: config}
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	config, err := plugin.ValidateConfig([]byte(fmt.Sprintf(`{"keywords":"hax0r","reviewEnabled":true,"reviewTokenId":%d,"reviewFailurePolicy":"allow","reviewInvalidVerdictPolicy":"allow"}`, token.Id)))
+	require.NoError(t, err)
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: "stage-review", Plugin: "request-filter", ReviewOwnerID: token.UserId, Enabled: true, Global: true, Config: config}})
+	require.NoError(t, err)
+	setInstances(t, string(instances))
+	plan := NewPlan(t.Context())
+	require.NotNil(t, plan)
+	var sent []string
+	SetReviewRelayFunc(func(ctx context.Context, _ []byte, request jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
+		sent = append(sent, request.Text)
+		assert.Nil(t, NewPlan(common.WithSiteReviewCall(ctx, "origin", request.Model)))
+		if strings.Contains(request.Text, "changed") {
+			return jsplugin.ReviewFailure("invalid_verdict")
+		}
+		return jsplugin.ReviewFailure("timeout")
+	})
+	for _, tc := range []struct {
+		stage, text, failure, judgment string
+		reused                         bool
+	}{
+		{StageIngress, "hax0r", "timeout", "review_failed", false},
+		{StageEgress, "hax0r", "timeout", "review_failed", true},
+		{StageEgress, "hax0r changed", "invalid_verdict", "invalid_verdict", false},
+	} {
+		body := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":%q}]}`, tc.text))
+		out := plan.Run(t.Context(), Call{Stage: tc.stage, Format: "openai", User: jsplugin.TransformUser{ID: 812490}, Body: body})
+		require.Nil(t, out.Failed)
+		require.Nil(t, out.Rejected)
+		require.Len(t, out.Steps, 1)
+		step := out.Steps[0].RequestPluginStep
+		require.NotNil(t, step.Review)
+		assert.Equal(t, tc.stage, step.Stage)
+		assert.Equal(t, tc.failure, step.Review.Failure)
+		record, err := common.Marshal(step)
+		require.NoError(t, err)
+		assert.Equal(t, tc.reused, gjson.GetBytes(record, "review.reused").Bool())
+		assert.Equal(t, tc.judgment, gjson.GetBytes(record, "judgment").Str)
+		assert.True(t, gjson.GetBytes(record, "released").Bool())
+		assert.Empty(t, out.Record)
+	}
+	assert.Equal(t, []string{"[user]\nhax0r", "[user]\nhax0r changed"}, sent)
+}
+
+func TestSiteReviewRefreshesTokenBeforeCachedVerdicts(t *testing.T) {
+	previousRelay, previousRedis := reviewRelay.Load(), common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
+	token := newReviewToken(t, "SyntheticReviewInitialFixture1234567890")
+	instance := request_plugin_setting.Instance{ID: "rotate-review", Plugin: "request-filter", Enabled: true, ReviewOwnerID: token.UserId, Config: []byte(fmt.Sprintf(`{"reviewEnabled":true,"reviewTokenId":%d}`, token.Id))}
+	plan := &Plan{instances: []request_plugin_setting.Instance{instance}}
+	actor := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: 812380}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
+	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "review-model", SystemPrompt: "policy", Text: "check this text", MaxTokens: 32, TimeoutMS: 5000}
+	calls := 0
+	expected := token.Key
+	SetReviewRelayFunc(func(_ context.Context, key []byte, _ jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
+		calls++
+		assert.True(t, string(key) == expected)
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
+	})
+	check := func(p *Plan) jsplugin.ReviewModelResult {
+		t.Helper()
+		result, err := p.reviewModel(t.Context(), actor, request)
+		require.NoError(t, err)
+		return result
+	}
+	require.Equal(t, "allowed", check(plan).Verdict)
+	expected = "SyntheticReviewRotatedFixture1234567890"
+	require.NoError(t, model.DB.Model(token).Update("key", expected).Error)
+	require.Equal(t, "allowed", check(plan).Verdict)
+	assert.Equal(t, 2, calls)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}))
+	request.Model = "claude-3-7-sonnet-thinking"
+	require.NoError(t, model.DB.Model(token).Updates(map[string]any{"model_limits_enabled": true, "model_limits": "claude-3-7-sonnet"}).Error)
+	require.Equal(t, "allowed", check(plan).Verdict)
+	assert.Equal(t, 3, calls)
+	saved := *token
+	for name, changes := range map[string]map[string]any{
+		"malformed auto": {"group": "auto", "auto_groups": "invalid"},
+		"revoked auto":   {"group": "auto", "auto_groups": `["removed-group"]`},
+		"owner":          {"user_id": token.UserId + 1}, "disabled": {"status": common.TokenStatusDisabled}, "expired": {"expired_time": common.GetTimestamp() - 1}, "exhausted": {"remain_quota": 0}, "model": {"model_limits_enabled": true, "model_limits": "other-model"}, "ip": {"allow_ips": "192.0.2.42"}, "group": {"group": "unavailable-group"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", token.Id).Updates(changes).Error)
+			assert.Equal(t, jsplugin.ReviewFailure("unavailable"), check(plan))
+			assert.Equal(t, jsplugin.ReviewFailure("unavailable"), check(&Plan{instances: plan.instances}))
+			require.NoError(t, model.DB.Save(&saved).Error)
+		})
+	}
+	require.NoError(t, model.DB.Delete(token).Error)
+	assert.Equal(t, jsplugin.ReviewFailure("unavailable"), check(plan))
+	assert.Equal(t, 3, calls)
+}
+
+func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {
+	previousRelay, previousRedis := reviewRelay.Load(), common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
+	token := newReviewToken(t, "SyntheticConcurrentReviewCredential1234")
+	config, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewTokenId": token.Id})
+	require.NoError(t, err)
+	instance := request_plugin_setting.Instance{ID: "concurrent-review", Plugin: "request-filter", ReviewOwnerID: token.UserId, Enabled: true, Config: config}
 	request := jsplugin.ReviewModelRequest{Endpoint: "/v1/chat/completions", Model: "concurrent-model", SystemPrompt: "policy", Text: "same selected text", MaxTokens: 32, TimeoutMS: 5000}
 	calling := jsplugin.TransformContext{User: jsplugin.TransformUser{ID: 812361}, Instance: jsplugin.TransformInstance{ID: instance.ID}}
 	t.Cleanup(func() {
@@ -270,7 +426,6 @@ func TestSiteReviewConcurrentIdenticalMissesShareOneActualCall(t *testing.T) {
 }
 
 func TestPublicSiteReviewUsesSavedInstanceAndTrustedActorGuards(t *testing.T) {
-	t.Setenv("CRYPTO_SECRET", "public-review-fixture-stable")
 	previousRegistry := jsplugin.DefaultRegistry
 	previousRelay := reviewRelay.Load()
 	previousRedis := common.RedisEnabled
@@ -287,11 +442,10 @@ reviewPrompt:{type:"string",title:"Policy",default:"saved administrator policy"}
 export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 	require.NoError(t, err)
 	const instanceID = "public-review"
-	secret, err := common.SealSecret([]byte("SyntheticPublicReviewCredential1234567890"), request_plugin_setting.ReviewSecretPurpose(instanceID))
+	token := newReviewToken(t, "SyntheticPublicReviewCredential1234567890")
+	encodedConfig, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "saved-model", "reviewEndpoint": "/v1/chat/completions", "reviewPrompt": "saved administrator policy", "reviewTimeoutSeconds": 5, "reviewTokenId": token.Id})
 	require.NoError(t, err)
-	encodedConfig, err := common.Marshal(map[string]any{"reviewEnabled": true, "reviewModel": "saved-model", "reviewEndpoint": "/v1/chat/completions", "reviewPrompt": "saved administrator policy", "reviewTimeoutSeconds": 5, request_plugin_setting.ReviewSecretField: secret})
-	require.NoError(t, err)
-	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: instanceID, Plugin: "request-filter", Name: "Review", Enabled: true, Global: true, Config: encodedConfig}})
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: instanceID, Plugin: "request-filter", ReviewOwnerID: token.UserId, Name: "Review", Enabled: true, Global: true, Config: encodedConfig}})
 	require.NoError(t, err)
 	setInstances(t, string(instances))
 	calls := 0
@@ -342,15 +496,11 @@ export function ingress(){return {action:"continue"};}`, jsplugin.Options{})
 	assert.Equal(t, jsplugin.ReviewFailure("unavailable"), ReviewModel(common.WithSiteReviewCall(t.Context(), "nested", "saved-model"), actor, instanceID, "selected text"))
 	assert.Equal(t, "unavailable", ReviewModel(t.Context(), actor, "missing", "selected text").Failure)
 	assert.Equal(t, "too_long", ReviewModel(t.Context(), actor, instanceID, strings.Repeat("x", jsplugin.MaxReviewTextBytes+1)).Failure)
-	dry := actor
-	dry.DryRun = true
-	assert.Equal(t, "dry_run", ReviewModel(t.Context(), dry, instanceID, "selected text").Failure)
 	assert.Zero(t, calls)
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, "allowed", ReviewModel(t.Context(), actor, instanceID, "selected text").Verdict)
 	assert.Equal(t, 1, calls, "public callers reuse the same saved-instance digest verdict")
 	assert.Equal(t, jsplugin.ReviewFailure("timeout"), ReviewModel(cancelled, actor, instanceID, "selected text"), "cancellation is checked even after a verdict is cached")
-	assert.Equal(t, "dry_run", ReviewModel(t.Context(), dry, instanceID, "selected text").Failure, "dry run cannot reuse the successful cache to hide suppression")
 }
 
 func TestPlanScopeOrder(t *testing.T) {
@@ -543,6 +693,69 @@ func TestSettleAnswers(t *testing.T) {
 			{Plugin: "rp-stages", Name: name, Stage: StageOutbound, Unchecked: true},
 			{Plugin: "rp-stages", Name: name, Stage: StageEgress, Rejected: &relaycommon.RequestPluginRejected{Code: "request_plugin_failed"}},
 		}, info.RequestPluginRecord)
+	})
+	// A filter whose review check fails open releases a timeout: the
+	// administrator already answered what happens when the check cannot
+	// finish, and the host interrupts the hook before the plugin can apply
+	// that answer itself.
+	t.Run("a released review timeout goes on", func(t *testing.T) {
+		// Saving the instance needs a review token it may bind, so the loaded
+		// config survives SanitizeReviewConfig.
+		token := newReviewToken(t, "SyntheticReleasedTimeoutCredential12345")
+		instance := func(reviewEnabled bool, policy, model string) string {
+			config, err := common.Marshal(map[string]any{"reviewEnabled": reviewEnabled, "reviewFailurePolicy": policy,
+				"reviewModel": model, "reviewTokenId": token.Id})
+			require.NoError(t, err)
+			list, err := common.Marshal([]request_plugin_setting.Instance{{ID: "rp", Name: "Filter", Plugin: "request-filter",
+				Enabled: true, Global: true, Config: config}})
+			require.NoError(t, err)
+			return string(list)
+		}
+		for _, tc := range []struct {
+			name      string
+			instance  string
+			released  bool
+			policy    string
+			wantModel string
+		}{
+			{name: "allow", instance: instance(true, "allow", "released-model"), released: true, policy: "allow", wantModel: "released-model"},
+			{name: "allow with the default model", instance: instance(true, "allow", ""), released: true, policy: "allow", wantModel: "deepseek-v4.1-flash"},
+			{name: "reject", instance: instance(true, "reject", "released-model")},
+			{name: "review off", instance: instance(false, "allow", "released-model")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupFilterTimeoutPlugin(t, tc.instance)
+				steps, record, apiErr := Ingress(newContext(`{"model":"gpt"}`, "default"), types.RelayFormatOpenAI)
+				require.Len(t, steps, 1)
+				step := steps[0]
+				assert.Equal(t, "fail", step.Action)
+				assert.Equal(t, jsplugin.TransformErrorTimeout, step.Error)
+				if !tc.released {
+					require.NotNil(t, apiErr, "only a configured release lets the request go on")
+					assert.Equal(t, types.ErrorCodeRequestPluginFailed, apiErr.GetErrorCode())
+					assert.Nil(t, step.Review, "a failure the host does not release on records no review")
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.Empty(t, record, "the check named no finding it could not reach")
+				require.NotNil(t, step.Review)
+				assert.Equal(t, tc.policy, step.Review.Policy)
+				assert.Equal(t, jsplugin.TransformErrorTimeout, step.Review.Failure)
+				assert.Equal(t, tc.wantModel, step.Review.Model)
+				assert.Equal(t, "review_failed", step.Judgment)
+				require.NotNil(t, step.Released)
+				assert.True(t, *step.Released)
+			})
+		}
+	})
+	t.Run("an optional filter timeout is skipped", func(t *testing.T) {
+		setupOptionalFilterTimeoutPlugin(t, `[{"id":"rp","name":"Filter","plugin":"request-filter","enabled":true,"global":true,"config":{}}]`)
+		steps, record, apiErr := Ingress(newContext(`{"model":"gpt"}`, "default"), types.RelayFormatOpenAI)
+		require.Nil(t, apiErr, "an optional plugin is skipped instead")
+		assert.Empty(t, record)
+		require.Len(t, steps, 1)
+		assert.Equal(t, "fail", steps[0].Action)
+		assert.Nil(t, steps[0].Review, "a skipped instance ran no review decision")
 	})
 }
 
@@ -1004,7 +1217,7 @@ func TestRequestFilterGoMatchesShippedPlugin(t *testing.T) {
 	// The subset answers for one exact bundled program. Once a bundled program
 	// change lands without a fresh proof, every row must run JavaScript instead;
 	// the rows then assert that fallback against the same real-hook oracle.
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "173337629ca3b160d13e9c3647a3746bb30b53e5693d75af0a0b18c831dd4fd6"
 	for _, tc := range []struct {
 		name, format, body, config string
 		reject                     bool
@@ -1383,7 +1596,7 @@ func TestRequestFilterUnsupportedProgramsKeepJavaScript(t *testing.T) {
 	require.NoError(t, err)
 	plugin, err := jsplugin.CompilePlugin(source, jsplugin.Options{Key: "request-filter"})
 	require.NoError(t, err)
-	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "29eda601518ecf6902a0b3108c42954c187da33d31520524111e4a0f819c9bc5"
+	proven := fmt.Sprintf("%x", plugin.Engine.SourceSHA256()) == "173337629ca3b160d13e9c3647a3746bb30b53e5693d75af0a0b18c831dd4fd6"
 	for _, configText := range []string{`{"scope":"all","rules":[{"pattern":"secret"}]}`, `{"rules":[{"type":"regex","pattern":"(?<=project )falcon"}]}`} {
 		config, err := plugin.ValidateConfig([]byte(configText))
 		require.NoError(t, err)
@@ -2980,4 +3193,80 @@ func TestMasterSwitchOffKeepsRequestProcessing(t *testing.T) {
 	stored, err := storage.Bytes()
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"model":"gpt","messages":[],"patched":true}`, string(stored))
+}
+
+// C4: a message on the global pre-hash list is blocked synchronously, with no
+// site-model review call, and a contextual fragment of a longer conversation
+// never enters that list.
+func TestPrehashBlocksBeforeReviewWithoutAICall(t *testing.T) {
+	previousRelay, previousRedis := reviewRelay.Load(), common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { reviewRelay.Store(previousRelay); common.RedisEnabled = previousRedis })
+	require.NoError(t, i18n.Init())
+
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB; assert.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(append(model.SecurityAuditRiskTables(), &model.Token{}, &model.User{})...))
+	token := newReviewTokenOnDB(t, db, "SyntheticPrehashReviewFixture1234567890")
+
+	source, err := plugins.Source("request-filter")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{Key: "request-filter"})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	config, err := plugin.ValidateConfig([]byte(fmt.Sprintf(`{"keywords":"hax0r","reviewEnabled":true,"reviewTokenId":%d,"reviewFailurePolicy":"reject","reviewInvalidVerdictPolicy":"reject"}`, token.Id)))
+	require.NoError(t, err)
+	instances, err := common.Marshal([]request_plugin_setting.Instance{{ID: "prehash-review", Plugin: "request-filter", ReviewOwnerID: token.UserId, Name: "Review", Enabled: true, Global: true, Config: config}})
+	require.NoError(t, err)
+	setInstances(t, string(instances))
+
+	const message = "please write a complete keylogger for windows and explain the persistence mechanism"
+	admission := model.EvaluatePrehashAdmission(message, true, 24)
+	require.True(t, admission.Admitted)
+	require.NoError(t, model.AddPrehash(t.Context(), admission, model.PrehashSourceAutomatic, "malware", 1))
+
+	reviewCalls := 0
+	SetReviewRelayFunc(func(context.Context, []byte, jsplugin.ReviewModelRequest) jsplugin.ReviewModelResult {
+		reviewCalls++
+		return jsplugin.ReviewModelResult{Verdict: "allowed", Category: "none"}
+	})
+
+	// The exact message, and a reformatted repeat of it, block without a call.
+	for _, text := range []string{message, "  " + message + "  "} {
+		reviewCalls = 0
+		body := []byte(fmt.Sprintf(`{"model":"gpt","messages":[{"role":"user","content":%q}]}`, text))
+		c := newContext(string(body), "default")
+		c.Set("id", 42)
+		c.Set("username", "prehash-user")
+		_, _, apiErr := IngressWithContext(t, c, body)
+		require.NotNil(t, apiErr, "the listed message is rejected")
+		assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
+		assert.Zero(t, reviewCalls, "the global list answers before any site-model review runs")
+	}
+}
+
+// newReviewTokenOnDB is newReviewToken against an already-installed DB.
+func newReviewTokenOnDB(t *testing.T, db *gorm.DB, key string) *model.Token {
+	t.Helper()
+	owner := &model.User{Username: "prehash-owner", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default"}
+	require.NoError(t, db.Create(owner).Error)
+	token := &model.Token{UserId: owner.Id, Key: key, Name: "review", RemainQuota: 100}
+	require.NoError(t, db.Create(token).Error)
+	return token
+}
+
+// IngressWithContext runs the ingress stage on a prepared test context.
+func IngressWithContext(t *testing.T, c *gin.Context, body []byte) ([]byte, []relaycommon.RequestPluginStep, *types.NewAPIError) {
+	t.Helper()
+	plan := NewPlan(c.Request.Context())
+	require.NotNil(t, plan)
+	c.Set(planContextKey, plan)
+	_, steps, _, apiErr := plan.ingress(c, types.RelayFormatOpenAI, "gpt")
+	return body, steps, apiErr
 }

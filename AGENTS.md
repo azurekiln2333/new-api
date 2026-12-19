@@ -50,6 +50,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - Avoid adding package-level or module-level helper functions that have only one caller and do not express a stable business concept. Inline that logic at the call site instead.
 - A separate function is appropriate when it represents reusable behavior, a required interface/framework callback, an exported API, a test fixture, or complex business logic that deserves direct tests.
 - If a single-use helper is kept, its name must describe a durable domain concept rather than a mechanical step extracted only to shorten the caller.
+- **Context length and anti-hallucination self-handoff (mandatory):** Monitor your own context usage and never let one session bloat indefinitely or compact repeatedly: two or more compactions risk losing early contracts and hallucinating. At ~65–70% context usage, after the first compaction when significant work remains, or at ~60–70 turns (before the upstream 100-turn HTTP 400 limit), proactively write a concise checkpoint/handoff with the exact edited files, passing/failing tests, key decisions and remaining steps, ending with `STATUS: HANDOFF_NEEDED`, then rotate to a fresh session and continue from that note. After any compaction, re-read the key source files and the task brief instead of working from memory.
 
 ### Authentication Security (OWASP Mandatory)
 
@@ -155,6 +156,15 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 
 - Do NOT add new files under `docs/` or any of its subdirectories unless the user explicitly requests it.
 - Do NOT create or generate documentation files in this repository's plugin directories under `plugins/`, including `plugins/tasks/<plugin>/` and their subdirectories. This includes README files, changelogs, usage guides, and other documentation files, regardless of format.
+
+**Production Outage Guardrails (2026-12-16 P0, mandatory):** The canonical record is `.trellis/spec/backend/p0-incident-guardrails.md` (PR #174–#177). Read it before touching channel capacity, wait queues, rate limits, telemetry, runtime option snapshots, the external API master switch or relay routing. Five iron laws:
+
+1. **No hot-path DB row locks or immortal drain barriers:** never take `SELECT ... FOR UPDATE` / `lockForUpdate` or a write transaction on `channels` / `options` / `users` in per-request admission; no TTL-less SQL `boot_id` drain proof; no periodic all-channel poller. A live Redis TTL ZSET is the sole multi-node runtime concurrency authority; `EnsureChannelCapacityParticipant` is a lock-free visibility-only insert. Keep PostgreSQL's default `lock_timeout=10000` and `idle_in_transaction_session_timeout=60000` in `model/main.go`.
+2. **Short wait-queue leases and shutdown cleanup:** wait tickets use the `channelWaitTicketLeaseTTL = 10s` lease with batched renewal; `service.ShutdownChannelWaiters` runs on `SIGINT`/`SIGTERM` before `srv.Shutdown`; never cap waiters per channel to 1; idle WebSocket leases are released only when `s.target == closedTarget`; failed batch deltas are requeued, never silently dropped.
+3. **Server-side admin exemption and uncoupled telemetry:** enabled `Role >= RoleAdminUser` console accounts are exempt on the server from every console, per-user and pre-auth IP rate limit; never wrap an SSE `gin.ResponseWriter` in a non-`http.Flusher` buffer; reject rate-limited anonymous callers before the handler runs; `LoginAttemptRateLimit` counts only failed credentials (`MarkLoginAttemptFailed`); CPU/memory/disk sampling (`StartSystemMonitor`) never depends on `monitor_enabled`.
+4. **Symmetric runtime-snapshot option wiring:** an option stored in an atomic snapshot (`RequestPolicySnapshot`) MUST be wired into `Build*`, `refresh*Snapshot` (startup and multi-node `SyncOptions`), the dedicated `Update*Options` PATCH, and `UpdateOption` / `UpdateOptionsBulk` / `UpdateOrdinaryOptionsBatch` guards, with a unit test proving `refresh*Snapshot()` keeps non-default values. `RelayApiGate` must normalize credentials exactly like `TokenAuth` and cover every external relay route group, and must never deny enabled admin/root API keys.
+
+---
 
 ### Frontend Rules
 

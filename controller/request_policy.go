@@ -11,8 +11,11 @@ import (
 func GetRequestPolicy(c *gin.Context) {
 	snapshot := model.CurrentRequestPolicy()
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"options":                 snapshot.Options,
-		"upstream_error_messages": snapshot.UpstreamErrorMessageDescriptors(requestPolicyLanguage(c)),
+		"options":                     snapshot.Options,
+		"upstream_error_messages":     snapshot.UpstreamErrorMessageDescriptors(requestPolicyLanguage(c)),
+		"upstream_error_custom_rules": snapshot.UpstreamErrorCustomRules,
+		"relay_api_enabled":           snapshot.RelayApiEnabled,
+		"relay_api_disabled_message":  snapshot.RelayApiDisabledMessage,
 	}})
 }
 

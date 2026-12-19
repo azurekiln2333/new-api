@@ -1,0 +1,37 @@
+{
+  "id": "ui-navigation-and-playground",
+  "name": "ui-navigation-and-playground",
+  "title": "UI: Sidebar navigation cleanup, log tabs removal, and Playground UX",
+  "description": "Hide duplicate Access configuration entry, promote Service status to top-level flat group, remove redundant Drawing/Task Logs top tabs, and polish Playground creation toolbar, per-project new chat, zip export+import, and web-search active feedback",
+  "status": "completed",
+  "dev_type": "frontend",
+  "scope": "web",
+  "package": "web",
+  "priority": "P2",
+  "creator": "lcy",
+  "assignee": "lcy",
+  "createdAt": "2026-12-12",
+  "completedAt": "2026-12-18",
+  "branch": "feat/ui-navigation-playground-20261212",
+  "base_branch": "main",
+  "worktree_path": "E:/MyNewProjects/Temp/new-api-ui-navigation-playground-20261212",
+  "commit": null,
+  "pr_url": "https://github.com/azurekiln2333/new-api/pull/139 https://github.com/azurekiln2333/new-api/pull/146",
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/hooks/use-sidebar-data.ts",
+    "web/src/hooks/__tests__/sidebar-config.test.tsx",
+    "web/src/features/usage-logs/index.tsx",
+    "web/src/features/playground/components/conversations/conversation-panel.tsx",
+    "web/src/features/playground/components/conversations/conversation-list.tsx",
+    "web/src/features/playground/hooks/use-playground-state.ts",
+    "web/src/features/playground/lib/conversation/session-export.ts",
+    "web/src/features/playground/components/input/playground-input-tools.tsx"
+  ],
+  "notes": "Category: UI (frontend-only). Queued for Team 3 (wAC:pY) after current PRs merge; must not delay P0 12-08-long-context-cpu. | Archived 2026-12-18: PR #139, #146: sidebar cleanup, log tabs removal, Playground creation, per-project chat, ZIP export/import, web-search highlight",
+  "meta": {
+    "category": "ui"
+  }
+}

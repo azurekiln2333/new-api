@@ -20,16 +20,27 @@ import (
 func RequestLogDiagnostics() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		capturing := (common.LogConsumeEnabled || constant.ErrorLogEnabled) && common.BeginRequestContentCapture(c)
+		if !capturing {
+			// Even with every usage-log switch off, the authenticated request is
+			// marked so the first body read copies the original bytes for
+			// independent interception evidence.
+			common.BeginEvidenceOriginalCapture(c)
+		}
 		if capturing {
 			defer model.TrackRequestContentWrites(c)()
 		}
+		defer func() {
+			if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+				common.DropEvidenceOriginal(requestID)
+			}
+			common.ReleaseEvidenceOriginal(c)
+		}()
 		c.Next()
 		status := c.Writer.Status()
 		if !unrecordedRelayError(c, status) {
 			return
 		}
-		if c.GetInt("channel_id") == 0 && !common.RequestBodyReadAttempted(c) {
-			countUnreadGatewayRejection(c, status)
+		if recordUnreadGatewayRejectionIfNeeded(c) {
 			return
 		}
 		if !capturing || !constant.ErrorLogEnabled {
@@ -38,22 +49,4 @@ func RequestLogDiagnostics() gin.HandlerFunc {
 		err := types.NewErrorWithStatusCode(errors.New(http.StatusText(status)), types.ErrorCodeInvalidRequest, status)
 		service.RecordRelayErrorLog(c, c.GetInt("channel_id"), err, nil)
 	}
-}
-
-func unrecordedRelayError(c *gin.Context, status int) bool {
-	return status >= http.StatusBadRequest && !c.GetBool("gateway_rejection_counted") &&
-		!c.GetBool("request_error_log_written") && !c.GetBool("request_error_log_excluded")
-}
-
-func countUnreadGatewayRejection(c *gin.Context, status int) {
-	reason := "gateway_other"
-	switch status {
-	case http.StatusTooManyRequests:
-		reason = "rate_limit"
-	case http.StatusForbidden, http.StatusUnauthorized:
-		reason = "access_denied"
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		reason = "invalid_request"
-	}
-	countGatewayRejection(c, reason)
 }

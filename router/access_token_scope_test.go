@@ -59,6 +59,16 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 	// Public key possession lookup has its own IP/key-hash guards, not PAT auth.
 	"POST /api/key-usage/lookup",
+	// CNB organization registration is called by the CNB platform with its own
+	// X-Reg-Token header and per-IP/token rate limits, not by a dashboard user.
+	"POST /api/account/cnb/register",
+	// Edge node API uses node tokens issued by the handshake, never access tokens.
+	"POST /api/edge-node/handshake",
+	"GET /api/edge-node/snapshot",
+	"POST /api/edge-node/leases",
+	"POST /api/edge-node/leases/:lease_id/renew",
+	"DELETE /api/edge-node/leases/:lease_id",
+	"POST /api/edge-node/usage",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
@@ -172,6 +182,13 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	setupRelayRouterTestDB(t)
+	// The route is Casbin-guarded (authz.LogRead); seeding the global baselines
+	// only happens on a master node, so the fixture turns that on for this test.
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(model.DB))
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios)) })
@@ -217,6 +234,9 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 
 var panelRateLimitTestIPs atomic.Uint32
 
+// newPanelRateLimitTestEngine registers the real API router with the given GA
+// ceiling. A high ceiling leaves the per-scope buckets in charge of the
+// assertions; the shared-ceiling test asks for a low one explicitly.
 func newPanelRateLimitTestEngine(t *testing.T, redisEnabled bool, globalLimit int) *gin.Engine {
 	t.Helper()
 	previousRedis, previousRDB := common.RedisEnabled, common.RDB
@@ -264,10 +284,14 @@ func TestPanelCriticalRateLimitLoginAliasesShareAllowance(t *testing.T) {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			engine := newPanelRateLimitTestEngine(t, redisEnabled, 100)
 			ip := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
-			// Invalid credentials reach the actual controller without database
-			// access, but still spend the anonymous login allowance.
-			first := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`)
-			require.Equal(t, http.StatusOK, first.Code)
+			// A rejected credential spends the shared login allowance. A bad
+			// password-reset token is the one credential failure that needs no
+			// database fixture: the code lookup fails before any query.
+			badReset := fmt.Sprintf(`{"email":"panel-login-%d@example.com","token":"wrong-reset-code"}`, panelRateLimitTestIPs.Add(1))
+			first := panelRateLimitRequest(engine, http.MethodPost, "/api/user/reset", ip, badReset)
+			require.Equal(t, http.StatusOK, first.Code, "the rejected credential reaches the handler")
+			assert.Contains(t, first.Body.String(), "invalid or has expired")
+			// Every login alternative for the same IP shares the exhausted bucket.
 			for _, route := range []struct{ method, path string }{
 				{http.MethodPost, "/api/user/login"},
 				{http.MethodPost, "/api/user/login/2fa"},
@@ -294,8 +318,13 @@ func TestPanelCriticalRateLimitLoginAliasesShareAllowance(t *testing.T) {
 				assert.Equal(t, "71", response.Header().Get("Retry-After"))
 				assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, response.Body.String())
 			}
+			// Request validation and successful login flows never spend the bucket.
 			otherIP := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
-			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/2fa", otherIP, `{}`).Code)
+			for attempt := range 5 {
+				response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/2fa", otherIP, `{}`)
+				assert.Equal(t, http.StatusOK, response.Code, "invalid parameters %d is not a rejected credential", attempt+1)
+				assert.Contains(t, response.Body.String(), "Invalid parameters")
+			}
 		})
 	}
 }
@@ -312,9 +341,6 @@ func TestPanelCriticalRateLimitRegistrationAndSessionsAreIndependent(t *testing.
 				// Truncated JSON demonstrates the invitation registration route
 				// without creating a user, consuming an invitation or querying DB.
 				{http.MethodPost, "/api/user/register", `{"invitation_code":"private-invitation"`, http.StatusOK},
-				{http.MethodPost, "/api/user/auth/refresh", `{}`, http.StatusUnauthorized},
-				{http.MethodPost, "/api/user/auth/logout", `{}`, http.StatusOK},
-				{http.MethodPost, "/api/user/login/verify", `{}`, http.StatusOK},
 			} {
 				first := panelRateLimitRequest(engine, route.method, route.path, ip, route.body)
 				assert.Equal(t, route.status, first.Code, route.path+" must not use another business scope's count")
@@ -323,11 +349,27 @@ func TestPanelCriticalRateLimitRegistrationAndSessionsAreIndependent(t *testing.
 				assert.Equal(t, "71", second.Header().Get("Retry-After"))
 				assert.NotContains(t, second.Body.String(), "private-invitation")
 			}
+			// Session maintenance is never IP-limited, even when the cookie is
+			// missing or stale: an open tab refreshes on a timer, and the
+			// session check itself rejects invalid cookies.
+			for attempt := range 30 {
+				assert.Equal(t, http.StatusUnauthorized, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/refresh", ip, `{}`).Code, "refresh %d", attempt+1)
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", ip, `{}`).Code, "logout %d", attempt+1)
+			}
+			// Request-validation failures are not rejected credentials either.
+			for attempt := range 5 {
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/verify", ip, `{}`).Code, "invalid login verification %d", attempt+1)
+			}
 			// This public panel-critical read has no database/auth fixture. Its
-			// business switch may yield 200 or 403, but never another scope's429.
+			// business switch may yield 200 or 403, but never another scope's 429.
 			first := panelRateLimitRequest(engine, http.MethodGet, "/api/ratio_config", ip, "")
 			assert.Contains(t, []int{http.StatusOK, http.StatusForbidden}, first.Code)
 			assert.Equal(t, http.StatusTooManyRequests, panelRateLimitRequest(engine, http.MethodGet, "/api/ratio_config", ip, "").Code)
+			// Successful session maintenance is never throttled.
+			otherIP := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
+			for attempt := range 30 {
+				assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", otherIP, `{}`).Code, "successful logout %d", attempt+1)
+			}
 		})
 	}
 }
@@ -337,10 +379,13 @@ func TestPanelCriticalRateLimitScopesStillShareGlobalAPICeiling(t *testing.T) {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			engine := newPanelRateLimitTestEngine(t, redisEnabled, 3)
 			ip := fmt.Sprintf("198.19.0.%d", panelRateLimitTestIPs.Add(1))
+			// Registration, a failed refresh and a request-validation answer
+			// each spend one anonymous GA request. Every other scope, session
+			// maintenance included, shares that same ceiling.
 			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/register", ip, `{}`).Code)
 			assert.Equal(t, http.StatusUnauthorized, panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/refresh", ip, `{}`).Code)
-			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`).Code)
-			response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/auth/logout", ip, `{}`)
+			assert.Equal(t, http.StatusOK, panelRateLimitRequest(engine, http.MethodPost, "/api/user/login/verify", ip, `{}`).Code)
+			response := panelRateLimitRequest(engine, http.MethodPost, "/api/user/login", ip, `{}`)
 			assert.Equal(t, http.StatusTooManyRequests, response.Code)
 			assert.Equal(t, "73", response.Header().Get("Retry-After"), "the outer GA cap is not bypassed by changing business scopes")
 		})
@@ -463,7 +508,7 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	// fixture, and an empty Option table keeps channel budgeting inactive.
 	// Every flag InitDB consults is set before it runs, so an ambient value can
 	// neither activate budgeting nor skip the reserved-column setup.
-	common.SQLitePath = filepath.Join(taskDir, "admin-channel-surface.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(taskDir, "admin-channel-surface.db"))
 	t.Setenv("SQL_DSN", "local")
 	t.Setenv("LOG_SQL_DSN", "")
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
@@ -540,6 +585,109 @@ func (f *adminChannelSurfaceFixture) request(method, path, credential, body stri
 	response := httptest.NewRecorder()
 	f.engine.ServeHTTP(response, request)
 	return response
+}
+
+// Managed proxy surfaces use the production RootAuth/PAT/cache chain, not a
+// manually injected role context. Every new endpoint is independently denied.
+func TestManagedProxyRootOnlyRoutesRejectAnonymousUserAdminAndPAT(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	t.Setenv("CRYPTO_SECRET", "synthetic-proxy-router-key")
+	root := &model.User{Username: "proxy-root", Password: "password-placeholder", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionWrite})
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/api/proxy/"}, {http.MethodGet, "/api/proxy/1"}, {http.MethodGet, "/api/proxy/1/accounts"},
+		{http.MethodGet, "/api/proxy/1/stats"}, {http.MethodPost, "/api/proxy/"}, {http.MethodPut, "/api/proxy/1"},
+		{http.MethodDelete, "/api/proxy/1"}, {http.MethodPost, "/api/proxy/batch/create"}, {http.MethodPost, "/api/proxy/batch/delete"},
+		{http.MethodPost, "/api/proxy/1/test"}, {http.MethodPost, "/api/proxy/1/quality"},
+		{http.MethodPost, "/api/proxy/export"}, {http.MethodPost, "/api/proxy/import"},
+		{http.MethodGet, "/api/proxy/subscriptions"}, {http.MethodPost, "/api/proxy/subscriptions/import"},
+		{http.MethodGet, "/api/proxy/subscriptions/1/nodes"}, {http.MethodPost, "/api/proxy/nodes/1/enable"},
+		{http.MethodGet, "/api/proxy/mihomo"}, {http.MethodPut, "/api/proxy/mihomo"}, {http.MethodPost, "/api/proxy/mihomo/sync"},
+	} {
+		for _, credential := range []string{"", fixture.ordinarySession, fixture.adminSession, rootPAT} {
+			response := fixture.request(route.method, route.path, credential, `{"password":"synthetic-never-echo","url":"https://subscription.invalid/?token=synthetic-never-echo"}`)
+			status := http.StatusForbidden
+			if credential == "" {
+				status = http.StatusUnauthorized
+			}
+			assert.Equal(t, status, response.Code, route.method+" "+route.path+": "+response.Body.String())
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store", route.path)
+			assert.NotContains(t, response.Body.String(), "synthetic-never-echo")
+		}
+	}
+}
+
+func TestManagedProxyRootCRUDRequiresSingleUseBoundProofAndKeepsSecretsWriteOnly(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	t.Setenv("CRYPTO_SECRET", "synthetic-proxy-router-key")
+	previousLogin, previousEncryption := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
+	common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
+	t.Cleanup(func() {
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousLogin, previousEncryption
+	})
+	password, err := common.Password2Hash("Synthetic-Proxy-Root-Password!")
+	require.NoError(t, err)
+	root := &model.User{Username: "proxy-crud-root", Password: password, Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "proxy-crud-root-aff", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "proxy-crud")
+	require.NoError(t, err)
+	const input = `{"name":"Synthetic proxy","protocol":"http","host":"proxy.invalid","port":8080,"username":"synthetic-user","password":"synthetic-router-password"}`
+	response := fixture.request(http.MethodPost, "/api/proxy/", bundle.AccessToken, input)
+	require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_REQUIRED")
+	proofResponse := fixture.request(http.MethodPost, "/api/verify", bundle.AccessToken,
+		`{"scope":"proxy.manage","context":{"action":"create","ids":[]},"method":"password","password":"Synthetic-Proxy-Root-Password!"}`)
+	require.Equal(t, http.StatusOK, proofResponse.Code, proofResponse.Body.String())
+	var proof struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Token string `json:"proof_token"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(proofResponse.Body.Bytes(), &proof))
+	require.True(t, proof.Success, proofResponse.Body.String())
+	require.NotEmpty(t, proof.Data.Token)
+	request := httptest.NewRequest(http.MethodPost, "/api/proxy/", strings.NewReader(input))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var created struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID                 int  `json:"id"`
+			PasswordConfigured bool `json:"password_configured"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &created))
+	require.True(t, created.Success, response.Body.String())
+	require.Positive(t, created.Data.ID)
+	assert.True(t, created.Data.PasswordConfigured)
+	assert.NotContains(t, response.Body.String(), "synthetic-router-password")
+	for _, path := range []string{"/api/proxy/", "/api/proxy/" + strconv.Itoa(created.Data.ID)} {
+		read := fixture.request(http.MethodGet, path, bundle.AccessToken, "")
+		require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+		assert.NotContains(t, read.Body.String(), "synthetic-router-password")
+		assert.Contains(t, read.Header().Get("Cache-Control"), "no-store")
+	}
+	request = httptest.NewRequest(http.MethodPost, "/api/proxy/", strings.NewReader(input))
+	request.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+	request.Header.Set("X-Security-Proof", proof.Data.Token)
+	response = httptest.NewRecorder()
+	fixture.engine.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.Contains(t, response.Body.String(), "SECURITY_PROOF_CONSUMED")
+	var events []model.AuditEventOutbox
+	require.NoError(t, fixture.database.Where("action = ?", "proxy.create").Find(&events).Error)
+	require.Len(t, events, 1)
+	encoded, err := common.Marshal(events)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "synthetic-router-password")
+	assert.NotContains(t, string(encoded), proof.Data.Token)
 }
 
 var accountOAuthRateLimitUsers atomic.Uint32
@@ -619,27 +767,17 @@ func TestAccountOAuthPollingDoesNotSpendWriteCriticalLimits(t *testing.T) {
 			}
 
 			// A malformed callback is rejected by OAuth flow validation after the real
-			// handler is reached. It still spends the second write allowance.
+			// handler is reached. The signed-in root console stays exempt from the
+			// critical and global API buckets (R95).
 			complete := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/complete", ip, token,
 				"{\"flow_id\":\""+startResponse.Data.FlowID+"\",\"code\":\"synthetic-code\",\"state\":\"wrong-state\"}")
 			require.Equal(t, http.StatusBadRequest, complete.Code, complete.Body.String())
 			assert.Contains(t, complete.Body.String(), "ACCOUNT_OAUTH_INVALID")
-
-			ipLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", ip, token,
-				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
-			require.Equal(t, http.StatusTooManyRequests, ipLimited.Code, ipLimited.Body.String())
-			assert.Equal(t, "71", ipLimited.Header().Get("Retry-After"))
-
-			userLimitedIP := fmt.Sprintf("198.19.2.%d", panelRateLimitTestIPs.Add(1))
-			userLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/start", userLimitedIP, token,
-				"{\"provider\":\"anthropic\",\"method\":\"pkce\"}")
-			require.Equal(t, http.StatusTooManyRequests, userLimited.Code, userLimited.Body.String())
-			assert.Equal(t, "71", userLimited.Header().Get("Retry-After"))
 		})
 	}
 }
 
-func TestAccountOAuthPollingRetainsGlobalAPICeiling(t *testing.T) {
+func TestRootConsoleIgnoresGlobalAPICeiling(t *testing.T) {
 	for _, redisEnabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
 			t.Setenv("SESSION_SECRET", "oauth-global-rate-limit-session-secret")
@@ -658,14 +796,13 @@ func TestAccountOAuthPollingRetainsGlobalAPICeiling(t *testing.T) {
 			require.NoError(t, common.Unmarshal(start.Body.Bytes(), &startResponse))
 			require.NotEmpty(t, startResponse.Data.FlowID)
 
-			poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
-				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
-			require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
-
-			globalLimited := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
-				"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
-			require.Equal(t, http.StatusTooManyRequests, globalLimited.Code, globalLimited.Body.String())
-			assert.Equal(t, "73", globalLimited.Header().Get("Retry-After"))
+			// The global API ceiling is far below this request count; the
+			// signed-in root console stays unaffected (R95).
+			for range 10 {
+				poll := accountOAuthRateLimitRequest(fixture.engine, http.MethodPost, "/api/account/oauth/poll", ip, token,
+					"{\"flow_id\":\""+startResponse.Data.FlowID+"\"}")
+				require.Equal(t, http.StatusOK, poll.Code, poll.Body.String())
+			}
 		})
 	}
 }
@@ -718,6 +855,27 @@ func TestSiteUsageSummaryRequiresAdminAndLogReadScope(t *testing.T) {
 // Every registered credential-store route uses the real production middleware,
 // including no-store headers on authentication and role denials (ASVS 5.0.0
 // 8.2.1–8.2.3/8.3.1). A hidden menu is not authorization.
+func TestReviewTokenPickerRootRoute(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.AutoMigrate(&model.Token{}))
+	root := &model.User{Username: "review-route-root", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "review-route-root", AuthVersion: 1}
+	require.NoError(t, fixture.database.Create(root).Error)
+	bundle, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "review-route-root")
+	require.NoError(t, err)
+	token := &model.Token{UserId: root.Id, Name: "route-review", Key: "SyntheticRouteReviewKey1234567890", RemainQuota: 10}
+	require.NoError(t, token.Insert())
+	for _, tc := range []struct {
+		credential string
+		status     int
+	}{{"", http.StatusUnauthorized}, {fixture.adminSession, http.StatusForbidden}, {bundle.AccessToken, http.StatusOK}} {
+		res := fixture.request(http.MethodGet, "/api/request_plugin/review_tokens?p=1&page_size=1", tc.credential, "")
+		require.Equal(t, tc.status, res.Code, res.Body.String())
+		assert.Contains(t, res.Header().Get("Cache-Control"), "no-store")
+		assert.NotContains(t, res.Body.String(), token.Key)
+		assert.Equal(t, tc.status == http.StatusOK, strings.Contains(res.Body.String(), token.Name))
+	}
+}
+
 func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	previousGlobal, previousCritical := common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable
 	common.GlobalApiRateLimitEnable, common.CriticalRateLimitEnable = false, false
@@ -739,7 +897,9 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead})
 	routes := []gin.RouteInfo{}
 	for _, route := range fixture.engine.Routes() {
-		if strings.HasPrefix(route.Path, "/api/account/") {
+		// The CNB registration callback authenticates with the X-Reg-Token header
+		// rather than a console session, so it has its own contract below.
+		if strings.HasPrefix(route.Path, "/api/account/") && route.Path != "/api/account/cnb/register" {
 			routes = append(routes, route)
 		}
 	}
@@ -783,6 +943,12 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, denied.Code, "a previously issued root session cannot retain root access after demotion")
 	assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
 	assert.NotContains(t, denied.Body.String(), account.Name)
+
+	// The CNB registration callback is a machine endpoint keyed on X-Reg-Token;
+	// without the header a session bearer cannot reach it either.
+	register := fixture.request(http.MethodPost, "/api/account/cnb/register", bundle.AccessToken, `{}`)
+	assert.Equal(t, http.StatusUnauthorized, register.Code, register.Body.String())
+	assert.Contains(t, register.Header().Get("Cache-Control"), "no-store")
 }
 
 func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testing.T) {

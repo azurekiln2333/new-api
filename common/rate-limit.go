@@ -148,6 +148,19 @@ func (l *InMemoryRateLimiter) touchEntry(key string, now time.Time) *rateLimitEn
 	return entry
 }
 
+// Count returns the number of accepted requests still inside the key's
+// window without recording a new one.
+func (l *InMemoryRateLimiter) Count(key string, duration int64) int {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	entry, ok := l.store[key]
+	if !ok {
+		return 0
+	}
+	entry.requests.removeExpired(time.Now().Unix(), duration)
+	return entry.requests.length
+}
+
 // Request parameter duration's unit is seconds
 func (l *InMemoryRateLimiter) Request(key string, maxRequestNum int, duration int64) bool {
 	l.mutex.Lock()

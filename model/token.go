@@ -110,11 +110,65 @@ func (token *Token) GetIpLimits() []string {
 	return ipLimits
 }
 
+// tokenOwnerFilter keeps the owner's rows for an ordinary caller and widens
+// to every user's rows only when all is true (an administrator listing with
+// api_token.read).
+func tokenOwnerFilter(query *gorm.DB, userId int, all bool) *gorm.DB {
+	if all {
+		return query
+	}
+	return query.Where("user_id = ?", userId)
+}
+
 func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
+	return GetAllUserTokensFor(userId, false, startIdx, num)
+}
+
+func GetAllUserTokensFor(userId int, all bool, startIdx int, num int) ([]*Token, error) {
 	var tokens []*Token
 	var err error
-	err = DB.Where("user_id = ?", userId).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
+	err = tokenOwnerFilter(DB.Model(&Token{}), userId, all).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
 	return tokens, err
+}
+
+type ReviewTokenOption struct {
+	Id   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Scope both the picker and the live lookup to the administrator who bound the token.
+func usableReviewTokens(userID int) *gorm.DB {
+	return DB.Model(&Token{}).Where("user_id = ? AND status = ?", userID, common.TokenStatusEnabled).
+		Where("(expired_time = -1 OR expired_time >= ?)", common.GetTimestamp()).
+		Where("(unlimited_quota = ? OR remain_quota > 0)", true).
+		Not(map[string]any{"key": ""})
+}
+
+func GetReviewTokenOptions(userID, offset, limit int) ([]ReviewTokenOption, int64, error) {
+	if userID <= 0 || offset < 0 || limit <= 0 || limit > 100 {
+		return nil, 0, ErrTokenInvalid
+	}
+	query := usableReviewTokens(userID)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, ErrDatabase
+	}
+	items := make([]ReviewTokenOption, 0, limit)
+	if err := query.Select("id", "name").Order("id desc").Limit(limit).Offset(offset).Find(&items).Error; err != nil {
+		return nil, 0, ErrDatabase
+	}
+	return items, total, nil
+}
+
+func GetReviewTokenByID(id, userID int) (*Token, error) {
+	if id <= 0 || userID <= 0 {
+		return nil, ErrTokenInvalid
+	}
+	var token Token
+	if err := usableReviewTokens(userID).Where("id = ?", id).Take(&token).Error; err != nil || strings.ContainsAny(token.Key, "- \r\n\t") {
+		return nil, ErrTokenInvalid
+	}
+	return &token, nil
 }
 
 // sanitizeLikePattern 校验并清洗用户输入的 LIKE 搜索模式。
@@ -164,6 +218,10 @@ func validateLikePattern(input string) error {
 const searchHardLimit = 100
 
 func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+	return SearchTokensFor(userId, false, keyword, token, offset, limit)
+}
+
+func SearchTokensFor(userId int, all bool, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -190,7 +248,7 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		}
 	}
 
-	baseQuery := DB.Model(&Token{}).Where("user_id = ?", userId)
+	baseQuery := tokenOwnerFilter(DB.Model(&Token{}), userId, all)
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
@@ -731,6 +789,12 @@ func decreaseTokenQuota(id int, quota int) (err error) {
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
+func CountAllTokens() (int64, error) {
+	var total int64
+	err := DB.Model(&Token{}).Count(&total).Error
+	return total, err
+}
+
 func CountUserTokens(userId int) (int64, error) {
 	var total int64
 	err := DB.Model(&Token{}).Where("user_id = ?", userId).Count(&total).Error

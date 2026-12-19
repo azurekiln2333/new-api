@@ -98,7 +98,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	t.Setenv("LOG_SQL_DSN", os.Getenv("TEST_RESPONSES_LOG_SQL_DSN"))
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
-	common.SQLitePath = filepath.Join(responsesTestDir, "responses.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(responsesTestDir, "responses.db"))
 	// A follower reads the durable activation marker from an existing schema.
 	var dialect gorm.Dialector
 	switch {
@@ -718,6 +718,57 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	fixture.closeAndWait(t)
 	replacement, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
 	require.Nil(t, capacityErr, "closing the reusable connection releases its slot")
+	replacement.Release()
+}
+
+func TestResponsesWebSocketReleasesSlotAfterIdleUpstreamClose(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	var upstreamConns sync.Map
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.001))`, func(ws *websocket.Conn, _ *http.Request) {
+		upstreamConns.Store(ws, struct{}{})
+		defer upstreamConns.Delete(ws)
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+			payload := `{"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"ws-billing","output":[],"usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11}}}`
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(payload))) {
+				return
+			}
+		}
+	})
+	capacitySettings := fixture.channel.GetSetting()
+	capacitySettings.MaxConcurrentRequests = common.GetPointer(1)
+	fixture.channel.SetSetting(capacitySettings)
+	require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+	defer fixture.closeAndWait(t)
+
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"first"}`)))
+	require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+	var upstream *websocket.Conn
+	upstreamConns.Range(func(key, _ any) bool { upstream, _ = key.(*websocket.Conn); return upstream == nil })
+	require.NotNil(t, upstream)
+	require.NoError(t, upstream.Close())
+	clientClosed := make(chan error, 1)
+	go func() {
+		_ = fixture.client.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _, readErr := fixture.client.ReadMessage()
+		clientClosed <- readErr
+	}()
+	var readErr error
+	select {
+	case readErr = <-clientClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway leaves the client socket open after its upstream socket closed while idle")
+	}
+	var closeErr *websocket.CloseError
+	if assert.ErrorAs(t, readErr, &closeErr, "the gateway closes the client socket after its upstream closed while idle") {
+		assert.Equal(t, websocket.CloseInternalServerErr, closeErr.Code, "the gateway closes the client with its own frame")
+		assert.Equal(t, "upstream connection closed", closeErr.Text, "the gateway reports the idle upstream close")
+	}
+	fixture.closeAndWait(t)
+	replacement, capacityErr := service.AcquireAllocationChannelCapacity(context.Background(), channelCapacityAllocationForTest(t, fixture.channel.Id, 0))
+	require.Nil(t, capacityErr, "closing the upstream socket releases the channel slot it owned")
 	replacement.Release()
 }
 

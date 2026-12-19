@@ -1,8 +1,8 @@
 # Take over Kiro and Claude Code work
 
-## Rate-limit recovery — user, 2026-12-13
+## Rate-limit recovery — updated 2026-12-16
 
-- When a Pi hits upstream rate limiting/concurrency limits, preserve its retry count. After three failed redispatches, start `/new`, switch that pane to `newapi/deepseek-v4.1-flash`, and continue the same assigned work; restore `newapi/gpt-6.1-sol` with max thinking for new tasks after limits clear. Use PowerShell or `MSYS_NO_PATHCONV=1` for slash commands in Git Bash. Do not leave rate-limited Pi idle. Pane control belongs to the available Herdr coordinator; pR's `HERDR_ENV` is false, so pY coordinates the pane operations and reports actual model/activity.
+- Keep the Pi retry limit at 20. Preserve the worktree and assignment on interruption. On repeated failures, use the recovery procedure in design.md with `newapi/deepseek-v4.1-flash-1214` and `max`. Use PowerShell or `MSYS_NO_PATHCONV=1` for slash commands in Git Bash. Check session activity after dispatch.
 - pT's next three consecutive tasks are frozen in `E:/MyNewProjects/Temp/new-api-reset-20261212/pT-rate-recovery-20261213.md`: complete the existing Gemini adapter and five regressions without overwriting native model/controller bridge files; freeze exact source/test evidence; then complete the approved Antigravity provider contract. pY owns pane recovery/model selection; pJ owns local wrapper scheduling.
 
 ## Unified credential priority — user, 2026-12-13
@@ -334,6 +334,14 @@ R64 still is not in main (`service/upstream_error_capture.go` absent, no `Upstre
 ## R74 (user, 2026-12-14)
 
 - R74 (user: "不依赖wireguard部署多节点的话有没有其他办法 并且有没有办法能够做到一个域名打进来然后分流器进行分流负载均衡" / "我可以一台2C2G的主服务器负责记录日志计费等信息 其他都可有可无 就是我可能今天加这个 下个月加另一台 一直换 部署也简单的" / "也不用老是去换域名一个域名就可以随机打到我多个节点"). Multi-node deployment without WireGuard, behind one domain. Shape: one main 2C2G server holds the database, Redis, logs and billing; worker nodes are disposable and can be added or removed any month with one compose file and an env file. Workers reach the main database and Redis directly over the public network with TLS, strong passwords and a firewall allowlist of node IPs (no VPN). One domain spreads traffic across all live nodes (Cloudflare Load Balancing with health checks, or the free option of several proxied DNS records), and a node that goes down drops out without a domain change. Deliverables: a design note comparing the options (cost, health checks, failover, streaming/long requests, what crosses the network per request and the latency it adds), a worker `docker-compose.worker.yml` + `.env.worker.example` (same SESSION_SECRET and CRYPTO_SECRET as main, NODE_NAME, TLS DSNs), a health endpoint suitable for the load balancer, and a step-by-step "add a node / remove a node" guide in Chinese. Cross-region follow-up (user: "我us2台 hk2台 …… 数据库直接暴露在公网不好吧"): the database and Redis are never exposed to the public internet. The design compares (a) a zero-config mesh (Tailscale, or self-hosted Headscale) where DB/Redis listen only on the private mesh address and a new node joins with one auth-key command, (b) Cloudflare Tunnel/Access TCP with no open port, and (c) TLS with client certificates plus an IP allowlist; it recommends one for 2 US + 2 HK workers. It also measures and minimises the per-request cross-region round trips (worker-side caches for token/user/channel, batched quota updates, asynchronous log writes; only the R42 Redis lease stays on the request path) and states the expected first-token delay for US and HK workers against the main server. One domain uses Cloudflare load balancing with health checks and, where available, geo/proximity steering so US users hit US workers and HK users hit HK workers. Cost (user: "我不想花钱"): the recommended setup must cost nothing beyond the servers: Cloudflare free plan only (no paid Load Balancing), no paid tunnel or mesh tier. Free option detail (user asked about several proxied A records): document that Cloudflare spreads requests across the records roughly at random, not evenly, not per user and not by region; build the health check into new-api itself (user: "这个所谓的小脚本能不能继承进newapi"), not a separate script, on top of the existing instances page (user: "newapi不是有那个实例吗 / 那个实例页 / 实例页改一下添加每个实例的ip / 然后在有一个设置页面绑定cloudflare的api信息 不就好了吗"): reuse `controller/system_info.go` (`ListSystemInstances`, stale-instance cleanup), `/api/system-info/instances` and `web/src/features/system-info`, no new "Nodes" page. Phase 1 ships before the edge-node work and also serves today's nodes: (a) every instance reports its public IP (detected at start, overridable by env) and the instances page shows it; (b) a settings page binds the Cloudflare API token, zone and record name (token stored with the secret box, never returned to the browser, with a "test connection" button); (c) the main server checks each instance every minute and removes or restores that instance's proxied A record. Details: the main server keeps the instance list (each worker reports its public IP), checks each worker health endpoint every minute in the existing background task framework (runs on the main server only), and removes or restores that worker's proxied A record through the Cloudflare API, so a dead node stops receiving traffic without manual edits. The Cloudflare API token and zone/record name are set in the admin console and stored with the secret box (R71). The instances page shows each worker's health, DNS record state, last check and link/queue state, with manual "take out of rotation" and "put back" buttons; every DNS change is written to the audit log. Flapping is damped (N consecutive failures to remove, M successes to restore), and the last healthy record is never removed. Link outages and no private network (user: "问题是hk us跨区总是断所以我才想着不考虑组网问题"): the HK–US link drops often, and the user does not want any mesh/VPN. Primary design: worker nodes hold no database or Redis connection at all. A worker talks to the main server only over HTTPS through Cloudflare (the same public domain path the users take, which survives the HK–US link problems), authenticated with a per-node credential issued and revocable in the admin console. The node credential is bound to one entry in the existing instances list (user: "这个接口必须和实例所绑定吧。。不能说不在实例列表的也给写数据吧"): the admin creates or approves the instance first, the credential is issued for that instance only, and every node API call is checked against it. A caller that is not an approved instance, an instance that was deleted or disabled, or a credential used from a different instance gets 401/403 and can neither read snapshots nor write logs, billing or leases; every record it writes is stamped with its instance ID; deleting or disabling an instance revokes its credential at once. Tests cover each of these refusals. Enrollment (user: "不要加入码这种东西。。。不是多节点必须配SESSION_SECRET吗"): no join code. A worker is configured with the main URL, the edge-node mode flag, its NODE_NAME and the same SESSION_SECRET as every other node, as multi-node deployments already require. The user's rule ("多节点让 SESSION_SECRET和主节点保持一致就行了 …… 连上主节点了就不验证SESSION_SECRET了 …… 尽可能灵活又保证安全"): SESSION_SECRET is checked once per connection, not on every call. On connect the worker answers a challenge with an HMAC keyed by a SESSION_SECRET-derived node key (the raw secret never crosses the network); the main server then issues a short-lived node session token bound to that instance name, which the worker renews automatically before expiry. Later calls carry only that token over HTTPS. Disabling the instance revokes its tokens at once; a worker whose token expired or was revoked simply repeats the handshake. The first valid call from a new node name creates its entry in the instances list, the same way nodes appear there today. Binding to the list: the admin can disable a listed instance, after which every call under that name is refused (a disabled entry stays in the list as a block, so a running worker cannot re-register itself by heartbeat); deleting is only allowed for an instance that is disabled or offline. Channel upstream keys in the snapshot are encrypted with a key derived from SESSION_SECRET in addition to HTTPS. Workers serve only the relay API (/v1 and the other model endpoints); the admin console, login and settings stay on the main server. The main server exposes a small node API: fetch token/user/channel snapshots (with change cursors), acquire/renew/release concurrency leases, and ingest batched usage logs and billing records idempotently by request ID. Mesh, Cloudflare Tunnel and DB exposure become non-goals. The design also compares the user's alternative ("把所有请求打进来然后直接在newapi层负载均衡到挂载的节点"): the main server stays the only entry and forwards each upstream call through a mounted worker (worker as a thin relay/egress, reusing the #102 proxy management where possible). State for each option: main-server CPU and bandwidth per request (the 2C2G limit), extra hops and first-token delay, what breaks when the HK–US link drops mid-stream, and egress IP diversity. It also answers whether k0s/Kubernetes is needed (user: "这个跟k0s有什么关系"): expected answer no, since a cluster across unstable HK–US links needs an overlay network and does not remove the shared-state problem. (1) Transport (user: "跨区动不动就udp断 hk也封udp 然后tcp连接也不稳定"): no UDP anywhere; worker to main is HTTPS over TCP 443 to the nearest Cloudflare edge only, so the long HK–US leg runs on Cloudflare's network. Every worker call is short and safe to retry (idempotency key per call, bounded timeouts, jittered backoff), nothing depends on a long-lived connection staying up, and a TCP reset mid-call never loses or duplicates a charge, a log or a lease. Tests inject connection resets and timeouts on every node API call. (2) A worker keeps serving through a link outage of at least several minutes: token, user and channel data from a local cache; usage logs and billing written to a durable local queue and replayed exactly once when the link returns (idempotent by request ID, no double charge, no lost charge); quota checked against the cached balance with a small bounded overdraft the admin sets. (2b) Concurrency for edge workers (user: "并发的问题怎么解决 多节点的有解决方案了吗"): workers have no Redis, so the main server stays the single lease source. Evaluate slot allotments: the main server leases a worker a small batch of slots per pool for a short TTL (sized by that worker's recent demand), the worker admits locally up to its allotment, renews it in the background and returns unused slots; the main server never allots more than the pool limit in total, and slots of a worker that stops renewing come back only after its allotment TTL, so a link drop can delay reuse but can never over-admit. Compare with one lease call per request (simpler, one round trip per request). User decision ("我要求绝对精确也绝对灵活 无限制并发的key 无限制并发的渠道就不要跨区往返了"): limited pools use one lease call per request to the main server (exact and flexible: any worker can take any free slot at once; no allotments); release is sent immediately when the request ends, off the client's path; long streams renew in the background. Unlimited Keys, channels and groups make no lease call at all, so they add no cross-region round trip; the worker decides this from its synced snapshot, and a pool switched from unlimited to limited takes effect on the next snapshot change (seconds). The design states the one remaining edge case honestly: if the link drops mid-stream and renewal fails past the lease TTL, the main server must choose between freeing the slot (possible over-admission) and holding it until the worker reports back (possible under-use); default is to hold it, and the admin page shows such held leases. (3) Concurrency during an outage: each pool may be split into fixed per-region shares, each enforced by that region's Redis, so every share still has exactly one lease source; with no split configured the worker fails closed for that pool. (4) The admin page shows each worker's link state, queue backlog and last replay. Tests simulate the link dropping mid-request and mid-stream. Must keep R42 multi-node rules (one Redis lease source per pool, no per-node admission state). Design first; root pN reviews before code. Owner wAC:p1N (after #114 and #124).
+
+### R74 混合部署兼容性（用户补充，2026-12-16）
+- 每次心跳重新读取 INSTANCE_PUBLIC_IP，首次即显示，换地址时覆盖旧值，移除或失效时清除旧值，来源 env。DNS 轮换关闭或设置读取失败时不发起外部探测、不发布旧探测缓存、不执行轮换。
+
+- 新增的 HTTPS 边缘节点模式由每台机器显式启用。原有主节点、`NODE_TYPE=slave` 和未启用转发的机器沿用现有默认行为，无需迁移配置。开启 DNS 轮换、配置公网 HTTPS 域名或加入另一台边缘节点都不切换现有节点的模式。
+- 保留 WireGuard 内网 `CONSOLE_FORWARD_MASTER_URL` 的原协议、固定私网 IP 和显式端口，兼容直连及经另一台节点 TCP 转发。公网 HTTPS 来源与内部 HTTP 跳点各自校验，保留原有可信来源和签名要求。控制台仍按原配置转发，模型请求仍由本机处理。
+- 旧节点继续使用已有私网数据库、日志库、Redis、同步和租约配置。新边缘节点的 HTTPS 连接独立配置，不改写旧地址，不要求数据库或 Redis 对公网开放。新模式连接失败时不得自动降级为明文连接。
+- 验收使用合成配置，覆盖未配置转发、WireGuard 直连、经中间节点自定义端口、私网 HTTPS、外部 HTTPS 与内部 HTTP 并存。启用边缘模式时还需验证同一主节点同时服务旧节点与新节点，分别断开、重连任一节点不改变另一节点的路由和配置。
 
 ## R75 审计链换密钥后的处理（2026-12-14，owner pR，并入 R71）
 
@@ -667,3 +675,81 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
      - 名单变动跨节点生效。
 
 每个 PR 都要跑定向回归、三库 CI、相关的 Vitest 和 Playwright。和 pY 的证据表、插件记录对接；普通请求不另存副本。
+
+## R93 安全审计读出全部数据，审计链不受日志库类型限制（2026-12-15，owner wAC:p3，基于 R82 分支）
+
+用户原话：「不是验证不验证的。。。这些日志本来存在的时间就比安全审计前啊。。」「不应该在代码层面弄成这样啊 数据要全部做好读取啊」。
+
+现状：审计中心显示「审计链 Not supported，已验证行数 0/0，代次 0」。audit_logs 和审计链在 LOG_DB；日志库为 ClickHouse、LOG_DB 不可用、缺 chain_hash 列或验证查询出错时，model/audit_chain.go:630-635 和 model/security_audit.go:1070-1076 全部归零成「不支持」。
+
+验收：
+- 审计表、审计链检查点、R76 证据、R82 拦截表统一放主库，与 LOG_DB 类型无关；ClickHouse 日志库下审计链照常验证。
+- 上线前就存在的数据全部读进审计中心：LOG_DB 里已有的 audit_logs 行（含 ClickHouse）、R82 回填的历史拦截记录及其当时可取到的完整通用日志条目和原始请求，一次性幂等导入主库，并纳入审计链，标明「历史导入」和导入时间。导入后不再回查 LOG_DB。
+- 链状态只显示真实原因：已验证 / 历史导入段 / 密钥更换（R75）/ 查询失败 / 结构不完整 / 链断裂。有数据时不再出现 0/0 或 Not supported。
+- 测试：ClickHouse 日志库 + 已有历史审计行和拦截日志的库升级后，审计中心列出全部历史行，链为已验证；清空 LOG_DB 日志表后审计内容不变；启动迁移连跑两次幂等。三库 CI。
+
+## 2026-12-15 派工（pN 在 wAC:p25 派给同工作区 Pi）
+
+- wAC:p2：R82+R76 收尾（R76 未提交的前端并进 R82 分支，Playwright），工作区 new-api-r82-interceptions-20261214。
+- wAC:p3：R93，工作区 new-api-r93-audit-primary-20261215（分支 feat/audit-primary-store-20261215，基于 R82 head ab489451c）。
+- wAC:p4：异常行为 tab 加载慢，工作区 new-api-anomaly-tab-perf-20261215（分支 perf/audit-anomaly-tab-20261215，基于 main 4378a54a2）。
+- wAC:p5：#167（R75）CI 红：run 49442404186 的 DB integration 1/6 与 Relay policy/request logs/database integration 两个失败 job，工作区 new-api-r75-audit-segment-20261214。
+- 任务书：E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/dispatch-20261215-audit.md
+
+## R94 CPU 队列活锁：大请求全站 429「CPU queue wait timed out」（2026-12-15，最高优先级，交付为 #170，修复 wAC:p29，审查 wAC:p28；计划见子任务 12-15-pr-backlog-merge）
+
+用户贴出根因（已对照代码核实）：#159（67b6f17bd，R68，owner p1A）把本地 CPU 准入槽位占满整个上游响应。
+- `middleware/cpu_queue.go:176-177` 放行后 `defer q.complete(...)` 再 `c.Next()`，30–300 秒的上游流式 I/O 全程占槽。
+- `:58` limit 初始 1；`:188-190` 处理超过 5 秒就把 limit 减半并清零 healthy，长请求让 limit 永远停在 1。
+- `:98-100` draining 只在 waiting 为空且 active==0 时复位；CPU 回落到 1% 后，只要持续有 ≥256KiB 请求，大请求被永久串行，后面的等满 60 秒报 429。
+- `:111`、`:171` Retry-After 写死 1，客户端 1 秒后重进队尾，维持 waiting>0。
+
+验收：
+- 准入槽只覆盖本地 CPU 阶段（读正文、解析、计 token、格式转换），发往上游之前释放；上游等待和流式输出不占槽、不计入慢请求判定。
+- limit 初始值和增长按 CPU 核数等实际容量，不从 1 起步；CPU 回落到阈值以下时立即退出 draining 并放行等待队列，不要求队列先清空。
+- Retry-After 按队列估算并加抖动，不写死 1。
+- 回归测试（先红后绿）：上游 60 秒长流式在 CPU 正常时不降低 limit；过载解除后持续有大请求进入，队列能排空且不出现 429；CPU 低时大请求不排队；Retry-After 不为 1。保留 R68 的开关和原有测试。
+
+## R95 管理员操作不限流、正常点击不限流、登录只限失败尝试；R96 并发/队列/性能统一检查（2026-12-15，tab5：p2G 限流、p2H 并发、p2J 队列、p2K 性能）
+
+详见子任务 `.trellis/tasks/12-15-logic-audit/prd.md`。
+
+## R97 管理员等级与权限预设（2026-12-15，用户已确认按表格执行；tab6：p2M 后端、p2N 前端，工作区 new-api-admin-roles-20261215）
+
+方案见子任务 `.trellis/tasks/12-15-admin-roles/prd.md`：L0 Root、L1 高级管理员、L2 渠道运维、L3 客服、L4 审计员，权限开箱即用。
+
+## R98 一个渠道：任意客户端格式到任意上游端点（含 Gemini 专用端点，按模型/Key/渠道声明）（2026-12-15，tab7：p2Q 后端、p2R 前端，工作区 new-api-any-endpoint-20261215）
+
+详见子任务 `.trellis/tasks/12-15-any-endpoint-routing/prd.md`。
+
+### R82/R83 补充三（用户 2026-12-15）：命中即入审计、通用日志标注已处理、条目说清楚
+
+用户原话：「我都说了违禁词 触发了就直接写入审计中心 同时在通用日志页要明确标注已处理」「审计中心 拦截日志 异常行为加载还是巨卡巨慢啊」「然后显示出来的条目信息也不明确啊」。
+
+- 违禁词（及任何请求处理插件规则）一命中，就在判定当时同步写入审计中心的拦截表，带完整原始请求和通用日志快照；不等审查模型、不等请求结束、不靠后台补扫。
+- 通用日志页：被插件处理过的条目在列表里有醒目标签，写明处理结果（已拦截 / 已放行并标记 / 已改写 / 审查失败已放行），点开详情能跳到审计中心对应记录。
+- 审计中心的拦截日志和异常行为：每一行一眼能看懂——时间、用户、令牌、模型、命中的规则或关键词、处理结果、原因；异常行为写明是什么异常、涉及谁、多少次、时间范围，并能点到相关请求。不出现只有内部代码或空白字段的条目。
+- 两个页面首屏 < 300ms（10 万条记录基准），服务端分页。
+- 用户补充（2026-12-15）：「还有处理详情」「关键词是触发哪个关键词」。通用日志详情和审计中心详情都要有「处理详情」区块：按顺序列出每个插件实例的阶段、动作、命中的规则、**命中的具体关键词**（原词，以及它在请求里出现的位置和前后一小段原文）、审查模型及其结论和理由、耗时、最终处理结果。列表里也直接显示命中的关键词。
+- 用户补充（2026-12-15）：「还有自动刷新我要5s 10s 30s 这样的 1分钟是要干什么」。通用日志和审计中心各列表的自动刷新选项改为 关闭 / 5 秒 / 10 秒 / 30 秒（共享组件，wAC:p2V；审计中心页面由 p2、p4 接入）。
+
+## 2026-12-15 全量派工（用户：「所有任务没做的待做的全部派给pi去做啊 不要有排队等待的啊」）
+
+任务书：`E:/MyNewProjects/Temp/new-api-key-routing-notes-20261206/dispatch-20261215-sweep.md`。
+- tab9：p2W R78 凭证管理页 UI；p2X R86 账号池接入转发；p2Y R77+R52 账号用量与日志显示账号；p2Z R79 对齐 sub2api；p20 R84+R89 审查上下文与递归；p31 #102+R85 代理节点。
+- tab10：p32 R91+R92 连接池与 usage_events；p33 R69 预扣款；p34 R80 Key 编辑弹窗；p35 R71 密钥轮换；p36 R67 通用日志处理标签与处理详情；p37 R1–R66 早期需求核查与补齐。
+- 分工调整：#102 从 p29 移给 p31；通用日志的处理标签/关键词/处理详情从 p2 移给 p36，p2 专注拦截表与审计中心拦截日志页。
+
+## 2026-12-16 用户规则更新：Pi 模型
+
+- 所有 workspace 的 Pi 统一使用 `newapi/deepseek-v4.1-flash-1214`，thinking `max`；新会话及 `/new` 恢复会话均使用该模型，禁止自动切回 GPT。
+- Pi 自动重试上限为 20 次。断流、429、连接中断或超过 100 轮时保留任务/worktree，按此模型重开并完整重派。
+- 本次盘点 30 个 workspace 中的 85 个 Pi；将 24 个仍用 GPT 的 pane 切换到 DeepSeek，含工作中的 `wAC:p2B`。修改本机 Pi 默认模型和 max thinking 配置，并同步更新用户级 AGENTS 与 `pi-rules.md`。
+
+## 2026-12-16 协调与验收
+
+- wAC:p38 负责合入和发布，p3B 负责异常结束后的恢复。逐项派单见 notes/dispatch-20261216-p38.md。以工具结果、实际差异、PR 最新提交的 CI 和镜像记录分别核对开工、交付、合并和发布。
+- 核查同域四条 A 记录下固定密钥仍掉线的原因。区分短暂心跳或存储故障与真实撤销。保留 SQL、Redis 和 WireGuard 直连，独立的主节点 HTTPS 地址仅用于回落。每次心跳读取手填公网 IP，独立于 DNS 轮换。
+- 主页保留资源读数，独立控制三个阈值。API 信息固定高度滚动，支持多实例绑定与逐域名复制和跳转。用量概览四卡只保留“全站”。
+- 修复违禁词试运行，保持无模型调用、无费用。套餐改动由管理员显式应用，默认保留已用额度。支持注册邀请码和额度兑换码自定义前缀，明确注册和兑换失败原因。
+- 模型路由支持 Key 优先级和同档随机，保留粘性。基本身份验证仅密码登录默认开启，保留已保存设置。核对 OAuth 设置合并。

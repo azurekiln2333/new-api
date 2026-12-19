@@ -215,6 +215,32 @@ func TestInstanceResourceSummaryUsesSamplingNodeMonitorState(t *testing.T) {
 	assert.Equal(t, 40.0, *instance.Resources.StoragePercent)
 }
 
+func TestInstanceResourceSummaryReportsSamplesWithOverloadProtectionOff(t *testing.T) {
+	// monitor_enabled=false no longer stops CPU/memory collection: the node
+	// reports real readings with available:true and monitoring:false. Those
+	// values must be shown and the node is healthy, while the aggregate still
+	// records that overload protection is off.
+	info := `{"schema_version":1,"resources":{` +
+		`"monitoring":false,` +
+		`"cpu":{"usage_percent":37.5,"available":true},` +
+		`"memory":{"usage_percent":48,"available":true},` +
+		`"storage":{"used_percent":40,"available":true}}}`
+	instances := []*SystemInstance{{NodeName: "host-a", Info: info, LastSeenAt: 1000}}
+	bindings := []ApiInfoBinding{{ID: 1, NodeName: "host-a", Route: "Main", Name: "https://api.example.com"}}
+
+	summary := BuildInstanceResourceSummary(instances, bindings, 1010)
+
+	require.Len(t, summary.Instances, 1)
+	instance := summary.Instances[0]
+	assert.Equal(t, InstanceStatusHealthy, instance.Status)
+	assert.False(t, instance.Disabled)
+	assert.Equal(t, InstanceMonitoringDisabled, summary.Monitoring)
+	require.NotNil(t, instance.Resources.CPUPercent)
+	assert.Equal(t, 37.5, *instance.Resources.CPUPercent)
+	require.NotNil(t, instance.Resources.MemoryPercent)
+	assert.Equal(t, 48.0, *instance.Resources.MemoryPercent)
+}
+
 func TestInstanceResourceSummaryLegacyPayloadIsNotReportedDisabled(t *testing.T) {
 	// A payload without a monitoring key predates the field; it must not be
 	// labelled disabled merely because the key is absent.

@@ -2,110 +2,58 @@ package request_plugin_setting
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/tidwall/gjson"
 )
 
-const ReviewSecretField = "_review_secret"
+const ReviewTokenUnavailableMessage = "Review API key unavailable. Select another API key."
 
-func ReviewSecretPurpose(instanceID string) string {
-	return "options/" + InstancesOption + "/reviewApiKey/" + instanceID
+func ReviewTokenID(config json.RawMessage) (int, bool) {
+	var id int
+	if common.UnmarshalJsonStr(gjson.GetBytes(config, "reviewTokenId").Raw, &id) != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
 }
 
-// PublicInstance creates a detached write-only projection even for a disabled
-// or unavailable plugin. Never return the persisted envelope to any viewer.
+func HasLegacyReviewCredential(plugin string, config json.RawMessage) bool {
+	return plugin == "request-filter" && (gjson.GetBytes(config, "reviewApiKey").Exists() || gjson.GetBytes(config, "_review_secret").Exists() || gjson.GetBytes(config, "review_key_configured").Exists())
+}
+
+// Legacy credentials never authorize a review. A tokenless saved instance
+// keeps its ordinary local filter and requires an explicit selection.
+func SanitizeReviewConfig(plugin string, config json.RawMessage) json.RawMessage {
+	if plugin != "request-filter" || len(config) == 0 {
+		return config
+	}
+	legacy := HasLegacyReviewCredential(plugin, config)
+	_, selected := ReviewTokenID(config)
+	if !legacy && (selected || !gjson.GetBytes(config, "reviewEnabled").Bool()) {
+		return config
+	}
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(config, &fields) != nil || fields == nil {
+		return json.RawMessage("{}")
+	}
+	delete(fields, "reviewApiKey")
+	delete(fields, "_review_secret")
+	delete(fields, "review_key_configured")
+	delete(fields, "reviewTokenId")
+	fields["reviewEnabled"] = json.RawMessage("false")
+	encoded, err := common.Marshal(fields)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return encoded
+}
+
 func PublicInstance(instance Instance, root bool) Instance {
-	instance.ReviewKeyConfigured, instance.ClearReviewKey = false, false
+	instance.ReviewOwnerID = 0
 	if !root {
 		instance.Config = nil
 		return instance
 	}
-	var fields map[string]json.RawMessage
-	if common.Unmarshal(instance.Config, &fields) != nil || fields == nil {
-		instance.Config = json.RawMessage("{}")
-		return instance
-	}
-	if instance.Plugin == "request-filter" {
-		var envelope string
-		_ = common.Unmarshal(fields[ReviewSecretField], &envelope)
-		instance.ReviewKeyConfigured = envelope != ""
-		delete(fields, ReviewSecretField)
-		fields["reviewApiKey"] = json.RawMessage(`""`)
-	}
-	instance.Config, _ = common.Marshal(fields)
+	instance.Config = SanitizeReviewConfig(instance.Plugin, instance.Config)
 	return instance
-}
-
-// NormalizeReviewSecret removes the browser input before plugin validation.
-// Blank or omitted input preserves only the same saved instance/plugin secret.
-// A submitted envelope is always refused; it cannot be copied between owners.
-func NormalizeReviewSecret(instance Instance, saved *Instance, dryRun bool) (Instance, error) {
-	instance.ReviewKeyConfigured = false
-	if instance.Plugin != "request-filter" {
-		if instance.ClearReviewKey {
-			return Instance{}, common.NewMessage("Invalid parameters")
-		}
-		return instance, nil
-	}
-	var fields map[string]json.RawMessage
-	if common.Unmarshal(instance.Config, &fields) != nil || fields == nil {
-		return Instance{}, common.NewMessage("Invalid parameters")
-	}
-	if _, supplied := fields[ReviewSecretField]; supplied {
-		return Instance{}, common.NewMessage("Invalid parameters")
-	}
-	var key string
-	if raw, supplied := fields["reviewApiKey"]; supplied && (strings.TrimSpace(string(raw)) == "null" || common.Unmarshal(raw, &key) != nil) {
-		return Instance{}, common.NewMessage("Invalid parameters")
-	}
-	delete(fields, "reviewApiKey")
-	var envelope string
-	if saved != nil && saved.ID == instance.ID && saved.Plugin == instance.Plugin {
-		var previous map[string]json.RawMessage
-		if common.Unmarshal(saved.Config, &previous) == nil {
-			_ = common.Unmarshal(previous[ReviewSecretField], &envelope)
-		}
-	}
-	if instance.ClearReviewKey {
-		if key != "" {
-			return Instance{}, common.NewMessage("Invalid parameters")
-		}
-		envelope = ""
-	}
-	if key != "" && !dryRun {
-		// Relay tokens accept only an optional sk- prefix and ASCII token
-		// material here; routing suffixes are never stored as credentials.
-		material := strings.TrimPrefix(key, "sk-")
-		if len(material) < 16 || len(material) > 128 || strings.IndexFunc(material, func(r rune) bool {
-			return r < '0' || r > '9' && r < 'A' || r > 'Z' && r < 'a' || r > 'z'
-		}) >= 0 {
-			return Instance{}, common.NewMessage("Invalid review API key")
-		}
-		secret := []byte(key)
-		var err error
-		envelope, err = common.SealSecret(secret, ReviewSecretPurpose(instance.ID))
-		clear(secret)
-		if err != nil {
-			return Instance{}, common.NewMessage("Configure a stable server secret before saving a review key")
-		}
-	}
-	var enabled bool
-	_ = common.Unmarshal(fields["reviewEnabled"], &enabled)
-	if enabled && !dryRun {
-		if envelope == "" {
-			return Instance{}, common.NewMessage("A review API key is required when review is enabled")
-		}
-		secret, err := common.OpenSecret(envelope, ReviewSecretPurpose(instance.ID))
-		clear(secret)
-		if err != nil {
-			return Instance{}, common.NewMessage("The saved review key could not be opened")
-		}
-	}
-	// The validation input is secret-free; the controller reattaches this
-	// envelope only after validation succeeded.
-	instance.Config, _ = common.Marshal(fields)
-	instance.ReviewSecret = envelope
-	instance.ClearReviewKey = false
-	return instance, nil
 }

@@ -523,6 +523,45 @@ func TestOAuthProviderWritesBumpTheirTopicInTheSameTransaction(t *testing.T) {
 	assert.Zero(t, count, "a provider whose bump failed is not stored")
 }
 
+func TestNodeSyncReportsSecretBoxKeyDifferences(t *testing.T) {
+	useNodeSync(t)
+	common.NodeName = "node-current"
+	t.Setenv("CRYPTO_SECRET", "synthetic-node-current-key")
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("CRYPTO_SECRET_PREVIOUS", "synthetic-node-previous-key")
+	keys, err := common.SecretBoxKeyFingerprints()
+	require.NoError(t, err)
+	require.NoError(t, ReportCurrentSystemInstance())
+	instances, err := model.ListSystemInstances()
+	require.NoError(t, err)
+	require.Len(t, instances, 1)
+	assert.Contains(t, instances[0].Info, keys.Current)
+	assert.NotContains(t, instances[0].Info, keys.Previous[0])
+	assert.NotContains(t, instances[0].Info, "synthetic-node-")
+	publicInfo, err := common.Marshal(instances[0].ToResponse(instances[0].LastSeenAt))
+	require.NoError(t, err)
+	assert.NotContains(t, string(publicInfo), keys.Current, "the instance list does not expose its comparison fingerprint")
+	assert.NotContains(t, string(publicInfo), "secret_box_fingerprint")
+
+	now := instances[0].LastSeenAt
+	require.NoError(t, model.UpsertSystemInstance("node-different", map[string]string{
+		"secret_box_fingerprint": keys.Previous[0],
+	}, now-200, now))
+	require.NoError(t, model.UpsertSystemInstance("node-offline", map[string]string{
+		"secret_box_fingerprint": keys.Previous[0],
+	}, now-200, now-model.SystemInstanceStaleAfterSeconds-1))
+	require.NoError(t, model.UpsertSystemInstance("node-legacy", map[string]int{"schema_version": 1}, now-200, now))
+	require.NoError(t, model.UpsertSystemInstance("node-malformed", "not-json", now-200, now))
+	status, err := GetSecretBoxNodeStatus(keys.Current, now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"node-different"}, status.Mismatched)
+	assert.Equal(t, []string{"node-legacy", "node-malformed"}, status.Unreported)
+
+	status, err = GetSecretBoxNodeStatus(keys.Previous[0], now)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"node-current"}, status.Mismatched)
+}
+
 func TestNodeSyncCapsWhatTheRegistryRowCarries(t *testing.T) {
 	useNodeSync(t)
 	common.NodeName = "node-caps"
@@ -556,6 +595,44 @@ func TestInstanceDNSDiscoveryAndHeartbeat(t *testing.T) {
 	t.Setenv("INSTANCE_PUBLIC_IP", "")
 	settings := model.InstanceDNSSettings{TraceURL: model.DefaultTraceURL}
 	assert.Empty(t, discoverInstanceAddress(t.Context(), settings, nil))
+	t.Run("configured address without rotation", func(t *testing.T) {
+		useNodeSync(t)
+		common.NodeName = "worker-static"
+		previous := instanceRotationEnabled.Swap(false)
+		cached := reportedAddress.Swap(nil)
+		t.Cleanup(func() {
+			instanceRotationEnabled.Store(previous)
+			reportedAddress.Store(cached)
+		})
+		t.Setenv("INSTANCE_PUBLIC_IP", " 8.8.4.4 ")
+		assert.Equal(t, instanceAddress{IP: "8.8.4.4", Source: "env"}, discoverInstanceAddress(t.Context(), settings, nil))
+		require.NoError(t, ReportCurrentSystemInstance())
+		instances, err := model.ListSystemInstances()
+		require.NoError(t, err)
+		require.Len(t, instances, 1)
+		output, err := common.Marshal(instances[0].ToResponse(1))
+		require.NoError(t, err)
+		assert.Contains(t, string(output), `"public_ip":"8.8.4.4"`)
+		assert.Contains(t, string(output), `"ip_source":"env"`)
+		assert.False(t, instanceRotationEnabled.Load())
+		assert.NotContains(t, instances[0].Info, instanceBootID)
+		reportedAddress.Store(&instanceAddress{IP: "8.8.8.8", Source: "trace"})
+		t.Setenv("INSTANCE_PUBLIC_IP", "1.1.1.1")
+		require.NoError(t, ReportCurrentSystemInstance())
+		instances, err = model.ListSystemInstances()
+		require.NoError(t, err)
+		require.Len(t, instances, 1)
+		assert.Contains(t, instances[0].Info, `"public_ip":"1.1.1.1"`)
+		assert.NotContains(t, instances[0].Info, "8.8.4.4")
+		for _, override := range []string{"", "10.100.3.7"} {
+			t.Setenv("INSTANCE_PUBLIC_IP", override)
+			require.NoError(t, ReportCurrentSystemInstance())
+			instances, err = model.ListSystemInstances()
+			require.NoError(t, err)
+			require.Len(t, instances, 1)
+			assert.NotContains(t, instances[0].Info, `"public_ip"`)
+		}
+	})
 	settings.Enabled = true
 	for _, value := range []string{"::1", "::ffff:8.8.8.8", "127.0.0.1", "172.16.1.1", "100.64.0.1", "169.254.1.1", "192.0.2.1", "invalid"} {
 		t.Setenv("INSTANCE_PUBLIC_IP", value)

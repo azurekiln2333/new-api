@@ -34,6 +34,10 @@ type AccessTokenResource struct {
 	Actions  []authz.ActionDefinition `json:"actions"`
 	group    string
 	minRole  int
+	// sessionOnly marks a static resource whose token scopes the Casbin
+	// catalog also owns (ops). It keeps the existing PAT grant shape but lets
+	// the Casbin resource supply its own scopes to the catalog.
+	sessionOnly bool
 }
 
 type AccessTokenCatalogGroup struct {
@@ -108,7 +112,7 @@ var accessTokenStaticResources = []AccessTokenResource{
 		accessTokenView("View installed task plugins and their settings."),
 		accessTokenEdit("Install, configure, test, and remove task plugins."),
 	}},
-	{Resource: "ops", LabelKey: "Operations", group: AccessTokenGroupSystem, minRole: common.RoleRootUser, Actions: []authz.ActionDefinition{
+	{Resource: "ops", LabelKey: "Operations", sessionOnly: true, group: AccessTokenGroupSystem, minRole: common.RoleRootUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View performance, system tasks, and system information."),
 		accessTokenEdit("Run and manage maintenance tasks and performance settings."),
 	}},
@@ -125,7 +129,7 @@ func AccessTokenScopeOf(permission authz.Permission) string {
 func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 	resources := map[string][]AccessTokenResource{}
 	for _, resource := range accessTokenStaticResources {
-		if role < resource.minRole {
+		if role < resource.minRole || resource.sessionOnly {
 			continue
 		}
 		resource.Actions = slices.Clone(resource.Actions)
@@ -136,7 +140,9 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 			// Existing role-based token scopes keep their established grants.
 			// A session-only permission may share the resource without adding a
 			// duplicate token group or granting access to its session-only route.
-			if slices.ContainsFunc(accessTokenStaticResources, func(resource AccessTokenResource) bool { return resource.Resource == definition.Resource }) {
+			if slices.ContainsFunc(accessTokenStaticResources, func(resource AccessTokenResource) bool {
+				return resource.Resource == definition.Resource && !resource.sessionOnly
+			}) {
 				continue
 			}
 			resource := AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey}
@@ -170,7 +176,12 @@ func AccessTokenScopeDictionary() []AccessTokenResource {
 		resources = append(resources, resource)
 	}
 	for _, definition := range definitions {
-		if slices.ContainsFunc(resources, func(resource AccessTokenResource) bool { return resource.Resource == definition.Resource }) {
+		existing := slices.IndexFunc(resources, func(resource AccessTokenResource) bool { return resource.Resource == definition.Resource })
+		if existing >= 0 && !resources[existing].sessionOnly {
+			continue
+		}
+		if existing >= 0 {
+			resources[existing] = AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey, Actions: definition.Actions}
 			continue
 		}
 		resources = append(resources, AccessTokenResource{Resource: definition.Resource, LabelKey: definition.LabelKey, Actions: definition.Actions})
@@ -226,32 +237,32 @@ func AccessTokenScopeGranted(scopes []string, scope string) bool {
 // scope a PAT needs to obtain its proof. An empty value means PATs can never
 // obtain it; scopes missing from this table are denied too.
 var accessTokenVerificationScopes = map[string]string{
-	VerificationScopeRequestPluginReviewUpdate: "plugin:write",
-	VerificationScopeCPASettings:               "",
-	VerificationScopeCPAProbe:                  "",
-	VerificationScopeCPAImport:                 "",
-	VerificationScopeChannelKeyRead:            AccessTokenScopeOf(authz.ChannelSecretView),
-	VerificationScopeAdminUserCreate:           "user:write",
-	VerificationScopeAdminUserUpdate:           "user:write",
-	VerificationScopeAdminUserDelete:           "user:write",
-	VerificationScopeAdminUserRestore:          "",
-	VerificationScopeAdminUserManage:           "user:write",
-	VerificationScopeAdminUserPasskeyReset:     "user:write",
-	VerificationScopeAdminUserTwoFADisable:     "user:write",
-	VerificationScopeAdminUserBindingClear:     "user:write",
-	VerificationScopePasskeyRegister:           "account_security:write",
-	VerificationScopePasskeyDelete:             "account_security:write",
-	VerificationScopeTwoFASetup:                "account_security:write",
-	VerificationScopeTwoFADisable:              "account_security:write",
-	VerificationScopeTwoFABackupCodes:          "account_security:write",
-	VerificationScopePasswordSet:               "account_security:write",
-	VerificationScopePasswordChange:            "account_security:write",
-	VerificationScopeAccountBind:               "account_security:write",
-	VerificationScopeAccountUnbind:             "account_security:write",
-	VerificationScopeAccountDelete:             "account_security:write",
-	VerificationScopeAccessTokenGenerate:       "",
-	VerificationScopeAccessTokenUpdate:         "",
-	VerificationScopeAccessTokenRevoke:         "",
+	VerificationScopeCPASettings:           "",
+	VerificationScopeCPAProbe:              "",
+	VerificationScopeCPAImport:             "",
+	VerificationScopeChannelKeyRead:        AccessTokenScopeOf(authz.ChannelSecretView),
+	VerificationScopeAdminUserCreate:       "user:write",
+	VerificationScopeAdminUserUpdate:       "user:write",
+	VerificationScopeAdminUserDelete:       "user:write",
+	VerificationScopeAdminUserRestore:      "",
+	VerificationScopeAdminUserManage:       "user:write",
+	VerificationScopeAdminUserRole:         "",
+	VerificationScopeAdminUserPasskeyReset: "user:write",
+	VerificationScopeAdminUserTwoFADisable: "user:write",
+	VerificationScopeAdminUserBindingClear: "user:write",
+	VerificationScopePasskeyRegister:       "account_security:write",
+	VerificationScopePasskeyDelete:         "account_security:write",
+	VerificationScopeTwoFASetup:            "account_security:write",
+	VerificationScopeTwoFADisable:          "account_security:write",
+	VerificationScopeTwoFABackupCodes:      "account_security:write",
+	VerificationScopePasswordSet:           "account_security:write",
+	VerificationScopePasswordChange:        "account_security:write",
+	VerificationScopeAccountBind:           "account_security:write",
+	VerificationScopeAccountUnbind:         "account_security:write",
+	VerificationScopeAccountDelete:         "account_security:write",
+	VerificationScopeAccessTokenGenerate:   "",
+	VerificationScopeAccessTokenUpdate:     "",
+	VerificationScopeAccessTokenRevoke:     "",
 	// A credential rotation is only available from a browser session: a
 	// personal access token must never be able to mint or replace the API key
 	// that its own scope already exposes.
@@ -265,11 +276,22 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeInstanceDNSUpdate:   "",
 	VerificationScopeInstanceDNSTest:     "",
 	VerificationScopeInstanceDNSRotation: "",
+	// Node updates restart production containers: browser-only, root-only.
+	VerificationScopeNodeUpdate:          "",
 	VerificationScopeAuditClear:          "",
 	VerificationScopeAuditSegmentStart:   "",
 	VerificationScopeAuditExport:         "",
 	VerificationScopeAuditRetention:      "",
+	VerificationScopeAuditEvidenceDelete: "",
+	VerificationScopeAuditUnban:          "",
+	VerificationScopePrehashDelete:       "",
+	VerificationScopePrehashClear:        "",
+	VerificationScopePrehashAdmit:        "",
 	VerificationScopeAccountManage:       "",
+	// Managed proxy writes are root-only browser actions. A personal access
+	// token must never obtain their proof, because the same token could then
+	// mint write-only proxy credentials it cannot otherwise read.
+	VerificationScopeProxyManage: "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

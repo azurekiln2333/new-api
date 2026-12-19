@@ -341,31 +341,42 @@ describe.each([
     expect(screen.queryByText('No model found.')).not.toBeInTheDocument()
   })
 
-  test('selects any model from the full catalog once it loads', async () => {
+  test('shows and selects the full catalog after loading without changing the saved model', async () => {
     vi.stubGlobal('innerWidth', width)
     const user = userEvent.setup()
     const onModelChange = vi.fn()
-    render(
-      <ModelGroupSelector
-        models={[
-          { label: 'gpt-4o', value: 'gpt-4o' },
-          { label: 'claude-sonnet-4', value: 'claude-sonnet-4' },
-          { label: 'gemini-2.5-pro', value: 'gemini-2.5-pro' },
-        ]}
-        selectedModel='gpt-4o'
-        onModelChange={onModelChange}
-        groups={[{ label: 'Default', value: 'default' }]}
-        selectedGroup='default'
-        onGroupChange={vi.fn()}
-      />
+    const models = Array.from({ length: 80 }, (_, index) => {
+      const value = `gpt-${String(index).padStart(3, '0')}`
+      return { label: value, value }
+    })
+    const props = {
+      models: [] as typeof models,
+      selectedModel: 'gpt-079',
+      onModelChange,
+      groups: [{ label: 'Default', value: 'default' }],
+      selectedGroup: 'default',
+      onGroupChange: vi.fn(),
+      isLoadingModels: true,
+    }
+    const view = render(<ModelGroupSelector {...props} />)
+    const trigger = screen.getByRole('combobox')
+
+    await user.click(trigger)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading...')
+
+    view.rerender(
+      <ModelGroupSelector {...props} models={models} isLoadingModels={false} />
     )
 
-    await user.click(screen.getByRole('combobox'))
+    expect(await screen.findAllByRole('option')).toHaveLength(models.length)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(trigger).toHaveTextContent('gpt-079')
+    expect(onModelChange).not.toHaveBeenCalled()
 
-    expect(
-      screen.getAllByRole('option').map((item) => item.textContent)
-    ).toEqual(['claude-sonnet-4', 'gemini-2.5-pro', 'gpt-4o'])
-    await user.click(screen.getByRole('option', { name: 'gemini-2.5-pro' }))
-    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('gemini-2.5-pro')
+    await user.type(screen.getByPlaceholderText('Search models...'), 'gpt-079')
+    const lastModel = await screen.findByRole('option', { name: 'gpt-079' })
+    expect(lastModel).toBeVisible()
+    await user.click(lastModel)
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('gpt-079')
   })
 })

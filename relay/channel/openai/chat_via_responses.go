@@ -44,6 +44,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
+		service.CaptureUpstreamError(c.Request.Context(), resp, body)
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
@@ -130,6 +131,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 				}
 			}
 		case "response.failed", "response.error":
+			service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
 			if streamResp.Response != nil {
 				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
 					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
@@ -340,6 +342,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		sawWork = sawWork || knownUsage.TotalTokens > 0 || knownUsage.PromptTokens > 0 || knownUsage.CompletionTokens > 0 ||
 			responsesFailureHasBillableWork(streamResp) || (!failed && isResponsesSubstantiveEvent(streamResp))
 		if failed {
+			service.CaptureUpstreamError(c.Request.Context(), resp, common.StringToByteSlice(data))
 			streamErr = responsesStreamFailure(streamResp, data, resp.StatusCode)
 			stopStream(sr, streamErr)
 			return

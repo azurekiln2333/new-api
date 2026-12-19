@@ -15,24 +15,25 @@ import (
 )
 
 const (
-	AuthFlowPurposeOAuth             = "oauth"
-	AuthFlowPurposeTwoFALogin        = "2fa_login"
-	AuthFlowPurposeLoginVerification = "login_verification"
-	AuthFlowPurposeLoginPasskey      = "login_passkey"
-	AuthFlowPurposePasskeyLogin      = "passkey_login"
-	AuthFlowPurposePasskeyRegister   = "passkey_register"
-	AuthFlowPurposePasskeyStepUp     = "passkey_step_up"
-	AuthFlowPurposeTelegramBind      = "telegram_bind"
-	AuthFlowPurposeTelegramAssertion = "telegram_assertion"
-	AuthFlowIntentLogin              = "login"
-	AuthFlowIntentBind               = "bind"
-	AuthFlowIntentVerify             = "verify"
-	AuthFlowPurposeTwoFASetup        = "2fa_setup"
-	AuthFlowPurposeSecurityProof     = "security_proof"
-	AuthFlowPurposeEmailBinding      = "email_binding"
-	AuthFlowPurposePluginLogin       = "plugin_login"
-	AuthFlowTokenBytes               = 32
-	AuthFlowDefaultCleanupRetention  = 24 * time.Hour
+	AuthFlowPurposeOAuth              = "oauth"
+	AuthFlowPurposeTwoFALogin         = "2fa_login"
+	AuthFlowPurposeLoginVerification  = "login_verification"
+	AuthFlowPurposeLoginPasskey       = "login_passkey"
+	AuthFlowPurposePasskeyLogin       = "passkey_login"
+	AuthFlowPurposePasskeyRegister    = "passkey_register"
+	AuthFlowPurposePasskeyStepUp      = "passkey_step_up"
+	AuthFlowPurposeTelegramBind       = "telegram_bind"
+	AuthFlowPurposeTelegramAssertion  = "telegram_assertion"
+	AuthFlowIntentLogin               = "login"
+	AuthFlowIntentBind                = "bind"
+	AuthFlowIntentVerify              = "verify"
+	AuthFlowPurposeTwoFASetup         = "2fa_setup"
+	AuthFlowPurposeSecurityProof      = "security_proof"
+	AuthFlowPurposeRecentVerification = "recent_verification"
+	AuthFlowPurposeEmailBinding       = "email_binding"
+	AuthFlowPurposePluginLogin        = "plugin_login"
+	AuthFlowTokenBytes                = 32
+	AuthFlowDefaultCleanupRetention   = 24 * time.Hour
 )
 
 var (
@@ -44,17 +45,18 @@ var (
 // AuthFlow stores one-time, short-lived state for authentication ceremonies.
 // TokenHash is an HMAC of the opaque token; the token itself is never persisted.
 type AuthFlow struct {
-	Id         int64      `json:"id" gorm:"primaryKey"`
-	TokenHash  string     `json:"-" gorm:"type:char(64);not null;uniqueIndex"`
-	Purpose    string     `json:"purpose" gorm:"type:varchar(32);not null;index:idx_auth_flow_purpose_expiry"`
-	Provider   string     `json:"provider,omitempty" gorm:"type:varchar(64)"`
-	Intent     string     `json:"intent,omitempty" gorm:"type:varchar(16)"`
-	UserId     int        `json:"user_id,omitempty" gorm:"index"`
-	SessionId  string     `json:"session_id,omitempty" gorm:"type:varchar(64);index"`
-	Payload    string     `json:"-" gorm:"type:text"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  time.Time  `json:"expires_at" gorm:"not null;index:idx_auth_flow_purpose_expiry"`
-	ConsumedAt *time.Time `json:"consumed_at,omitempty" gorm:"index"`
+	Id          int64      `json:"id" gorm:"primaryKey"`
+	TokenHash   string     `json:"-" gorm:"type:char(64);not null;uniqueIndex"`
+	Purpose     string     `json:"purpose" gorm:"type:varchar(32);not null;index:idx_auth_flow_purpose_expiry"`
+	Provider    string     `json:"provider,omitempty" gorm:"type:varchar(64)"`
+	Intent      string     `json:"intent,omitempty" gorm:"type:varchar(16)"`
+	UserId      int        `json:"user_id,omitempty" gorm:"index"`
+	SessionId   string     `json:"session_id,omitempty" gorm:"type:varchar(64);index"`
+	Payload     string     `json:"-" gorm:"type:text"`
+	ContextHash string     `json:"-" gorm:"type:varchar(64)"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   time.Time  `json:"expires_at" gorm:"not null;index:idx_auth_flow_purpose_expiry"`
+	ConsumedAt  *time.Time `json:"consumed_at,omitempty" gorm:"index"`
 }
 
 func (AuthFlow) TableName() string {
@@ -62,13 +64,14 @@ func (AuthFlow) TableName() string {
 }
 
 type AuthFlowCreate struct {
-	Purpose   string
-	Provider  string
-	Intent    string
-	UserId    int
-	SessionId string
-	Payload   string
-	ExpiresAt time.Time
+	Purpose     string
+	Provider    string
+	Intent      string
+	UserId      int
+	SessionId   string
+	Payload     string
+	ContextHash string
+	ExpiresAt   time.Time
 }
 
 type AuthFlowMatch struct {
@@ -210,6 +213,27 @@ func ClaimExternalAuthAssertionWithTx(tx *gorm.DB, purpose, assertion string, ex
 		return ErrAuthFlowConsumed
 	}
 	return nil
+}
+
+// RecentVerification is a fixed-duration, server-only record. Its random flow
+// token is discarded, and issuing operation proofs never updates the record.
+func RecentVerification(identity AuthSessionIdentity, window time.Duration) (*AuthFlow, error) {
+	var flow AuthFlow
+	now := time.Now()
+	err := DB.Where("user_id = ? AND session_id = ? AND purpose = ? AND consumed_at IS NULL", identity.UserID, identity.SessionID, AuthFlowPurposeRecentVerification).
+		Where("expires_at > ? AND created_at > ?", now, now.Add(-window)).
+		Order("id DESC").Take(&flow).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var saved AuthSessionIdentity
+	if common.UnmarshalJsonStr(flow.Payload, &saved) != nil || saved != identity {
+		return nil, nil
+	}
+	return &flow, nil
 }
 
 // GetAuthFlow validates a flow without consuming it. Callers must still use

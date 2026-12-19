@@ -28,6 +28,7 @@ const (
 var (
 	ErrUserSessionInvalid               = errors.New("user session is invalid")
 	ErrUserSessionInactive              = errors.New("user session is inactive")
+	ErrUserSessionAuthorityUnavailable  = errors.New("session signing authority is unavailable on this node")
 	ErrUserSessionRefreshInvalid        = errors.New("user session refresh token is invalid")
 	ErrUserSessionRefreshRace           = errors.New("user session refresh is already in progress")
 	ErrUserSessionRefreshReuse          = errors.New("user session refresh token was reused")
@@ -269,11 +270,22 @@ func GetUserSessionBySID(sid string) (*UserSession, error) {
 // GetUserSessionCached validates cached state first and falls back to the
 // database on a miss or Redis read failure. A deny tombstone never falls back.
 func GetUserSessionCached(sid string) (*UserSession, error) {
+	return getUserSessionCachedForMutation(sid, userSessionCacheDeadline())
+}
+
+// GetUserSessionForRefresh is the read used by refresh-token rotation. The
+// rotation only consumes the session identity and its user, so it skips the
+// Redis write-back: RotateUserSessionRefresh publishes the mutated snapshot.
+// A cache read failure still falls back to the database exactly as
+// GetUserSessionCached does, and a deny tombstone never falls back.
+func GetUserSessionForRefresh(sid string) (*UserSession, error) {
 	if sid == "" {
 		return nil, ErrUserSessionInvalid
 	}
 	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
-		return nil, err
+		// No session has been read yet. Keep the original denial for model
+		// callers, but distinguish it from a missing or revoked session.
+		return nil, fmt.Errorf("%w: %w", ErrUserSessionAuthorityUnavailable, err)
 	}
 	if common.RedisEnabled {
 		entry, err := getUserSessionCache(sid)
@@ -284,8 +296,34 @@ func GetUserSessionCached(sid string) (*UserSession, error) {
 			return nil, err
 		}
 	}
+	session, err := GetUserSessionBySID(sid)
+	if err != nil {
+		return nil, err
+	}
+	if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
+		return nil, ErrUserSessionInactive
+	}
+	return session, nil
+}
 
-	cacheDeadline := userSessionCacheDeadline()
+func getUserSessionCachedForMutation(sid string, cacheDeadline time.Time) (*UserSession, error) {
+	if sid == "" {
+		return nil, ErrUserSessionInvalid
+	}
+	if err := ensureUserSessionSigningKeyActive(DB); err != nil {
+		// No session has been read yet. Keep the original denial for model
+		// callers, but distinguish it from a missing or revoked session.
+		return nil, fmt.Errorf("%w: %w", ErrUserSessionAuthorityUnavailable, err)
+	}
+	if common.RedisEnabled {
+		entry, err := getUserSessionCache(sid)
+		if err == nil {
+			return entry.session(), nil
+		}
+		if errors.Is(err, ErrUserSessionInactive) {
+			return nil, err
+		}
+	}
 	session, err := GetUserSessionBySID(sid)
 	if err != nil {
 		return nil, err

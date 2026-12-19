@@ -744,10 +744,9 @@ const reviewPlugin: TaskPluginOption = {
         title: 'Review keyword hits with a site model',
         default: true,
       },
-      reviewApiKey: {
-        type: 'string',
+      reviewTokenId: {
+        type: 'integer',
         title: 'Review API key',
-        format: 'password',
       },
       reviewModel: {
         type: 'string',
@@ -758,20 +757,19 @@ const reviewPlugin: TaskPluginOption = {
   },
 }
 
-test('review credential save uses the server-bound verification and keeps credentials out of mutation caches and reopened editors', async () => {
+test('review token save goes through without a second prompt and stays out of mutation caches and reopened editors', async () => {
   plugins = [reviewPlugin]
   const get = vi.mocked(api.get)
   const previousGet = get.getMockImplementation()
   get.mockImplementation(async (url, options) => {
-    if (url === '/api/verify/methods') {
+    if (url === '/api/request_plugin/review_tokens') {
       return {
         data: {
           success: true,
           data: {
-            scope: 'request_plugin.review.update',
-            methods: [{ method: 'password', available: true }],
-            oauth_providers: [],
-            password_encryption_enabled: false,
+            page: 1,
+            total: 1,
+            items: [{ id: 42, name: 'Review fixture' }],
           },
         },
       }
@@ -779,72 +777,47 @@ test('review credential save uses the server-bound verification and keeps creden
     if (!previousGet) throw new Error('Missing fixture GET')
     return previousGet(url, options)
   })
-  const post = vi.spyOn(api, 'post').mockResolvedValue({
-    data: {
-      success: true,
+  const post = vi.spyOn(api, 'post')
+  const credential = 'reviewApiKey'
+  const put = vi.spyOn(api, 'put').mockImplementation(async (_url, body) => {
+    const next = (body as { instances: RequestPluginInstance[] }).instances
+    return {
       data: {
-        proof_token: 'synthetic-once-only-proof',
-        scope: 'request_plugin.review.update',
-        method: 'password',
-        expires_at: Math.floor(Date.now() / 1000) + 60,
-      },
-    },
-  })
-  const credential = 'sk-SyntheticReviewUIOnly1234567890'
-  const put = vi
-    .spyOn(api, 'put')
-    .mockImplementation(async (_url, body, options) => {
-      if (!options?.headers?.['X-Security-Proof']) {
-        throw new AxiosError(
-          'Additional verification required',
-          undefined,
-          undefined,
-          undefined,
-          {
-            status: 403,
-            statusText: 'Forbidden',
-            headers: {},
-            config: { headers: {} } as never,
-            data: {
-              success: false,
-              code: 'SECURITY_PROOF_REQUIRED',
-              message: 'Additional verification required',
-              data: {
-                verification: {
-                  scope: 'request_plugin.review.update',
-                  context: { instance_ids: ['rp_aaaa1111'] },
-                },
-              },
-            },
-          }
-        )
-      }
-      const next = (body as { instances: RequestPluginInstance[] }).instances
-      return {
+        success: true,
         data: {
-          success: true,
-          data: {
-            instances: next.map((item) => ({
-              ...item,
-              config: { ...item.config, reviewApiKey: '' },
-              review_key_configured: true,
-            })),
-          },
+          instances: next,
         },
-      }
-    })
+      },
+    }
+  })
   const user = userEvent.setup()
   renderInstances()
   await user.click(
     await screen.findByRole('button', { name: 'Edit Block secrets' })
   )
   const editor = screen.getByRole('dialog', { name: /Block secrets/ })
-  await user.type(within(editor).getByLabelText('Review API key'), credential)
+  await user.click(
+    within(editor).getByRole('combobox', { name: 'Review API key' })
+  )
+  await user.click(
+    await screen.findByRole('option', { name: /Review fixture/ })
+  )
   await user.click(within(editor).getByRole('button', { name: 'Save' }))
-  const verify = await screen.findByRole('dialog', {
-    name: 'Security verification',
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(put).toHaveBeenCalledOnce()
+  expect(put.mock.calls[0][1]).toMatchObject({
+    instances: expect.arrayContaining([
+      expect.objectContaining({
+        config: expect.objectContaining({ reviewTokenId: 42 }),
+      }),
+    ]),
   })
-  expect(within(editor).getByLabelText('Review API key')).toHaveValue('')
+  expect(put.mock.calls[0][2]?.headers).toBeUndefined()
+  expect(post).not.toHaveBeenCalled()
+  expect(api.get).not.toHaveBeenCalledWith(
+    '/api/verify/methods',
+    expect.anything()
+  )
   expect(
     JSON.stringify(
       client
@@ -861,48 +834,27 @@ test('review credential save uses the server-bound verification and keeps creden
         .map((query) => query.state.data)
     )
   ).not.toContain(credential)
-  await user.type(
-    within(verify).getByLabelText('Password', { selector: 'input' }),
-    'Fixture password only'
-  )
-  await user.click(within(verify).getByRole('button', { name: 'Verify' }))
-  await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
-  expect(post.mock.calls[0][1]).toMatchObject({
-    scope: 'request_plugin.review.update',
-    context: { instance_ids: ['rp_aaaa1111'] },
-  })
-  expect(put.mock.calls[1][2]).toMatchObject({
-    headers: { 'X-Security-Proof': 'synthetic-once-only-proof' },
-    singleUseAuthorization: true,
-  })
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(
-    JSON.stringify(
-      client
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.state.data)
-    )
-  ).not.toContain(credential)
   await user.click(screen.getByRole('button', { name: 'Edit Block secrets' }))
-  expect(screen.getByLabelText('Review API key')).toHaveValue('')
-  expect(screen.getByText('Review key configured')).toBeVisible()
+  await waitFor(() =>
+    expect(screen.getByLabelText('Review API key')).toHaveTextContent(
+      'Review fixture'
+    )
+  )
 })
 
-test('cancelling review credential verification sends no authorized mutation and drops the entered key', async () => {
+test('a failed review token save keeps the editor open with the selected ID and sends no proof request', async () => {
   plugins = [reviewPlugin]
   const get = vi.mocked(api.get)
   const previousGet = get.getMockImplementation()
   get.mockImplementation(async (url, options) => {
-    if (url === '/api/verify/methods') {
+    if (url === '/api/request_plugin/review_tokens') {
       return {
         data: {
           success: true,
           data: {
-            scope: 'request_plugin.review.update',
-            methods: [{ method: 'password', available: true }],
-            oauth_providers: [],
-            password_encryption_enabled: false,
+            page: 1,
+            total: 1,
+            items: [{ id: 42, name: 'Review fixture' }],
           },
         },
       }
@@ -910,52 +862,33 @@ test('cancelling review credential verification sends no authorized mutation and
     if (!previousGet) throw new Error('Missing fixture GET')
     return previousGet(url, options)
   })
+  const post = vi.spyOn(api, 'post')
   const put = vi.spyOn(api, 'put').mockRejectedValue(
-    new AxiosError(
-      'Additional verification required',
-      undefined,
-      undefined,
-      undefined,
-      {
-        status: 403,
-        statusText: 'Forbidden',
-        headers: {},
-        config: { headers: {} } as never,
-        data: {
-          success: false,
-          code: 'SECURITY_PROOF_REQUIRED',
-          message: 'Additional verification required',
-          data: {
-            verification: {
-              scope: 'request_plugin.review.update',
-              context: { instance_ids: ['rp_aaaa1111'] },
-            },
-          },
-        },
-      }
-    )
+    new AxiosError('Failed to save', undefined, undefined, undefined, {
+      status: 500,
+      statusText: 'Internal Server Error',
+      headers: {},
+      config: { headers: {} } as never,
+      data: { success: false, message: 'Failed to save' },
+    })
   )
   const user = userEvent.setup()
   renderInstances()
   await user.click(
     await screen.findByRole('button', { name: 'Edit Block secrets' })
   )
-  await user.type(
-    screen.getByLabelText('Review API key'),
-    'sk-CancelledReviewUIOnly1234567890'
+  await user.click(screen.getByRole('combobox', { name: 'Review API key' }))
+  await user.click(
+    await screen.findByRole('option', { name: /Review fixture/ })
   )
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  const verify = await screen.findByRole('dialog', {
-    name: 'Security verification',
-  })
-  await user.click(within(verify).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  expect(post).not.toHaveBeenCalled()
   await waitFor(() =>
-    expect(
-      screen.queryByRole('dialog', { name: 'Security verification' })
-    ).toBeNull()
+    expect(screen.getByLabelText('Review API key')).toHaveTextContent(
+      'Review fixture'
+    )
   )
-  expect(put).toHaveBeenCalledOnce()
-  expect(screen.getByLabelText('Review API key')).toHaveValue('')
   expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
 })
 

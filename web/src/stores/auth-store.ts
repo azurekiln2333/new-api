@@ -19,7 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 
 import type { LoginChallenge } from '@/features/auth/secure-verification/types'
-import type { AdminCapabilities } from '@/lib/admin-permissions'
+import type { AdminCapabilities, RoleInfo } from '@/lib/admin-permissions'
+import { normalizeRole } from '@/lib/roles'
 
 export type UserPermissions = {
   sidebar_settings?: boolean
@@ -34,6 +35,7 @@ export interface AuthUser {
   display_name?: string
   email?: string
   role: number
+  role_info?: RoleInfo
   status?: number
   group?: string
   quota?: number
@@ -116,7 +118,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
         ...state,
         auth: {
           ...state.auth,
-          user: bundle.user,
+          user: { ...bundle.user, role: normalizeRole(bundle.user.role) },
           accessToken: bundle.access_token,
           accessExpiresAt: bundle.access_expires_at,
           session: bundle.session,
@@ -129,7 +131,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
         ...state,
         auth: {
           ...state.auth,
-          user,
+          user: user ? { ...user, role: normalizeRole(user.role) } : null,
           pendingLoginVerification:
             state.auth.user?.id === user?.id
               ? state.auth.pendingLoginVerification

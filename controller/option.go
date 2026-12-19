@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
@@ -84,8 +86,17 @@ func buildCompletionRatioMetaValue(optionValues map[string]string) string {
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
 	optionValues := make(map[string]string)
-	common.OptionMapRWMutex.Lock()
-	for k, v := range common.OptionMap {
+	common.OptionMapRWMutex.RLock()
+	storedValues := maps.Clone(common.OptionMap)
+	common.OptionMapRWMutex.RUnlock()
+	// Old process snapshots can already contain restored private aliases. Do
+	// the database-collation check outside the map lock and before any output.
+	publicValues, err := model.FilterProxyMihomoOptions(storedValues)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to load settings"))
+		return
+	}
+	for k, v := range publicValues {
 		if model.IsCPAOption(k) || model.IsLoginVerificationUserOption(k) {
 			continue
 		}
@@ -111,9 +122,8 @@ func GetOptions(c *gin.Context) {
 		}
 	}
 	options = append(options, &model.Option{
-		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
+		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(publicValues["ResendApiKey"]) != ""),
 	})
-	common.OptionMapRWMutex.Unlock()
 	// CPA storage is deliberately absent from OptionMap, including ciphertext.
 	// An unavailable CPA projection must not break unrelated settings reads.
 	if model.DB != nil {
@@ -437,7 +447,7 @@ func UpdateOptionsBatch(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, err, gin.H{"key": option.Key})
 			return
 		}
-		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) {
+		if model.IsPasskeyDomainOption(option.Key) || model.IsModelPricingOption(option.Key) || model.IsRequestPolicyOption(option.Key) || model.IsRelayApiSwitchOption(option.Key) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This setting must be saved through its dedicated settings API"), gin.H{"key": option.Key})
 			return
 		}
@@ -497,6 +507,18 @@ func UpdateOption(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusOK, err, fields)
 		return
 	}
+	// Announcement and homepage content are editable by the content preset
+	// (L1/L3) through this shared option endpoint. Every other key on this
+	// single-field write stays with system_setting.write (root only).
+	if option.Key == "Notice" || option.Key == "HomePageContent" {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ContentWrite) {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+			return
+		}
+	} else if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.SystemSettingWrite) {
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"), gin.H{"code": "AUTH_INSUFFICIENT_PRIVILEGE"})
+		return
+	}
 	if model.IsPasskeyDomainOption(option.Key) {
 		change, updateErr := model.UpdatePasskeyDomainOptions(map[string]string{option.Key: option.Value.(string)}, false, "")
 		if updateErr != nil {
@@ -508,7 +530,7 @@ func UpdateOption(c *gin.Context) {
 		common.ApiSuccess(c, change)
 		return
 	}
-	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key)
+	ordinary := !model.IsModelPricingOption(option.Key) && !model.IsRequestPolicyOption(option.Key) && !model.IsRelayApiSwitchOption(option.Key)
 	var err error
 	if ordinary {
 		// Single-field saves need the same atomic audit and sync obligations as

@@ -26,6 +26,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Secure verification](./secure-verification.md) | Durable audit before proof, bounded waits and non-replayable factors | Defined |
 | [Node coordination](./node-coordination.md) | Redis retry ownership and successful channel publication before sync acknowledgement | Defined |
 | [Merge and Release Contract](./merge-release-contract.md) | Preserve both merge parents and verify actual release artifacts | Defined |
+| [P0 Incident Guardrails](./p0-incident-guardrails.md) | 2026-12-16 outage iron laws: no hot-path row locks, Redis TTL capacity authority, short wait leases, admin exemptions, symmetric snapshot wiring | Defined |
 
 ---
 

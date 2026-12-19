@@ -39,17 +39,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import {
-  SecureVerificationDialog,
-  useSecureVerification,
-} from '@/features/auth/secure-verification'
 import { getEnabledModels, getGroups } from '@/features/channels/api'
 import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import {
   listRequestPluginInstances,
   listRequestPluginOptions,
   saveRequestPluginInstances,
-  RequestPluginReviewVerificationRequired,
 } from '@/features/task-plugins/api'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { PluginScopeSummary } from '@/features/task-plugins/components/plugin-scope-summary'
@@ -85,9 +80,6 @@ export function RequestProcessing() {
   const [dryRunOpen, setDryRunOpen] = useState(false)
   const [editorSaving, setEditorSaving] = useState(false)
   const [editorError, setEditorError] = useState<unknown>()
-  const [secretResetVersion, setSecretResetVersion] = useState(0)
-  const verification = useSecureVerification()
-  const cancelVerification = verification.cancel
   const saveOwner = useRef<AbortController | null>(null)
   const userID = useAuthStore((state) => state.auth.user?.id)
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
@@ -95,53 +87,23 @@ export function RequestProcessing() {
     () => () => {
       saveOwner.current?.abort()
       saveOwner.current = null
-      cancelVerification()
     },
-    [cancelVerification, userID, sessionID]
+    [userID, sessionID]
   )
   // Keep credentials in this action only, outside React Query mutation
-  // variables, errors and caches. The server chooses the exact proof targets.
-  const saveVerified = async (next: RequestPluginInstance[]) => {
+  // variables, errors and caches.
+  const saveInstances = async (next: RequestPluginInstance[]) => {
     if (saveOwner.current) {
       throw new AuthOperationError('Saving...', 'AUTH_CANCELLED')
     }
     const owner = new AbortController()
     saveOwner.current = owner
     try {
-      try {
-        return await withAuthRequestDeadline(
-          (signal) => saveRequestPluginInstances(next, { signal }),
-          owner.signal
-        )
-      } catch (error) {
-        if (!(error instanceof RequestPluginReviewVerificationRequired)) {
-          throw error
-        }
-        if (saveOwner.current !== owner) {
-          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
-        }
-        const proof = await verification.requestVerification(error.operation)
-        if (!proof || saveOwner.current !== owner || owner.signal.aborted) {
-          throw new AuthOperationError('Cancelled', 'AUTH_CANCELLED')
-        }
-        return await withAuthRequestDeadline(
-          (signal) =>
-            saveRequestPluginInstances(next, {
-              token: proof.proof_token,
-              signal,
-            }),
-          owner.signal
-        )
-      }
+      return await withAuthRequestDeadline(
+        (signal) => saveRequestPluginInstances(next, { signal }),
+        owner.signal
+      )
     } finally {
-      for (const instance of next) {
-        if (
-          instance.plugin === 'request-filter' &&
-          instance.config.reviewApiKey
-        ) {
-          delete instance.config.reviewApiKey
-        }
-      }
       if (saveOwner.current === owner) saveOwner.current = null
     }
   }
@@ -165,7 +127,7 @@ export function RequestProcessing() {
   const onSaved = (instances: RequestPluginInstance[]) =>
     queryClient.setQueryData(REQUEST_PLUGIN_INSTANCES_QUERY_KEY, instances)
   const listMutation = useMutation({
-    mutationFn: (next: RequestPluginInstance[]) => saveVerified(next),
+    mutationFn: (next: RequestPluginInstance[]) => saveInstances(next),
     onSuccess: (instances) => {
       onSaved(instances)
       setDeleteTarget(null)
@@ -176,7 +138,7 @@ export function RequestProcessing() {
       id: string
       enabled: boolean
       instances: RequestPluginInstance[]
-    }) => saveVerified(change.instances),
+    }) => saveInstances(change.instances),
     meta: { errorToast: false },
     onMutate: () =>
       queryClient.cancelQueries({
@@ -459,7 +421,6 @@ export function RequestProcessing() {
         groups={groups}
         models={models}
         saving={editorSaving}
-        secretResetVersion={secretResetVersion}
         error={editorError ? getServerErrorMessage(editorError) : undefined}
         onOpenChange={(open) => {
           if (!open) setEditing(null)
@@ -470,8 +431,6 @@ export function RequestProcessing() {
             editing === 'new' || editing === null
               ? -1
               : instances.findIndex((item) => item.id === editing.id)
-          // Own this submitted draft before clearing its one-use secret. Saved
-          // query data and another editor's config remain immutable.
           const submitted = { ...instance, config: { ...instance.config } }
           const next =
             index < 0
@@ -481,9 +440,8 @@ export function RequestProcessing() {
                 )
           setEditorSaving(true)
           setEditorError(undefined)
-          setSecretResetVersion((version) => version + 1)
           try {
-            onSaved(await saveVerified(next))
+            onSaved(await saveInstances(next))
             setEditing(null)
           } catch (error) {
             if (
@@ -497,7 +455,6 @@ export function RequestProcessing() {
           }
         }}
       />
-      <SecureVerificationDialog {...verification.dialogProps} />
       <RequestPluginDryRunDialog
         open={dryRunOpen}
         onOpenChange={setDryRunOpen}
