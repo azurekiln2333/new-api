@@ -287,9 +287,18 @@ export function MultiKeyManageDialog({
   const [savedGroups, setSavedGroups] = useState<KeyConcurrencyGroup[]>([])
   const [groupsStale, setGroupsStale] = useState(false)
   const [concurrencyGroupsOpen, setConcurrencyGroupsOpen] = useState(false)
+  // The picker needs every live allocation, not just the current page, so the
+  // manager list is read separately and cached per revision.
+  const [groupPickerKeys, setGroupPickerKeys] = useState<KeyStatus[]>([])
+  const [groupPickerLoading, setGroupPickerLoading] = useState(false)
+  const [groupPickerError, setGroupPickerError] = useState<string | null>(null)
   const [isSavingConcurrencyGroup, setIsSavingConcurrencyGroup] =
     useState(false)
   const groupsReceivedAt = useRef<number | undefined>(undefined)
+  // A ref mirrors the open state so a key-status response that resolves after
+  // the manager opened still refreshes the group list instead of a stale closure.
+  const concurrencyGroupsOpenRef = useRef(false)
+  const pickerKeysReceivedAt = useRef<number | undefined>(undefined)
   const groupsRequest = useRef(0)
   const concurrencyGroupWrite = useRef(false)
   const [configurationErrorField, setConfigurationErrorField] =
@@ -428,6 +437,7 @@ export function MultiKeyManageDialog({
     setIsSavingConfiguration(false)
     configurationWrite.current = false
     setConfigurationErrorField(null)
+    concurrencyGroupsOpenRef.current = false
     setConcurrencyGroupsOpen(false)
     setIsSavingConcurrencyGroup(false)
     concurrencyGroupWrite.current = false
@@ -466,7 +476,12 @@ export function MultiKeyManageDialog({
       configurationWrite.current = false
       setSavedGroups([])
       setGroupsStale(false)
+      setGroupPickerKeys([])
+      setGroupPickerLoading(false)
+      setGroupPickerError(null)
       groupsReceivedAt.current = undefined
+      pickerKeysReceivedAt.current = undefined
+      concurrencyGroupsOpenRef.current = false
       void loadKeyStatus(1, pageSize, singleKey ? null : statusFilter)
     } else {
       setIsLoading(false)
@@ -537,6 +552,65 @@ export function MultiKeyManageDialog({
     },
     [loadConcurrencyGroups]
   )
+
+  // The manager picker lists every Key of the channel, not just the visible
+  // page, so it pages through get_key_status once per revision while the
+  // manager is open.
+  const loadConcurrencyGroupPickerKeys = useCallback(
+    async (channelId: number, tableRevision: number | undefined) => {
+      if (
+        tableRevision == null ||
+        pickerKeysReceivedAt.current === tableRevision
+      ) {
+        return
+      }
+      pickerKeysReceivedAt.current = tableRevision
+      setGroupPickerLoading(true)
+      setGroupPickerError(null)
+      try {
+        const collected: KeyStatus[] = []
+        let page = 1
+        for (let guard = 0; guard < 50; guard++) {
+          const response = requireServerSuccess(
+            await getMultiKeyStatus(channelId, page, 100)
+          )
+          const rows = response.data?.keys ?? []
+          collected.push(...rows)
+          const totalPages = response.data?.total_pages ?? 1
+          if (page >= totalPages || rows.length === 0) break
+          page += 1
+        }
+        if (concurrencyGroupsOpenRef.current) {
+          setGroupPickerKeys(collected)
+        }
+      } catch (error: unknown) {
+        pickerKeysReceivedAt.current = undefined
+        if (concurrencyGroupsOpenRef.current) {
+          setGroupPickerError(
+            getServerErrorMessage(error, t('Failed to load key status'))
+          )
+        }
+      } finally {
+        if (concurrencyGroupsOpenRef.current) setGroupPickerLoading(false)
+      }
+    },
+    [t]
+  )
+
+  const openConcurrencyGroups = useCallback(
+    (channelId: number, tableRevision: number | undefined) => {
+      concurrencyGroupsOpenRef.current = true
+      setConcurrencyGroupsOpen(true)
+      ensureConcurrencyGroups(channelId, tableRevision)
+      void loadConcurrencyGroupPickerKeys(channelId, tableRevision)
+    },
+    [ensureConcurrencyGroups, loadConcurrencyGroupPickerKeys]
+  )
+
+  const closeConcurrencyGroups = useCallback(() => {
+    concurrencyGroupsOpenRef.current = false
+    setConcurrencyGroupsOpen(false)
+  }, [])
 
   const loadKeyStatus = useCallback(
     async (
@@ -612,9 +686,14 @@ export function MultiKeyManageDialog({
           setEnabledCount(response.data.enabled_count || 0)
           setManualDisabledCount(response.data.manual_disabled_count || 0)
           setAutoDisabledCount(response.data.auto_disabled_count || 0)
-          // Only a Key that already belongs to a group needs its name and live
-          // sample for the list badge; the manager and the editor load on open.
-          if (rows.some((key) => key.concurrency_group_id)) {
+          // The manager always needs the authoritative group list: a channel with
+          // zero members still owns named groups, and a newly created group has no
+          // members yet. Loading only when a row carries a membership left the
+          // manager stale after create and after deleting the last group.
+          if (
+            concurrencyGroupsOpenRef.current ||
+            rows.some((key) => key.concurrency_group_id)
+          ) {
             ensureConcurrencyGroups(channelId, response.data.revision)
           }
         } else {
@@ -678,6 +757,7 @@ export function MultiKeyManageDialog({
     setUserEditor(null)
     setQuotaEditor(null)
     setResetQuotaTarget(null)
+    concurrencyGroupsOpenRef.current = false
     setConcurrencyGroupsOpen(false)
     await loadKeyStatus()
     toast.error(t('Channel key configuration changed, reload and retry'))
@@ -714,10 +794,19 @@ export function MultiKeyManageDialog({
           ? { max_concurrent_requests: change.max_concurrent_requests }
           : {}),
         ...(change.confirm_assigned ? { confirm_assigned: true } : {}),
+        ...(change.key_entry_ids !== undefined
+          ? { key_entry_ids: change.key_entry_ids }
+          : {}),
+        ...(change.append_keys !== undefined
+          ? { append_keys: change.append_keys }
+          : {}),
+        ...(change.concurrency_groups !== undefined
+          ? { concurrency_groups: change.concurrency_groups }
+          : {}),
       })
       if (session !== editorSession.current) return false
       if (isQuotaConflict(response)) {
-        setConcurrencyGroupsOpen(false)
+        closeConcurrencyGroups()
         await reloadAfterConflict()
         return false
       }
@@ -726,12 +815,19 @@ export function MultiKeyManageDialog({
         return false
       }
       toast.success(getServerMessage(response) || t('Operation successful'))
+      // A group write always changes the group document, including a create with
+      // no members and the delete of the last group. Drop the cached revision so
+      // the list is re-read instead of being considered current. The Key reload
+      // then carries both the new group list and the new Key membership, so the
+      // manager opens on authoritative member_key_ids without an extra round trip.
+      groupsReceivedAt.current = undefined
+      pickerKeysReceivedAt.current = undefined
       await loadKeyStatus()
       return true
     } catch (error: unknown) {
       if (session !== editorSession.current) return false
       if (isQuotaConflict(error)) {
-        setConcurrencyGroupsOpen(false)
+        closeConcurrencyGroups()
         await reloadAfterConflict()
       } else {
         handleServerError(error, t('Operation failed'))
@@ -745,6 +841,8 @@ export function MultiKeyManageDialog({
     }
   }
 
+  // A group write also changes which Keys are members, so the full Key list the
+  // picker shows is re-read with the Key table instead of being trusted.
   const handleStatusFilterChange = (value: string) => {
     if (!MULTI_KEY_FILTER_OPTIONS.some((option) => option.value === value)) {
       return
@@ -1848,6 +1946,9 @@ export function MultiKeyManageDialog({
         currentRow.channel_info?.is_multi_key === true
       }
       groups={savedGroups}
+      keys={groupPickerKeys}
+      keysLoading={groupPickerLoading}
+      keysError={groupPickerError}
       canEdit={
         canEditSensitive &&
         revision != null &&
@@ -1855,18 +1956,24 @@ export function MultiKeyManageDialog({
         !statusError &&
         !mutationInProgress
       }
+      canAppend={canAppend}
       busy={isSavingConcurrencyGroup}
       stale={groupsStale}
       onOpenChange={(next) => {
         if (!next && isSavingConcurrencyGroup) return
-        setConcurrencyGroupsOpen(next)
-        if (next) ensureConcurrencyGroups(currentRow.id, revision)
+        if (next) {
+          openConcurrencyGroups(currentRow.id, revision)
+        } else {
+          closeConcurrencyGroups()
+        }
       }}
       onSave={saveGroupChange}
       onRefresh={() => {
         if (revision != null) {
           groupsReceivedAt.current = undefined
+          pickerKeysReceivedAt.current = undefined
           ensureConcurrencyGroups(currentRow.id, revision)
+          void loadConcurrencyGroupPickerKeys(currentRow.id, revision)
         }
       }}
     />
@@ -1931,8 +2038,7 @@ export function MultiKeyManageDialog({
             onManageConcurrencyGroups={
               canEditSensitive && !mutationInProgress
                 ? () => {
-                    ensureConcurrencyGroups(currentRow.id, revision)
-                    setConcurrencyGroupsOpen(true)
+                    openConcurrencyGroups(currentRow.id, revision)
                   }
                 : undefined
             }
@@ -2372,8 +2478,7 @@ export function MultiKeyManageDialog({
                 variant='outline'
                 size='sm'
                 onClick={() => {
-                  ensureConcurrencyGroups(currentRow.id, revision)
-                  setConcurrencyGroupsOpen(true)
+                  openConcurrencyGroups(currentRow.id, revision)
                 }}
                 disabled={
                   isLoading ||

@@ -437,9 +437,19 @@ export interface KeyConcurrencyGroup {
   name: string
   max_concurrent_requests: number
   assigned_keys: number
+  /** Stable decimal IDs of every assigned allocation, sorted for echo. */
+  member_key_ids?: string[]
   current: number | null
   scope: 'instance' | 'cluster'
   sample_time: number
+}
+
+/** One named pool submitted by a batch create. */
+export interface BatchCreateConcurrencyGroupItem {
+  name: string
+  max_concurrent_requests: number
+  key_entry_ids?: string[]
+  append_keys?: { key: string; name?: string; remark?: string }[]
 }
 
 export interface KeyStatus {
@@ -665,6 +675,7 @@ export type MultiKeyManageAction =
   | 'create_concurrency_group'
   | 'update_concurrency_group'
   | 'delete_concurrency_group'
+  | 'batch_create_concurrency_groups'
   | 'set_key_concurrency_group'
   | 'disable_key'
   | 'enable_key'
@@ -720,6 +731,7 @@ export interface MultiKeyManageParams {
   group_id?: string
   concurrency_group_id?: string
   confirm_assigned?: boolean
+  concurrency_groups?: BatchCreateConcurrencyGroupItem[]
   // set_key_routing: both fields are always present; null restores the default.
   priority?: number | null
   weight?: number | null

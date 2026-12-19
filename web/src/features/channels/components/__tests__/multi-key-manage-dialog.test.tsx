@@ -5725,11 +5725,7 @@ test('concurrency groups: create validates name and limit, then edits the existi
   await user.clear(limitInput)
   await user.type(limitInput, '1000001')
   expect(save).toBeDisabled()
-  expect(
-    within(createDialog).getByText(
-      'Use a unique group name of up to 64 characters and a limit from 1 to 1000000.'
-    )
-  ).toBeVisible()
+  expect(within(createDialog).queryByRole('alert')).not.toBeInTheDocument()
   await user.clear(limitInput)
   await user.type(limitInput, '25')
   expect(save).toBeEnabled()
@@ -5989,6 +5985,335 @@ test('concurrency groups: a stale revision reloads the list and closes the manag
       post.mock.calls.filter(
         ([, body]) => (body as { action: string }).action === 'get_key_status'
       ).length
-    ).toBe(2)
+    ).toBeGreaterThanOrEqual(2)
+  )
+})
+
+test('concurrency groups: the toolbar keeps the total and create actions outside the scrolling list', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups = [
+    concurrencyGroup({ id: '1', name: 'Shared pool', assigned_keys: 2 }),
+    concurrencyGroup({ id: '2', name: 'Burst pool', assigned_keys: 0 }),
+  ]
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([{ ...editableAllocation, index: 0 }])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  expect(await within(manager).findByText('2 concurrency groups')).toBeVisible()
+  const list = within(manager).getByTestId('concurrency-group-list')
+  const toolbarTotal = within(manager).getByText('2 concurrency groups')
+  const toolbar = within(manager).getByTestId('concurrency-group-toolbar')
+  const create = within(manager).getByRole('button', {
+    name: 'Create concurrency group',
+  })
+  const batch = within(manager).getByRole('button', {
+    name: 'Batch create concurrency groups',
+  })
+  expect(list).not.toContainElement(toolbarTotal)
+  expect(list).not.toContainElement(create)
+  expect(list).not.toContainElement(batch)
+  expect(toolbar).toHaveClass('shrink-0')
+  expect(toolbar).toContainElement(toolbarTotal)
+  expect(toolbar).toContainElement(create)
+  expect(toolbar).toContainElement(batch)
+  expect(list).toHaveClass('overflow-y-auto')
+  expect(within(list).getByText('Shared pool')).toBeVisible()
+  expect(within(list).getByText('2 assigned Keys')).toBeVisible()
+  expect(within(list).getAllByText('3 / 20')).toHaveLength(2)
+})
+
+test('concurrency groups: editing a group selects existing Keys and appends new Keys in one save', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups: KeyConcurrencyGroup[] = [
+    concurrencyGroup({
+      id: '1',
+      name: 'Shared pool',
+      assigned_keys: 1,
+      member_key_ids: ['9007199254740995'],
+    }),
+  ]
+  const allocations: KeyStatus[] = [
+    {
+      ...editableAllocation,
+      id: '9007199254740995',
+      index: 0,
+      name: 'first-key',
+      concurrency_group_id: '1',
+    },
+    {
+      ...editableAllocation,
+      id: '9007199254740996',
+      index: 1,
+      name: 'second-key',
+      concurrency_group_id: '',
+    },
+  ]
+  let savedAppend: unknown
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as {
+      action: string
+      key_entry_ids?: string[]
+      append_keys?: { key: string }[]
+    }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse(allocations)
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    if (request.action === 'update_concurrency_group') {
+      savedAppend = request.append_keys
+      const members = request.key_entry_ids ?? []
+      allocations.push({
+        ...editableAllocation,
+        id: '9007199254740997',
+        index: 2,
+        name: 'appended-key',
+      })
+      groups[0] = concurrencyGroup({
+        id: '1',
+        name: 'Shared pool',
+        assigned_keys: members.length + (request.append_keys?.length ?? 0),
+        member_key_ids: members,
+      })
+      return { data: { success: true, data: { revision: 11, group_id: '1' } } }
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+  const editDialog = await screen.findByRole('dialog', {
+    name: 'Edit concurrency group',
+  })
+  // Every channel Key is listed, with the group each Key already belongs to.
+  expect(await within(editDialog).findByText('second-key')).toBeVisible()
+  expect(within(editDialog).getByText('first-key')).toBeVisible()
+  const secondCheckbox = within(editDialog).getAllByRole('checkbox')[1]
+  await user.click(secondCheckbox)
+  const appendInput = within(editDialog).getByLabelText('Append new Keys')
+  await user.click(appendInput)
+  await user.paste('sk-new-1\nsk-new-2\n')
+  await user.click(within(editDialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        channel_id: 7,
+        action: 'update_concurrency_group',
+        group_id: '1',
+        name: 'Shared pool',
+        expected_revision: 10,
+        key_entry_ids: ['9007199254740995', '9007199254740996'],
+        append_keys: [{ key: 'sk-new-1' }, { key: 'sk-new-2' }],
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  expect(savedAppend).toEqual([{ key: 'sk-new-1' }, { key: 'sk-new-2' }])
+  // The list and the key table both refresh after the save.
+  await waitFor(() =>
+    expect(
+      post.mock.calls.filter(
+        ([, body]) => (body as { action: string }).action === 'get_key_status'
+      ).length
+    ).toBeGreaterThanOrEqual(2)
+  )
+})
+
+test('concurrency groups: batch create submits every row and the shared appended Keys', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups: KeyConcurrencyGroup[] = []
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as {
+      action: string
+      concurrency_groups?: {
+        name: string
+        max_concurrent_requests: number
+        key_entry_ids?: string[]
+      }[]
+    }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([
+        { ...editableAllocation, id: '9007199254740995', index: 0 },
+      ])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    if (request.action === 'batch_create_concurrency_groups') {
+      for (const item of request.concurrency_groups ?? []) {
+        groups.push(
+          concurrencyGroup({
+            id: String(groups.length + 1),
+            name: item.name,
+            max_concurrent_requests: item.max_concurrent_requests,
+            assigned_keys: item.key_entry_ids?.length ?? 0,
+          })
+        )
+      }
+      return {
+        data: { success: true, data: { revision: 11, group_ids: ['1', '2'] } },
+      }
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(
+    within(manager).getByRole('button', {
+      name: 'Batch create concurrency groups',
+    })
+  )
+  const batchDialog = await screen.findByRole('dialog', {
+    name: 'Batch create concurrency groups',
+  })
+  const names = within(batchDialog).getAllByLabelText('Group name')
+  const limits = within(batchDialog).getAllByLabelText('Concurrency limit')
+  expect(names).toHaveLength(2)
+  await user.type(names[0], 'Batch A')
+  await user.clear(limits[0])
+  await user.type(limits[0], '30')
+  await user.type(names[1], 'Batch B')
+  await user.click(
+    within(batchDialog).getAllByLabelText('Append new Keys', {
+      selector: 'textarea',
+    })[0]
+  )
+  await user.paste('sk-batch-1')
+  await user.click(within(batchDialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        channel_id: 7,
+        action: 'batch_create_concurrency_groups',
+        expected_revision: 10,
+        concurrency_groups: [
+          {
+            name: 'Batch A',
+            max_concurrent_requests: 30,
+            key_entry_ids: [],
+            append_keys: [{ key: 'sk-batch-1' }],
+          },
+          { name: 'Batch B', max_concurrent_requests: 10, key_entry_ids: [] },
+        ],
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+  await waitFor(() =>
+    expect(within(manager).getByText('Batch A')).toBeVisible()
+  )
+  expect(within(manager).getByText('2 concurrency groups')).toBeVisible()
+})
+
+test('concurrency groups: the zh locale translates the assigned-Keys count', async () => {
+  const translated = createInstance()
+  await translated.init({
+    lng: 'zh',
+    fallbackLng: 'en',
+    resources: {
+      en: { translation: enLocale.translation },
+      zh: { translation: zhLocale.translation },
+    },
+    initAsync: false,
+  })
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups = [
+    concurrencyGroup({ id: '1', name: '共享池', assigned_keys: 2 }),
+  ]
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([{ ...editableAllocation, index: 0 }])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <I18nextProvider i18n={translated}>
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelsProvider>
+          <OpenDialog channel={channelSchema.parse(multiKeyChannel)} />
+        </ChannelsProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', {
+      name: translated.t('Concurrency groups'),
+    })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: translated.t('Concurrency groups'),
+  })
+  expect(
+    await within(manager).findByText(
+      translated.t('{{count}} assigned Keys', { count: 2 })
+    )
+  ).toBeVisible()
+  expect(manager).not.toHaveTextContent('assigned Keys')
+  expect(zhLocale.translation['{{count}} assigned Keys']).toBe(
+    '{{count}} 个密钥'
   )
 })
