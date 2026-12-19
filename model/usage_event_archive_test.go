@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -191,15 +192,17 @@ func TestUsageEventRetentionStatsAndStaleLegacyAcknowledgements(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			db := usageEventArchiveTestDatabase(t, dialect)
 			clearUsageEventTestRows(t, db)
-			require.NoError(t, db.Where("event_key IN ?", []string{"live-key", "stale-key"}).Delete(&UsageLegacyAcknowledgement{}).Error)
+			liveKey := strings.Repeat("a", 64)
+			staleKey := strings.Repeat("b", 64)
+			require.NoError(t, db.Where("event_key IN ?", []string{liveKey, staleKey}).Delete(&UsageLegacyAcknowledgement{}).Error)
 			// live ack: the backing quota_data row still exists
 			require.NoError(t, db.Create(&QuotaData{Id: 501, ModelName: "m", Username: "u"}).Error)
 			t.Cleanup(func() { _ = db.Where("id = ?", 501).Delete(&QuotaData{}).Error })
-			require.NoError(t, db.Create(&UsageLegacyAcknowledgement{EventKey: "live-key", QuotaDataID: 501}).Error)
+			require.NoError(t, db.Create(&UsageLegacyAcknowledgement{EventKey: liveKey, QuotaDataID: 501}).Error)
 			// stale ack: the backing row is gone
-			require.NoError(t, db.Create(&UsageLegacyAcknowledgement{EventKey: "stale-key", QuotaDataID: 999_999}).Error)
+			require.NoError(t, db.Create(&UsageLegacyAcknowledgement{EventKey: staleKey, QuotaDataID: 999_999}).Error)
 			t.Cleanup(func() {
-				_ = db.Where("event_key IN ?", []string{"live-key", "stale-key"}).Delete(&UsageLegacyAcknowledgement{}).Error
+				_ = db.Where("event_key IN ?", []string{liveKey, staleKey}).Delete(&UsageLegacyAcknowledgement{}).Error
 			})
 
 			stats, err := GetUsageEventRetentionStats(t.Context())
@@ -214,9 +217,9 @@ func TestUsageEventRetentionStatsAndStaleLegacyAcknowledgements(t *testing.T) {
 			assert.GreaterOrEqual(t, deleted, int64(1))
 
 			var left []UsageLegacyAcknowledgement
-			require.NoError(t, db.Where("event_key IN ?", []string{"live-key", "stale-key"}).Find(&left).Error)
+			require.NoError(t, db.Where("event_key IN ?", []string{liveKey, staleKey}).Find(&left).Error)
 			require.Len(t, left, 1)
-			assert.Equal(t, "live-key", left[0].EventKey)
+			assert.Equal(t, liveKey, left[0].EventKey)
 		})
 	}
 }

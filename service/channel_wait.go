@@ -913,7 +913,7 @@ func (c *channelWaitCoordinator) dispatchRedisLocked() []channelWaitDispatchFail
 					if member == "" {
 						continue
 					}
-					_, _ = channelCapacityReleaseScript.Run(context.Background(), c.client, []string{channelCapacityKey(candidate.ChannelID)}, member).Result()
+					cleanup.Eval(context.Background(), channelCapacityReleaseLua, []string{channelCapacityKey(candidate.ChannelID)}, member)
 					cleanup.Eval(context.Background(), channelWaitProbeLua, []string{channelWaitBusyKey(candidate.ChannelID)}, member, "release", channelWaitNotifications)
 				}
 			}

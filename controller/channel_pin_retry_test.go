@@ -332,6 +332,11 @@ func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
 			}
 			_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
 			require.NoError(t, err)
+			order, err = model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+			require.NoError(t, err)
+			topPriority := int64(10)
+			_, err = model.SaveModelKeyRouteSettings("gpt-r46-resume", "default", order.Revision, entryIDs[0], &topPriority, nil)
+			require.NoError(t, err)
 			path := "/instructions"
 			if scopeChange {
 				path = "/prompt_cache_key"

@@ -1223,6 +1223,19 @@ func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
 	return false
 }
 
+// isNodeClaim reports the lazy boot-fence claim issued by
+// ensureChannelCapacityNodeClaimed on a fresh Redis client. Fault hooks that
+// inject admission or dispatch pipeline reply loss must let this prerequisite
+// claim succeed so the target command actually executes.
+func (h *capacityRedisFaultHook) isNodeClaim(cmd redis.Cmder) bool {
+	for _, arg := range cmd.Args() {
+		if key, ok := arg.(string); ok && (strings.HasPrefix(key, channelCapacityNodePrefix) || key == channelCapacityNodesKey) {
+			return true
+		}
+	}
+	return false
+}
+
 // removesCapacityOwner reports the commands that remove channel-capacity
 // owners: a plain ZREM, or the shared release script that issues those ZREMs
 // inside Lua. Tests gate the removal of an owner, not the concrete wire
@@ -1261,7 +1274,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 			<-h.allowZRem
 		}
 	}
-	if h.before.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.before.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && !h.isNodeClaim(cmd) {
 		if h.failure != nil {
 			return ctx, h.failure
 		}
@@ -1279,7 +1292,7 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 			return context.DeadlineExceeded
 		}
 	}
-	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && !h.isNodeClaim(cmd) {
 		return context.DeadlineExceeded
 	}
 	return nil

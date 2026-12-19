@@ -2279,7 +2279,8 @@ func TestFlushLogRequestRawWriter(t *testing.T) {
 }
 
 func TestRequestContentCapacityHardLimitBackpressure(t *testing.T) {
-	assert.EqualValues(t, 2<<30, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+	assert.EqualValues(t, operation_setting.DefaultRequestContentCapacityBytes, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+	assert.EqualValues(t, int64(2_000_000_000), operation_setting.DefaultRequestContentCapacityBytes)
 
 	settings := operation_setting.GetLogSetting()
 	common.OptionMapRWMutex.RLock()
