@@ -112,6 +112,9 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeRefresh), middleware.DisableCache(), controller.RefreshAuth)
 			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeLogout), middleware.DisableCache(), controller.AuthLogout)
 			userRoute.POST("/register", middleware.CriticalRateLimitFor(middleware.CriticalScopeRegistration), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+			// Read-only invitation probe for the sign-up hint. Its own IP bucket
+			// keeps form validation from spending the registration allowance.
+			userRoute.POST("/invitation/validate", middleware.InvitationValidationRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.ValidateInvitation)
 			userRoute.GET("/login/encryption-key", middleware.DisableCache(), controller.GetPasswordEncryptionKey)
 			userRoute.POST("/login", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
