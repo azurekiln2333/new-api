@@ -6,11 +6,31 @@ import type { Page } from '@playwright/test'
 import { apiRequest } from './helpers/api'
 import { loginAs, loginAsRoot, sessionHeaders } from './helpers/auth'
 
-async function verifyAccountAction(page: Page): Promise<void> {
+// A step-up inside the server's reuse window resolves from the login session:
+// the verification dialog closes before any password field exists, and the
+// caller's own assertions cover the resulting POST /api/verify and download.
+// Outside that window the dialog stays open and needs the password. The delete
+// actions reuse the export proof, so they must not ask for one.
+async function verifyAccountAction(page: Page, interactive: boolean): Promise<void> {
   const dialog = page.getByRole('dialog', { name: 'Security verification', exact: true })
-  await expect(dialog).toBeVisible()
-  await dialog.getByLabel('Password', { exact: true }).and(page.locator('input')).fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
-  await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
+  if (!interactive) {
+    await expect(dialog).toHaveCount(0)
+    return
+  }
+  const password = dialog.getByLabel('Password', { exact: true }).and(page.locator('input'))
+  const opened = await dialog.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true).catch(() => false)
+  if (opened) {
+    // The loading phase closes on its own when the server reuses the session.
+    const prompted = await Promise.race([
+      password.waitFor({ state: 'visible' }).then(() => true).catch(() => false),
+      dialog.waitFor({ state: 'detached' }).then(() => false).catch(() => false),
+    ])
+    if (prompted) {
+      await password.fill(process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!')
+      await expect(dialog.getByRole('button', { name: 'Verify', exact: true })).toBeEnabled()
+      await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
+    }
+  }
   await expect(dialog).toHaveCount(0)
 }
 
@@ -114,8 +134,11 @@ for (const width of [1440, 375]) {
         await exportDialog.getByRole('button', { name: 'Export credentials', exact: true }).click()
         const confirmExport = page.getByRole('alertdialog', { name: 'Export account credentials?' })
         const downloaded = page.waitForEvent('download')
+        // The step-up must reach the server whether or not the dialog renders.
+        const exportProof = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/verify' && response.request().method() === 'POST')
         await confirmExport.getByRole('button', { name: 'Download', exact: true }).click()
-        await verifyAccountAction(page)
+        await verifyAccountAction(page, true)
+        expect((await exportProof).ok()).toBe(true)
         expect((await downloaded).suggestedFilename()).toBe('sub2api-accounts.json')
         const proof = await accountProof(page, 'export', [created!.id])
         const exported = await page.request.get(`/api/account/export?ids=${created!.id}`, { headers: { ...(await sessionHeaders(page)), 'X-Security-Proof': proof } })
@@ -160,7 +183,7 @@ for (const width of [1440, 375]) {
         await row.getByRole('button', { name: 'Delete', exact: true }).click()
         const deletion = page.getByRole('alertdialog', { name: 'Delete 1 accounts?' })
         await deletion.getByRole('button', { name: 'Delete', exact: true }).click()
-        await verifyAccountAction(page)
+        await verifyAccountAction(page, false)
         await expect(row).toHaveCount(0)
         ids.splice(ids.indexOf(created!.id), 1)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -170,7 +193,7 @@ for (const width of [1440, 375]) {
         await page.getByRole('toolbar', { name: 'Bulk actions for 2 selected records', exact: true }).getByRole('button', { name: 'Delete selected accounts', exact: true }).click()
         const batchDelete = page.getByRole('alertdialog', { name: 'Delete 2 accounts?', exact: true })
         await batchDelete.getByRole('button', { name: 'Delete', exact: true }).click()
-        await verifyAccountAction(page)
+        await verifyAccountAction(page, false)
         await expect(importedRow).toHaveCount(0)
         await expect(codexRow).toHaveCount(0)
         ids.splice(0)
