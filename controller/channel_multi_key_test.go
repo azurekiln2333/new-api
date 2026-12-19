@@ -726,7 +726,7 @@ func TestChannelAllocationsConfigurationSaveIsAtomicAndUsesStableIdentity(t *tes
 	entryID := strconv.FormatInt(targetID, 10)
 	staleListRevision := loaded.ChannelInfo.KeyEntryRevision
 	reordered := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys",
-		ExpectedRevision: &staleListRevision, KeyEntryIDs: []string{entryID, loaded.KeyEntryIDStrings[0]}})
+		ExpectedRevision: &staleListRevision, KeyEntryIDs: &[]string{entryID, loaded.KeyEntryIDStrings[0]}})
 	var reorderResult struct {
 		Success bool `json:"success"`
 	}
@@ -1277,7 +1277,7 @@ func TestMultiKeyConcurrencyFollowsStableAllocation(t *testing.T) {
 		stale := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "set_key_concurrency", KeyEntryID: entryID, ExpectedRev: &rev, MaxConcurrentRequests: []byte("7")})
 		assert.Equal(t, http.StatusConflict, stale.Code)
 	}
-	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision, KeyEntryIDs: []string{entryID, loaded.KeyEntryIDStrings[0]}})
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision, KeyEntryIDs: &[]string{entryID, loaded.KeyEntryIDStrings[0]}})
 	var result map[string]any
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.Equal(t, true, result["success"], response.Body.String())
@@ -1643,7 +1643,7 @@ func TestMultiKeyNameFollowsStableAllocation(t *testing.T) {
 					}
 					if tc.action == "reorder_keys" {
 						request.ExpectedRevision = &loaded.ChannelInfo.KeyEntryRevision
-						request.KeyEntryIDs = []string{loaded.KeyEntryIDStrings[1], entryID}
+						request.KeyEntryIDs = &[]string{loaded.KeyEntryIDStrings[1], entryID}
 					}
 					injected := false
 					if tc.failureTable != "" {
@@ -1801,7 +1801,7 @@ func TestMultiKeyRemarkFollowsStableAllocation(t *testing.T) {
 	loaded, err := model.GetChannelById(channel.Id, true)
 	require.NoError(t, err)
 	order := []string{entryID, loaded.KeyEntryIDStrings[2], loaded.KeyEntryIDStrings[0]}
-	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision, KeyEntryIDs: order})
+	response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision, KeyEntryIDs: &order})
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 	require.True(t, result.Success, response.Body.String())
 	loaded, err = model.GetChannelById(channel.Id, true)
@@ -2529,7 +2529,7 @@ func TestMultiKeyModelMappingFollowsStableKeyAndInheritsChannelRules(t *testing.
 	listRevision := loaded.ChannelInfo.KeyEntryRevision
 	reordered := postMultiKeyManage(t, rootID, MultiKeyManageRequest{
 		ChannelId: channel.Id, Action: "reorder_keys", ExpectedRevision: &listRevision,
-		KeyEntryIDs: []string{loaded.KeyEntryIDStrings[1], loaded.KeyEntryIDStrings[2], loaded.KeyEntryIDStrings[0]},
+		KeyEntryIDs: &[]string{loaded.KeyEntryIDStrings[1], loaded.KeyEntryIDStrings[2], loaded.KeyEntryIDStrings[0]},
 	})
 	require.Equal(t, http.StatusOK, reordered.Code, reordered.Body.String())
 	loaded, err = model.GetChannelById(channel.Id, true)
@@ -3151,7 +3151,7 @@ func TestChannelAllocationsIdentityAndBudgetRouting(t *testing.T) {
 	rejected := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "delete_key", KeyIndex: common.GetPointer(0)})
 	require.Equal(t, http.StatusConflict, rejected.Code)
 	order := []string{ids[2], ids[0], ids[1]}
-	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "reorder_keys", KeyEntryIDs: order, ExpectedRevision: &list.Revision})
+	response := postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: selected.Id, Action: "reorder_keys", KeyEntryIDs: &order, ExpectedRevision: &list.Revision})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	list = readStatus()
 	require.Equal(t, order, []string{list.Keys[0].Id, list.Keys[1].Id, list.Keys[2].Id})
@@ -3694,7 +3694,7 @@ func TestChannelKeyProtocolMutationPreservesAllocationIdentity(t *testing.T) {
 				order := []string{strconv.FormatInt(loaded.KeyEntryIDs[2], 10), targetID, strconv.FormatInt(loaded.KeyEntryIDs[0], 10)}
 				// Move the selected allocation from index 1 to 0, despite equal credentials.
 				order[0], order[1] = order[1], order[0]
-				response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", KeyEntryIDs: order, ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision})
+				response = postMultiKeyManage(t, rootID, MultiKeyManageRequest{ChannelId: channel.Id, Action: "reorder_keys", KeyEntryIDs: &order, ExpectedRevision: &loaded.ChannelInfo.KeyEntryRevision})
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				loaded, err = model.GetChannelById(channel.Id, true)
 				require.NoError(t, err)
