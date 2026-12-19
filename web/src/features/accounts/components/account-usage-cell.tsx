@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { getServerErrorStatus } from '@/lib/server-error-message'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { getServerErrorStatus } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { refreshAccountUsage } from '../api'
@@ -123,11 +123,16 @@ export function AccountUsageCell(props: {
           })
           .map((query) => query.queryHash)
       )
-      client.setQueriesData<{ items: unknown[]; total: number }>(
-        { queryKey: [...scope.queryKey, 'credentials'] },
-        (previous, query) => {
+      const credentialQueryKey = [...scope.queryKey, 'credentials']
+      type CredentialPage = { items: unknown[]; total: number }
+      // Rewrite only the pages currently on screen; every other cached page
+      // keeps its object identity, dataUpdatedAt and invalidated flag.
+      for (const query of client
+        .getQueryCache()
+        .findAll({ queryKey: credentialQueryKey })) {
+        if (!activeQueries.has(query.queryHash)) continue
+        client.setQueryData<CredentialPage>(query.queryKey, (previous) => {
           if (!previous || !Array.isArray(previous.items)) return undefined
-          if (!activeQueries.has(query.queryHash)) return undefined
           const nextItems = previous.items.map((item) => {
             if (!item || typeof item !== 'object') return item
             const row = item as Record<string, unknown>
@@ -149,12 +154,14 @@ export function AccountUsageCell(props: {
               },
             }
           })
-          if (nextItems.every((item, index) => item === previous.items[index])) {
+          if (
+            nextItems.every((item, index) => item === previous.items[index])
+          ) {
             return undefined
           }
           return { ...previous, items: nextItems }
-        }
-      )
+        })
+      }
       // Keep the legacy flat native cache in sync for any remaining readers.
       // It is not paginated by filter; a row without changes is skipped so
       // pages holding another account keep their dataUpdatedAt.
@@ -248,7 +255,7 @@ export function AccountUsageCell(props: {
   }
 
   return (
-    <div className='flex min-w-0 max-w-full items-start gap-1.5 text-xs'>
+    <div className='flex max-w-full min-w-0 items-start gap-1.5 text-xs'>
       <div className='min-w-0 flex-1 overflow-hidden'>
         <AccountUsageDisplay
           provider={props.account.platform}

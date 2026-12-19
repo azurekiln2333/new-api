@@ -150,7 +150,11 @@ func ReportCurrentSystemInstance() error {
 	hostname, hostnameErr := os.Hostname()
 	if strings.TrimSpace(identity.Name) == "" {
 		if hostnameErr != nil || strings.TrimSpace(hostname) == "" {
-			return fmt.Errorf("system instance node name is empty")
+			err := fmt.Errorf("system instance node name is empty")
+			if hostnameErr != nil {
+				err = fmt.Errorf("system instance node name is empty: %w", hostnameErr)
+			}
+			return model.CreateHeartbeatNodeNameError(err)
 		}
 		identity.Name = hostname
 		identity.Source = common.NodeNameSourceHostname
@@ -225,7 +229,10 @@ func ReportCurrentSystemInstance() error {
 func reportSystemInstanceWithLog() {
 	if err := ReportCurrentSystemInstance(); err != nil {
 		model.InvalidateUserSessionSigningKeyLease()
-		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", err))
+		// Name the failing branch only. The wrapped error can carry driver
+		// text with the SQL statement and bound values, which never belong in
+		// a process log line.
+		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", model.HeartbeatFailureCause(err)))
 		return
 	}
 	registrationCtx, cancelRegistration := context.WithTimeout(context.Background(), 5*time.Second)
@@ -236,6 +243,6 @@ func reportSystemInstanceWithLog() {
 	// A rotation can initially be deferred while an old instance's heartbeat
 	// remains live. Retry on this existing schedule once the cluster converges.
 	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {
-		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", err))
+		logger.LogWarn(context.Background(), common.LogText("session signing-key cleanup failed: %v", model.HeartbeatFailureCause(err)))
 	}
 }

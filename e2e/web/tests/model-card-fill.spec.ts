@@ -167,9 +167,13 @@ for (const width of [1440, 375]) {
       expect(colors[0]).not.toBe(colors[4])
       expect(colors[3]).not.toBe(colors[4])
       expect(colors[3]).not.toBe(colors[1])
-      await statusButton.focus()
-      const tooltip = viewer.getByRole('tooltip')
-      await expect(tooltip).toContainText('24h')
+      // The status trigger opens its tooltip on hover; the shared tooltip
+      // content is identified by its data-slot, not an ARIA role.
+      await statusButton.hover()
+      const tooltip = viewer
+        .locator('[data-slot="tooltip-content"]')
+        .filter({ hasText: '24h' })
+      await expect(tooltip).toBeVisible()
       await expect(tooltip).toContainText('50.00%')
       await expect(tooltip).toContainText('12h')
       await expect(tooltip).toContainText('95.00%')

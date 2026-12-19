@@ -166,7 +166,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// Upstream account credentials are managed only through a root browser session.
 	"GET /api/account/":                          accessTokenSessionRule,
+	"GET /api/account/credentials":               accessTokenSessionRule,
+	"GET /api/account/groups":                    accessTokenSessionRule,
 	"GET /api/account/:id":                       accessTokenSessionRule,
+	"PATCH /api/account/credentials/metadata":    accessTokenSessionRule,
 	"POST /api/account/":                         accessTokenSessionRule,
 	"PUT /api/account/:id":                       accessTokenSessionRule,
 	"DELETE /api/account/:id":                    accessTokenSessionRule,

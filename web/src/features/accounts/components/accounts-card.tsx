@@ -26,7 +26,9 @@ export function AccountsCard(props: {
   const { row } = props
   const original = row.original
   const renderCell = (id: string) => {
-    const cell = row.getAllCells().find((candidate) => candidate.column.id === id)
+    const cell = row
+      .getAllCells()
+      .find((candidate) => candidate.column.id === id)
     if (!cell || !cell.column.columnDef.cell) return null
     return flexRender(cell.column.columnDef.cell, cell.getContext())
   }
@@ -34,10 +36,11 @@ export function AccountsCard(props: {
   return (
     <div
       {...props.rowProps}
+      role={props.rowProps?.role ?? (props.interactive ? 'button' : undefined)}
       data-state={props.isSelected ? 'selected' : undefined}
       data-account-card={original.rowId}
       tabIndex={props.interactive ? 0 : undefined}
-      className='flex min-w-0 flex-col gap-2 rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+      className='focus-visible:ring-ring flex min-w-0 flex-col gap-2 rounded-sm focus-visible:ring-2 focus-visible:outline-none'
     >
       <div className='flex min-w-0 items-start justify-between gap-2'>
         <div className='flex min-w-0 flex-1 items-start gap-1.5'>

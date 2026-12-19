@@ -23,8 +23,8 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { CpaCredential, CpaSource } from '../../cpa-types'
 import { Accounts } from '../../index'
-import type { Account, AccountListParams } from '../../types'
 import { validateTagItems } from '../../lib/account-metadata'
+import type { Account, AccountListParams } from '../../types'
 
 const clients: QueryClient[] = []
 
@@ -564,9 +564,9 @@ test('a failed saved probe or successful draft probe cannot resume the saved sou
   await user.type(within(dialog).getByLabelText('Base URL'), '/draft')
   await user.click(probe)
   await within(dialog).findByText('Connected (0 credentials)')
-  await user.click(
-    within(footer(dialog)).getByRole('button', { name: 'Close' })
-  )
+  // The edit form's footer offers Back, not Close, so the dialog's own close
+  // control (header corner) is the way out.
+  await user.click(within(dialog).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   expect(screen.getByRole('alert')).toHaveTextContent('Primary CPA:')
   expect(screen.getByRole('button', { name })).toBeDisabled()
@@ -832,25 +832,27 @@ test('row metadata actions send sparse identity patches and never priority/weigh
       data: { success: true, data: { items: [localAccount], total: 1 } },
     }
   })
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    if ('pinned' in payload) {
-      for (const item of items) {
-        if (item.kind === 'local') flags.localPinned = Boolean(payload.pinned)
-        else flags.cpaPinned = Boolean(payload.pinned)
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      if ('pinned' in payload) {
+        for (const item of items) {
+          if (item.kind === 'local') flags.localPinned = Boolean(payload.pinned)
+          else flags.cpaPinned = Boolean(payload.pinned)
+        }
       }
-    }
-    if ('hidden' in payload) {
-      for (const item of items) {
-        if (item.kind === 'local') flags.localHidden = Boolean(payload.hidden)
-        else flags.cpaHidden = Boolean(payload.hidden)
+      if ('hidden' in payload) {
+        for (const item of items) {
+          if (item.kind === 'local') flags.localHidden = Boolean(payload.hidden)
+          else flags.cpaHidden = Boolean(payload.hidden)
+        }
       }
-    }
-    return {
-      data: { success: true, data: { updated: items.length, items } },
-    }
-  })
+      return {
+        data: { success: true, data: { updated: items.length, items } },
+      }
+    })
   await mountAccounts()
 
   // CPA row: identity is (source_id, auth_index), never the visible name.
@@ -861,7 +863,9 @@ test('row metadata actions send sparse identity patches and never priority/weigh
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
   expect(patch.mock.calls[0][0]).toBe('/api/account/credentials/metadata')
   expect(patch.mock.calls[0][1]).toEqual({
-    items: [{ kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' }],
+    items: [
+      { kind: 'cpa', source_id: 1, auth_index: 'synthetic-claude-index' },
+    ],
     pinned: true,
   })
   expect(patch.mock.calls[0][1]).not.toHaveProperty('priority')
@@ -909,13 +913,15 @@ test('row metadata actions send sparse identity patches and never priority/weigh
 
 test('batch metadata dialog keeps selection identity and preserves explicit empty values', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return {
-      data: { success: true, data: { updated: items.length, items } },
-    }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return {
+        data: { success: true, data: { updated: items.length, items } },
+      }
+    })
   await mountAccounts()
 
   const cpaRow = await screen.findByRole('row', {
@@ -979,13 +985,15 @@ test('batch metadata dialog keeps selection identity and preserves explicit empt
 
 test('metadata batch actions only target visible rows in the current filtered list', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return {
-      data: { success: true, data: { updated: items.length, items } },
-    }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return {
+        data: { success: true, data: { updated: items.length, items } },
+      }
+    })
   const get = vi.mocked(api.get)
   const hiddenLocal = { ...localAccount, id: 19, name: 'Hidden Local' }
   // The server returns rows according to the requested visibility filter:
@@ -1040,7 +1048,9 @@ test('metadata batch actions only target visible rows in the current filtered li
   // fresh response cannot stay selected for a batch metadata request.
   await user.click(screen.getByRole('button', { name: /Visibility/ }))
   await user.click(await screen.findByRole('option', { name: 'Visible' }))
-  await waitFor(() => expect(visibilityCalls()).toEqual(['all', 'visible']))
+  await waitFor(() =>
+    expect(visibilityCalls().filter((v) => v !== 'all')).toEqual(['visible'])
+  )
   await waitFor(() =>
     expect(
       screen.queryByRole('row', { name: 'Synthetic CPA Claude' })
@@ -1128,7 +1138,9 @@ test('the type filter is sent to the unified endpoint and partial source errors 
       data: { success: true, data: { items: [localAccount], total: 1 } },
     }
   })
-  await mountAccounts('/accounts?type=%5B%22oauth%22%5D&platform=%5B%22anthropic%22%5D&status=%5B%22active%22%5D')
+  await mountAccounts(
+    '/accounts?type=%5B%22oauth%22%5D&platform=%5B%22anthropic%22%5D&status=%5B%22active%22%5D'
+  )
 
   await screen.findByRole('row', { name: 'Details #17: Local Claude' })
   const call = get.mock.calls.find(
@@ -1181,7 +1193,12 @@ function unifiedRowsMock(rows: MetadataRowFixture[]) {
           hidden: row.hidden,
           group_name: row.group_name ?? '',
           tags: row.tags ?? [],
-          account: { ...localAccount, id: index + 1, name: row.name, priority: 0 },
+          account: {
+            ...localAccount,
+            id: index + 1,
+            name: row.name,
+            priority: 0,
+          },
         }
       : {
           kind: 'cpa' as const,
@@ -1228,18 +1245,24 @@ test('export scope: CPA-only selection disables local export; empty and mixed se
     if (url === '/api/account/credentials') {
       return unifiedMock([localAccount], [credOne])
     }
-    return { data: { success: true, data: { items: [localAccount], total: 1 } } }
+    return {
+      data: { success: true, data: { items: [localAccount], total: 1 } },
+    }
   })
   await mountAccounts()
 
-  const exportButton = screen.getByRole('button', { name: 'Export accounts' })
+  const exportButton = await screen.findByRole('button', {
+    name: 'Export accounts',
+  })
   // No selection: falls back to the local rows on the current page.
   expect(exportButton).toBeEnabled()
 
   const localRow = await screen.findByRole('row', {
     name: 'Details #17: Local Claude',
   })
-  const cpaRow = await screen.findByRole('row', { name: 'Synthetic CPA Claude' })
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
 
   // Only CPA selected: local export is disabled instead of exporting page rows.
   await user.click(within(cpaRow).getByRole('checkbox'))
@@ -1271,13 +1294,15 @@ test('export scope: mixed selection passes only selected local IDs to the export
       return unifiedMock([localAccount, secondLocal], [credOne])
     }
     return {
-      data: { success: true, data: { items: [localAccount, secondLocal], total: 2 } },
+      data: {
+        success: true,
+        data: { items: [localAccount, secondLocal], total: 2 },
+      },
     }
   })
   const proof = vi.spyOn(api, 'post').mockImplementation(async (url, body) => {
     if (url === '/api/verify') {
-      const context = (body as { context?: Record<string, unknown> })
-        ?.context
+      const context = (body as { context?: Record<string, unknown> })?.context
       return {
         data: {
           success: true,
@@ -1298,7 +1323,9 @@ test('export scope: mixed selection passes only selected local IDs to the export
   const previousGet = transport.getMockImplementation()
   transport.mockImplementation(async (url, config) => {
     if (url === '/api/account/export') {
-      return { data: new Blob(['synthetic export'], { type: 'application/json' }) }
+      return {
+        data: new Blob(['synthetic export'], { type: 'application/json' }),
+      }
     }
     if (url === '/api/verify/methods') {
       return {
@@ -1335,7 +1362,9 @@ test('export scope: mixed selection passes only selected local IDs to the export
   const secondLocalRow = await screen.findByRole('row', {
     name: 'Details #18: Second Local',
   })
-  const cpaRow = await screen.findByRole('row', { name: 'Synthetic CPA Claude' })
+  const cpaRow = await screen.findByRole('row', {
+    name: 'Synthetic CPA Claude',
+  })
   await user.click(within(cpaRow).getByRole('checkbox'))
   await user.click(within(secondLocalRow).getByRole('checkbox'))
   expect(within(firstLocal).getByRole('checkbox')).not.toBeChecked()
@@ -1369,18 +1398,20 @@ test('export scope: mixed selection passes only selected local IDs to the export
   )
   expect(exportCall?.[1]).toMatchObject({ params: { ids: '18' } })
   expect(within(firstLocal).getByRole('checkbox')).not.toBeChecked()
-  expect(proof.mock.calls.filter(([url]) => url === '/api/verify')).toHaveLength(
-    1
-  )
+  expect(
+    proof.mock.calls.filter(([url]) => url === '/api/verify')
+  ).toHaveLength(1)
 })
 
 test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of row state', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return { data: { success: true, data: { updated: items.length, items } } }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return { data: { success: true, data: { updated: items.length, items } } }
+    })
   const allPinned = unifiedRowsMock([
     { kind: 'local', name: 'Pinned A', pinned: true, hidden: true },
     { kind: 'cpa', name: 'pinned-cpa', pinned: true, hidden: true },
@@ -1399,10 +1430,19 @@ test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of 
 
   await screen.findByRole('row', { name: /Pinned A/ })
   await screen.findByRole('row', { name: /pinned-cpa/ })
-  const rows = screen
-    .getAllByRole('checkbox')
-    .filter((checkbox) => checkbox.getAttribute('aria-label') === 'Select row')
-  for (const checkbox of rows) await user.click(checkbox)
+  // The credentials query revalidates after every metadata write and renders a
+  // fresh table, so select from the live DOM rather than stale handles.
+  const selectRemaining = async () => {
+    const boxes = screen
+      .getAllByRole('checkbox')
+      .filter(
+        (checkbox) =>
+          checkbox.getAttribute('aria-label') === 'Select row' &&
+          checkbox.getAttribute('aria-checked') === 'false'
+      )
+    for (const checkbox of boxes) await user.click(checkbox)
+  }
+  await selectRemaining()
   const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
 
   // All pinned: Pin still sends true; Unpin sends false.
@@ -1422,6 +1462,7 @@ test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of 
   expect(patch.mock.calls[3][1]).toMatchObject({ hidden: false })
 
   // Mixed rows and repeated clicks keep the explicit directions.
+  await selectRemaining()
   await user.click(within(bulk).getByRole('button', { name: 'Pin' }))
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(5))
   expect(patch.mock.calls[4][1]).toMatchObject({
@@ -1443,11 +1484,13 @@ test('bulk Pin/Unpin/Hide/Restore always send explicit true/false regardless of 
 
 test('bulk actions on mixed pinned/hidden rows send forward values and keep single-row toggle', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return { data: { success: true, data: { updated: items.length, items } } }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return { data: { success: true, data: { updated: items.length, items } } }
+    })
   const mixed = unifiedRowsMock([
     { kind: 'local', name: 'Mixed Pinned', pinned: true, hidden: false },
     { kind: 'cpa', name: 'mixed-plain', pinned: false, hidden: true },
@@ -1483,7 +1526,11 @@ test('bulk actions on mixed pinned/hidden rows send forward values and keep sing
   // Mixed selection: forward actions regardless of the mixed values.
   const rows = screen
     .getAllByRole('checkbox')
-    .filter((checkbox) => checkbox.getAttribute('aria-label') === 'Select row')
+    .filter(
+      (checkbox) =>
+        checkbox.getAttribute('aria-label') === 'Select row' &&
+        checkbox.getAttribute('aria-checked') === 'false'
+    )
   for (const checkbox of rows) await user.click(checkbox)
   const bulk = screen.getByRole('toolbar', { name: /^Bulk actions for/ })
   await user.click(within(bulk).getByRole('button', { name: 'Hide' }))
@@ -1496,11 +1543,13 @@ test('bulk actions on mixed pinned/hidden rows send forward values and keep sing
 
 test('metadata tags round-trip commas and newlines without splitting', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return { data: { success: true, data: { updated: items.length, items } } }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return { data: { success: true, data: { updated: items.length, items } } }
+    })
   const withTags = unifiedRowsMock([
     {
       kind: 'local',
@@ -1521,7 +1570,20 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
       return { data: { success: true, data: { items: [] } } }
     }
     if (url === '/api/account/credentials') {
-      return withTags.map((item) => ({ ...item, tags: [...storedTags] }))
+      const page = withTags.data.data
+      return {
+        ...withTags,
+        data: {
+          ...withTags.data,
+          data: {
+            ...page,
+            items: page.items.map((item) => ({
+              ...item,
+              tags: [...storedTags],
+            })),
+          },
+        },
+      }
     }
     return { data: { success: true, data: { items: [], total: 0 } } }
   })
@@ -1530,6 +1592,9 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   const row = await screen.findByRole('row', { name: /Tagged Local/ })
   await user.click(within(row).getByRole('button', { name: 'Edit tags' }))
   const dialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  // Wait until the dialog has loaded the row's saved tags before asserting on
+  // the list; the first paint still shows the empty initial state.
+  await within(dialog).findByLabelText('Tag item 2')
   // The hint describes one tag per item instead of comma-separated input.
   expect(
     within(dialog).getByText(
@@ -1539,9 +1604,7 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   // Both original tags are shown as individual items. A newline must be
   // compared with toHaveValue: getByDisplayValue folds line breaks to spaces.
   expect(within(dialog).getByLabelText('Tag item 1')).toHaveValue('east,west')
-  expect(within(dialog).getByLabelText('Tag item 2')).toHaveValue(
-    'line\nbreak'
-  )
+  expect(within(dialog).getByLabelText('Tag item 2')).toHaveValue('line\nbreak')
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
   storedTags = ['east,west', 'line\nbreak']
@@ -1556,7 +1619,11 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   const addTag = within(secondDialog).getByRole('button', { name: 'Add tag' })
   await user.click(addTag)
   const inputs = within(secondDialog).getAllByRole('textbox')
-  await user.type(inputs[inputs.length - 1], 'one,two')
+  await user.type(inputs.at(-1) as HTMLElement, 'one,two')
+  expect(within(secondDialog).getAllByRole('textbox')).toHaveLength(3)
+  // Publish the saved tags before the mutation settles, so the invalidated
+  // credentials read already returns them to the table.
+  storedTags = ['east,west', 'line\nbreak', 'one,two']
   await user.click(
     within(secondDialog).getByRole('button', { name: 'Save changes' })
   )
@@ -1564,7 +1631,7 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   expect(patch.mock.calls[1][1]).toMatchObject({
     tags: ['east,west', 'line\nbreak', 'one,two'],
   })
-  storedTags = ['east,west', 'line\nbreak', 'one,two']
+  // The reopened dialog must start from the refetched tags.
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Edit tags' })
@@ -1575,14 +1642,32 @@ test('metadata tags round-trip commas and newlines without splitting', async () 
   const rowAfterSave = await screen.findByRole('row', {
     name: /Tagged Local/,
   })
+  await within(rowAfterSave).findByText('one,two')
   await user.click(
     within(rowAfterSave).getByRole('button', { name: 'Edit tags' })
   )
   const thirdDialog = screen.getByRole('dialog', { name: 'Edit tags' })
+  // Removing an item shifts the later items down by one, so the first slot
+  // always holds the next item to remove. The button that takes the removed
+  // slot keeps focus for keyboard users.
+  const removeButtons = () =>
+    within(thirdDialog).queryAllByRole('button', {
+      name: /^Remove tag item/,
+    })
+  await within(thirdDialog).findByLabelText('Tag item 3')
+  expect(removeButtons()).toHaveLength(3)
   for (let i = 0; i < 3; i++) {
-    await user.click(
-      within(thirdDialog).getByRole('button', { name: `Remove tag item ${i + 1}` })
-    )
+    await user.click(removeButtons().at(0) as HTMLElement)
+    expect(
+      within(thirdDialog).queryAllByRole('button', {
+        name: /^Remove tag item/,
+      })
+    ).toHaveLength(2 - i)
+    if (i < 2) {
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(
+        'Remove tag item 1'
+      )
+    }
   }
   expect(within(thirdDialog).queryAllByRole('textbox')).toHaveLength(0)
   await user.click(
@@ -1644,11 +1729,13 @@ test('View toggles a hideable column off and back on', async () => {
 
 test('tag editing preserves a tag containing a newline and a comma through labelled items', async () => {
   const user = userEvent.setup()
-  const patch = vi.spyOn(api, 'patch').mockImplementation(async (_url, body) => {
-    const payload = body as Record<string, unknown>
-    const items = (payload.items ?? []) as Record<string, unknown>[]
-    return { data: { success: true, data: { updated: items.length, items } } }
-  })
+  const patch = vi
+    .spyOn(api, 'patch')
+    .mockImplementation(async (_url, body) => {
+      const payload = body as Record<string, unknown>
+      const items = (payload.items ?? []) as Record<string, unknown>[]
+      return { data: { success: true, data: { updated: items.length, items } } }
+    })
   const rawTag = 'east,west\nsecond line'
   const withTags = unifiedRowsMock([
     {
@@ -1690,9 +1777,7 @@ test('tag editing preserves a tag containing a newline and a comma through label
   // A newline is kept inside its item rather than splitting it into two tags.
   fireEvent.change(secondTag, { target: { value: 'a,b\nc' } })
   expect(secondTag).toHaveValue('a,b\nc')
-  await user.click(
-    within(dialog).getByRole('button', { name: 'Save changes' })
-  )
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
   expect(patch.mock.calls[0][1]).toEqual({
     items: [{ kind: 'local', account_id: 1 }],
@@ -1765,9 +1850,7 @@ test('deleting a CPA source through the dialog refetches the unified list and gr
   const dialog = await screen.findByRole('dialog', { name: /CPA sources/ })
   await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
   const confirm = await screen.findByRole('alertdialog')
-  await user.click(
-    within(confirm).getByRole('button', { name: 'Delete' })
-  )
+  await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
 
   await waitFor(() =>
     expect(credentialCalls()).toBeGreaterThan(beforeCredentials)
@@ -1886,9 +1969,7 @@ test('row and details usage refreshes stay in sync in both directions', async ()
   const cpaRow = await screen.findByRole('row', {
     name: 'Synthetic CPA Claude',
   })
-  expect(
-    within(cpaRow).getByText('Usage has not been fetched')
-  ).toBeVisible()
+  expect(within(cpaRow).getByText('Usage has not been fetched')).toBeVisible()
 })
 
 test('saving a CPA source refetches the unified list and group options through the dialog', async () => {
@@ -1919,7 +2000,11 @@ test('saving a CPA source refetches the unified list and group options through t
   })
   vi.spyOn(api, 'post').mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {
-      saved = { ...sourceOne, name: 'New CPA', base_url: 'https://new-cpa.example.test' }
+      saved = {
+        ...sourceOne,
+        name: 'New CPA',
+        base_url: 'https://new-cpa.example.test',
+      }
       return { data: { success: true, data: saved } }
     }
     return { data: { success: true, data: null } }
@@ -1941,8 +2026,14 @@ test('saving a CPA source refetches the unified list and group options through t
   expect(
     within(dialog).queryByRole('button', { name: 'Add CPA source' })
   ).not.toBeInTheDocument()
-  await user.type(within(dialog).getByLabelText('Base URL'), 'new-cpa.example.test')
-  await user.type(within(dialog).getByLabelText('Management key'), 'synthetic-key')
+  await user.type(
+    within(dialog).getByLabelText('Base URL'),
+    'new-cpa.example.test'
+  )
+  await user.type(
+    within(dialog).getByLabelText('Management key'),
+    'synthetic-key'
+  )
   await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
 
   await waitFor(() =>

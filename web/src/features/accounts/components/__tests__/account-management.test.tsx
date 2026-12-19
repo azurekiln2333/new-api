@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -352,7 +356,9 @@ test('a failed manual refresh keeps the previous quota bars and summarizes an up
     '42'
   )
   expect(screen.queryByText(/\{\s*"type"/)).not.toBeInTheDocument()
-  expect(screen.getByRole('alert').querySelector('.line-clamp-2')).not.toBeNull()
+  expect(
+    screen.getByRole('alert').querySelector('.line-clamp-2')
+  ).not.toBeNull()
 })
 
 test('an upstream JSON error message is reduced to its message fragment inline', () => {
@@ -562,10 +568,7 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
   })
   clients.push(client)
   const prefix = ['accounts', 1, 100, '', 'credentials']
-  const withB = [
-    ...prefix,
-    JSON.stringify({ visibility: 'visible', page: 1 }),
-  ]
+  const withB = [...prefix, JSON.stringify({ visibility: 'visible', page: 1 })]
   const withoutB = [
     ...prefix,
     JSON.stringify({ visibility: 'visible', page: 2 }),
@@ -588,7 +591,10 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
   ]
   const nested = (account: Account) => ({
     kind: 'local',
-    account: { ...account, usage_snapshot: { fetched_at: now, five_hour: { utilization: 10 } } },
+    account: {
+      ...account,
+      usage_snapshot: { fetched_at: now, five_hour: { utilization: 10 } },
+    },
   })
   const b = { ...account, id: 18, name: 'B account' }
   const a = { ...account, id: 17, name: 'A account' }
@@ -619,9 +625,10 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
 
   // Make the page that holds B the page currently on screen (an active
   // observer); any other cached page is inactive and must stay untouched.
-  const unsubscribeWithB = client.getQueryCache()
-    .find({ queryKey: withB, exact: true })!
-    .subscribe(() => undefined)
+  const observerWithB = new QueryObserver(client, {
+    queryKey: withB,
+  })
+  const unsubscribeWithB = observerWithB.subscribe(() => undefined)
 
   const result = render(
     <QueryClientProvider client={client}>
@@ -632,9 +639,7 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
     .setup()
     .click(screen.getByRole('button', { name: 'Refresh usage for B account' }))
   await waitFor(() =>
-    expect(
-      client.getQueryData<Page>(withB)?.items[0]
-    ).toMatchObject({
+    expect(client.getQueryData<Page>(withB)?.items[0]).toMatchObject({
       account: { usage_snapshot: { five_hour: { utilization: 70 } } },
     })
   )
@@ -647,9 +652,7 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
   expect(client.getQueryState(withoutB)?.dataUpdatedAt).toBe(updatedBefore)
   // The invalidated visible page that still lists B (the row was hidden by a
   // filter change) must keep its old snapshot and invalidated state.
-  expect(client.getQueryData<Page>(invalidatedWithB)).toBe(
-    pageInvalidatedWithB
-  )
+  expect(client.getQueryData<Page>(invalidatedWithB)).toBe(pageInvalidatedWithB)
   expect(client.getQueryState(invalidatedWithB)?.isInvalidated).toBe(true)
   expect(client.getQueryState(invalidatedWithB)?.dataUpdatedAt).toBe(
     invalidatedWithBUpdatedBefore
@@ -669,7 +672,10 @@ test('a newer server snapshot overrides a local refresh, and skipped pages keep 
       <AccountUsageCell
         account={{
           ...b,
-          usage_snapshot: { fetched_at: now + 20, five_hour: { utilization: 71 } },
+          usage_snapshot: {
+            fetched_at: now + 20,
+            five_hour: { utilization: 71 },
+          },
           usage_fetched_at: now + 20,
         }}
       />
@@ -750,9 +756,7 @@ test('a same-second later refresh and a server reset win over the local estimate
       />
     </QueryClientProvider>
   )
-  expect(
-    screen.getByText('Usage has not been fetched')
-  ).toBeVisible()
+  expect(screen.getByText('Usage has not been fetched')).toBeVisible()
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   expect(post).toHaveBeenCalledTimes(1)
 })
@@ -1131,7 +1135,9 @@ test('accounts render the persisted card view, toggle the list view and open det
   // Switching back to cards keeps the stored choice.
   await user.click(screen.getByRole('button', { name: 'Card view' }))
   expect(
-    await screen.findByRole('button', { name: /^Details #17: Synthetic Claude$/ })
+    await screen.findByRole('button', {
+      name: /^Details #17: Synthetic Claude$/,
+    })
   ).toBeVisible()
   expect(localStorage.getItem('accounts:view-mode')).toBe('card')
 })
@@ -1141,7 +1147,10 @@ test('clicking a card opens its details while controls inside the card do not', 
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
-      data: { fetched_at: Math.floor(Date.now() / 1000), five_hour: { utilization: 5 } },
+      data: {
+        fetched_at: Math.floor(Date.now() / 1000),
+        five_hour: { utilization: 5 },
+      },
     },
   })
   await renderAccounts(false)

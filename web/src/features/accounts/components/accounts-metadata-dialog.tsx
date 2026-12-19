@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react'
 import { Plus, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -39,11 +39,39 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
   // newline round-trips unchanged; there is no delimiter splitting.
   const [tagItems, setTagItems] = useState<string[]>(props.initialTags ?? [])
   const [error, setError] = useState('')
+  // Removing a tag keeps keyboard focus on the button that now occupies the
+  // vacated slot, or on Add tag when the list became empty.
+  const pendingFocus = useRef<number | null>(null)
 
   useEffect(() => {
     if (props.mode === 'group') setGroup(props.initialGroup ?? '')
     if (props.mode === 'tags') setTagItems(props.initialTags ?? [])
   }, [props.initialGroup, props.initialTags, props.mode])
+
+  useEffect(() => {
+    const target = pendingFocus.current
+    if (target === null) return
+    pendingFocus.current = null
+    const container = document.getElementById(tagsId)
+    if (!container) return
+    const buttons = [
+      ...container.querySelectorAll<HTMLButtonElement>('button[data-tag-remove]'),
+    ]
+    if (target === -1) {
+      container
+        .querySelector<HTMLButtonElement>('button[data-tag-add]')
+        ?.focus()
+      return
+    }
+    buttons.at(target)?.focus()
+  }, [tagItems, tagsId])
+
+  const handleRemoveTag = (index: number) => {
+    const next = tagItems.filter((_, i) => i !== index)
+    pendingFocus.current =
+      next.length === 0 ? -1 : Math.min(index, next.length - 1)
+    setTagItems(next)
+  }
 
   const submit = () => {
     if (props.mode === 'group') {
@@ -152,11 +180,12 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
                   <Button
                     size='sm'
                     variant='ghost'
-                    aria-label={t('Remove tag item {{index}}', { index: index + 1 })}
+                    data-tag-remove
+                    aria-label={t('Remove tag item {{index}}', {
+                      index: index + 1,
+                    })}
                     disabled={props.isPending}
-                    onClick={() =>
-                      setTagItems(tagItems.filter((_, i) => i !== index))
-                    }
+                    onClick={() => handleRemoveTag(index)}
                   >
                     <X className='size-4' aria-hidden />
                   </Button>
@@ -165,6 +194,7 @@ export function AccountsMetadataDialog(props: AccountsMetadataDialogProps) {
               <Button
                 size='sm'
                 variant='outline'
+                data-tag-add
                 disabled={props.isPending || tagItems.length >= TAGS_MAX_COUNT}
                 onClick={() => setTagItems([...tagItems, ''])}
               >

@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { useMediaQuery } from '@/hooks'
 import { useRowDetails } from '@/hooks/use-row-details'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -54,7 +55,11 @@ import type {
   AccountUsage,
   UnifiedAccountRow,
 } from '../types'
-import { canonicalPlatform, formatPlatformLabel, platformIconKey } from './account-platform'
+import {
+  canonicalPlatform,
+  formatPlatformLabel,
+  platformIconKey,
+} from './account-platform'
 import { AccountUsageCell } from './account-usage-cell'
 import { AccountsCard } from './accounts-card'
 import { useAccountsColumns } from './accounts-columns'
@@ -290,7 +295,8 @@ function AccountsTableContent() {
           ...cpa,
           sourceId,
           sourceName,
-          sourceKey: cpa.sourceKey || (raw.source_key as string) || `cpa:${sourceId}`,
+          sourceKey:
+            cpa.sourceKey || (raw.source_key as string) || `cpa:${sourceId}`,
           sourceLabel:
             cpa.sourceLabel ||
             cpa.source_label ||
@@ -302,7 +308,10 @@ function AccountsTableContent() {
             (raw.row_id as string) ||
             `cpa:${sourceId}:${cpa.credential?.auth_index ?? cpa.name}`,
           name:
-            cpa.name || cpa.credential?.name || cpa.credential?.auth_index || '',
+            cpa.name ||
+            cpa.credential?.name ||
+            cpa.credential?.auth_index ||
+            '',
           platform: canonicalPlatform(cpa.platform || ''),
           type: cpa.type || cpaRowType(cpa.credential),
           status: cpa.status || cpaRowStatus(cpa.credential),
@@ -322,7 +331,10 @@ function AccountsTableContent() {
       return {
         kind: 'native',
         rowId:
-          local.rowId || local.row_id || (raw.row_id as string) || `native:${accountId}`,
+          local.rowId ||
+          local.row_id ||
+          (raw.row_id as string) ||
+          `native:${accountId}`,
         sourceKey: 'local',
         sourceLabel:
           local.sourceLabel || (raw.source_label as string) || t('Local'),
@@ -667,8 +679,8 @@ function AccountsTableContent() {
     }) => {
       const owner = scope.begin()
       try {
-        const items: AccountCredentialIdentity[] = input.targets.map(
-          (target) => metadataIdentity(target)
+        const items: AccountCredentialIdentity[] = input.targets.map((target) =>
+          metadataIdentity(target)
         )
         const result = await patchAccountMetadata(
           items,

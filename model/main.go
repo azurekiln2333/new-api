@@ -495,6 +495,7 @@ func migrateDB() error {
 		&ChannelAffinityBinding{},
 		&Account{},
 		&AccountProxyEscrow{},
+		&CPAAccountMetadata{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},
