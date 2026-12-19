@@ -48,7 +48,7 @@ describe('resolveChainStatus', () => {
       resolveChainStatus(chain({ verifiable: false, first_broken_seq: 7 }))
     ).toEqual({
       state: 'broken',
-      reason: undefined,
+      reason: 'broken',
       firstBrokenSeq: 7,
       missingToSeq: 0,
     })
@@ -82,6 +82,41 @@ describe('resolveChainStatus', () => {
       expect(resolveChainStatus(chain({ reason })).state).not.toBe('verified')
     }
   )
+
+  it.each([
+    'anchor_behind',
+    'checkpoint_invalid',
+    'hash_mismatch',
+    'link_mismatch',
+    'missing_anchor',
+    'missing_row',
+    'missing_tail',
+    'sequence_gap',
+  ])('preserves the concrete damage reason %s', (reason) => {
+    expect(resolveChainStatus(chain({ verifiable: false, reason }))).toEqual({
+      state: 'broken',
+      reason,
+      firstBrokenSeq: 0,
+      missingToSeq: 0,
+    })
+  })
+
+  it('keeps detected damage ahead of a signing-key change reason', () => {
+    expect(
+      resolveChainStatus(
+        chain({
+          reason: 'secret_changed',
+          verifiable: false,
+          first_broken_seq: 3,
+        })
+      )
+    ).toEqual({
+      state: 'broken',
+      reason: 'broken',
+      firstBrokenSeq: 3,
+      missingToSeq: 0,
+    })
+  })
 
   it('reports a capped scan as partial, not verified', () => {
     expect(resolveChainStatus(chain({ partial: true }))).toEqual({

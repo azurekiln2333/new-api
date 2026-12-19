@@ -456,6 +456,9 @@ func SetApiRouter(router *gin.Engine) {
 		// audit.read (least privilege), so the route checks export itself.
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditExport, controller.ExportSecurityAuditLogs)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditClear, controller.ClearSecurityAuditLogsHandler)
+		// Sealing a segment only recovers a chain whose signing key changed, so
+		// it shares the clear grant and binds its own one-use root proof.
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/chain/segment", authz.AuditClear, controller.StartSecurityAuditSegment)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditClear, controller.UpdateSecurityAuditRetention)
 		// C3/C4 risk control. Reads share the audit-read permission; every write
 		// is a session-only root action with its own one-time step-up proof, so
