@@ -8,17 +8,6 @@ import { loginAsRoot } from './helpers/auth'
 
 const rootPassword = process.env.E2E_ROOT_PASSWORD ?? 'E2e-Root-Passw0rd!'
 
-// The cluster routes are added by the backend half of this feature. Skip the
-// spec while the GET answers 404/401 so the rest of the browser suite keeps
-// its signal.
-test.beforeEach(async ({ page }) => {
-  const response = await page.request.get('/api/proxy/cluster')
-  test.skip(
-    response.status() === 404 || response.status() === 401,
-    'cluster proxy API is not registered on this branch'
-  )
-})
-
 interface ProxyClusterView {
   local_enabled: boolean
   nodes: {
@@ -36,36 +25,72 @@ interface EgressEndpointView {
   source_key: string
   name: string
   eligible: boolean
+  relay_url: string
 }
 
-async function verifyProxyAction(page: Page, action: string): Promise<void> {
-  const proof = page.waitForRequest(
+async function securityProof(
+  page: Page,
+  action: string,
+  ids: number[]
+): Promise<string> {
+  const response = await apiRequest<{ proof_token: string }>(
+    page,
+    '/api/verify',
+    {
+      method: 'POST',
+      data: {
+        method: 'password',
+        password: rootPassword,
+        scope: 'proxy.manage',
+        context: { action, ids },
+      },
+    }
+  )
+  if (!response.data?.proof_token) {
+    throw new Error(`Proxy management verification did not issue a proof for ${action}`)
+  }
+  return response.data.proof_token
+}
+
+async function verifyProxyAction(
+  page: Page,
+  action: string,
+  expectInteractive: boolean
+): Promise<void> {
+  const proofPromise = page.waitForRequest(
     (request) =>
       new URL(request.url()).pathname === '/api/verify' &&
       request.method() === 'POST'
   )
-  const dialog = page.getByRole('dialog').filter({
-    has: page.getByLabel('Password', { exact: true }).and(page.locator('input')),
+  const dialog = page.getByRole('dialog', {
+    name: 'Security verification',
+    exact: true,
   })
-  if (await dialog.count()) {
+  if (expectInteractive) {
+    await expect(dialog).toBeVisible()
     await dialog
       .getByLabel('Password', { exact: true })
       .and(page.locator('input'))
       .fill(rootPassword)
+    await expect(
+      dialog.getByRole('button', { name: 'Verify', exact: true })
+    ).toBeEnabled()
     await dialog.getByRole('button', { name: 'Verify', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+  } else {
+    await expect(dialog).toHaveCount(0)
   }
-  const body = (await proof).postDataJSON() as {
+  const body = (await proofPromise).postDataJSON() as {
     scope: string
     context: { action: string }
   }
   expect(body.scope).toBe('proxy.manage')
   expect(body.context.action).toBe(action)
-  await expect(dialog).toHaveCount(0)
 }
 
 async function waitForClusterNode(
   page: Page
-): Promise<ProxyClusterView['nodes'][number]> {
+): Promise<ProxyClusterView> {
   await expect
     .poll(async () => {
       const cluster = await apiRequest<ProxyClusterView>(
@@ -76,7 +101,7 @@ async function waitForClusterNode(
     })
     .not.toBe('')
   const cluster = await apiRequest<ProxyClusterView>(page, '/api/proxy/cluster')
-  return cluster.data!.nodes[0]!
+  return cluster.data!
 }
 
 for (const width of [1440, 375]) {
@@ -85,40 +110,85 @@ for (const width of [1440, 375]) {
   }) => {
     await page.setViewportSize({ width, height: 1000 })
     await loginAsRoot(page)
-    const node = await waitForClusterNode(page)
-    await page.goto('/proxies')
-    await page
-      .getByRole('button', { name: 'Proxy engine settings', exact: true })
-      .click()
-    const dialog = page.getByRole('dialog', {
-      name: 'Proxy engine settings',
-      exact: true,
-    })
-    await expect(dialog).toBeVisible()
-    const row = dialog.getByRole('row').filter({ hasText: node.name }).first()
-    await expect(row).toBeVisible()
-    expect(node.status).toMatch(/^(disabled|pending|ready|failed|unavailable)$/)
-    if (node.status !== 'ready') {
+    const initialCluster = await waitForClusterNode(page)
+    const node = initialCluster.nodes[0]!
+    if (initialCluster.local_enabled) {
+      const proof = await securityProof(page, 'mihomo_deploy', [])
+      await apiRequest(page, '/api/proxy/cluster/mihomo', {
+        method: 'PUT',
+        headers: { 'X-Security-Proof': proof },
+        data: { enabled: false },
+      })
+    }
+
+    try {
+      await page.goto('/proxies')
+      await page
+        .getByRole('button', { name: 'Proxy engine settings', exact: true })
+        .click()
+      const dialog = page.getByRole('dialog', {
+        name: 'Proxy engine settings',
+        exact: true,
+      })
+      await expect(dialog).toBeVisible()
+      const row = dialog.getByRole('row').filter({ hasText: node.name }).first()
+      await expect(row).toBeVisible()
+      expect(node.status).toMatch(/^(disabled|pending|ready|failed|unavailable)$/)
+
+      const enableResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
+          response.request().method() === 'PUT'
+      )
       await dialog
         .getByRole('button', { name: 'Enable cluster engine', exact: true })
         .click()
-      await verifyProxyAction(page, 'mihomo_deploy')
+      await verifyProxyAction(page, 'mihomo_deploy', !initialCluster.local_enabled)
+      expect((await enableResponse).ok()).toBe(true)
+      await expect(
+        dialog.getByRole('button', { name: 'Disable cluster engine', exact: true })
+      ).toBeVisible()
+
+      const enabled = await apiRequest<ProxyClusterView>(
+        page,
+        '/api/proxy/cluster'
+      )
+      expect(enabled.data?.local_enabled).toBe(true)
+      await expect(dialog).toContainText(node.name)
+
+      const disableResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
+          response.request().method() === 'PUT'
+      )
+      await dialog
+        .getByRole('button', { name: 'Disable cluster engine', exact: true })
+        .click()
+      await verifyProxyAction(page, 'mihomo_deploy', false)
+      expect((await disableResponse).ok()).toBe(true)
+      await expect(
+        dialog.getByRole('button', { name: 'Enable cluster engine', exact: true })
+      ).toBeVisible()
+
+      const disabled = await apiRequest<ProxyClusterView>(
+        page,
+        '/api/proxy/cluster'
+      )
+      expect(disabled.data?.local_enabled).toBe(false)
+    } finally {
+      const current = await apiRequest<ProxyClusterView>(
+        page,
+        '/api/proxy/cluster'
+      )
+      if (current.data?.local_enabled) {
+        const proof = await securityProof(page, 'mihomo_deploy', [])
+        await apiRequest(page, '/api/proxy/cluster/mihomo', {
+          method: 'PUT',
+          headers: { 'X-Security-Proof': proof },
+          data: { enabled: false },
+        })
+      }
     }
-    const enabled = await apiRequest<ProxyClusterView>(
-      page,
-      '/api/proxy/cluster'
-    )
-    expect(enabled.data?.local_enabled).toBe(true)
-    await expect(dialog).toContainText(node.name)
-    await dialog
-      .getByRole('button', { name: 'Disable cluster engine', exact: true })
-      .click()
-    await verifyProxyAction(page, 'mihomo_deploy')
-    const disabled = await apiRequest<ProxyClusterView>(
-      page,
-      '/api/proxy/cluster'
-    )
-    expect(disabled.data?.local_enabled).toBe(false)
   })
 
   test(`egress domain ${width}: bare domain saved and rejected input blocked`, async ({
@@ -133,35 +203,67 @@ for (const width of [1440, 375]) {
     )
     const endpoint = endpoints.data?.items?.[0]
     test.skip(!endpoint, 'no cluster_node endpoint registered')
-    await page.goto('/proxies')
-    await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
-    const row = page.getByRole('row').filter({ hasText: endpoint!.source_key })
-    await expect(row.first()).toBeVisible()
-    await page
-      .getByRole('button', {
-        name: `Edit domain ${endpoint!.source_key}`,
-        exact: true,
-      })
-      .click()
-    const dialog = page.getByRole('dialog', { name: /^Edit domain/ })
-    const input = dialog.getByLabel('Domain', { exact: true })
-    await expect(input).toBeVisible()
-    await input.fill('https://invalid.example/path')
-    await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
-    await expect(dialog.getByRole('alert')).toContainText(
-      'Enter a domain without a protocol or path'
-    )
-    const domain = `node-${randomUUID().slice(0, 8)}.example.invalid`
-    await input.fill(domain)
-    await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
-    await verifyProxyAction(page, 'egress_endpoint_domain')
-    await expect(dialog).toHaveCount(0)
-    const updated = await apiRequest<{ items: EgressEndpointView[] }>(
-      page,
-      '/api/proxy/egress/endpoints',
-      { params: { p: 1, page_size: 100, kind: 'cluster_node' } }
-    )
-    const saved = updated.data?.items?.find((item) => item.id === endpoint!.id)
-    expect(saved?.name).toBe(domain)
+    const endpointId = Number(endpoint!.id)
+
+    try {
+      await page.goto('/proxies')
+      await page.getByRole('tab', { name: 'IP / Egress', exact: true }).click()
+      const row = page.getByRole('row').filter({ hasText: endpoint!.source_key })
+      await expect(row.first()).toBeVisible()
+      await page
+        .getByRole('button', {
+          name: `Edit domain ${endpoint!.source_key}`,
+          exact: true,
+        })
+        .click()
+      const dialog = page.getByRole('dialog', { name: /^Edit domain/ })
+      const input = dialog.getByLabel('Domain', { exact: true })
+      await expect(input).toBeVisible()
+      await input.fill('https://invalid.example/path')
+      await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
+      await expect(dialog.getByRole('alert')).toContainText(
+        'Enter a domain without a protocol or path'
+      )
+      const domain = `node-${randomUUID().slice(0, 8)}.example.invalid`
+      await input.fill(domain)
+      const saveResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/proxy/egress/endpoints/${endpoint!.id}/domain` &&
+          response.request().method() === 'PUT'
+      )
+      await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
+      await verifyProxyAction(page, 'egress_endpoint_domain', true)
+      expect((await saveResponse).ok()).toBe(true)
+      await expect(dialog).toHaveCount(0)
+      const updated = await apiRequest<{ items: EgressEndpointView[] }>(
+        page,
+        '/api/proxy/egress/endpoints',
+        { params: { p: 1, page_size: 100, kind: 'cluster_node' } }
+      )
+      const saved = updated.data?.items?.find((item) => item.id === endpoint!.id)
+      expect(saved?.relay_url).toBe(`https://${domain}`)
+      const cluster = await apiRequest<ProxyClusterView>(
+        page,
+        '/api/proxy/cluster'
+      )
+      const savedNode = cluster.data?.nodes?.find(
+        (item) => item.name === endpoint!.source_key
+      )
+      expect(savedNode?.domain).toBe(domain)
+    } finally {
+      const proof = await securityProof(page, 'egress_endpoint_domain', [
+        endpointId,
+      ])
+      await apiRequest(
+        page,
+        `/api/proxy/egress/endpoints/${endpoint!.id}/domain`,
+        {
+          method: 'PUT',
+          headers: { 'X-Security-Proof': proof },
+          data: { domain: '' },
+        }
+      )
+    }
   })
 }

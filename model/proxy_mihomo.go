@@ -127,7 +127,7 @@ func proxyMihomoTransaction(ctx context.Context, apply func(*gorm.DB, *proxyMiho
 }
 
 func loadProxyMihomoSettings(tx *gorm.DB) (*ProxyMihomoSettings, error) {
-	settings := &ProxyMihomoSettings{ListenHost: "mihomo", PortBase: 17890}
+	settings := &ProxyMihomoSettings{ListenHost: "127.0.0.1", PortBase: 17890}
 	var options []Option
 	if tx.Session(&gorm.Session{Logger: logger.Discard}).Where(map[string]any{"key": []string{
 		"proxy.mihomo_controller_url", "proxy.mihomo_secret", "proxy.mihomo_listen_host", "proxy.mihomo_port_base",
