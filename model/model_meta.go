@@ -334,8 +334,19 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 				if len(remaining) == len(models) {
 					continue
 				}
+				removed := make([]string, 0, len(models)-len(remaining))
+				for _, name := range models {
+					if _, remove := names[strings.TrimSpace(name)]; remove {
+						removed = append(removed, strings.TrimSpace(name))
+					}
+				}
 				channel.Models = strings.Join(remaining, ",")
 				if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("models", channel.Models).Error; err != nil {
+					return err
+				}
+				// A pair whose model leaves the catalog is pruned in this same
+				// transaction, so a later re-add cannot revive the old measurement.
+				if err := DeleteChannelModelFingerprintModelsTx(tx, channel.Id, removed); err != nil {
 					return err
 				}
 				if err := channel.UpdateAbilities(tx); err != nil {

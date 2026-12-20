@@ -148,6 +148,10 @@ func proxyWriteError(c *gin.Context, err error) {
 		proxyRequestFailure(c, http.StatusConflict, "Proxy configuration changed; reload and try again")
 	case errors.Is(err, model.ErrProxyMihomoDisabled):
 		proxyRequestFailure(c, http.StatusConflict, "mihomo is not enabled")
+	case errors.Is(err, model.ErrEgressInvalid):
+		proxyRequestFailure(c, http.StatusBadRequest, "Invalid parameters")
+	case errors.Is(err, model.ErrEgressInUse), errors.Is(err, model.ErrEgressConflict):
+		proxyRequestFailure(c, http.StatusConflict, "Proxy configuration changed; reload and try again")
 	case errors.Is(err, model.ErrUserSessionInactive):
 		proxyRequestFailure(c, http.StatusUnauthorized, "The current session is no longer active")
 	case errors.Is(err, common.ErrSecretBoxInvalid), errors.Is(err, common.ErrSecretBoxUnconfigured):

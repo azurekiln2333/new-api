@@ -1296,6 +1296,8 @@ func TestAccountPoolSelectionFiltersAndSortsWithoutSideEffects(t *testing.T) {
 		{name: "unsupported credential type", modify: func(account *model.Account) { account.Type = "apikey" }},
 		{name: "disabled", modify: func(account *model.Account) { account.Status = "disabled" }},
 		{name: "error", modify: func(account *model.Account) { account.Status = "error" }},
+		{name: "hidden remains a routing candidate", modify: func(account *model.Account) { account.Hidden = true }, want: true},
+		{name: "pinned does not affect route ordering eligibility", modify: func(account *model.Account) { account.Pinned = true }, want: true},
 		{name: "not schedulable", modify: func(account *model.Account) { account.Schedulable = false }},
 		{name: "account expired", modify: func(account *model.Account) { account.ExpiresAt = now.Unix() }},
 		{name: "expired without auto pause stays ineligible", modify: func(account *model.Account) { account.ExpiresAt = now.Unix(); account.AutoPauseOnExpired = false }},

@@ -344,6 +344,46 @@ func (channel *Channel) channelAbilities() []Ability {
 	return abilities
 }
 
+// PublicChannelAbilities lists the group/model pairs the channel will publish
+// as abilities for its public (unbound) keys, honoring each group's model
+// whitelist exactly as UpdateAbilities writes them. It is a pure read used to
+// verify that a candidate configuration still offers at least one route.
+func (channel *Channel) PublicChannelAbilities() []Ability {
+	if channel == nil || channel.Status != common.ChannelStatusEnabled {
+		return nil
+	}
+	return channel.channelAbilities()
+}
+
+// PublicModelServes reports whether the channel's own measured public key — the
+// allocation that produced the detected model — is enabled, is permitted to
+// serve modelName within its scope, has no recorded refusal for the resolved
+// upstream model, and actually resolves modelName to the expected upstream
+// target under the candidate configuration. A sibling public Key that publishes
+// modelName to another upstream never proves the measured route exists.
+func (channel *Channel) PublicModelServes(modelName, expectedUpstream string, keyEntryID int64) bool {
+	if channel == nil || modelName == "" || expectedUpstream == "" || keyEntryID <= 0 || channel.Status != common.ChannelStatusEnabled {
+		return false
+	}
+	index := slices.Index(channel.KeyEntryIDs, keyEntryID)
+	if index < 0 {
+		return false
+	}
+	if channel.ChannelInfo.IsMultiKey {
+		if channel.ChannelInfo.MultiKeyUsers[index] != 0 {
+			return false
+		}
+		if status, recorded := channel.ChannelInfo.MultiKeyStatusList[index]; recorded && status != common.ChannelStatusEnabled {
+			return false
+		}
+	}
+	upstream, ok := channel.RoutingUpstreamModelNameForKey(index, modelName)
+	if !ok || upstream != expectedUpstream || !channel.KeyServesModel(index, modelName) {
+		return false
+	}
+	return !channel.keyModelUnavailable(index, upstream)
+}
+
 func (channel *Channel) DeleteAbilities() error {
 	return DB.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
 }

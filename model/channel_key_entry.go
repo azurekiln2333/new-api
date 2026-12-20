@@ -999,6 +999,10 @@ type ChannelAllocation struct {
 	Remark                string
 	UserID                int
 	Revision              int64
+	ScopeMode             string
+	Models                []string
+	ModelMapping          string
+	ModelMappingMode      string
 	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
@@ -1085,6 +1089,10 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Remark:                   channel.KeyEntryRemarks[entryID],
 		UserID:                   channel.ChannelInfo.MultiKeyUsers[position],
 		Revision:                 channel.KeyEntryRevisions[position],
+		ScopeMode:                channel.ChannelInfo.MultiKeyScopeModes[position],
+		Models:                   slices.Clone(channel.ChannelInfo.MultiKeyModels[position]),
+		ModelMapping:             channel.ChannelInfo.MultiKeyModelMappings[position],
+		ModelMappingMode:         channel.ChannelInfo.MultiKeyModelMappingModes[position],
 		AuthorizationEpoch:       channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:         channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests:    channel.KeyEntryConcurrentRequests[entryID],
