@@ -6200,6 +6200,68 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const modelKeyGlobalApplyTranslations = {
+  en: {
+    'Apply to global': 'Apply to global',
+    'Apply to global?': 'Apply to global?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.',
+    'Failed to load the global Key routing':
+      'Failed to load the global Key routing',
+  },
+  zh: {
+    'Apply to global': '应用到全局',
+    'Apply to global?': '应用到全局？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '将覆盖 {{model}} 所有分组的 Key 顺序、优先级和权重。各分组仍按自己的访问权限过滤；当前分组没有的 Key 保留原全局设置。',
+    'Failed to load the global Key routing': '全局 Key 路由加载失败',
+  },
+  'zh-TW': {
+    'Apply to global': '套用到全域',
+    'Apply to global?': '套用到全域？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '將覆寫 {{model}} 所有群組的 Key 順序、優先級和權重。各群組仍依自己的存取權限篩選；目前群組沒有的 Key 保留原全域設定。',
+    'Failed to load the global Key routing': '全域 Key 路由載入失敗',
+  },
+  fr: {
+    'Apply to global': 'Appliquer au global',
+    'Apply to global?': 'Appliquer au global ?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Écrase l’ordre, la priorité et le poids des Keys pour tous les groupes de {{model}}. Chaque groupe conserve ses propres permissions d’accès ; les Keys absentes de ce groupe gardent leurs paramètres globaux d’origine.',
+    'Failed to load the global Key routing':
+      'Échec du chargement du routage global des Keys',
+  },
+  ja: {
+    'Apply to global': 'グローバルに適用',
+    'Apply to global?': 'グローバルに適用しますか？',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      '{{model}} の全グループの Key 順序、優先度、重みを上書きします。各グループは独自のアクセス権限を保持し、このグループにない Key は元のグローバル設定を維持します。',
+    'Failed to load the global Key routing':
+      'グローバル Key ルーティングの読み込みに失敗しました',
+  },
+  ru: {
+    'Apply to global': 'Применить глобально',
+    'Apply to global?': 'Применить глобально?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Перезаписывает порядок, приоритет и вес Keys для всех групп модели {{model}}. Каждая группа сохраняет собственные права доступа; Keys, отсутствующие в этой группе, сохраняют исходные глобальные настройки.',
+    'Failed to load the global Key routing':
+      'Не удалось загрузить глобальную маршрутизацию Keys',
+  },
+  vi: {
+    'Apply to global': 'Áp dụng cho toàn cục',
+    'Apply to global?': 'Áp dụng cho toàn cục?',
+    'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
+      'Ghi đè thứ tự, độ ưu tiên và trọng số của Key cho mọi nhóm của {{model}}. Mỗi nhóm vẫn giữ quyền truy cập riêng; các Key không có trong nhóm này giữ nguyên thiết lập toàn cục ban đầu.',
+    'Failed to load the global Key routing': 'Tải routing Key toàn cục thất bại',
+  },
+}
+
+for (const [locale, translations] of Object.entries(
+  modelKeyGlobalApplyTranslations
+)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
@@ -6210,6 +6272,9 @@ async function main() {
   if (keyManagerR35Only) translationsToApply = keyManagerR35Translations
   if (process.env.CHANNEL_429_AVOID_ONLY === '1') {
     translationsToApply = channel429AvoidTranslations
+  }
+  if (process.env.MODEL_KEY_GLOBAL_ONLY === '1') {
+    translationsToApply = modelKeyGlobalApplyTranslations
   }
   if (process.env.OVERVIEW_SUMMARY_ONLY === '1') {
     translationsToApply = overviewSummaryTranslations
@@ -6224,6 +6289,7 @@ async function main() {
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
     process.env.OVERVIEW_SUMMARY_ONLY === '1' ||
+    process.env.MODEL_KEY_GLOBAL_ONLY === '1' ||
     keyManagerR35Only
       ? []
       : retiredWordingKeys) {
