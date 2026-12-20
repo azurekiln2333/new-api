@@ -722,6 +722,12 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 
 详见子任务 `.trellis/tasks/12-15-any-endpoint-routing/prd.md`。
 
+## R99 线上幽灵并发紧急热修（2026-12-17，Team 5/6 对齐）
+
+工作区 `E:/MyNewProjects/Temp/new-api-fix-ghost-concurrency-20261217`，分支 `fix/ghost-channel-concurrency-20261217`。要求按五层分别审计并发/窗口限流、渠道池、Key池、Key分组池、多节点 Redis ZSET；追踪 100+ 计数对应的真实 owner、续租、释放、读数/UI 全因果链。Responses WebSocket 空闲连接可保持协议 socket，但必须在每轮结束时释放渠道/Key/池 lease；下一轮只对原固定 allocation 重新 Acquire，终端结算/错误/取消/panic 都恰好释放。`releaseUnlimited` 必须移除所有 owner alias、marker 和节点索引；异步失败清理 owner-specific 且有上界。新租约按 `NODE_NAME + boot_id` 建节点/boot Redis owner 索引，启动先原子 claim 新 boot、fence 旧 boot、仅清理该 NODE_NAME 下旧 boot 的渠道/Key/池占位，绝不清在线其他节点；续租使用 Redis TIME 与 boot fence，硬退出依 30 秒 lease TTL 回收。存量无归属旧格式不可按节点安全识别时不准全局清 ZSET，保留 TTL 回收并如实记录兼容边界。Redis读取/准入按 server TIME 清理过期 owner；限流窗口不得与并发计数合并。当前分支没有 `concurrency_groups` / named-group admission API；索引协议支持 pool identity，但 Team 6 必须在真实组池实现路径接入，报告不可伪称本分支已覆盖已不存在的组代码。
+
+验收由 `.trellis/tasks/12-17-ghost-channel-concurrency/prd.md` 定义：最少 101 owner 的真实 Redis 回归、同节点重启精准清除、不误删其他 node/boot 活跃成员、延迟旧 heartbeat/release 不复活或误清 successor、正常结束即时归零、硬退出不超过30秒、空闲 WS 仍保持 client socket 但活跃 lease 为0、第二轮重新 Acquire 并结束归零。用户要求本工作树仅写代码/配套测试，无 push/commit；本地只做 `git status` 和 `git diff --check`，禁止 verify/vitest/rsbuild/go test/全量 build。完成后写 external `handoff-20261217-ghost-concurrency.md`（末行 `STATUS: DONE`）交 Codex Review。
+
 ### R82/R83 补充三（用户 2026-12-15）：命中即入审计、通用日志标注已处理、条目说清楚
 
 用户原话：「我都说了违禁词 触发了就直接写入审计中心 同时在通用日志页要明确标注已处理」「审计中心 拦截日志 异常行为加载还是巨卡巨慢啊」「然后显示出来的条目信息也不明确啊」。
@@ -763,3 +769,14 @@ origin/main 里没有找到 usage_events 的保留或清理逻辑。
 - Source reconciliation：R1–R9 主功能源在祖先 `b23bc566b1caa09863b328de6b1420bfcd565b00`；R2 AC2.4 的实际 Redis gate 和 R7 的 MySQL/PostgreSQL/ClickHouse 匹配分支仍需该工作树后续 hosted run 才接受。R4 `AzureKiln` 网关实际支持 userinfo `picture` 与 OIDC ID Token `picture`，但 new-api OIDC 的 OAuth provider 只读 userinfo，ID-token-only picture 仍是明确差距；R5 组件单测已报告，真实窄屏浏览器验收未做。R6 的 #118 DB3 实际分支通过覆盖 SQLite/MySQL/PostgreSQL/ClickHouse 缓存语义，但大表/整请求性能仍未测；R9 AC9.2 的 #118 DB4 实际 SQLite/MySQL/PostgreSQL 邀请并发分支通过， supersedes `FINAL.md` 的旧 SQLite-only 记录。详见同目录 `11-11-gateway-ops-batch/reports/FINAL.md` Team 8 reconciliation。
 - CPU acceptance：#113 diagnostics source/CI/release 已记录，但现场 10 分钟采样未做；R7/R8 热路径属于 p1S，不在本 worker 的源修改范围。#115 shared scanner/filter source 已合并；#118 raw storage source/functional CI 已合并但同 fixture 的 final five-sample benchmark 明确回退（Capture 2.079x、Pipeline 3.021x、Read 2.347x），因此不能宣称 raw-log CPU 优化完成；#170 是 CPU admission queue 429/livelock 修复，不是网关总 CPU/吞吐验收。
 - 本轮允许的工作是上述窄范围修复、对应测试和 handoff；禁止无路径 rg/fd 扫盘、全量本地构建/测试、push/release 或改写其他组所有权文件。交接分别标记 `HANDOFF_NEEDED` / `DONE`，后者只表示本审查源码/报告工作已交齐，不代表生产验收完成。
+
+## R99 — 手动全渠道并发校准是安全兜底（2026-12-17；child `12-17-channel-concurrency-refresh`）
+
+用户要求：并发读数必须精准；手动刷新仅作兜底，必须与 Team 5 `p3W` 的重启归属协议使用同一 `node_name + boot_id` 证据和既有 owner 字符串，禁止新造租约/Redis owner 写路径。Team 6 p42 正扩展 `controller/channel_concurrency.go` 的渠道/Key/组读数投影，本交付复用该 GET 投影，不改写或重复实现。
+
+- 管理员点击渠道工具栏“刷新并发数”时，服务端按同一共享 reconciler 全站校准：仅使用 Redis 服务端时间清理过期 owner，或按权威归属索引移除已证实 superseded/offline boot 的精确 ZSET 成员；健康节点、其渠道/Key/组租约和无限计数 owner 必须保留。节点名缺项、一次心跳过期、Redis/索引读取错误不得被当作死亡证明；任何读数未知都不能回报成功零。
+- 复用 p3W 已确认的 owner/member/index 及 startup-fence 语义；启动清理、手动刷新、续租、释放不得分叉。保留现有 `GET /api/channel/concurrency`、200-ID 约束和每个 owner 的精确删除语义。
+- 全站重算必须能覆盖 201+ 渠道：后端 owner 索引清理有界分批；前端只对当前展示页按现有 200-ID GET 合约分批刷新，并同步已打开渠道详情、Key/组与模型路由读数。页面切换、会话切换、连续点击和迟到响应不得覆盖新读数。
+- 新 POST 运维操作使用 `ChannelOperate` 服务器授权和同等 UI 权限，覆盖匿名、普通用户、只读管理员、获授权运维管理员和 root；现有 GET 仍是 `ChannelRead`。不得扩大 PAT 权限或返回 owner/node/凭据等敏感信息。
+- 加入具体后端回归、Vitest、真实 Playwright。断言涵盖 201+ 渠道、健康节点保留、过期精确删除、错误/unknown、权限矩阵、刷新与并发读取竞态、详情及多密钥刷新。七种 locale 全覆盖，不改 `web/scripts/add-missing-keys.mjs`。
+- P3W 的 node-scoped restart-purge、空闲 WebSocket 单轮释放和 `releaseUnlimited` 清理由 Team 5 负责；本子任务只消费同一服务 reconciler，并记录其联审依赖，不替代该验收。

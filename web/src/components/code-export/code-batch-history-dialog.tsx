@@ -26,7 +26,6 @@ import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatTimestampToDate } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -49,8 +48,9 @@ export function CodeBatchHistoryDialog(props: CodeBatchHistoryDialogProps) {
   const user = useAuthStore((state) => state.auth.user)
   const sessionID = useAuthStore((state) => state.auth.session?.sid)
   const canRead =
-    (user?.role ?? 0) >= ROLE.ADMIN &&
-    (props.scope === 'redemption' || hasPermission(user, 'invitation', 'read'))
+    props.scope === 'redemption'
+      ? hasPermission(user, 'redemption', 'read')
+      : hasPermission(user, 'invitation', 'read')
   const batches = useInfiniteQuery({
     queryKey: [
       'code-batches',

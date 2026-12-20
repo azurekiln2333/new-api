@@ -10,22 +10,16 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 )
 
-// Keep this resource registration with its controllers; startup registers it
-// before the authorization catalog is seeded.
+// Register stable audit action descriptions.
 func init() {
 	auditContentTemplates["invitation.create"] = "Created invitation codes"
 	auditContentTemplates["invitation.update"] = "Updated an invitation code"
 	auditContentTemplates["invitation.delete"] = "Deleted an invitation code"
 	auditContentTemplates["invitation.delete_batch"] = "Batch deleted invitation codes"
 	auditContentTemplates["invitation.delete_invalid"] = "Deleted invalid invitation codes"
-	authz.RegisterResource(authz.ResourceDefinition{Resource: "invitation", LabelKey: "Invitation codes", Actions: []authz.ActionDefinition{
-		{Action: authz.ActionRead, LabelKey: "View invitation codes", DescriptionKey: "View and export invitation codes", DefaultRoles: []string{authz.BuiltInRoleAdmin}},
-		{Action: authz.ActionWrite, LabelKey: "Manage invitation codes", DescriptionKey: "Create, edit and delete invitation codes", DefaultRoles: []string{authz.BuiltInRoleAdmin}},
-	}})
 }
 
 func ListInvitations(c *gin.Context) {
@@ -142,6 +136,26 @@ func UpdateInvitation(c *gin.Context) {
 	}
 	recordManageAudit(c, "invitation.update", map[string]any{"id": request.Id})
 	common.ApiSuccess(c, nil)
+}
+
+// ValidateInvitation is the public, read-only registration hint. The code is
+// accepted only in the POST body so it never appears in access-log query
+// strings. Every rejection reason collapses to a single boolean to keep the
+// response unusable for enumerating codes.
+func ValidateInvitation(c *gin.Context) {
+	var request struct {
+		InvitationCode string `json:"invitation_code"`
+	}
+	if common.DecodeJson(c.Request.Body, &request) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	valid, err := model.IsInvitationValid(request.InvitationCode)
+	if err != nil {
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		return
+	}
+	common.ApiSuccess(c, gin.H{"valid": valid})
 }
 
 func DeleteInvitation(c *gin.Context) {

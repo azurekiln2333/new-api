@@ -27,7 +27,7 @@ import {
   type SetStateAction,
 } from 'react'
 
-import { ROLE } from '@/lib/roles'
+import { ROLE, isAdminRole } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -48,7 +48,7 @@ export type LogsViewScope = AdminLogUserScope
 export type LogsViewAccess = 'self' | 'admin' | 'root'
 
 export function resolveLogsViewAccess(role: number): LogsViewAccess {
-  if (role < ROLE.ADMIN) return 'self'
+  if (!isAdminRole(role)) return 'self'
   return role === ROLE.SUPER_ADMIN ? 'root' : 'admin'
 }
 
@@ -152,7 +152,7 @@ export function useLogsViewScope() {
   const { section } = route.useParams()
   const navigate = route.useNavigate()
   const isCommon = section === 'common'
-  const canManageScope = role >= ROLE.ADMIN
+  const canManageScope = isAdminRole(role)
   let requestedScope: LogsViewScope =
     context.viewScope === 'self' ? 'self' : 'all'
   if (isCommon) requestedScope = search.user_scope ?? 'all'

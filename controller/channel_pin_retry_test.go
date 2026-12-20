@@ -332,6 +332,11 @@ func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
 			}
 			_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
 			require.NoError(t, err)
+			order, err = model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+			require.NoError(t, err)
+			topPriority := int64(10)
+			_, err = model.SaveModelKeyRouteSettings("gpt-r46-resume", "default", order.Revision, entryIDs[0], &topPriority, nil)
+			require.NoError(t, err)
 			path := "/instructions"
 			if scopeChange {
 				path = "/prompt_cache_key"
@@ -2009,7 +2014,15 @@ func TestChannelCapacityFailover(t *testing.T) {
 		require.NotNil(t, lease)
 		defer lease.Release()
 		assert.Equal(t, channel.Id, got.Id)
-		assert.Equal(t, int32(1), channelReads.Load(), "only admission's authoritative policy read is needed")
+		// SQLite fences the projection with a before/after row comparison instead
+		// of a row lock, because the production DSN starts GORM transactions with
+		// BEGIN IMMEDIATE. That pair is the only extra read; MySQL/PostgreSQL
+		// still read the channel exactly once under repeatable-read MVCC.
+		wantReads := int32(1)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			wantReads = 2
+		}
+		assert.Equal(t, wantReads, channelReads.Load(), "only admission's authoritative policy read is needed")
 		current, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		assert.Equal(t, selected, current)
 		for _, changed := range []string{"revision", "credential"} {
@@ -2900,9 +2913,11 @@ func TestUpstreamRefusalAdminDiagnostics(t *testing.T) {
 			case "claude responses stream":
 				info.RelayFormat = types.RelayFormatOpenAIResponses
 				_, apiErr = claude.ClaudeResponsesStreamHandler(c, resp, info)
-				require.Nil(t, apiErr)
-				assert.Contains(t, recorder.Body.String(), "response.failed")
-				assert.Equal(t, "failed", info.StreamStatus.ResponseOutcome())
+				// A refusal that arrives before any client-visible output is refunded:
+				// the handler returns the error instead of writing response.failed and
+				// billing the request (see relay_claude_test.go's before-output case).
+				require.NotNil(t, apiErr)
+				assert.NotContains(t, recorder.Body.String(), "response.failed")
 			case "interrupted HTTP":
 				resp.StatusCode = http.StatusBadGateway
 				resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(refusal), iotest.ErrReader(io.ErrUnexpectedEOF)))

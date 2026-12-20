@@ -46,6 +46,14 @@ func (a *gormAdapter) LoadPolicy(m casbinmodel.Model) error {
 			effect = EffectDeny
 			common.SysLog(common.LogText("authorization policy %d has an unsupported legacy scope; loaded as deny; review the stored policy before granting access", rule.Id))
 		}
+		// Retain legacy scoped restrictions for L1 without assigning the retired
+		// admin role or changing stored policies during a read-only reload.
+		if rule.V0 == RoleSubject(BuiltInRoleAdmin) {
+			if effect != EffectDeny {
+				continue
+			}
+			rule.V0 = RoleSubject(BuiltInRoleSeniorAdmin)
+		}
 		if err := persist.LoadPolicyArray([]string{rule.Ptype, rule.V0, rule.V1, rule.V2, effect}, m); err != nil {
 			return err
 		}

@@ -57,13 +57,9 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 	geminiResponse := &dto.GeminiChatResponse{
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
 		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     openAIResponse.PromptTokens,
-			CandidatesTokenCount: openAIResponse.CompletionTokens,
-			TotalTokenCount:      totalTokens,
-			BillingUsage:         openAIBillingUsageFromUsage(&openAIResponse.Usage),
-		},
+		UsageMetadata:    openAIUsageToGeminiMetadata(&openAIResponse.Usage),
 	}
+	geminiResponse.UsageMetadata.TotalTokenCount = totalTokens
 	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(&openAIResponse.Usage); ok {
 		geminiResponse.UsageMetadata = metadata
 	}
@@ -104,6 +100,10 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 			content.Parts = append(content.Parts, part)
 		}
 
+		if reasoning := choice.Message.GetReasoningContent(); reasoning != "" {
+			content.Parts = append(content.Parts, dto.GeminiPart{Text: reasoning, Thought: true})
+		}
+
 		toolCalls := choice.Message.ParseToolCalls()
 		for _, toolCall := range toolCalls {
 			part := dto.GeminiPart{
@@ -129,7 +129,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	hasContent := false
 	hasFinishReason := false
 	for _, choice := range openAIResponse.Choices {
-		if len(choice.Delta.GetContentString()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
+		if len(choice.Delta.GetContentString()) > 0 || len(choice.Delta.GetReasoningContent()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
 			hasContent = true
 		}
 		if choice.FinishReason != nil {
@@ -157,13 +157,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	}
 
 	if openAIResponse.Usage != nil {
-		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
-		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
-		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
-		geminiResponse.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(openAIResponse.Usage)
-		if metadata, ok := geminiBillingMetadataFromOpenAIUsage(openAIResponse.Usage); ok {
-			geminiResponse.UsageMetadata = metadata
-		}
+		geminiResponse.UsageMetadata = openAIUsageToGeminiMetadata(openAIResponse.Usage)
 	}
 
 	for _, choice := range openAIResponse.Choices {
@@ -194,6 +188,12 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		content := dto.GeminiChatContent{
 			Role:  "model",
 			Parts: make([]dto.GeminiPart, 0),
+		}
+
+		// Reasoning deltas stay separate thought parts so the answer text
+		// remains the concatenation of non-thought text parts only.
+		if reasoning := choice.Delta.GetReasoningContent(); reasoning != "" {
+			content.Parts = append(content.Parts, dto.GeminiPart{Text: reasoning, Thought: true})
 		}
 
 		// 处理工具调用
@@ -265,7 +265,7 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 		hasToolDelta := len(choice.Delta.ToolCalls) > 0
 		hasFinish := choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != ""
 		if s.finishedChoices[choice.Index] {
-			if hasText || hasToolDelta {
+			if hasText || hasToolDelta || len(choice.Delta.GetReasoningContent()) > 0 {
 				return nil, fmt.Errorf("OpenAI chat choice %d received data after completion", choice.Index)
 			}
 			continue
@@ -290,6 +290,9 @@ func (s *ChatToGeminiStreamState) ConvertChunk(openAIResponse *dto.ChatCompletio
 		}
 		if hasText {
 			candidate.Content.Parts = append(candidate.Content.Parts, dto.GeminiPart{Text: choice.Delta.GetContentString()})
+		}
+		if reasoning := choice.Delta.GetReasoningContent(); reasoning != "" {
+			candidate.Content.Parts = append(candidate.Content.Parts, dto.GeminiPart{Text: reasoning, Thought: true})
 		}
 		if hasFinish {
 			parts, err := s.finishChoice(choice.Index)
@@ -492,13 +495,7 @@ func newGeminiStreamResponse(candidates []dto.GeminiChatCandidate, usage *dto.Us
 	if usage == nil {
 		return response
 	}
-	response.UsageMetadata.PromptTokenCount = usage.PromptTokens
-	response.UsageMetadata.CandidatesTokenCount = usage.CompletionTokens
-	response.UsageMetadata.TotalTokenCount = usage.TotalTokens
-	response.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(usage)
-	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(usage); ok {
-		response.UsageMetadata = metadata
-	}
+	response.UsageMetadata = openAIUsageToGeminiMetadata(usage)
 	return response
 }
 
@@ -542,6 +539,40 @@ func geminiBillingMetadataFromOpenAIUsage(usage *dto.Usage) (dto.GeminiUsageMeta
 	// hop keeps settling on the original dialect (including Estimated).
 	metadata.BillingUsage = dto.CloneBillingUsage(usage.BillingUsage)
 	return metadata, true
+}
+
+func openAIUsageToGeminiMetadata(usage *dto.Usage) dto.GeminiUsageMetadata {
+	metadata := dto.GeminiUsageMetadata{}
+	if usage == nil {
+		return metadata
+	}
+	metadata.PromptTokenCount = usage.PromptTokens
+	metadata.CandidatesTokenCount = usage.CompletionTokens
+	metadata.TotalTokenCount = usage.TotalTokens
+	metadata.BillingUsage = openAIBillingUsageFromUsage(usage)
+	// Expose standard OpenAI cache and reasoning subsets in Gemini's native
+	// response shape without changing the original billing sidecar.
+	metadata.CachedContentTokenCount = geminiCachedContentTokenCount(usage)
+	metadata.ThoughtsTokenCount = min(usage.CompletionTokenDetails.ReasoningTokens, usage.CompletionTokens)
+	metadata.CandidatesTokenCount -= metadata.ThoughtsTokenCount
+	return metadata
+}
+
+// geminiCachedContentTokenCount returns the cache-read tokens included in the
+// prompt count. Chat usage carries them in PromptTokensDetails; stream state
+// stores usage normalized by UsageFromChatUsage, which carries them in
+// InputTokensDetails.
+func geminiCachedContentTokenCount(usage *dto.Usage) int {
+	if usage == nil {
+		return 0
+	}
+	if usage.PromptTokensDetails.CachedTokens > 0 {
+		return usage.PromptTokensDetails.CachedTokens
+	}
+	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
+		return usage.InputTokensDetails.CachedTokens
+	}
+	return 0
 }
 
 func openAIBillingUsageFromUsage(usage *dto.Usage) *dto.BillingUsage {

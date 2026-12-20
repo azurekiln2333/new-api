@@ -221,6 +221,7 @@ func InitOptionMap() {
 	common.OptionMap["GroupGroupRatio"] = ratio_setting.GroupGroupRatio2JSONString()
 	common.OptionMap["UserUsableGroups"] = setting.UserUsableGroups2JSONString()
 	common.OptionMap["GroupLevels"] = setting.GroupLevels2JSONString()
+	common.OptionMap["GroupDescriptions"] = setting.GroupDescriptions2JSONString()
 	common.OptionMap["CompletionRatio"] = ratio_setting.CompletionRatio2JSONString()
 	common.OptionMap["ImageRatio"] = ratio_setting.ImageRatio2JSONString()
 	common.OptionMap["AudioRatio"] = ratio_setting.AudioRatio2JSONString()
@@ -382,12 +383,14 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	case "GroupGroupRatio":
 		var parsed map[string]map[string]float64
 		return common.UnmarshalJsonStr(value, &parsed)
-	case "ModelRequestRateLimitGroup":
-		return setting.CheckModelRequestRateLimitGroup(value)
-	}
-	if key == "GroupLevels" {
+	case "GroupLevels":
 		_, err := setting.ParseGroupLevels(value)
 		return err
+	case "GroupDescriptions":
+		_, err := setting.ParseGroupDescriptions(value)
+		return err
+	case "ModelRequestRateLimitGroup":
+		return setting.CheckModelRequestRateLimitGroup(value)
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
 		_, err := system_setting.ParseOAuthAllowedOrigins(value)
@@ -405,7 +408,13 @@ func validateOptionValueWithUpdates(key string, value string, updates map[string
 	if err := operation_setting.ValidateLogStorageOption(key, value); err != nil {
 		return err
 	}
+	if err := operation_setting.ValidateAuditRiskOption(key, value); err != nil {
+		return err
+	}
 	if err := operation_setting.ValidateQuotaOption(key, value); err != nil {
+		return err
+	}
+	if err := operation_setting.ValidateOpsOption(key, value); err != nil {
 		return err
 	}
 	if err := operation_setting.ValidateEpaySignOptionWithUpdates(key, value, updates); err != nil {
@@ -493,7 +502,7 @@ func UpdateOption(key string, value string) error {
 		}
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
-	if key == "GroupLevels" {
+	if key == "GroupLevels" || key == "GroupDescriptions" {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if key == system_setting.OAuthAllowedOriginsOption {
@@ -772,6 +781,8 @@ func publishCommittedRequestContentCapacity() error {
 		Where(&Option{Key: operation_setting.RequestContentCapacityBytesOptionKey}).Limit(1).Find(&option)
 	if read.Error != nil {
 		publicationErr = common.NewMessage("Failed to update settings")
+	} else if read.RowsAffected == 0 {
+		value = strconv.FormatInt(operation_setting.DefaultRequestContentCapacityBytes, 10)
 	} else if read.RowsAffected == 1 {
 		if operation_setting.ValidateLogStorageOption(operation_setting.RequestContentCapacityBytesOptionKey, option.Value) != nil {
 			publicationErr = common.NewMessage("Failed to update settings")
@@ -820,6 +831,13 @@ func updateOptionMapLocked(key string, value string) (err error) {
 	// Deleting from a nil map is safe, assigning to one is not.
 	if common.OptionMap == nil {
 		common.OptionMap = make(map[string]string)
+	}
+	// Reloads bypass save validation. Keep both the console and runtime labels
+	// at their last valid value if a stored description map is malformed.
+	if key == "GroupDescriptions" {
+		if err := setting.UpdateGroupDescriptionsByJSONString(value); err != nil {
+			return err
+		}
 	}
 	common.OptionMap[key] = value
 
@@ -1115,6 +1133,8 @@ func updateOptionMapLocked(key string, value string) (err error) {
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	case "GroupLevels":
 		err = setting.UpdateGroupLevelsByJSONString(value)
+	case "GroupDescriptions":
+		err = setting.UpdateGroupDescriptionsByJSONString(value)
 	case "CompletionRatio":
 		err = ratio_setting.UpdateCompletionRatioByJSONString(value)
 	case "ModelPrice":
@@ -1188,6 +1208,10 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "ops_setting" && configKey == "system_log_capacity" {
+		if capacity, err := strconv.Atoi(value); err == nil && capacity >= operation_setting.OpsMinSystemLogCapacity && capacity <= operation_setting.OpsMaxSystemLogCapacity {
+			common.SetSystemLogCapacity(capacity)
+		}
 	}
 
 	return true // 已处理

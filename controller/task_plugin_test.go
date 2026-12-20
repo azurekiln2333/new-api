@@ -2238,6 +2238,7 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/request_plugin/dry_run", strings.NewReader(payload))
+		c.Set("id", 1)
 		c.Set("role", common.RoleRootUser)
 		DryRunRequestPlugins(c)
 		require.Equal(t, http.StatusOK, recorder.Code)
@@ -2256,7 +2257,7 @@ func TestRequestPluginReviewDryRunFailureNeverCallsUpstream(t *testing.T) {
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 		require.True(t, response.Success)
 		require.NotEmpty(t, response.Data.Steps)
-		assert.Equal(t, "dry_run", response.Data.Steps[0].Review.Failure)
+		assert.Equal(t, "unavailable", response.Data.Steps[0].Review.Failure)
 		assert.Equal(t, policy == "reject", response.Data.Rejected != nil)
 		for _, record := range response.Data.Record {
 			assert.NotContains(t, record, "review")

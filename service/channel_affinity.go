@@ -13,6 +13,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -32,14 +33,16 @@ const (
 	ginKeyChannelAffinityRetryOffset = "channel_affinity_retry_offset"
 
 	channelAffinityCacheNamespace           = "new-api:channel_affinity:v1"
+	channelAffinityKeyEntryCacheNamespace   = "new-api:channel_affinity_key:v1"
 	channelAffinityUsageCacheStatsNamespace = "new-api:channel_affinity_usage_cache_stats:v1"
 )
 
 var (
-	channelAffinityCacheOnce    sync.Once
-	channelAffinityCache        *cachex.HybridCache[int]
-	channelAffinityFailureCache *cachex.HybridCache[int]
-	channelAffinityFailureLocks [64]sync.Mutex
+	channelAffinityCacheOnce     sync.Once
+	channelAffinityCache         *cachex.HybridCache[int]
+	channelAffinityKeyEntryCache *cachex.HybridCache[int64]
+	channelAffinityFailureCache  *cachex.HybridCache[int]
+	channelAffinityFailureLocks  [64]sync.Mutex
 
 	channelAffinityUsageCacheStatsOnce  sync.Once
 	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
@@ -112,6 +115,22 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 					Build()
 			},
 		})
+		// The companion Key-entry binding lives under its own namespace so a
+		// rolling upgrade keeps the existing channel-only int cache readable.
+		channelAffinityKeyEntryCache = cachex.NewHybridCache[int64](cachex.HybridCacheConfig[int64]{
+			Namespace: cachex.Namespace(channelAffinityKeyEntryCacheNamespace),
+			Redis:     common.RDB,
+			RedisEnabled: func() bool {
+				return common.RedisEnabled && common.RDB != nil
+			},
+			RedisCodec: cachex.Int64Codec{},
+			Memory: func() *hot.HotCache[string, int64] {
+				return hot.NewHotCache[string, int64](hot.LRU, capacity).
+					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
+					WithJanitor().
+					Build()
+			},
+		})
 		channelAffinityFailureCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
 			Namespace:    "new-api:channel_affinity_failures:v1",
 			Redis:        common.RDB,
@@ -124,6 +143,33 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 		})
 	})
 	return channelAffinityCache
+}
+
+func getChannelAffinityKeyEntryCache() *cachex.HybridCache[int64] {
+	getChannelAffinityCache()
+	return channelAffinityKeyEntryCache
+}
+
+// GetPreferredKeyEntryByAffinity returns the Key entry bound alongside the
+// session's channel affinity, if any. Callers validate the entry against the
+// current channel state before forcing it.
+func GetPreferredKeyEntryByAffinity(c *gin.Context) (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	meta, ok := getChannelAffinityMeta(c)
+	if !ok || meta.CacheKey == "" {
+		return 0, false
+	}
+	entryID, found, err := getChannelAffinityKeyEntryCache().Get(meta.CacheKey)
+	if err != nil {
+		common.SysError(common.LogText("channel affinity key entry cache get failed: key=%s, err=%v", meta.CacheKey, err))
+		return 0, false
+	}
+	if !found || entryID <= 0 {
+		return 0, false
+	}
+	return entryID, true
 }
 
 func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
@@ -225,6 +271,14 @@ func ClearChannelAffinityCacheAll() int {
 			common.SysError(common.LogText("channel affinity cache delete many failed: err=%v", err))
 		}
 	}
+	keyEntryCache := getChannelAffinityKeyEntryCache()
+	if keyEntryKeys, keyErr := keyEntryCache.Keys(); keyErr != nil {
+		common.SysError(common.LogText("channel affinity key entry cache list keys failed: err=%v", keyErr))
+	} else if len(keyEntryKeys) > 0 {
+		if _, err := keyEntryCache.DeleteMany(keyEntryKeys); err != nil {
+			common.SysError(common.LogText("channel affinity key entry cache delete many failed: err=%v", err))
+		}
+	}
 	return len(keys)
 }
 
@@ -259,6 +313,9 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 	deleted, err := cache.DeleteByPrefix(ruleName)
 	if err != nil {
 		return 0, err
+	}
+	if _, keyErr := getChannelAffinityKeyEntryCache().DeleteByPrefix(ruleName); keyErr != nil {
+		return deleted, keyErr
 	}
 	return deleted, nil
 }
@@ -754,7 +811,7 @@ func RecordChannelFailure(c *gin.Context) {
 		defer cancel()
 		// Compare, increment, expire and unbind atomically across gateway nodes.
 		count, err = channelAffinityFailureScript.Run(ctx, common.RDB,
-			[]string{cache.FullKey(cacheKey), channelAffinityFailureCache.FullKey(counterKey)},
+			[]string{cache.FullKey(cacheKey), channelAffinityFailureCache.FullKey(counterKey), getChannelAffinityKeyEntryCache().FullKey(cacheKey)},
 			channelID, ttlSeconds, setting.FailureThreshold).Int()
 	} else {
 		lock := channelAffinityFailureLock(cacheKey)
@@ -772,6 +829,7 @@ func RecordChannelFailure(c *gin.Context) {
 		if err == nil && count >= setting.FailureThreshold {
 			_, err = cache.DeleteMany([]string{cacheKey})
 			_, _ = channelAffinityFailureCache.DeleteMany([]string{counterKey})
+			_, _ = getChannelAffinityKeyEntryCache().DeleteMany([]string{cacheKey})
 		}
 	}
 	if err != nil {
@@ -789,7 +847,7 @@ var channelAffinityFailureScript = redis.NewScript(`
 if tonumber(redis.call('GET', KEYS[1])) ~= tonumber(ARGV[1]) then return 0 end
 local count = redis.call('INCR', KEYS[2])
 redis.call('EXPIRE', KEYS[2], ARGV[2])
-if count >= tonumber(ARGV[3]) then redis.call('DEL', KEYS[1], KEYS[2]) end
+if count >= tonumber(ARGV[3]) then redis.call('DEL', KEYS[1], KEYS[2], KEYS[3]) end
 return count
 `)
 
@@ -813,6 +871,9 @@ func ClearCurrentChannelAffinityCache(c *gin.Context) bool {
 	if err != nil {
 		common.SysError(common.LogText("channel affinity cache delete current failed: err=%v", err))
 		return false
+	}
+	if _, keyErr := getChannelAffinityKeyEntryCache().DeleteMany([]string{cacheKey}); keyErr != nil {
+		common.SysError(common.LogText("channel affinity key entry cache delete current failed: err=%v", keyErr))
 	}
 	c.Set(ginKeyChannelAffinitySkipRetry, false)
 	for _, ok := range deleted {
@@ -917,6 +978,12 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 		ttlSeconds = 3600
 	}
 	cache := getChannelAffinityCache()
+	ttl := time.Duration(ttlSeconds) * time.Second
+	successEntryID := channelAffinityKeyEntryID(c, channelID)
+	successEntryArg := ""
+	if successEntryID > 0 {
+		successEntryArg = strconv.FormatInt(successEntryID, 10)
+	}
 	lock := channelAffinityFailureLock(cacheKey)
 	lock.Lock()
 	defer lock.Unlock()
@@ -924,8 +991,8 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		err := channelAffinitySuccessScript.Run(ctx, common.RDB,
-			[]string{cache.FullKey(cacheKey), channelAffinityFailureCache.FullKey(cacheKey + ":" + strconv.Itoa(channelID))},
-			channelID, ttlSeconds, successChannelID).Err()
+			[]string{cache.FullKey(cacheKey), channelAffinityFailureCache.FullKey(cacheKey + ":" + strconv.Itoa(channelID)), getChannelAffinityKeyEntryCache().FullKey(cacheKey)},
+			channelID, ttlSeconds, successChannelID, successEntryArg).Err()
 		if err != nil {
 			common.SysError(common.LogText("channel affinity binding failed: err=%v", err))
 		}
@@ -936,16 +1003,61 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if channelID == successChannelID {
 		_, _ = channelAffinityFailureCache.DeleteMany([]string{cacheKey + ":" + strconv.Itoa(channelID)})
 	}
-	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
+	if err := cache.SetWithTTL(cacheKey, channelID, ttl); err != nil {
 		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
 	}
+	keyEntryCache := getChannelAffinityKeyEntryCache()
+	if successEntryID > 0 {
+		if err := keyEntryCache.SetWithTTL(cacheKey, successEntryID, ttl); err != nil {
+			common.SysError(common.LogText("channel affinity key entry cache set failed: key=%s, err=%v", cacheKey, err))
+		}
+		return
+	}
+	// Without a recorded allocation the companion binding would point at a Key
+	// this request never used, so it is removed instead of guessed.
+	_, _ = keyEntryCache.DeleteMany([]string{cacheKey})
 }
 
 var channelAffinitySuccessScript = redis.NewScript(`
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
 if ARGV[1] == ARGV[3] then redis.call('DEL', KEYS[2]) end
+if ARGV[4] ~= '' then
+  redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[2])
+else
+  redis.call('DEL', KEYS[3])
+end
 return 1
 `)
+
+// channelAffinityKeyEntryID resolves the allocation the attempt actually used.
+// The selected allocation is authoritative; the multi-key index is only a
+// fallback for paths that did not record one.
+func channelAffinityKeyEntryID(c *gin.Context, channelID int) int64 {
+	if c == nil || channelID <= 0 {
+		return 0
+	}
+	allocation, hasAllocation := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
+	if hasAllocation && allocation.ChannelID != 0 && allocation.ChannelID != channelID {
+		// The attempt ran on another channel: its allocation must never be
+		// recorded as this channel's session Key.
+		return 0
+	}
+	if allocation.EntryID > 0 {
+		return allocation.EntryID
+	}
+	if allocationID, _ := selectedChannelAllocation(c); allocationID > 0 && !hasAllocation {
+		return allocationID
+	}
+	index, ok := common.GetContextKeyType[int](c, constant.ContextKeyChannelMultiKeyIndex)
+	if !ok || index < 0 {
+		return 0
+	}
+	channel, err := model.CacheGetChannel(channelID)
+	if err != nil || channel == nil {
+		return 0
+	}
+	return channel.ChannelKeyEntryID(index)
+}
 
 type ChannelAffinityUsageCacheStats struct {
 	RuleName            string `json:"rule_name"`

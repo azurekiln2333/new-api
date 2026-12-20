@@ -21,6 +21,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Dialog } from '@/components/dialog'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { StatusBadge } from '@/components/status-badge'
@@ -39,6 +40,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { KeyRoutingPolicyEditor } from '@/features/channels/components/dialogs/key-routing-policy-editor'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -46,8 +48,10 @@ import { resolveModelProvider } from '@/lib/model-provider'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
+import { ModelConcurrencySummary } from './model-concurrency-summary'
 import { ModelKeyRouteList } from './model-key-route-list'
 import { ModelRoutingPriorityList } from './model-routing-priority-list'
 
@@ -62,6 +66,9 @@ export function ModelKeyRouteCard(props: {
   showDisabledKeys: boolean
   refreshInterval: number
   onPollingChange: (model: string, active: boolean) => void
+  onCapacityVisibility: (model: string, group: string, active: boolean) => void
+  capacityReading?: ModelConcurrencyReading
+  capacityPending: boolean
   /** Opens the channel editor for a Key's channel, when permitted. */
   onOpenChannel?: (channelId: number) => void
 }) {
@@ -78,6 +85,7 @@ export function ModelKeyRouteCard(props: {
     props.group
   )
   const [resetRevision, setResetRevision] = useState<string | null>(null)
+  const [routingEntryId, setRoutingEntryId] = useState<string | null>(null)
   const priorityScopes = [
     ...new Set(['', ...props.groups, ...props.overrideScopes]),
   ]
@@ -97,7 +105,12 @@ export function ModelKeyRouteCard(props: {
     value,
     label: value === '' ? t('All Groups') : value,
   }))
-  const order = useModelKeyRouteOrder({ ...props, expanded, visible })
+  const order = useModelKeyRouteOrder({
+    ...props,
+    expanded,
+    visible,
+    editing: routingEntryId !== null,
+  })
   useEffect(() => {
     const target = article.current
     if (!target || typeof IntersectionObserver === 'undefined') return
@@ -107,6 +120,12 @@ export function ModelKeyRouteCard(props: {
     observer.observe(target)
     return () => observer.disconnect()
   }, [])
+  const onCapacityVisibility = props.onCapacityVisibility
+  const capacityVisible = visible && props.available && props.identity.canRead
+  useEffect(() => {
+    onCapacityVisibility(props.model, props.group, capacityVisible)
+    return () => onCapacityVisibility(props.model, props.group, false)
+  }, [props.model, props.group, capacityVisible, onCapacityVisibility])
   const polling =
     expanded && visible && props.available && props.identity.canRead
   const onPollingChange = props.onPollingChange
@@ -122,6 +141,14 @@ export function ModelKeyRouteCard(props: {
     !!snapshot &&
     !order.saving &&
     resetRevision === null
+  const routingEntry = snapshot?.items.find(
+    (item) => item.entry_id === routingEntryId
+  )
+  useEffect(() => {
+    if (!props.available || !props.identity.canWrite || !snapshot) {
+      setRoutingEntryId(null)
+    }
+  }, [props.available, props.identity.canWrite, snapshot])
   let source = t('Loading...')
   if (order.query.isError) {
     source = t('Failed to load Key routing')
@@ -163,9 +190,55 @@ export function ModelKeyRouteCard(props: {
           showDisabledKeys={props.showDisabledKeys}
           enabled={canEdit}
           save={order.save}
+          setPriority={order.setPriority}
+          setPriorityBatch={order.settingsBatch}
           onDraggingChange={order.setDragging}
           onOpenChannel={props.onOpenChannel}
+          onEditRouting={
+            canEdit ? (entryId) => setRoutingEntryId(entryId) : undefined
+          }
         />
+        {routingEntryId !== null && snapshot && (
+          <Dialog
+            open
+            onOpenChange={(open) => {
+              if (!open && !order.saving) setRoutingEntryId(null)
+            }}
+            onOpenChangeComplete={(open) => {
+              if (!open) setRoutingEntryId(null)
+            }}
+            title={t('Edit Model Key routing')}
+            description={`${t('Model')}: ${props.model} · ${t('Group')}: ${props.group || t('All Groups')}`}
+          >
+            {routingEntry && (
+              <KeyRoutingPolicyEditor
+                key={`${props.model}:${props.group}:${routingEntry.entry_id}`}
+                priority={routingEntry.priority_override ?? null}
+                weight={routingEntry.weight_override ?? null}
+                priorityLabel={t('Key priority')}
+                weightLabel={t('Key weight')}
+                description={t(
+                  "Blank inherits this Key's within-channel defaults; 0 remains an explicit override."
+                )}
+                isSaving={order.saving}
+                onCancel={() => setRoutingEntryId(null)}
+                onSave={(priority, weight) => {
+                  void order
+                    .settings(
+                      routingEntry.entry_id,
+                      snapshot.revision,
+                      priority,
+                      weight
+                    )
+                    .then((saved) => {
+                      if (saved) setRoutingEntryId(null)
+                    })
+                }}
+              />
+            )}
+          </Dialog>
+        )}
+
         {order.saving && (
           <p className='text-muted-foreground mt-2 text-xs' role='status'>
             {t('Saving...')}
@@ -183,7 +256,7 @@ export function ModelKeyRouteCard(props: {
         render={<article ref={article} aria-labelledby={headingId} />}
         className='bg-card w-full min-w-0 shrink-0 rounded-xl border'
       >
-        <div className='flex min-w-0 items-center'>
+        <div className='flex min-w-0 flex-wrap items-center'>
           <h2 aria-labelledby={headingId} className='min-w-0 flex-1'>
             <CollapsibleTrigger
               render={
@@ -239,6 +312,11 @@ export function ModelKeyRouteCard(props: {
               />
             </CollapsibleTrigger>
           </h2>
+          <ModelConcurrencySummary
+            model={props.model}
+            reading={props.capacityReading}
+            pending={props.capacityPending}
+          />
           {snapshot?.custom && (
             <Button
               type='button'

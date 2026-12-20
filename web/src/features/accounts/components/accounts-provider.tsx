@@ -26,9 +26,9 @@ export function AccountsProvider(props: { children: ReactNode }) {
       options?: Pick<RequestVerificationOptions, 'title' | 'description'>,
       signal?: AbortSignal
     ) => {
-      if (useAuthStore.getState().auth.user?.role !== 100 || signal?.aborted) {
-        return null
-      }
+      const actor = useAuthStore.getState().auth.user
+      if (!actor || signal?.aborted) return null
+      if (actor.role !== 100) return null
       const owner = beginRequest()
       const cancel = () => {
         owner.abort()

@@ -359,6 +359,19 @@ func accountCredentialInput(source, filename string, raw common.RawMessage) (mod
 			return input, ErrAccountCredentialSourceUnsupported
 		}
 		input.Name, input.Platform, input.Type, input.Credentials = &name, &platform, &kind, object
+		if source == "cnb2api-panel" && object["enabled"] != nil {
+			if common.GetJsonType(object["enabled"]) != "boolean" {
+				return input, ErrAccountCredentialFileInvalid
+			}
+			var enabled bool
+			if common.Unmarshal(object["enabled"], &enabled) != nil {
+				return input, ErrAccountCredentialFileInvalid
+			}
+			if !enabled {
+				status, schedulable := "disabled", false
+				input.Status, input.Schedulable = &status, &schedulable
+			}
+		}
 	}
 	encoded, err := common.Marshal(state)
 	if err != nil {

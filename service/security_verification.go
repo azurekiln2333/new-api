@@ -52,9 +52,29 @@ const (
 	VerificationScopeInstanceDNSUpdate   = "instance_dns.update"
 	VerificationScopeInstanceDNSTest     = "instance_dns.test"
 	VerificationScopeInstanceDNSRotation = "instance_dns.rotation"
-	VerificationScopeAuditClear          = "audit.clear"
-	VerificationScopeAuditExport         = "audit.export"
-	VerificationScopeAuditRetention      = "audit.retention"
+	// Node update restarts containers on selected nodes. The proof binds the
+	// mode and the exact node set so it cannot trigger a different update.
+	VerificationScopeNodeUpdate = "instance_update.trigger"
+	// Starting a segment seals the current generation after a signing key
+	// change; the proof binds the exact generation it authorizes sealing.
+	VerificationScopeAuditSegmentStart = "audit.segment.start"
+	VerificationScopeAuditClear        = "audit.clear"
+	VerificationScopeAuditExport       = "audit.export"
+	VerificationScopeAuditRetention    = "audit.retention"
+	// Deleting retained evidence is bound to the exact request it removes.
+	VerificationScopeAuditEvidenceDelete = "audit.evidence.delete"
+	// VerificationScopeAuditUnban reverses one automatic ban. The account id is
+	// bound into the proof so a proof issued for one account cannot unban
+	// another.
+	VerificationScopeAuditUnban = "audit.unban"
+	// VerificationScopePrehashDelete removes one message digest from the global
+	// flag list; the digest is bound into the proof.
+	VerificationScopePrehashDelete = "audit.prehash.delete"
+	// VerificationScopePrehashClear removes the whole global flag list.
+	VerificationScopePrehashClear = "audit.prehash.clear"
+	// VerificationScopePrehashAdmit adds one operator-confirmed message, with the
+	// digest bound into the proof.
+	VerificationScopePrehashAdmit = "audit.prehash.admit"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
@@ -65,11 +85,12 @@ const (
 	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
 	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
 	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
+	VerificationScopeAdminUserRole         = "admin.user.role"
 	verificationScopeAdminUserPrefix       = "admin.user."
 )
 
-// adminUserManageActions are the ManageUser actions that change a user's
-// status or role. Quota adjustments are not gated and deletion has its own scope.
+// Legacy status actions keep their existing proof contract; arbitrary tier
+// changes use the separate target-and-role-bound scope.
 var adminUserManageActions = []string{"disable", "enable", "promote", "demote"}
 
 var (
@@ -102,6 +123,16 @@ var proxyManagementActions = []string{
 	"import", "export", "subscription_import", "node_enable",
 	"mihomo_settings", "mihomo_sync", "test", "quality",
 }
+
+// NodeUpdateContext binds a node update proof to the trigger mode and the
+// exact node set, sorted and de-duplicated before hashing.
+type NodeUpdateContext struct {
+	Mode  string   `json:"mode"`
+	Nodes []string `json:"nodes"`
+}
+
+// NodeUpdateModes is the closed vocabulary of node update trigger modes.
+var NodeUpdateModes = []string{NodeUpdateModeRolling, NodeUpdateModeParallel}
 
 type ChannelKeyReadContext struct {
 	ChannelID int `json:"channel_id"`
@@ -138,10 +169,20 @@ type AdminUserCreateContext struct {
 	Role int `json:"role"`
 }
 
+type AdminUserRoleContext struct {
+	UserID int `json:"user_id"`
+	Role   int `json:"role"`
+}
+
 // AuditRetentionContext binds a retention change to the exact day value written,
 // after the server normalizes the submitted value into the supported range.
 type AuditRetentionContext struct {
 	RetentionDays int `json:"retention_days"`
+}
+
+// AuditEvidenceContext names the one evidence row a deletion proof covers.
+type AuditEvidenceContext struct {
+	RequestID string `json:"request_id"`
 }
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
@@ -216,7 +257,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	switch operation.Scope {
 	case VerificationScopeAccountManage:
 		var context AccountManageContext
-		if len(fields) != 2 || fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+		if fields["action"] == nil || fields["ids"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if context.Action == "rotate-registration-token" {
+			if len(fields) != 3 || common.GetJsonType(fields["expected_revision"]) != "string" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		} else if len(fields) != 2 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		if err := context.Normalize(); err != nil {
@@ -261,6 +309,21 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		slices.Sort(context.IDs)
 		context.IDs = slices.Compact(context.IDs)
+		normalized = context
+	case VerificationScopeNodeUpdate:
+		var context NodeUpdateContext
+		if len(fields) != 2 || common.GetJsonType(fields["mode"]) != "string" ||
+			common.GetJsonType(fields["nodes"]) != "array" ||
+			common.Unmarshal(operation.Context, &context) != nil ||
+			!slices.Contains(NodeUpdateModes, context.Mode) ||
+			len(context.Nodes) == 0 || len(context.Nodes) > 200 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		nodes, ok := NormalizeNodeUpdateTargets(context.Nodes)
+		if !ok {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Nodes = nodes
 		normalized = context
 	case VerificationScopeChannelKeyRead:
 		var context ChannelKeyReadContext
@@ -321,7 +384,22 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopeAdminUserCreate:
 		var context AdminUserCreateContext
-		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil || context.Role < common.RoleAdminUser || !common.IsValidateRole(context.Role) {
+		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Role = common.NormalizeRole(context.Role)
+		if !common.IsAdminRole(context.Role) || !common.IsValidateRole(context.Role) || context.Role == common.RoleRootUser {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAdminUserRole:
+		var context AdminUserRoleContext
+		if len(fields) != 2 || common.GetJsonType(fields["user_id"]) != "number" || common.GetJsonType(fields["role"]) != "number" ||
+			common.Unmarshal(operation.Context, &context) != nil || context.UserID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		context.Role = common.NormalizeRole(context.Role)
+		if context.Role != common.RoleCommonUser && (!common.IsAdminRole(context.Role) || context.Role == common.RoleRootUser) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -379,6 +457,47 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		normalized = map[string]string{"digest": digest}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport:
+		if len(fields) != 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct{}{}
+	case VerificationScopeAuditSegmentStart:
+		var generation int64
+		if len(fields) != 1 || common.Unmarshal(fields["generation"], &generation) != nil || generation <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct {
+			Generation int64 `json:"generation"`
+		}{generation}
+	case VerificationScopeAuditEvidenceDelete:
+		var context AuditEvidenceContext
+		if len(fields) != 1 || fields["request_id"] == nil || common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		// The proof binds the exact stored request_id it authorizes deleting.
+		if context.RequestID == "" || len(context.RequestID) > 64 || strings.TrimSpace(context.RequestID) != context.RequestID {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeAuditUnban:
+		if len(fields) != 1 || fields["user_id"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		var userID int
+		if common.Unmarshal(fields["user_id"], &userID) != nil || userID <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = map[string]int{"user_id": userID}
+	case VerificationScopePrehashDelete, VerificationScopePrehashAdmit:
+		if len(fields) != 1 || fields["hash"] == nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		var digest string
+		if common.Unmarshal(fields["hash"], &digest) != nil || len(digest) != 64 || strings.ToLower(digest) != digest {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = map[string]string{"hash": digest}
+	case VerificationScopePrehashClear:
 		if len(fields) != 0 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
@@ -479,8 +598,11 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		if !state.HasTwoFA {
 			return nil, model.ErrTwoFANotEnabled
 		}
-	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
-		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
+	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
+		VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
+		VerificationScopeAuditSegmentStart,
+		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
+		VerificationScopeAdminUserRole, VerificationScopeNodeUpdate:
 		if state.Role != common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -546,10 +668,10 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeProxyManage || scope == VerificationScopeNodeUpdate || scope == VerificationScopeAccountManage || scope == VerificationScopeCPASettings || scope == VerificationScopeCPAProbe || scope == VerificationScopeCPAImport || scope == VerificationScopeAdminUserRestore || scope == VerificationScopeAuditExport || scope == VerificationScopeAdminUserRole) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
-	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
+	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && !common.IsAdminRole(state.Role) {
 		return nil, ErrVerificationForbidden
 	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
@@ -564,13 +686,17 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeProxyManage,
+				VerificationScopeNodeUpdate,
 				VerificationScopeAccountManage, VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete, VerificationScopeLoginPreferenceDisable,
 				VerificationScopeCPASettings, VerificationScopeCPAProbe, VerificationScopeCPAImport,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete, VerificationScopeAdminUserRestore,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention,
-				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation:
+				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
+				VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
+				VerificationScopeAuditSegmentStart,
+				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
+				VerificationScopeAdminUserRole:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

@@ -436,14 +436,18 @@ func TestChannel429AvoidPinsAffinityAndSavedRoutesKeepTheirPrecedence(t *testing
 				if hard {
 					want = first.Id
 				}
-				assert.Equal(t, want, selected.Id)
+				if mode == "saved route" {
+					// With equal-priority saved Keys across channels, the drawn Key
+					// lands on whichever healthy channel carries it.
+					assert.NotEqual(t, first.Id, selected.Id, "the whole cooled channel is skipped")
+					assert.Contains(t, append(slices.Clone(second.KeyEntryIDs), fixture.channels[2].KeyEntryIDs...), RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and pick an eligible Key on a healthy channel")
+				} else {
+					assert.Equal(t, want, selected.Id)
+				}
 				if hard {
 					assert.True(t, slices.ContainsFunc(RequestPolicy(c).Events(), func(event PolicyEvent) bool {
 						return event.ChannelID == first.Id && event.Decision.Reason == "channel_429_cooldown_pinned"
 					}))
-				}
-				if mode == "saved route" {
-					assert.Equal(t, second.KeyEntryIDs[1], RequestPolicy(c).KeyRouteEntryID, "skip the whole cooled channel and keep the healthy channel's saved Key ordering")
 				}
 				if affinityKey != "" {
 					bound, found, err := getChannelAffinityCache().Get(affinityKey)
@@ -851,7 +855,10 @@ func TestSelectChannelForRequestRoutesBoundUserThenFallsBackOnRetry(t *testing.T
 	require.Nil(t, selectErr)
 	require.NotNil(t, channel)
 	assert.Equal(t, 4302, channel.Id, "a key bound to the user outranks group routing outside the group")
-	assert.Empty(t, group)
+	// A fixed-channel selection records the group it resolved so a saved Key
+	// route can be resolved against that group; the route that served the
+	// bound key is the request's own token group.
+	assert.Equal(t, "default", group)
 	assert.True(t, UserBoundChannelRouted(ctx))
 
 	retryCtx := newRequestAutoGroupsContext()

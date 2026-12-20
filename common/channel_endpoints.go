@@ -13,6 +13,9 @@ func ValidateChannelSupportedEndpoints(channelType int, settings *dto.ChannelSet
 	if err := settings.ValidateSupportedEndpoints(); err != nil {
 		return err
 	}
+	if err := ValidateChannelModelEndpoints(channelType, settings); err != nil {
+		return err
+	}
 	if settings == nil || len(settings.SupportedEndpoints) == 0 {
 		return nil
 	}
@@ -30,6 +33,34 @@ func ValidateChannelSupportedEndpoints(channelType int, settings *dto.ChannelSet
 	for _, endpoint := range settings.SupportedEndpoints {
 		if endpoint == dto.ChannelEndpointMessages && channelType != constant.ChannelTypeOpenAI {
 			return fmt.Errorf("supported_endpoints messages is only supported for the OpenAI channel type")
+		}
+	}
+	return nil
+}
+
+// ValidateChannelModelEndpoints validates model-level upstream endpoint pins.
+// A pin narrows the protocols the channel serves, so it follows the same
+// channel-type rules as supported_endpoints. Non-empty pins are accepted only
+// for channel types whose adaptor can reach the pinned protocol.
+func ValidateChannelModelEndpoints(channelType int, settings *dto.ChannelSettings) error {
+	if settings == nil || len(settings.ModelEndpoints) == 0 {
+		return nil
+	}
+	switch channelType {
+	case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure,
+		constant.ChannelTypeOpenAIMax, constant.ChannelTypeOpenRouter,
+		constant.ChannelTypeXinference:
+	default:
+		for _, endpoint := range settings.ModelEndpoints {
+			if endpoint != "" {
+				return fmt.Errorf("model_endpoints is not supported for this channel type")
+			}
+		}
+		return nil
+	}
+	for _, endpoint := range settings.ModelEndpoints {
+		if endpoint == dto.ChannelEndpointMessages && channelType != constant.ChannelTypeOpenAI {
+			return fmt.Errorf("model_endpoints messages is only supported for the OpenAI channel type")
 		}
 	}
 	return nil

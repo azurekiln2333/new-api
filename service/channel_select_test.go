@@ -2,9 +2,15 @@ package service
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -163,6 +169,179 @@ export function parseSubmitResponse() { return {taskId: "task"}; }
 export function buildQueryRequest() { return {}; }
 export function parseTaskResult() { return {status: "SUCCESS"}; }
 `, key, key, channelType, compatibleType)
+}
+
+func TestModelKeyRouteKeyWeightTierShares(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelSelectAutoGroupsTest(t)
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousMaster, previousLogDB := common.IsMasterNode, model.LOG_DB
+	t.Setenv("LOG_SQL_DSN", "")
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
+	common.IsMasterNode = false
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	require.NoError(t, model.InitLogDB())
+	common.IsMasterNode = previousMaster
+	t.Cleanup(func() {
+		common.SetMainDatabaseType(previousMainType)
+		common.IsMasterNode = false
+		require.NoError(t, model.InitLogDB())
+		model.LOG_DB = previousLogDB
+		common.SetLogDatabaseType(previousLogType)
+	})
+	require.NoError(t, db.AutoMigrate(&model.ModelChannelPriority{}, &model.ModelKeyRoute{}, &model.SystemTask{}))
+	const modelName = "weighted-tier-model"
+	create := func(id int, keys int) *model.Channel {
+		credentials := make([]string, keys)
+		for i := range credentials {
+			credentials[i] = fmt.Sprintf("weighted-credential-%d-%d", id, i)
+		}
+		weight := uint(100)
+		channel := &model.Channel{
+			Id: id, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+			Name: fmt.Sprintf("weighted-channel-%d", id), Key: strings.Join(credentials, "\n"),
+			Models: modelName, Group: "default", Weight: &weight,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: keys > 1, MultiKeySize: keys},
+		}
+		require.NoError(t, db.Create(channel).Error)
+		require.NoError(t, model.CreateChannelKeyEntries(db, channel))
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", id).Update("channel_info", channel.ChannelInfo).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: id, Enabled: true, Weight: 100}).Error)
+		return channel
+	}
+	a := create(9401, 2)
+	b := create(9402, 1)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	order, err := model.GetModelKeyRouteOrder(modelName, "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteOrder(modelName, "default", order.Revision, []int64{a.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[0]})
+	require.NoError(t, err)
+	priority := int64(7)
+	one := uint(1)
+	three := uint(3)
+	order, err = model.GetModelKeyRouteOrder(modelName, "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteSettings(modelName, "default", order.Revision, a.KeyEntryIDs[0], &priority, &one)
+	require.NoError(t, err)
+	order, err = model.GetModelKeyRouteOrder(modelName, "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteSettings(modelName, "default", order.Revision, a.KeyEntryIDs[1], &priority, &three)
+	require.NoError(t, err)
+	order, err = model.GetModelKeyRouteOrder(modelName, "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteSettings(modelName, "default", order.Revision, b.KeyEntryIDs[0], &priority, nil)
+	require.NoError(t, err)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+
+	previousDraw := keyRouteDraw
+	t.Cleanup(func() { keyRouteDraw = previousDraw })
+	selectFor := func(wantDraws int, draws ...uint64) int64 {
+		i := 0
+		keyRouteDraw = func(n uint64) uint64 {
+			value := draws[i]
+			i++
+			require.Less(t, value, n)
+			return value
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set("id", 77)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		selected, _, selectErr := SelectChannelForRequest(c, modelName, &RetryParam{Ctx: c, TokenGroup: "default", ModelName: modelName})
+		require.Nil(t, selectErr)
+		require.NotNil(t, selected)
+		require.Equal(t, wantDraws, i)
+		return RequestPolicy(c).KeyRouteEntryID
+	}
+	// All positive-weight Keys in the top priority tier share one global
+	// weighted draw: a[0]=1, a[1]=3, b[0]=1 (total=5).
+	assert.Equal(t, a.KeyEntryIDs[0], selectFor(1, 0), "draw 0 picks A's first Key (weight 1)")
+	assert.Equal(t, a.KeyEntryIDs[1], selectFor(1, 1), "draw 1 picks A's heavier Key (weight 3)")
+	assert.Equal(t, a.KeyEntryIDs[1], selectFor(1, 3), "draw 3 stays on A's heavier Key (weight 3)")
+	assert.Equal(t, b.KeyEntryIDs[0], selectFor(1, 4), "draw 4 picks B's Key (weight 1)")
+
+	// Equal positive weights (including default weight 1) across multiple
+	// channels and multiple Keys must draw evenly across every Key instead of
+	// locking onto the first Key of each channel.
+	eqA := create(9404, 2)
+	eqB := create(9405, 2)
+	for _, ch := range []*model.Channel{eqA, eqB} {
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("models", "equal-weight-model").Error)
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "equal-weight-model", ChannelId: ch.Id, Enabled: true, Weight: 100}).Error)
+	}
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	eqOrder, err := model.GetModelKeyRouteOrder("equal-weight-model", "default")
+	require.NoError(t, err)
+	eqIDs := []int64{eqA.KeyEntryIDs[0], eqA.KeyEntryIDs[1], eqB.KeyEntryIDs[0], eqB.KeyEntryIDs[1]}
+	_, err = model.SaveModelKeyRouteOrder("equal-weight-model", "default", eqOrder.Revision, eqIDs)
+	require.NoError(t, err)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	selectEqual := func(draw uint64) int64 {
+		called := 0
+		keyRouteDraw = func(n uint64) uint64 {
+			called++
+			require.Equal(t, uint64(4), n)
+			return draw
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set("id", 77)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		selected, _, selectErr := SelectChannelForRequest(c, "equal-weight-model", &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "equal-weight-model"})
+		require.Nil(t, selectErr)
+		require.NotNil(t, selected)
+		require.Equal(t, 1, called)
+		return RequestPolicy(c).KeyRouteEntryID
+	}
+	assert.Equal(t, eqA.KeyEntryIDs[0], selectEqual(0), "equal-weight draw 0 picks eqA[0]")
+	assert.Equal(t, eqA.KeyEntryIDs[1], selectEqual(1), "equal-weight draw 1 picks eqA[1]")
+	assert.Equal(t, eqB.KeyEntryIDs[0], selectEqual(2), "equal-weight draw 2 picks eqB[0]")
+	assert.Equal(t, eqB.KeyEntryIDs[1], selectEqual(3), "equal-weight draw 3 picks eqB[1]")
+
+	// Within one channel, an explicit zero weight stays out of the first draw
+	// and only comes back after the positive-weight keys were tried.
+	oneChannel := create(9403, 2)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "zero-weight-model", ChannelId: oneChannel.Id, Enabled: true, Weight: 100}).Error)
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", oneChannel.Id).Update("models", "zero-weight-model").Error)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	zeroOrder, err := model.GetModelKeyRouteOrder("zero-weight-model", "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteOrder("zero-weight-model", "default", zeroOrder.Revision, []int64{oneChannel.KeyEntryIDs[1], oneChannel.KeyEntryIDs[0]})
+	require.NoError(t, err)
+	zeroOrder, err = model.GetModelKeyRouteOrder("zero-weight-model", "default")
+	require.NoError(t, err)
+	oneWeight := uint(1)
+	zeroWeight := uint(0)
+	_, err = model.SaveModelKeyRouteSettings("zero-weight-model", "default", zeroOrder.Revision, oneChannel.KeyEntryIDs[1], &priority, &zeroWeight)
+	require.NoError(t, err)
+	zeroOrder, err = model.GetModelKeyRouteOrder("zero-weight-model", "default")
+	require.NoError(t, err)
+	_, err = model.SaveModelKeyRouteSettings("zero-weight-model", "default", zeroOrder.Revision, oneChannel.KeyEntryIDs[0], &priority, &oneWeight)
+	require.NoError(t, err)
+	require.NoError(t, model.ReloadChannelCache(t.Context()))
+	zeroSelect := func(tried []int64, draws ...uint64) int64 {
+		i := 0
+		keyRouteDraw = func(n uint64) uint64 {
+			value := draws[i]
+			i++
+			require.Less(t, value, n)
+			return value
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set("id", 77)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		RequestPolicy(c).TriedKeyEntryIDs = tried
+		selected, _, selectErr := SelectChannelForRequest(c, "zero-weight-model", &RetryParam{Ctx: c, TokenGroup: "default", ModelName: "zero-weight-model"})
+		require.Nil(t, selectErr)
+		require.NotNil(t, selected)
+		return RequestPolicy(c).KeyRouteEntryID
+	}
+	assert.Equal(t, oneChannel.KeyEntryIDs[0], zeroSelect(nil, 0), "the positive-weight key is the only first draw")
+	assert.Equal(t, oneChannel.KeyEntryIDs[1], zeroSelect([]int64{oneChannel.KeyEntryIDs[0]}), "the zero-weight key is tried after the positive ones are exhausted")
 }
 
 func TestSharedType61IdentityFilterContainsAllCandidateKeys(t *testing.T) {

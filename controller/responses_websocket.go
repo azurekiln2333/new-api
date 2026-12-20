@@ -23,10 +23,11 @@ import (
 type responsesWSRequestContextKey struct{}
 
 type responsesWSRequestState struct {
-	requestID string
-	handle    func(*gin.Context) *types.NewAPIError
-	apiError  *types.NewAPIError
-	errorLog  *service.DeferredRelayErrorLog
+	requestID          string
+	handle             func(*gin.Context) *types.NewAPIError
+	apiError           *types.NewAPIError
+	errorLog           *service.DeferredRelayErrorLog
+	standaloneEvidence *common.EvidenceOriginalHandle
 }
 
 // Each response.create runs the ordinary request middleware to completion,
@@ -57,6 +58,16 @@ var responsesWSRequestEngine = sync.OnceValue(func() *gin.Engine {
 			}
 		}
 		state.errorLog = service.TakeDeferredRelayErrorLog(c)
+		if evidence := common.EvidenceOriginalLease(c); evidence != nil {
+			if ok := relay.SetResponsesWSEvidenceOriginal(c.Request, evidence); !ok {
+				// Standalone runners (tests) have no turn holder: hold one
+				// reference until the runner has written the decision, because
+				// the middleware releases the request's own reference when it
+				// ends.
+				evidence.Retain()
+				state.standaloneEvidence = evidence
+			}
+		}
 	})
 	return engine
 })
@@ -103,8 +114,18 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		request.RemoteAddr = remoteAddr
 		response := &responsesWSResponseWriter{header: make(http.Header)}
 		responsesWSRequestEngine().ServeHTTP(response, request)
+		if state.standaloneEvidence != nil {
+			// The middleware dropped the request's own table entry; publish the
+			// held lease again so the decision write below reads the original.
+			common.PublishEvidenceOriginal(requestID, state.standaloneEvidence)
+		}
 		if state.errorLog != nil && !relay.SetResponsesWSErrorLog(request, state.errorLog) {
 			state.errorLog.Write(nil)
+		}
+		if state.standaloneEvidence != nil {
+			common.DropEvidenceOriginal(requestID)
+			state.standaloneEvidence.Release()
+			state.standaloneEvidence = nil
 		}
 		if state.apiError != nil {
 			return state.apiError

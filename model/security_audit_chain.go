@@ -10,14 +10,9 @@ type SecurityAuditChainStatus struct {
 	Status            string `json:"status"`
 	VerifiedRows      int64  `json:"verified_rows"`
 	TotalRows         int64  `json:"total_rows"`
+	PreviousKeyRows   int64  `json:"previous_key_rows,omitempty"`
 	BrokenAtEventID   string `json:"broken_at_event_id,omitempty"`
 	CoverageStartedAt int64  `json:"coverage_started_at"`
-}
-
-// securityAuditChainState reports whether B7 verification succeeded.
-func securityAuditChainState(ctx context.Context) (bool, string) {
-	status := securityAuditChainStatus(ctx)
-	return status.Verifiable, status.Status
 }
 
 // securityAuditChainStatus delegates to VerifyAuditChain, the verifier of the
@@ -34,8 +29,9 @@ func securityAuditChainStatus(ctx context.Context) SecurityAuditChainStatus {
 		return SecurityAuditChainStatus{Status: "unavailable"}
 	}
 	status := SecurityAuditChainStatus{
-		VerifiedRows: verification.VerifiedRows,
-		TotalRows:    verification.TotalRows,
+		VerifiedRows:    verification.VerifiedRows,
+		TotalRows:       verification.TotalRows,
+		PreviousKeyRows: verification.PreviousKeyRows,
 	}
 	switch {
 	case !verification.Supported:

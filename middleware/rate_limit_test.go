@@ -1,12 +1,14 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -227,6 +229,70 @@ func TestRedisFailurePolicies(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, userResponse.Code)
 	assert.Empty(t, userResponse.Body.String())
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/email", "192.0.2.62:12345").Code)
+}
+
+func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
+	useRateLimitMiniRedis(t)
+
+	canceledContext := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	expiredContext := func() context.Context {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+		cancel()
+		return ctx
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		requestCtx func() context.Context
+		wantStatus int
+		wantLogged bool
+	}{
+		{name: "IP limiter client canceled", path: "/ip", requestCtx: canceledContext, wantStatus: 499},
+		{name: "user limiter client canceled", path: "/user", requestCtx: canceledContext, wantStatus: 499},
+		{name: "IP limiter deadline exceeded", path: "/ip", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
+		{name: "user limiter deadline exceeded", path: "/user", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			common.LogWriterMu.Lock()
+			previousErrorWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logs
+			common.LogWriterMu.Unlock()
+			restoreErrorWriter := func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = previousErrorWriter
+				common.LogWriterMu.Unlock()
+			}
+			t.Cleanup(restoreErrorWriter)
+
+			downstreamCalled := false
+			downstream := func(c *gin.Context) {
+				downstreamCalled = true
+				c.Status(http.StatusNoContent)
+			}
+			router := gin.New()
+			require.NoError(t, router.SetTrustedProxies(nil))
+			router.GET("/ip", rateLimitFactory(1, 30, "CTX-IP"), downstream)
+			router.GET("/user", func(c *gin.Context) { c.Set("id", 9) }, userRateLimitFactory(1, 30, "CTX-USER"), downstream)
+
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(tt.requestCtx(), http.MethodGet, tt.path, nil)
+			request.RemoteAddr = "192.0.2.63:12345"
+			router.ServeHTTP(recorder, request)
+			restoreErrorWriter()
+
+			assert.Equal(t, tt.wantStatus, recorder.Code)
+			assert.Empty(t, recorder.Body.String())
+			assert.False(t, downstreamCalled)
+			assert.Equal(t, tt.wantLogged, strings.Contains(logs.String(), "rate limit check failed"), logs.String())
+		})
+	}
 }
 
 var criticalRateLimitTestIPs atomic.Uint32
@@ -531,6 +597,57 @@ func TestCriticalRateLimitScopesRetainGlobalAPICeiling(t *testing.T) {
 			response := performRateLimitRequest(engine, "/logout", ip+":12345")
 			assert.Equal(t, http.StatusTooManyRequests, response.Code, "the aggregate GA cap still covers every scope")
 			assert.Equal(t, "53", response.Header().Get("Retry-After"))
+		})
+	}
+}
+
+func TestInvitationValidationRateLimitIsIndependentOfRegistration(t *testing.T) {
+	previousEnabled, previousNum, previousDuration, previousRedis := common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration = true, 2, 47
+	t.Cleanup(func() {
+		common.CriticalRateLimitEnable, common.CriticalRateLimitNum, common.CriticalRateLimitDuration, common.RedisEnabled = previousEnabled, previousNum, previousDuration, previousRedis
+	})
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			common.RedisEnabled = redisEnabled
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			noContent := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+			ip := fmt.Sprintf("198.18.7.%d", criticalRateLimitTestIPs.Add(1))
+			engine := gin.New()
+			require.NoError(t, engine.SetTrustedProxies(nil))
+			engine.POST("/validate", InvitationValidationRateLimit(), noContent)
+			engine.POST("/register", CriticalRateLimitFor(CriticalScopeRegistration), noContent)
+			request := func(path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req.RemoteAddr = ip + ":12345"
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, req)
+				return recorder
+			}
+
+			// Form hints never spend the single submit allowance that registration
+			// shares across every anonymous source of the IP.
+			for attempt := range invitationValidationMaxRequests {
+				require.Equal(t, http.StatusNoContent, request("/validate").Code, "probe %d", attempt+1)
+			}
+			limited := request("/validate")
+			assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+			assert.Equal(t, strconv.Itoa(invitationValidationDuration), limited.Header().Get("Retry-After"))
+			assert.JSONEq(t, `{"success":false,"code":"RATE_LIMIT_EXCEEDED","message":"Too many requests","message_key":"Too many requests"}`, limited.Body.String())
+
+			// An exhausted probe bucket leaves the registration allowance intact.
+			registry := gin.New()
+			require.NoError(t, registry.SetTrustedProxies(nil))
+			registry.POST("/register", CriticalRateLimitFor(CriticalScopeRegistration), noContent)
+			for attempt := range 2 {
+				req := httptest.NewRequest(http.MethodPost, "/register", nil)
+				req.RemoteAddr = ip + ":12345"
+				recorder := httptest.NewRecorder()
+				registry.ServeHTTP(recorder, req)
+				require.Equal(t, http.StatusNoContent, recorder.Code, "exhausting the probe bucket must not spend the %d registration permit", attempt+1)
+			}
 		})
 	}
 }

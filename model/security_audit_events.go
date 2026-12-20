@@ -143,7 +143,7 @@ func securityAuditBusinessQuery(ctx context.Context, viewerRole int) *gorm.DB {
 	query := LOG_DB.WithContext(ctx).Model(&AuditLog{}).
 		Where("event_id <> ?", SecurityAuditReservedCheckpointEventID)
 	if viewerRole > 0 && viewerRole < common.RoleRootUser {
-		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+		query = query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 	}
 	return query
 }
@@ -259,18 +259,19 @@ type SecurityAuditCoverage struct {
 }
 
 type SecurityAuditOverview struct {
-	Range          string                       `json:"range"`
-	GeneratedAt    int64                        `json:"generated_at"`
-	Total          int64                        `json:"total"`
-	Last24h        SecurityAuditOutcomeCounts   `json:"last_24h"`
-	HighRisk       int64                        `json:"high_risk"`
-	ChainOK        bool                         `json:"chain_ok"`
-	ChainStatus    string                       `json:"chain_status"`
-	Categories     []SecurityAuditCategoryCount `json:"categories"`
-	FailedLogins   int64                        `json:"failed_logins"`
-	TopIPs         []SecurityAuditIPCount       `json:"top_ips"`
-	RecentHighRisk []SecurityAuditEventView     `json:"recent_high_risk"`
-	Coverage       SecurityAuditCoverage        `json:"coverage"`
+	Range           string                       `json:"range"`
+	GeneratedAt     int64                        `json:"generated_at"`
+	Total           int64                        `json:"total"`
+	Last24h         SecurityAuditOutcomeCounts   `json:"last_24h"`
+	HighRisk        int64                        `json:"high_risk"`
+	ChainOK         bool                         `json:"chain_ok"`
+	ChainStatus     string                       `json:"chain_status"`
+	PreviousKeyRows int64                        `json:"previous_key_rows,omitempty"`
+	Categories      []SecurityAuditCategoryCount `json:"categories"`
+	FailedLogins    int64                        `json:"failed_logins"`
+	TopIPs          []SecurityAuditIPCount       `json:"top_ips"`
+	RecentHighRisk  []SecurityAuditEventView     `json:"recent_high_risk"`
+	Coverage        SecurityAuditCoverage        `json:"coverage"`
 }
 
 func securityAuditHighRisk(query *gorm.DB) *gorm.DB {
@@ -378,7 +379,9 @@ func GetSecurityAuditOverviewFor(ctx context.Context, viewerRole int, now int64,
 	for _, entry := range recent {
 		overview.RecentHighRisk = append(overview.RecentHighRisk, securityAuditEventView(entry, viewerRole))
 	}
-	overview.ChainOK, overview.ChainStatus = securityAuditChainState(ctx)
+	chain := securityAuditChainStatus(ctx)
+	overview.ChainOK, overview.ChainStatus = chain.Verifiable, chain.Status
+	overview.PreviousKeyRows = chain.PreviousKeyRows
 	overview.Coverage = SecurityAuditCoverage{
 		AuditWindowStart: windowStart, AuditWindowEnd: now,
 		FailedLoginsSource: "audit_logs", BlockedBurstSource: "request_error_monitor_occurrences", CountrySource: "ip",
@@ -941,9 +944,7 @@ func WriteSecurityAuditSessionEvent(ctx context.Context, input SecurityAuditSess
 		params["self"] = true
 	}
 	role := input.ActorRole
-	switch role {
-	case common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser:
-	default:
+	if role != common.RoleGuestUser && !common.IsAdminRole(role) && role != common.RoleCommonUser {
 		role = 0
 	}
 	return WriteAuditLogEntry(ctx, AuditLog{

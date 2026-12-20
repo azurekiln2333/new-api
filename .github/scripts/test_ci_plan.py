@@ -178,6 +178,28 @@ class ProofTests(unittest.TestCase):
             self.assertIn(f"- {shard_id}", gate_block)
             self.assertIn(f"needs.{shard_id}.result", gate_block)
 
+    def test_pr_queue_does_not_cancel_runs_or_serialize_image_builds(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/ci.yml").read_text(encoding="utf-8")
+        queue = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("group: ci-${{ github.event_name == 'pull_request' && 'pull-requests' || github.run_id }}", queue)
+        self.assertIn("cancel-in-progress: false", queue)
+        self.assertIn("queue: max", queue)
+
+    def test_playwright_proof_requires_both_shards(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"^  (\w+):\n(.*?)(?=^  \w+:|\Z)", workflow.split("\njobs:\n")[1], re.M | re.S))
+        self.assertIn("e2e_web_shards", list(jobs))
+        shards = jobs["e2e_web_shards"]
+        self.assertIn("shard: [1, 2]", shards)
+        self.assertIn("fail-fast: false", shards)
+        self.assertIn("bun run test --shard=${{ matrix.shard }}/2", shards)
+        self.assertIn("playwright-report-${{ github.sha }}-${{ matrix.shard }}", shards)
+        gate = jobs["e2e_web"]
+        self.assertIn(f"name: {ci_plan.JOBS['e2e_web']}\n", gate)
+        self.assertIn("needs: [scope, e2e_web_shards]", gate)
+        self.assertIn("always()", gate)
+        self.assertIn("test '${{ needs.e2e_web_shards.result }}' = success", gate)
+
     def test_ci_triggers_avoid_duplicate_merge_runs(self):
         workflow_path = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
         workflow = workflow_path.read_text(encoding="utf-8")

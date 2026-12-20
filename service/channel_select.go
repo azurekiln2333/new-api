@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 
@@ -43,7 +44,7 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	}
 	if c.Request != nil && c.Request.URL != nil {
 		// An ordinary request may run on a plugin channel whose relay routes serve its path.
-		filter.RequestPath = c.Request.URL.Path
+		filter.RequestPath = common.NormalizeRelayPath(c.Request.URL.Path)
 	}
 	GetChannelConstraints(c).AddFilter(filter)
 }
@@ -259,6 +260,8 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			}
 		}
 
+		// A later group can still serve the model after an earlier lookup fails.
+		var lookupErr error
 		for i := startGroupIndex; i < len(autoGroups); i++ {
 			autoGroup := autoGroups[i]
 			// Calculate priorityRetry for current group
@@ -271,19 +274,22 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
+			var candidate *model.Channel
 			if channel == nil {
-				channel, err = selectRetryChannel(param.Ctx,
+				candidate, err = selectRetryChannel(param.Ctx,
 					autoGroup,
 					param.ModelName,
 					priorityRetry,
 					filters,
 					selection,
 				)
+			} else {
+				candidate = channel
 			}
 			if err != nil {
-				return nil, autoGroup, err
+				lookupErr = err
 			}
-			if channel == nil {
+			if err != nil || candidate == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
 				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
@@ -297,6 +303,7 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 				param.Ctx.Set(ginKeyChannelAffinityRetryOffset, 0)
 				continue
 			}
+			channel = candidate
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, autoGroup)
 			selectGroup = autoGroup
 			logger.LogDebug(param.Ctx, "Auto selected group: %s", autoGroup)
@@ -326,6 +333,9 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 			}
 			break
 		}
+		if channel == nil && lookupErr != nil {
+			return nil, param.TokenGroup, lookupErr
+		}
 	} else {
 		channel = selectModelKeyRoute(param.Ctx, param.TokenGroup, param.ModelName, filters, selection)
 		if channel == nil && !savedRouteOnly {
@@ -346,15 +356,78 @@ func selectSatisfiedChannel(param *RetryParam, savedRouteOnly bool, selection *c
 
 // selectModelKeyRoute resolves a saved allocation order without redrawing a Key
 // or mutating polling state. Setup still rechecks the selected allocation.
+//
+// A custom plan is ordered by effective Priority descending. Within the highest
+// Priority tier, all eligible positive-weight Keys across all eligible channels
+// participate in a single weighted draw by each Key's effective weight (even
+// when every Key shares the same weight, such as default weight 1). Explicit
+// zero-weight Keys stay out of the weighted draw and are only selected in saved
+// position order once all positive-weight Keys in that tier are exhausted.
+// Tried or ineligible entries are removed before each draw.
+type keyRouteCandidate struct {
+	ref      model.KeyRouteRef
+	channel  *model.Channel
+	priority int64
+	weight   uint
+	order    int
+}
+
+// pickKeyRouteCandidate sorts candidates by effective Priority descending and
+// draws one Key from the highest Priority tier by effective weight across all
+// positive-weight Keys in that tier. Zero-weight Keys are only used in saved
+// order when no positive-weight Key remains in the tier.
+func pickKeyRouteCandidate(candidates []keyRouteCandidate) keyRouteCandidate {
+	slices.SortStableFunc(candidates, func(a, b keyRouteCandidate) int {
+		if a.priority != b.priority {
+			if a.priority > b.priority {
+				return -1
+			}
+			return 1
+		}
+		return a.order - b.order
+	})
+	chosen := candidates[0]
+	tierSize := 1
+	for tierSize < len(candidates) && candidates[tierSize].priority == candidates[0].priority {
+		tierSize++
+	}
+	if tierSize <= 1 {
+		return chosen
+	}
+	var total uint64
+	for _, member := range candidates[:tierSize] {
+		if member.weight > 0 && member.weight <= maxKeyRoutingWeights {
+			total += uint64(member.weight)
+		}
+	}
+	if total == 0 {
+		return chosen
+	}
+	draw := keyRouteDraw(total)
+	var running uint64
+	for _, member := range candidates[:tierSize] {
+		if member.weight == 0 || member.weight > maxKeyRoutingWeights {
+			continue
+		}
+		running += uint64(member.weight)
+		if draw < running {
+			return member
+		}
+	}
+	return chosen
+}
+
 func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.ChannelFilter, selection *channel429Selection) *model.Channel {
 	if selection.probe && selection.probeChannelID == 0 {
 		return nil
 	}
 	state := RequestPolicy(c)
 	state.KeyRouteEntryID = 0
-	_, pinned, _ := GetChannelConstraints(c).ResolvedPin()
+	if _, pinned, _ := GetChannelConstraints(c).ResolvedPin(); pinned {
+		return nil
+	}
 	affinityBound := state.CurrentChannelID > 0 || c.GetInt("channel_id") > 0
-	if pinned || affinityBound && (state.SessionMode == "strict" || ShouldSkipRetryAfterChannelAffinityFailure(c)) {
+	if affinityBound && (state.SessionMode == "strict" || ShouldSkipRetryAfterChannelAffinityFailure(c)) {
 		return nil
 	}
 	excluded := state.KeyRouteChannelExclusions()
@@ -366,7 +439,8 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 	if len(routeRefs) > 0 {
 		routeRefs = append(routeRefs, model.ModelKeyRouteRemainderFor(group, modelName)...)
 	}
-	for _, ref := range routeRefs {
+	candidates := make([]keyRouteCandidate, 0, len(routeRefs))
+	for order, ref := range routeRefs {
 		if selection.probe && ref.ChannelID != selection.probeChannelID {
 			continue
 		}
@@ -427,11 +501,197 @@ func selectModelKeyRoute(c *gin.Context, group, modelName string, filters []dto.
 		if !selection.accepts(channel) {
 			continue
 		}
-		state.KeyRouteEntryID = ref.EntryID
-		state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: group, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
-		return channel
+		priority, weight := modelKeyRouteEffective(channel, ref, ref.EntryID)
+		candidates = append(candidates, keyRouteCandidate{ref: ref, channel: channel, priority: priority, weight: weight, order: order})
 	}
-	return nil
+	if len(candidates) == 0 {
+		return nil
+	}
+	chosen := pickKeyRouteCandidate(candidates)
+	state.KeyRouteEntryID = chosen.ref.EntryID
+	state.AddEvent(PolicyEvent{ChannelID: chosen.channel.Id, Group: group, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+	return chosen.channel
+}
+
+// maxKeyRoutingWeights is the largest weight the API accepts; an out-of-range
+// stored value is ignored by the draw instead of overflowing its sum.
+const maxKeyRoutingWeights = uint(model.MaxKeyRoutingWeight)
+
+// keyRouteDraw is the single random boundary for model-route tier and Key
+// draws; tests replace it to exercise exact boundaries without probability
+// thresholds.
+var keyRouteDraw = rand.Uint64N
+
+// fixedChannelKeyRouteAllocation returns the eligible allocation of a fixed
+// channel (pin, strict session binding or user-bound channel) that its saved
+// model route ranks first, resolved with the same effective Priority and
+// Key-weight tier draw as selectModelKeyRoute. It never changes the pin or
+// marks the affinity used. The saved plan's appended New allocations follow
+// the saved items; without a saved plan the channel's own mode stays in charge.
+func fixedChannelKeyRouteAllocation(c *gin.Context, channel *model.Channel, group, modelName string) (model.KeyRouteRef, bool) {
+	if channel == nil {
+		return model.KeyRouteRef{}, false
+	}
+	state := RequestPolicy(c)
+	userID := c.GetInt("id")
+	excluded := state.KeyRouteChannelExclusions()
+	saved := model.ModelKeyRouteFor(group, modelName)
+	if len(saved) == 0 {
+		return model.KeyRouteRef{}, false
+	}
+	routeRefs := append(slices.Clone(saved), model.ModelKeyRouteRemainderFor(group, modelName)...)
+	candidates := make([]keyRouteCandidate, 0, len(routeRefs))
+	boundCandidates := make([]keyRouteCandidate, 0, len(routeRefs))
+	for order, ref := range routeRefs {
+		if ref.ChannelID != channel.Id || ref.EntryID <= 0 || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) || slices.Contains(excluded, ref.ChannelID) {
+			continue
+		}
+		index := slices.Index(channel.KeyEntryIDs, ref.EntryID)
+		if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
+			continue
+		}
+		if status, exists := channel.ChannelInfo.MultiKeyStatusList[index]; exists && status != common.ChannelStatusEnabled {
+			continue
+		}
+		if owner := channel.ChannelInfo.MultiKeyUsers[index]; owner != 0 && owner != userID {
+			continue
+		}
+		priority, weight := modelKeyRouteEffective(channel, ref, ref.EntryID)
+		candidate := keyRouteCandidate{ref: ref, channel: channel, priority: priority, weight: weight, order: order}
+		candidates = append(candidates, candidate)
+		if owner := channel.ChannelInfo.MultiKeyUsers[index]; userID > 0 && owner == userID {
+			boundCandidates = append(boundCandidates, candidate)
+		}
+	}
+	if len(boundCandidates) > 0 {
+		// A Key bound to the requesting user is exclusive to that user, so a
+		// channel with such a Key only draws from its bound allocations.
+		candidates = boundCandidates
+	}
+	if len(candidates) == 0 {
+		return model.KeyRouteRef{}, false
+	}
+	return pickKeyRouteCandidate(candidates).ref, true
+}
+
+// modelKeyRouteEffective resolves a Key's within-channel priority and weight:
+// the saved scope override wins, then the Key's own default, then priority 0
+// and weight 1.
+func modelKeyRouteEffective(channel *model.Channel, ref model.KeyRouteRef, entryID int64) (int64, uint) {
+	priority, weight := int64(0), uint(1)
+	if ref.Priority != nil {
+		priority = *ref.Priority
+	}
+	if ref.Weight != nil {
+		weight = *ref.Weight
+	}
+	if channel == nil {
+		return priority, weight
+	}
+	if entryPriority := channel.KeyEntryPriorities[entryID]; entryPriority != nil && ref.Priority == nil {
+		priority = *entryPriority
+	}
+	if entryWeight := channel.KeyEntryWeights[entryID]; entryWeight != nil && ref.Weight == nil {
+		weight = *entryWeight
+	}
+	return priority, weight
+}
+
+// affinityChannelGroup resolves the routing group the bound channel was
+// selected from: the request's group, or the first auto group that still
+// serves the model on that channel.
+func affinityChannelGroup(c *gin.Context, channel *model.Channel, usingGroup, modelName string) (string, bool) {
+	if channel == nil {
+		return "", false
+	}
+	if usingGroup != "auto" {
+		if !model.IsChannelEnabledForGroupModel(usingGroup, modelName, channel.Id) {
+			return "", false
+		}
+		return usingGroup, true
+	}
+	for _, group := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
+		if model.IsChannelEnabledForGroupModel(group, modelName, channel.Id) {
+			return group, true
+		}
+	}
+	return "", false
+}
+
+// hasModelKeyRoute reports whether the model/group carries a saved or appended
+// Key route. Without one the channel's own policy decides the Key unless a
+// session binding supplies it.
+func hasModelKeyRoute(group, modelName string) bool {
+	return len(model.ModelKeyRouteFor(group, modelName)) > 0
+}
+
+// preferredKeyEntryByAffinity resolves the Key bound to the session's
+// preferred channel when that exact allocation is still eligible for this
+// attempt. It never mutates the channel or polling state.
+func preferredKeyEntryByAffinity(c *gin.Context, channel *model.Channel, modelName string) (int64, bool) {
+	if c == nil || channel == nil {
+		return 0, false
+	}
+	entryID, found := GetPreferredKeyEntryByAffinity(c)
+	if !found {
+		return 0, false
+	}
+	state := RequestPolicy(c)
+	if slices.Contains(state.TriedKeyEntryIDs, entryID) {
+		return 0, false
+	}
+	index := slices.Index(channel.KeyEntryIDs, entryID)
+	if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
+		return 0, false
+	}
+	if status, exists := channel.ChannelInfo.MultiKeyStatusList[index]; exists && status != common.ChannelStatusEnabled {
+		return 0, false
+	}
+	if owner := channel.ChannelInfo.MultiKeyUsers[index]; owner != 0 && owner != c.GetInt("id") {
+		return 0, false
+	}
+	if model.ChannelBudgetsEnabled() {
+		ctx := context.Background()
+		if c.Request != nil {
+			ctx = c.Request.Context()
+		}
+		allowed, err := model.ChannelBudgetAllows(ctx, channel.Id, []int64{entryID})
+		if err != nil || !allowed[entryID] {
+			return 0, false
+		}
+	}
+	return entryID, true
+}
+
+// affinityKeyStaysOnTopTier reports whether the session's bound allocation is
+// still inside the highest effective Priority tier of the saved Key route. A
+// Key that an administrator demoted (or that became ineligible) must yield to
+// the current top tier instead of pinning the session to an older plan.
+func affinityKeyStaysOnTopTier(c *gin.Context, channel *model.Channel, entryID int64, group, modelName string) bool {
+	if channel == nil || entryID <= 0 {
+		return false
+	}
+	routeRefs := model.ModelKeyRouteFor(group, modelName)
+	if len(routeRefs) == 0 {
+		return false
+	}
+	routeRefs = append(routeRefs, model.ModelKeyRouteRemainderFor(group, modelName)...)
+	boundPriority, boundFound := int64(0), false
+	var topPriority int64
+	tierFound := false
+	for _, ref := range routeRefs {
+		if ref.EntryID <= 0 || ref.ChannelID != channel.Id {
+			continue
+		}
+		priority, _ := modelKeyRouteEffective(channel, ref, ref.EntryID)
+		if ref.EntryID == entryID {
+			boundPriority, boundFound = priority, true
+		}
+		if !tierFound || priority > topPriority {
+			topPriority, tierFound = priority, true
+		}
+	}
+	return boundFound && tierFound && boundPriority == topPriority
 }
 
 func selectRetryChannel(c *gin.Context, group, modelName string, retry int, filters []dto.ChannelFilter, selection *channel429Selection) (*model.Channel, error) {
@@ -572,12 +832,31 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 		selection.event(channel, "channel_429_cooldown_pinned")
-		return channel, "", nil
+		// A pinned channel stays on its pin, but starts with the allocation the
+		// channel's saved model route ranks first. Without a saved route it keeps
+		// the pin's ordinary Key choice.
+		pinnedGroup := retry.TokenGroup
+		if pinnedGroup == "auto" {
+			pinnedGroup = ""
+			for _, candidateGroup := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
+				if model.IsChannelEnabledForGroupModel(candidateGroup, modelName, channel.Id) {
+					pinnedGroup = candidateGroup
+					common.SetContextKey(c, constant.ContextKeyAutoGroup, candidateGroup)
+					break
+				}
+			}
+		}
+		if ref, ok := fixedChannelKeyRouteAllocation(c, channel, pinnedGroup, modelName); ok {
+			state.KeyRouteEntryID = ref.EntryID
+			state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: pinnedGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+		}
+		return channel, pinnedGroup, nil
 	}
 
 	usingGroup := retry.TokenGroup
 	var channel *model.Channel
 	var selectGroup string
+	preferredChannelID, affinityFound := 0, false
 	if state := responsesAffinity(c); state != nil && state.encrypted && !state.dropped && !state.unavailable && state.producer != nil {
 		if producer, producerGroup := PreferredResponsesEncryptedProducer(c, modelName, usingGroup); producer != nil {
 			MarkChannelAffinityUsed(c, producerGroup, producer.Id)
@@ -585,7 +864,6 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		}
 	}
 	if retry.GetRetry() == 0 && len(state.FailedChannelIDs) == 0 && len(state.SaturatedChannelIDs) == 0 && len(state.CapacityRejectedChannelIDs) == 0 && len(state.BudgetRejectedChannelIDs) == 0 {
-		preferredChannelID, affinityFound := 0, false
 		// A key bound to the requesting user routes the first attempt to the
 		// channel carrying it, before session affinity. Retries keep the
 		// ordinary group routing so a failing bound channel can fail over.
@@ -596,7 +874,24 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			if ok, _ := model.ChannelSatisfiesFilters(bound, modelName, constraints.Filters, c.GetInt("id")); ok {
 				c.Set(ginKeyUserBoundChannel, true)
 				selection.event(bound, "channel_429_cooldown_pinned")
-				return bound, "", nil
+				boundGroup := usingGroup
+				if boundGroup == "auto" {
+					boundGroup = ""
+					for _, g := range GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)) {
+						if model.IsChannelEnabledForGroupModel(g, modelName, bound.Id) {
+							boundGroup = g
+							common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
+							break
+						}
+					}
+				}
+				if ref, ok := fixedChannelKeyRouteAllocation(c, bound, boundGroup, modelName); ok {
+					state.KeyRouteEntryID = ref.EntryID
+					state.AddEvent(PolicyEvent{ChannelID: bound.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+				}
+				// A fixed-channel selection still resolves the group its saved Key
+				// route is declared in, so report that group back to the caller.
+				return bound, boundGroup, nil
 			}
 		}
 		if ResponsesEncryptedProducerUnavailable(c) {
@@ -607,10 +902,28 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		} else {
 			preferredChannelID, affinityFound = GetPreferredChannelByAffinity(c, modelName, usingGroup)
 		}
+		// A preferred session keeps the exact (channel, Key) it already bound
+		// while that allocation still holds the highest effective Priority tier
+		// of the saved Key route. Ten windows that were drawn onto ten Keys then
+		// keep their own Key, and only a real demotion, an unavailable Key or a
+		// 429 cooldown hands the session back to the route below.
+		keepBoundKey := false
+		if affinityFound && state.SessionMode != "strict" {
+			if preferred, err := model.CacheGetChannel(preferredChannelID); err == nil && preferred != nil &&
+				preferred.Status == common.ChannelStatusEnabled && selection.unavailableUntil(preferred) == 0 {
+				if boundGroup, ok := affinityChannelGroup(c, preferred, usingGroup, modelName); ok {
+					if boundEntryID, ok := preferredKeyEntryByAffinity(c, preferred, modelName); ok &&
+						affinityKeyStaysOnTopTier(c, preferred, boundEntryID, boundGroup, modelName) {
+						keepBoundKey = true
+					}
+				}
+			}
+		}
 		// Lookup resolves the effective session mode and recording metadata;
 		// it does not select the affinity channel. Strict sessions must retain
-		// their binding, while a preferred binding yields to a saved Key order.
-		if affinityFound && state.SessionMode != "strict" {
+		// their binding, while a preferred binding yields to a saved Key order
+		// that no longer holds it in its top Priority tier.
+		if affinityFound && state.SessionMode != "strict" && !keepBoundKey {
 			channel, selectGroup, _ = selectSatisfiedChannel(retry, true, selection)
 			if channel != nil {
 				state.AddEvent(PolicyEvent{
@@ -679,6 +992,43 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 	}
+	if channel != nil && affinityFound && channel.Id == preferredChannelID && state.SessionMode != "strict" {
+		// A preferred session that kept its turn keeps the same Key, so a
+		// multi-Key channel without a saved route also stops redrawing Keys
+		// between turns. A route that still holds the Key in its top tier
+		// reaches this point too; a demoted Key does not.
+		boundGroup := selectGroup
+		if boundGroup == "" || boundGroup == "auto" {
+			boundGroup = usingGroup
+		}
+		if boundEntryID, ok := preferredKeyEntryByAffinity(c, channel, modelName); ok {
+			if !hasModelKeyRoute(boundGroup, modelName) || affinityKeyStaysOnTopTier(c, channel, boundEntryID, boundGroup, modelName) {
+				state.KeyRouteEntryID = boundEntryID
+				state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: boundGroup, Decision: PolicyDecision{Action: "select", Reason: "session_key_affinity", Source: "routing"}})
+			}
+		}
+	}
+	if channel != nil && state.SessionMode == "strict" {
+		// A strict session keeps its bound channel and its bound Key while the
+		// Key still serves the request; only then does the channel's saved
+		// model route choose the first eligible allocation inside it.
+		fixedGroup := selectGroup
+		if fixedGroup == "" || fixedGroup == "auto" {
+			fixedGroup = usingGroup
+		}
+		boundKeyUsed := false
+		if boundEntryID, ok := preferredKeyEntryByAffinity(c, channel, modelName); ok {
+			state.KeyRouteEntryID = boundEntryID
+			boundKeyUsed = true
+			state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: fixedGroup, Decision: PolicyDecision{Action: "select", Reason: "session_key_affinity", Source: "routing"}})
+		}
+		if !boundKeyUsed {
+			if ref, ok := fixedChannelKeyRouteAllocation(c, channel, fixedGroup, modelName); ok {
+				state.KeyRouteEntryID = ref.EntryID
+				state.AddEvent(PolicyEvent{ChannelID: channel.Id, Group: fixedGroup, Decision: PolicyDecision{Action: "select", Reason: "model_key_route", Source: "routing"}})
+			}
+		}
+	}
 
 	if channel == nil {
 		var err error
@@ -694,8 +1044,27 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 		if channel == nil {
+			var configured bool
+			groups := []string{usingGroup}
+			if usingGroup == "auto" {
+				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			}
+			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+			if err != nil {
+				// The lookup cannot prove the model is unconfigured, so keep the
+				// pre-existing no-available-channel refusal instead of reporting
+				// a model-not-found for an unavailable database.
+				return nil, selectGroup, &ChannelSelectError{
+					StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+					Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
+				}
+			}
+			status, messageID := http.StatusNotFound, i18n.MsgDistributorModelNotFound
+			if configured {
+				status, messageID = http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+			}
 			return nil, selectGroup, &ChannelSelectError{
-				StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
+				StatusCode: status, Code: types.ErrorCodeModelNotFound, MessageID: messageID,
 				Params: map[string]any{"Group": usingGroup, "Model": modelName}, NoAvailableChannel: true,
 			}
 		}

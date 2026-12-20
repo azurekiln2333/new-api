@@ -62,6 +62,30 @@ export function SettingsPageProvider(props: SettingsPageProviderProps) {
   )
 }
 
+type SettingsPagePanelProps = {
+  active: boolean
+  children: ReactNode
+}
+
+// In-page settings panels stay mounted to retain drafts. Only the selected
+// panel owns the shared page-title status and action slots.
+export function SettingsPagePanel(props: SettingsPagePanelProps) {
+  const context = useContext(SettingsPageContext)
+  return (
+    <SettingsPageContext.Provider
+      value={{
+        ...context,
+        actionsContainer: props.active ? context.actionsContainer : null,
+        titleStatusContainer: props.active
+          ? context.titleStatusContainer
+          : null,
+      }}
+    >
+      {props.children}
+    </SettingsPageContext.Provider>
+  )
+}
+
 export function useSuppressSettingsSectionHeader() {
   return useContext(SettingsPageContext).suppressSectionHeader
 }

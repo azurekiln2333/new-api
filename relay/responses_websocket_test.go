@@ -29,6 +29,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // normalizeResponsesWSTestMessage runs the read-loop envelope parse followed by
@@ -314,6 +315,80 @@ func TestRestoreConnectionContextChecksCurrentTurnPolicy(t *testing.T) {
 	apiErr = session.restoreConnectionContext(c, "ws-model")
 	require.NotNil(t, apiErr, "a channel lookup failure cannot skip validation")
 	assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+}
+
+// R80: presentation and capacity edits advance the per-allocation CAS revision
+// without changing which credential and traffic scope the allocation carries.
+// An established Responses WebSocket keeps its upstream credential for those
+// edits, while credential, scope or protocol changes still force a reconnect.
+func TestRestoreConnectionContextKeepsPinAcrossPresentationEdits(t *testing.T) {
+	database := setupRelayChannelDB(t)
+	require.NoError(t, database.AutoMigrate(&model.ChannelKeyEntry{}, &model.Ability{}))
+	baseURL := "https://upstream.example"
+	channel := &model.Channel{
+		Name: "pin-multi", Type: constant.ChannelTypeOpenAI, Key: "sk-pin-a\nsk-pin-b",
+		Status: common.ChannelStatusEnabled, Group: "default", Models: "ws-model,other-model", BaseURL: &baseURL,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
+	}
+	channel.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+	require.NoError(t, channel.Insert())
+	reloaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	allocation, ok := reloaded.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	require.NotEmpty(t, allocation.AuthorizationFingerprint)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	service.GetChannelConstraints(c).AddPin(appdto.ChannelPin{ChannelId: channel.Id, Source: appdto.PinSourceToken, Rank: appdto.PinRankToken, RetryMode: appdto.PinRetrySingleAttempt})
+	session := &responsesWSSession{
+		lockedChannelID: channel.Id, lockedModel: "ws-model", lockedKey: allocation.Key,
+		lockedAllocationID: allocation.EntryID, lockedAllocationRevision: allocation.Revision,
+		lockedAuthorizationHash: allocation.AuthorizationFingerprint,
+		lockedContext: map[constant.ContextKey]any{
+			constant.ContextKeyChannelBaseUrl:           reloaded.GetBaseURL(),
+			constant.ContextKeyChannelHeaderOverride:    reloaded.GetHeaderOverride(),
+			constant.ContextKeyChannelSetting:           reloaded.GetSetting(),
+			constant.ContextKeyChannelOtherSetting:      reloaded.GetOtherSettings(),
+			constant.ContextKeyChannelModelMapping:      "",
+			constant.ContextKeyChannelStatusCodeMapping: "",
+		},
+	}
+	require.Nil(t, session.restoreConnectionContext(c, "ws-model"))
+
+	// Rename the allocation and bump its CAS revision exactly as the combined
+	// editor does; the credential pin must survive.
+	_, err = model.MutateChannelKeyEntries(context.Background(), channel.Id, reloaded.ChannelInfo.KeyEntryRevision, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+		for i := range entries {
+			if entries[i].Id == allocation.EntryID {
+				entries[i].Name = "renamed"
+				entries[i].ConfigRevision++
+			}
+		}
+		return entries, nil, nil
+	})
+	require.NoError(t, err)
+	require.Nil(t, session.restoreConnectionContext(c, "ws-model"), "a rename keeps the established credential pin")
+
+	// Scope tightening changes the authorization fingerprint and must force a
+	// reconnect on the next turn.
+	current, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	_, err = model.MutateChannelKeyEntries(context.Background(), channel.Id, current.ChannelInfo.KeyEntryRevision, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+		for i := range entries {
+			if entries[i].Id == allocation.EntryID {
+				entries[i].ScopeMode = "allowlist"
+				entries[i].Models = `["other-model"]`
+				entries[i].ConfigRevision++
+			}
+		}
+		return entries, nil, nil
+	})
+	require.NoError(t, err)
+	apiErr := session.restoreConnectionContext(c, "ws-model")
+	require.NotNil(t, apiErr, "a scope change invalidates the established credential pin")
+	assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+	assert.ErrorContains(t, apiErr, "reconnect required")
 }
 
 func TestResponsesWSChannelRoutingRequiresExplicitOptIn(t *testing.T) {

@@ -318,20 +318,20 @@ function DryRunResult(props: {
     )
   }
 
+  const adminSteps = steps.filter((step) =>
+    Boolean(
+      step.review ||
+      step.judgment ||
+      step.rule ||
+      (step.findings && step.findings.length > 0)
+    )
+  )
+
   return (
     <section className='space-y-4 border-t pt-4' aria-label={t('Result')}>
       <h3 className='text-sm font-semibold'>{t('Result')}</h3>
       {outcome}
-      {steps.some((step) => step.review) && (
-        <>
-          <p className='text-muted-foreground text-xs'>
-            {t('Dry runs do not call or charge the review model.')}
-          </p>
-          <RequestPluginAdminSteps
-            steps={steps.filter((step) => step.review)}
-          />
-        </>
-      )}
+      {adminSteps.length > 0 && <RequestPluginAdminSteps steps={adminSteps} />}
       {steps.length === 0 ? (
         <p className='text-muted-foreground text-sm'>
           {t('No instance ran for this request.')}

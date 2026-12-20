@@ -30,6 +30,7 @@ import React, {
 
 import { useChannelConcurrency } from '../hooks/use-channel-concurrency'
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
+import { useRefreshChannelConcurrency } from '../hooks/use-refresh-channel-concurrency'
 import { channelsQueryKeys } from '../lib'
 import type { Channel } from '../types'
 import { ChannelConcurrencyContext } from './channel-concurrency-context'
@@ -88,6 +89,7 @@ type ChannelsContextType = {
    * without issuing per-row or extra drawer fetches.
    */
   setConfiguredGroups: (groups: ReadonlySet<string> | undefined) => void
+  refreshChannelConcurrency: ReturnType<typeof useRefreshChannelConcurrency>
 }
 
 // ============================================================================
@@ -153,6 +155,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     concurrencyIds,
     concurrencyVisible || open === 'channel-details'
   )
+  const concurrencyRefresh = useRefreshChannelConcurrency()
 
   // useState setters are stable, so the context value only needs to change when
   // an actual state value changes. Memoizing avoids handing every consumer
@@ -179,6 +182,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       setConcurrencyIds,
       setConcurrencyVisible,
       setConfiguredGroups,
+      refreshChannelConcurrency: concurrencyRefresh,
     }),
     [
       open,
@@ -191,6 +195,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       priorityActionContainer,
       upstream,
       setConcurrencyIds,
+      concurrencyRefresh,
     ]
   )
 

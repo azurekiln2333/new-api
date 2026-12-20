@@ -77,6 +77,49 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
+// seniorAdminPermissions mirrors the capability matrix the server returns for
+// the Senior Admin tier (role 90 / legacy 10): the preset the sidebar gates on.
+function seniorAdminPermissions() {
+  return {
+    admin_permissions: {
+      account_key: { read: true, write: true },
+      api_token: { read: true, write: true },
+      audit: { read: true, export: true },
+      channel: {
+        read: true,
+        operate: true,
+        write: true,
+        sensitive_write: true,
+        delete: true,
+      },
+      content: { read: true, write: true },
+      instance: { read: true, write: true },
+      invitation: { read: true, write: true },
+      log: { read: true },
+      model: { read: true, write: true },
+      ops: {
+        dashboard: true,
+        system_logs: true,
+        alert_rules: true,
+        reports: true,
+      },
+      pricing: { read: true, write: true },
+      redemption: { read: true, write: true },
+      request_plugin: { read: true, write: true },
+      subscription: { read: true, write: true },
+      task_plugin: { read: true, bind: true },
+      upstream_account: {
+        read: true,
+        operate: true,
+        write: true,
+        sensitive_write: true,
+        delete: true,
+      },
+      user_admin: { read: true, operate: true, quota: true },
+    },
+  }
+}
+
 function sidebarFor(
   admin?: object,
   user?: object,
@@ -94,7 +137,10 @@ function sidebarFor(
     id: 1,
     username: 'alice',
     role,
-    permissions: { sidebar_settings: canConfigure },
+    permissions: {
+      ...seniorAdminPermissions(),
+      sidebar_settings: canConfigure,
+    },
     sidebar_modules: user ? JSON.stringify(user) : '',
   })
   function Wrapper(props: { children: ReactNode }) {
@@ -142,7 +188,12 @@ async function renderSidebarMenu(
     SidebarModulesAdmin: adminConfig ? JSON.stringify(adminConfig) : '',
   })
   client.setQueryData(MODEL_PRICING_ISSUES_QUERY_KEY, [])
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role })
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'alice',
+    role,
+    permissions: seniorAdminPermissions(),
+  })
   function Navigation() {
     const { navGroups } = useSidebarView()
     const group = navGroups.find((group) => group.id === groupId)
@@ -805,9 +856,14 @@ describe('log menu interaction', () => {
 
 describe('code administration menu', () => {
   it('groups both existing destinations under an administrator-only parent', () => {
-    const { result } = sidebarFor({
-      admin: { enabled: true, redemption: true },
-    })
+    const { result } = sidebarFor(
+      {
+        admin: { enabled: true, redemption: true },
+      },
+      undefined,
+      true,
+      ROLE.ADMIN
+    )
     const adminItems =
       result.current.find((group) => group.id === 'admin')?.items ?? []
     expect(adminItems.find((item) => item.title === 'Codes')).toMatchObject({
@@ -837,7 +893,7 @@ describe('code administration menu', () => {
   ])(
     'preserves the independent module switches (%j, %j)',
     (admin, user, remaining) => {
-      const { result } = sidebarFor(admin, user)
+      const { result } = sidebarFor(admin, user, true, ROLE.ADMIN)
       expect(codeItems(result.current).map((item) => item.title)).toEqual([
         remaining,
       ])
@@ -993,7 +1049,12 @@ describe('model pricing badge', () => {
       defaultOptions: { queries: { retry: false } },
     })
     client.setQueryData(['status'], { SidebarModulesAdmin: '' })
-    useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role })
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'root',
+      role,
+      permissions: seniorAdminPermissions(),
+    })
     const router = createRouter({
       routeTree: createRootRoute({ component: BadgedEntries }),
       history: createMemoryHistory({ initialEntries: [path] }),

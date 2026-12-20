@@ -41,7 +41,10 @@ var securityAuditRoutes = []struct {
 	{http.MethodGet, "/api/security-audit/summary", "scope"},
 	{http.MethodPost, "/api/security-audit/export", "session"},
 	{http.MethodPost, "/api/security-audit/clear", "session"},
+	{http.MethodPost, "/api/security-audit/chain/segment", "session"},
 	{http.MethodPut, "/api/security-audit/settings/retention", "session"},
+	{http.MethodGet, "/api/security-audit/evidence/:request_id", "session"},
+	{http.MethodDelete, "/api/security-audit/evidence/:request_id", "session"},
 }
 
 func TestSecurityAuditRoutesAreRegisteredWithAuditRead(t *testing.T) {
@@ -81,7 +84,14 @@ func TestSecurityAuditProductionRoutesEnforcePermissionChanges(t *testing.T) {
 				continue
 			}
 			path := strings.ReplaceAll(route.path, ":event_id", "production-audit-event")
+			path = strings.ReplaceAll(path, ":request_id", "production-request")
 			response := fixture.request(route.method, path, fixture.adminSession, "")
+			if strings.Contains(route.path, "/evidence/") {
+				// Retained evidence is a root-only surface: an administrator with
+				// audit:read is refused regardless of the permission grant.
+				assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+				continue
+			}
 			if granted {
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				assert.Contains(t, response.Body.String(), `"success":true`)

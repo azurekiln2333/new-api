@@ -99,6 +99,30 @@ func InsertUserWithInvitation(tx *gorm.DB, user *User, inviterID int, code strin
 	return tx.Model(&invitation).Update("used_user_id", user.Id).Error
 }
 
+// IsInvitationValid reports whether a code is currently redeemable for
+// registration. It is a read-only probe used by the sign-up form's live
+// hint and never changes the invitation row; the authoritative check and
+// single-use claim stay in InsertUserWithInvitation. The answer deliberately
+// does not distinguish missing, disabled, used and expired codes so the public
+// endpoint cannot enumerate invitation codes.
+func IsInvitationValid(code string) (bool, error) {
+	if !common.InviteRegisterEnabled {
+		return false, nil
+	}
+	code = strings.TrimSpace(code)
+	if code == "" || len(code) > 64 {
+		return false, nil
+	}
+	var count int64
+	err := DB.Model(&Invitation{}).
+		Where("code = ? AND status = ? AND (expired_time = 0 OR expired_time > ?)", code, InvitationEnabled, common.GetTimestamp()).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func UpdateInvitation(id int, name string, expires int64, status *int) error {
 	changes := map[string]any{"name": name, "expired_time": expires}
 	if status != nil {

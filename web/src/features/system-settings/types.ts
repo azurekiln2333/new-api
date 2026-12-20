@@ -178,7 +178,6 @@ export type SystemTaskFilters = {
 }
 
 export type SiteSettings = {
-  Notice: string
   SystemName: string
   Logo: string
   Footer: string
@@ -202,7 +201,6 @@ export type AuthSettings = {
   RegisterEnabled: boolean
   InviteRegisterEnabled: boolean
   RegisterAffiliateLinkEnabled: boolean
-  AffiliateCardEnabled: boolean
   LoginVerificationRequiredEnabled: boolean
   EmailDomainRestrictionEnabled: boolean
   EmailAliasRestrictionEnabled: boolean
@@ -249,6 +247,7 @@ export type AuthSettings = {
 }
 
 export type ContentSettings = {
+  Notice: string
   'console_setting.api_info': string
   'console_setting.announcements': string
   'console_setting.faq': string
@@ -318,6 +317,7 @@ export type BillingSettings = {
   QuotaForNewUser: number
   QuotaForInviter: number
   QuotaForInvitee: number
+  AffiliateCardEnabled: boolean
   TopUpLink: string
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.trust_quota_usd': number
@@ -349,6 +349,8 @@ export type BillingSettings = {
   AutoGroups: string
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
+  GroupDescriptions: string
+  GroupLevels: string
   'group_ratio_setting.group_special_usable_group': string
   PayAddress: string
   EpayId: string
@@ -430,6 +432,8 @@ export type OperationsSettings = {
   'log_setting.user_export_enabled': boolean
   'log_setting.max_range_days': number
   'log_setting.retention_days': number
+  'log_setting.usage_event_retention_days': number
+  'log_setting.usage_event_cleanup_batch': number
   'log_setting.request_content_retention_days': number
   'log_setting.request_content_enabled': boolean
   'log_setting.request_content_max_bytes': number
@@ -471,6 +475,21 @@ export type LogRequestCapacityStatus = {
     | 'unsupported'
 }
 
+export type UsageEventRetentionData = {
+  retained_events: number
+  oldest_occurred_at: number
+  archive_rows: number
+  legacy_acknowledgements: number
+  stale_legacy_acknowledgements: number
+  retention_days: number
+  cleanup_batch: number
+  // archive_boundary is the current hour boundary, used before any raw row has
+  // been archived. raw_boundary is the real archive watermark, so it stays 0
+  // until the first archived hour.
+  archive_boundary: number
+  raw_boundary: number
+}
+
 export type LogStorageSummaryData = {
   tables: {
     name: string
@@ -483,9 +502,13 @@ export type LogStorageSummaryData = {
   capture_enabled_override: boolean
   capture_max_bytes_override: boolean
   request_content_capacity: LogRequestCapacityStatus
+  usage_event_retention: UsageEventRetentionData | null
 }
 
 export type SecuritySettings = {
+  TurnstileCheckEnabled: boolean
+  TurnstileSiteKey: string
+  TurnstileSecretKey: string
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number
@@ -500,6 +523,7 @@ export type SecuritySettings = {
   'fetch_setting.allowed_ports': number[]
   'fetch_setting.apply_ip_filter_for_domain': boolean
   'token_setting.max_user_tokens': number
+  'token_setting.public_usage_enabled': boolean
 }
 
 export type UpstreamChannel = {

@@ -52,6 +52,23 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// IsModelConfiguredForGroups checks enabled and disabled channel abilities for
+// the requested model and its routing name. A nil database reports an error so
+// callers keep the no-available-channel refusal instead of claiming the model
+// is unconfigured.
+func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error) {
+	if DB == nil {
+		return false, errors.New("database is not initialized")
+	}
+	names := []string{modelName}
+	if normalized := ratio_setting.RoutingMatchModelName(modelName); normalized != "" && normalized != modelName {
+		names = append(names, normalized)
+	}
+	var ability Ability
+	result := DB.Select("channel_id").Where(map[string]any{"group": groups, "model": names}).Limit(1).Find(&ability)
+	return result.RowsAffected > 0, result.Error
+}
+
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models

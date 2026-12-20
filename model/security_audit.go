@@ -24,9 +24,10 @@ import (
 // projection by its reserved event id.
 
 const (
-	SecurityAuditActionClear     = "audit.clear"
-	SecurityAuditActionExport    = "audit.export"
-	SecurityAuditActionRetention = "audit.retention"
+	SecurityAuditActionClear        = "audit.clear"
+	SecurityAuditActionStartSegment = "audit.segment.start"
+	SecurityAuditActionExport       = "audit.export"
+	SecurityAuditActionRetention    = "audit.retention"
 
 	// SecurityAuditRetentionMaxDays mirrors the existing log retention bound.
 	SecurityAuditRetentionMaxDays = 36500
@@ -40,6 +41,7 @@ const (
 
 var (
 	ErrSecurityAuditFilterInvalid    = errors.New("Invalid audit filters")
+	ErrAuditSegmentUnavailable       = errors.New("audit segment recovery unavailable")
 	ErrSecurityAuditRowNotFound      = errors.New("Audit record not found")
 	ErrSecurityAuditRetentionInvalid = errors.New("Retention must be a whole number of days between 0 and 36500")
 	ErrSecurityAuditExportFormat     = errors.New("Export format must be csv or json")
@@ -193,6 +195,7 @@ type SecurityAuditChainState struct {
 	VerifiedRows    int64  `json:"verified_rows"`
 	TotalRows       int64  `json:"total_rows"`
 	LegacyRows      int64  `json:"legacy_rows,omitempty"`
+	PreviousKeyRows int64  `json:"previous_key_rows,omitempty"`
 	BrokenAtEventId string `json:"broken_at_event_id,omitempty"`
 	FirstBrokenSeq  int64  `json:"first_broken_seq,omitempty"`
 	MissingToSeq    int64  `json:"missing_to_seq,omitempty"`
@@ -351,7 +354,7 @@ const (
 // NewSecurityAuditViewerRole clamps a viewer role to the two projections this
 // API serves, so an unexpected value can never widen visibility.
 func NewSecurityAuditViewerRole(role int) securityAuditViewerRole {
-	if role >= common.RoleRootUser {
+	if common.NormalizeRole(role) >= common.RoleRootUser {
 		return securityAuditViewerRoleRoot
 	}
 	return securityAuditViewerRoleAdmin
@@ -364,7 +367,7 @@ func securityAuditApplyViewer(query *gorm.DB, viewer securityAuditViewerRole) *g
 	if viewer == securityAuditViewerRoleRoot {
 		return query
 	}
-	return query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
+	return query.Where("actor_role IN ?", common.NonRootAuditActorRoles())
 }
 
 // securityAuditProjectOther strips the privileged metadata a non-root viewer
@@ -826,6 +829,111 @@ func SecurityAuditRetentionCutoff(days int, now time.Time) int64 {
 	return now.Unix() - int64(days)*86400
 }
 
+type SecurityAuditSegmentResult struct {
+	Generation int64  `json:"generation"`
+	EventID    string `json:"event_id"`
+}
+
+// StartSecurityAuditSegment retains all old rows and the delivery fence. The
+// operator event is the first signed row or the entire transition rolls back.
+func StartSecurityAuditSegment(ctx context.Context, actor SecurityAuditActor, generation int64, identity AuthSessionIdentity) (SecurityAuditSegmentResult, error) {
+	var result SecurityAuditSegmentResult
+	if actor.UserId != identity.UserID || strings.HasPrefix(identity.SessionID, AccessTokenSessionPrefix) {
+		return result, ErrUserSessionInactive
+	}
+	// Hold the authoritative user and session locks until the log transaction
+	// finishes. When both stores share a database, reuse the same transaction.
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
+			return err
+		}
+		var current User
+		if err := tx.Select("id", "role", "username").First(&current, identity.UserID).Error; err != nil {
+			return err
+		}
+		if current.Role != common.RoleRootUser {
+			return ErrUserSessionInactive
+		}
+		actor.Username = current.Username
+		logDB := LOG_DB
+		if logDB == DB {
+			logDB = tx
+		}
+		var err error
+		result, err = startSecurityAuditSegment(ctx, logDB, actor, generation)
+		return err
+	})
+	if err != nil {
+		return SecurityAuditSegmentResult{}, err
+	}
+	return result, nil
+}
+
+func startSecurityAuditSegment(ctx context.Context, logDB *gorm.DB, actor SecurityAuditActor, generation int64) (SecurityAuditSegmentResult, error) {
+	var result SecurityAuditSegmentResult
+	if actor.Role != common.RoleRootUser || actor.UserId <= 0 || generation <= 0 || !common.CryptoSecretStable || common.CryptoSecret == "" ||
+		logDB == nil || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return result, ErrAuditSegmentUnavailable
+	}
+	err := logDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		head, err := loadAuditChainHead(tx, true)
+		if err != nil {
+			return err
+		}
+		if head == nil || head.Generation != generation || head.Seq <= 0 || auditChainCheckpointFault(head) != "" ||
+			(!head.KeyChanged && head.SecretFingerprint == AuditChainSecretFingerprint() && head.MACFingerprint == AuditChainSecretFingerprint()) {
+			return ErrAuditSegmentUnavailable
+		}
+		if reason, err := auditChainForeignGeneration(tx, head); err != nil {
+			return err
+		} else if reason != "" {
+			return ErrAuditSegmentUnavailable
+		}
+		var extent struct{ FirstSeq, LastSeq, RowCount int64 }
+		if err := tx.Model(&AuditLog{}).Where("chain_generation = ? AND event_id <> ?", generation, AuditChainCheckpointEventId).
+			Select("COALESCE(MIN(chain_seq), 0) AS first_seq, COALESCE(MAX(chain_seq), 0) AS last_seq, COUNT(*) AS row_count").Scan(&extent).Error; err != nil {
+			return err
+		}
+		if extent.FirstSeq <= 0 || extent.LastSeq != head.Seq || extent.LastSeq-extent.FirstSeq+1 != extent.RowCount {
+			return ErrAuditSegmentUnavailable
+		}
+		var tail AuditLog
+		if err := tx.Select("chain_hash").Where("chain_generation = ? AND chain_seq = ? AND event_id <> ?", generation, head.Seq, AuditChainCheckpointEventId).Limit(1).Find(&tail).Error; err != nil {
+			return err
+		}
+		if tail.ChainHash != head.Hash {
+			return ErrAuditSegmentUnavailable
+		}
+		head.PreviousSegments = append(head.PreviousSegments, AuditSealedSegment{Generation: generation, Rows: extent.RowCount, Seq: head.Seq, Hash: head.Hash})
+		if err := SealAuditChainGeneration(tx, head, SecurityAuditActionStartSegment); err != nil {
+			return err
+		}
+		entry := AuditLog{
+			EventId: common.NewRequestId(), UserId: actor.UserId, Username: actor.Username, ActorRole: actor.Role,
+			CreatedAt: common.GetTimestamp(), Category: AuditCategorySecurity, Action: SecurityAuditActionStartSegment,
+			AuthMethod: actor.AuthMethod, Ip: actor.Ip, UserAgent: truncateRunes(actor.UserAgent, 512),
+			Method: "POST", Route: "/api/security-audit/chain/segment", Status: 200, Success: true, RequestId: actor.RequestId,
+			Content: fmt.Sprintf("Started audit segment %d after a signing key change. Segment %d retains %d unverified rows.", head.Generation, generation, extent.RowCount),
+			Other: AuditOther{Op: &AuditOperation{Action: SecurityAuditActionStartSegment, Params: AuditFields{
+				"previous_generation": generation, "generation": head.Generation, "retained_rows": extent.RowCount,
+			}}},
+		}
+		inserted, err := AppendAuditChainEntry(tx, &entry)
+		if err != nil {
+			return err
+		}
+		if !inserted || entry.ChainSeq != 1 || entry.ChainGeneration != head.Generation {
+			return ErrAuditSegmentUnavailable
+		}
+		result = SecurityAuditSegmentResult{Generation: head.Generation, EventID: entry.EventId}
+		return nil
+	})
+	if err != nil {
+		return SecurityAuditSegmentResult{}, err
+	}
+	return result, nil
+}
+
 // ClearSecurityAuditLogs deletes every business audit row in one transaction.
 // The order is fixed by the core contract: lock the chain, capture count and
 // range, delete business rows while keeping the checkpoint, seal the
@@ -957,7 +1065,7 @@ func securityAuditRangeText(params AuditFields) string {
 	}
 }
 
-// TrimSecurityAuditRetention removes the oldest rows of the current generation.
+// TrimSecurityAuditRetention removes the oldest rows across recovered segments.
 // The chain is ordered by sequence, not by time: a row can be appended after an
 // older one, so MAX(seq) of expired rows would delete a newer row that happens
 // to sit at a lower sequence. The boundary is therefore the contiguous expired
@@ -986,23 +1094,43 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 			// boundary to trim against, so retention leaves them to a clear.
 			return nil
 		}
-		boundarySeq, found, err := securityAuditRetentionPrefix(tx, head.Generation, cutoffTimestamp)
-		if err != nil || !found {
-			return err
+		if len(head.PreviousSegments) > 0 {
+			if reason, err := auditChainForeignGeneration(tx, head); err != nil {
+				return err
+			} else if reason != "" {
+				return fmt.Errorf("audit retention cannot verify sealed ranges: %s", reason)
+			}
+			for len(head.PreviousSegments) > 0 {
+				oldest := &head.PreviousSegments[0]
+				removed, err := trimSecurityAuditGeneration(tx, oldest.Generation, cutoffTimestamp)
+				if err != nil {
+					return err
+				}
+				deleted += removed
+				oldest.Rows -= removed
+				if oldest.Rows > 0 {
+					break
+				}
+				head.PreviousSegments = head.PreviousSegments[1:]
+			}
+			// Append reloads the checkpoint. Persist its signed ranges first,
+			// in the same transaction as the deletion and the retention event.
+			if deleted > 0 {
+				if err := AdvanceAuditChainHead(tx, head, head.Seq, head.Hash); err != nil {
+					return err
+				}
+			}
 		}
-		trimmed := SecurityAuditExcludeInternal(tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Model(&AuditLog{})).
-			Where("chain_generation = ? AND chain_seq > 0 AND chain_seq <= ?", head.Generation, boundarySeq)
-		var counted int64
-		if err := trimmed.Session(&gorm.Session{}).Count(&counted).Error; err != nil {
-			return err
+		if len(head.PreviousSegments) == 0 {
+			removed, err := trimSecurityAuditGeneration(tx, head.Generation, cutoffTimestamp)
+			if err != nil {
+				return err
+			}
+			deleted += removed
 		}
-		if counted == 0 {
+		if deleted == 0 {
 			return nil
 		}
-		if err := trimmed.Delete(&AuditLog{}).Error; err != nil {
-			return err
-		}
-		deleted = counted
 		// Retention records what it removed. The core append refuses an entry
 		// without an event id, and the append shares this transaction with the
 		// delete, so a missing id would roll the whole trim back. A fresh id per
@@ -1029,6 +1157,17 @@ func TrimSecurityAuditRetention(ctx context.Context, retentionDays int, actor Se
 		return 0, err
 	}
 	return deleted, nil
+}
+
+func trimSecurityAuditGeneration(tx *gorm.DB, generation, cutoffTimestamp int64) (int64, error) {
+	boundary, found, err := securityAuditRetentionPrefix(tx, generation, cutoffTimestamp)
+	if err != nil || !found {
+		return 0, err
+	}
+	result := SecurityAuditExcludeInternal(tx.Model(&AuditLog{})).
+		Where("chain_generation = ? AND chain_seq > 0 AND chain_seq <= ?", generation, boundary).
+		Delete(&AuditLog{})
+	return result.RowsAffected, result.Error
 }
 
 // securityAuditRetentionPrefix finds the last sequence of the contiguous expired
@@ -1082,6 +1221,7 @@ func GetSecurityAuditChainState(ctx context.Context) SecurityAuditChainState {
 	state.Reason = verification.Reason
 	state.VerifiedRows = verification.VerifiedRows
 	state.LegacyRows = verification.LegacyRows
+	state.PreviousKeyRows = verification.PreviousKeyRows
 	// TotalRows is every retained business row, signed and legacy alike. Never
 	// rebuild it from the per-pass counters: a partial scan would understate it.
 	state.TotalRows = verification.TotalRows

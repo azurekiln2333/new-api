@@ -267,6 +267,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 }
 
 func InitDB() (err error) {
+	resetDBPoolBudget()
 	ResetUserSessionSigningKeyState()
 	db, dbType, err := chooseDB("SQL_DSN", false)
 	if err == nil {
@@ -292,9 +293,8 @@ func InitDB() (err error) {
 		if err != nil {
 			return err
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+		limits := applyDBPoolLimits(sqlDB, false)
+		common.SysLog(common.LogText("database connection pool: max_open=%d max_idle=%d lifetime_seconds=%d", limits.MaxOpen, limits.MaxIdle, int(limits.Lifetime.Seconds())))
 
 		if !common.IsMasterNode {
 			// Only the master node migrates. A node that cannot read the deadline
@@ -330,7 +330,10 @@ func InitLogDB() (err error) {
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
 		if common.IsMasterNode {
-			return migrateLOGDB()
+			if err := migrateLOGDB(); err != nil {
+				return err
+			}
+			return BackfillInterceptions(context.Background())
 		}
 		return
 	}
@@ -352,16 +355,27 @@ func InitLogDB() (err error) {
 		if err != nil {
 			return err
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+		limits := applyDBPoolLimits(sqlDB, true)
+		// The main pool was sized before the log DSN was known; if their default
+		// sizes together exceed the machine budget, retune the main pool first.
+		if mainDB, mainErr := DB.DB(); mainErr == nil {
+			cores, memory := machineResourceLimits()
+			if rebalanced, ok := rebalanceMainDBPool(cores, memory); ok {
+				mainDB.SetMaxOpenConns(rebalanced.MaxOpen)
+				mainDB.SetMaxIdleConns(rebalanced.MaxIdle)
+				common.SysLog(common.LogText("database connection pool rebalanced: max_open=%d max_idle=%d", rebalanced.MaxOpen, rebalanced.MaxIdle))
+			}
+		}
+		common.SysLog(common.LogText("log database connection pool: max_open=%d max_idle=%d lifetime_seconds=%d", limits.MaxOpen, limits.MaxIdle, int(limits.Lifetime.Seconds())))
 
 		if !common.IsMasterNode {
 			return nil
 		}
 		common.SysLog(common.LogText("database migration started"))
-		err = migrateLOGDB()
-		return err
+		if err := migrateLOGDB(); err != nil {
+			return err
+		}
+		return BackfillInterceptions(context.Background())
 	} else {
 		common.FatalLog(err)
 	}
@@ -431,8 +445,13 @@ func migrateDB() error {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
 
+	if err := EnsureChannelCheckinSchema(DB); err != nil {
+		return err
+	}
 	err := DB.AutoMigrate(
 		&Channel{},
+		&ChannelCheckinState{},
+		&ChannelCheckinAttempt{},
 		&Token{},
 		&User{},
 		&UserSession{},
@@ -469,6 +488,9 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&PerfMetric{},
 		&SystemInstance{},
+		&EdgeNodeSyncState{},
+		&EdgeNodeSyncItem{},
+		&EdgeNodeIngestRecord{},
 		&InstanceDNSSettings{},
 		&InstanceDNSState{},
 		&SessionSigningKeyEpoch{},
@@ -483,6 +505,7 @@ func migrateDB() error {
 		&ProxySubscription{},
 		&ChannelAffinityBinding{},
 		&Account{},
+		&AccountCNB{},
 		&AccountProxyEscrow{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
@@ -493,11 +516,21 @@ func migrateDB() error {
 		&ChannelBudgetOperation{},
 		&ManagementOperationBatch{},
 		&AuditEventOutbox{},
+		&AsyncReviewFinding{},
 	)
 	if err != nil {
 		return err
 	}
+	if err := MigrateInterceptionStore(); err != nil {
+		return err
+	}
 	if err := MigrateRequestErrorMonitor(DB); err != nil {
+		return err
+	}
+	if err := MigrateSecurityAuditRisk(DB); err != nil {
+		return err
+	}
+	if err := MigrateOpsMonitor(DB); err != nil {
 		return err
 	}
 	if err := MigrateUsageStatistics(DB); err != nil {
@@ -527,6 +560,9 @@ func migrateDB() error {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
 	}
 	if err := InitializeExternalIdentityClaims(); err != nil {
+		return err
+	}
+	if err := MigrateAdminRoles(); err != nil {
 		return err
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {

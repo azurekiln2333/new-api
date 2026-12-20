@@ -13,6 +13,12 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { ErrorState } from '@/components/error-state'
 import { ResourceUsage } from '@/components/resource-usage'
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+} from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -33,6 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   Tooltip,
   TooltipContent,
@@ -60,14 +67,22 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePollingVisibility } from '@/hooks/use-polling-visibility'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
+import { hasPermission } from '@/lib/admin-permissions'
+import {
+  formatNumber,
+  formatTimestampRelative,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   deleteStaleSystemInstance,
   deleteStaleSystemInstances,
+  getSecretBoxStatus,
   listSystemInstances,
 } from '../api'
 import { useNodeSync } from '../hooks/use-node-sync'
@@ -77,10 +92,17 @@ import {
   syncTopicLabel,
   type NodeSyncState,
 } from '../lib/node-sync'
-import type { NodeSync, SystemInstance, SystemInstanceStatus } from '../types'
+import type {
+  NodeSync,
+  SecretBoxStatusResponse,
+  SystemInstance,
+  SystemInstanceStatus,
+} from '../types'
 import { InstanceRotationControls } from './instance-rotation-controls'
+import { NodeUpdateDialog } from './node-update-dialog'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
+const SECRET_BOX_QUERY_KEY = ['system-info', 'secret-box-status'] as const
 const INSTANCE_SKELETON_KEYS = [
   'system-instance-skeleton-1',
   'system-instance-skeleton-2',
@@ -97,6 +119,14 @@ const STATUS_DOT_CLASS_NAME: Record<SystemInstanceStatus, string> = {
   online: 'bg-emerald-500',
   stale: 'bg-amber-500',
 }
+
+// Segmented status filter: the chosen item is raised on a muted track.
+const STATUS_FILTER_CLASS =
+  'bg-muted h-8 max-w-full shrink-0 overflow-x-auto rounded-lg p-[3px]'
+const STATUS_FILTER_ITEM_CLASS =
+  'text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-none'
+const STATUS_FILTER_COUNT_CLASS =
+  'bg-foreground/[0.06] group-aria-pressed/toggle:bg-primary/10 group-aria-pressed/toggle:text-primary min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums'
 
 function roleLabel(instance: SystemInstance) {
   if (instance.info?.role?.is_master) return 'master'
@@ -228,7 +258,85 @@ function SyncCell(props: SyncCellProps) {
   )
 }
 
+type SecretBoxStatusAlertProps = {
+  status?: SecretBoxStatusResponse
+  error: unknown
+  isPending: boolean
+  onRetry: () => void
+}
+
+/**
+ * Tells the root user when live nodes encrypt with a different secret-box key
+ * or have not reported a key fingerprint yet.
+ */
+function SecretBoxStatusAlert(props: SecretBoxStatusAlertProps) {
+  const { t } = useTranslation()
+
+  if (props.error) {
+    return (
+      <Alert variant='destructive'>
+        <AlertTriangle aria-hidden='true' />
+        <AlertTitle>
+          {t('We could not load the secret-box key status.')}
+        </AlertTitle>
+        <AlertDescription>
+          {t(
+            'Instance key mismatches are not checked right now. Restart instances with the current key after checking this status again.'
+          )}
+        </AlertDescription>
+        <AlertAction>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={props.onRetry}
+          >
+            {t('Retry')}
+          </Button>
+        </AlertAction>
+      </Alert>
+    )
+  }
+  if (props.isPending || !props.status?.configured) return null
+
+  const mismatched = props.status.mismatched_nodes
+  const unreported = props.status.unreported_nodes
+  if (mismatched.length === 0 && unreported.length === 0) return null
+
+  const showList = (label: string, nodes: string[]) => (
+    <div className='flex flex-wrap items-baseline gap-x-2 gap-y-0.5'>
+      <span className='font-medium'>{label}</span>
+      <span className='min-w-0 break-all'>{nodes.join(', ')}</span>
+    </div>
+  )
+
+  return (
+    <Alert variant='destructive'>
+      <AlertTriangle aria-hidden='true' />
+      <AlertTitle>{t('Instance secret-box keys need attention')}</AlertTitle>
+      <AlertDescription className='space-y-1.5'>
+        <p>
+          {t(
+            'Nodes encrypt account credentials with this master node\u2019s secret-box key. Restart a mismatched node with the same key or re-save its credentials.'
+          )}
+        </p>
+        {mismatched.length > 0 &&
+          showList(
+            t('Key mismatch ({{count}})', { count: mismatched.length }),
+            mismatched
+          )}
+        {unreported.length > 0 &&
+          showList(
+            t('Not reported ({{count}})', { count: unreported.length }),
+            unreported
+          )}
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 type SystemInstancesTableProps = {
+  canWrite: boolean
   instances: SystemInstance[]
   sync?: NodeSync
   deletingNodeName: string | null
@@ -318,6 +426,30 @@ function InstanceRole({ instance }: { instance: SystemInstance }) {
   )
 }
 
+function InstanceUpdateCapability(props: { instance: SystemInstance }) {
+  const { t } = useTranslation()
+  const capable =
+    props.instance.status === 'online' && props.instance.update_capable === true
+  return (
+    <Badge
+      variant='secondary'
+      className={cn(
+        'gap-1.5 whitespace-nowrap',
+        capable ? STATUS_CLASS_NAME.online : 'bg-muted text-muted-foreground'
+      )}
+    >
+      <span
+        className={cn(
+          'size-1.5 rounded-full',
+          capable ? STATUS_DOT_CLASS_NAME.online : 'bg-muted-foreground/50'
+        )}
+        aria-hidden='true'
+      />
+      {capable ? t('Manual update ready') : t('Updater not configured')}
+    </Badge>
+  )
+}
+
 function SystemInstancesList(props: SystemInstancesTableProps) {
   const { t, i18n } = useTranslation()
 
@@ -326,13 +458,26 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
       <Table className='min-w-[1720px]'>
         <TableHeader>
           <TableRow className='bg-muted/40 hover:bg-muted/40'>
+            <TableHead className='h-9 w-[100px] text-xs'>{t('Role')}</TableHead>
             <TableHead className='h-9 min-w-[240px] px-4 text-xs'>
               {t('Instances')}
+            </TableHead>
+            <TableHead className='h-9 w-[96px] text-xs'>{t('CPU')}</TableHead>
+            <TableHead className='h-9 w-[96px] text-xs'>
+              {t('Memory')}
+            </TableHead>
+            <TableHead className='h-9 w-[96px] text-xs'>
+              {t('Storage')}
+            </TableHead>
+            <TableHead className='h-9 w-[100px] text-xs'>
+              {t('Version')}
             </TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Status')}
             </TableHead>
-            <TableHead className='h-9 w-[100px] text-xs'>{t('Role')}</TableHead>
+            <TableHead className='h-9 w-[150px] text-xs'>
+              {t('Manual update')}
+            </TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Sync status')}
             </TableHead>
@@ -344,16 +489,6 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             </TableHead>
             <TableHead className='h-9 w-[100px] text-xs'>
               {t('Queue')}
-            </TableHead>
-            <TableHead className='h-9 w-[96px] text-xs'>{t('CPU')}</TableHead>
-            <TableHead className='h-9 w-[96px] text-xs'>
-              {t('Memory')}
-            </TableHead>
-            <TableHead className='h-9 w-[96px] text-xs'>
-              {t('Storage')}
-            </TableHead>
-            <TableHead className='h-9 w-[100px] text-xs'>
-              {t('Version')}
             </TableHead>
             <TableHead className='h-9 w-[140px] text-xs'>
               {t('Runtime')}
@@ -378,53 +513,11 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
               props.deletingNodeName === instance.node_name
             return (
               <TableRow key={instance.node_name} className='hover:bg-muted/30'>
-                <TableCell className='px-4 py-2.5 align-middle'>
-                  <InstanceIdentity instance={instance} />
-                </TableCell>
-                <TableCell className='py-2.5 align-middle'>
-                  <Badge
-                    variant='secondary'
-                    className={cn(
-                      'gap-1.5',
-                      STATUS_CLASS_NAME[instance.status]
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'size-1.5 rounded-full',
-                        STATUS_DOT_CLASS_NAME[instance.status]
-                      )}
-                      aria-hidden='true'
-                    />
-                    {t(instance.status)}
-                  </Badge>
-                </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <InstanceRole instance={instance} />
                 </TableCell>
-                <TableCell className='py-2.5 align-middle'>
-                  <SyncCell instance={instance} sync={props.sync} />
-                </TableCell>
-                <TableCell className='py-2.5 align-middle'>
-                  <div className='font-mono text-xs'>
-                    {instance.info?.host?.public_ip || '-'}
-                  </div>
-                  {instance.info?.host?.ip_source && (
-                    <div className='text-muted-foreground text-[11px]'>
-                      {t(instance.info.host.ip_source)}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell className='py-2.5 align-middle'>
-                  <InstanceRotationControls
-                    nodeName={instance.node_name}
-                    rotation={instance.rotation}
-                  />
-                </TableCell>
-                <TableCell className='py-2.5 align-middle'>
-                  <span className='text-muted-foreground text-xs'>
-                    {t('Not enabled')}
-                  </span>
+                <TableCell className='px-4 py-2.5 align-middle'>
+                  <InstanceIdentity instance={instance} />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <ResourceUsage value={resources?.cpu?.usage_percent} />
@@ -469,6 +562,53 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   </div>
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
+                  <Badge
+                    variant='secondary'
+                    className={cn(
+                      'gap-1.5',
+                      STATUS_CLASS_NAME[instance.status]
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'size-1.5 rounded-full',
+                        STATUS_DOT_CLASS_NAME[instance.status]
+                      )}
+                      aria-hidden='true'
+                    />
+                    {t(instance.status)}
+                  </Badge>
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <InstanceUpdateCapability instance={instance} />
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <SyncCell instance={instance} sync={props.sync} />
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <div className='font-mono text-xs'>
+                    {instance.info?.host?.public_ip || '-'}
+                  </div>
+                  {instance.info?.host?.ip_source && (
+                    <div className='text-muted-foreground text-[11px]'>
+                      {t(instance.info.host.ip_source)}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  {props.canWrite && (
+                    <InstanceRotationControls
+                      nodeName={instance.node_name}
+                      rotation={instance.rotation}
+                    />
+                  )}
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Not enabled')}
+                  </span>
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
                   <div className='truncate font-mono text-xs'>
                     {runtimeLabel(instance)}
                   </div>
@@ -487,7 +627,7 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                   )}
                 </TableCell>
                 <TableCell className='py-2.5 pr-4 text-right align-middle'>
-                  {instance.status === 'stale' ? (
+                  {props.canWrite && instance.status === 'stale' ? (
                     <TooltipProvider delay={100}>
                       <Tooltip>
                         <TooltipTrigger
@@ -561,29 +701,16 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
             </div>
             <dl className='grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 text-xs'>
               <div>
-                <dt className='text-muted-foreground'>{t('Public IPv4')}</dt>
-                <dd className='font-mono break-all'>
-                  {instance.info?.host?.public_ip || '-'}
-                  {instance.info?.host?.ip_source && (
-                    <div>{t(instance.info.host.ip_source)}</div>
-                  )}
-                </dd>
-              </div>
-              <div>
                 <dt className='text-muted-foreground'>{t('Role')}</dt>
                 <dd>
                   <InstanceRole instance={instance} />
                 </dd>
               </div>
               <div>
-                <dt className='text-muted-foreground'>{t('Sync status')}</dt>
+                <dt className='text-muted-foreground'>{t('Manual update')}</dt>
                 <dd>
-                  <SyncCell instance={instance} sync={props.sync} />
+                  <InstanceUpdateCapability instance={instance} />
                 </dd>
-              </div>
-              <div>
-                <dt className='text-muted-foreground'>{t('Queue')}</dt>
-                <dd>{t('Not enabled')}</dd>
               </div>
               <div>
                 <dt className='text-muted-foreground'>{t('CPU')}</dt>
@@ -623,6 +750,25 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
                 </dd>
               </div>
               <div>
+                <dt className='text-muted-foreground'>{t('Public IPv4')}</dt>
+                <dd className='font-mono break-all'>
+                  {instance.info?.host?.public_ip || '-'}
+                  {instance.info?.host?.ip_source && (
+                    <div>{t(instance.info.host.ip_source)}</div>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Sync status')}</dt>
+                <dd>
+                  <SyncCell instance={instance} sync={props.sync} />
+                </dd>
+              </div>
+              <div>
+                <dt className='text-muted-foreground'>{t('Queue')}</dt>
+                <dd>{t('Not enabled')}</dd>
+              </div>
+              <div>
                 <dt className='text-muted-foreground'>{t('Runtime')}</dt>
                 <dd className='break-all'>{runtimeLabel(instance)}</dd>
               </div>
@@ -645,11 +791,13 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
               <div className='mb-2 text-xs font-medium'>
                 {t('DNS rotation')}
               </div>
-              <InstanceRotationControls
-                nodeName={instance.node_name}
-                rotation={instance.rotation}
-                compact
-              />
+              {props.canWrite && (
+                <InstanceRotationControls
+                  nodeName={instance.node_name}
+                  rotation={instance.rotation}
+                  compact
+                />
+              )}
             </div>
             {instance.status === 'stale' && (
               <Button
@@ -678,13 +826,21 @@ function SystemInstancesMobileCards(props: SystemInstancesTableProps) {
 }
 
 export function SystemInstancesPanel() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((state) => state.auth.user)
+  const canRead = hasPermission(user, 'instance', 'read')
+  const canWrite = hasPermission(user, 'instance', 'write')
   const mobile = useMediaQuery('(max-width: 639px)')
   const visibility = usePollingVisibility<HTMLElement>()
   const queryClient = useQueryClient()
   const [deleteTarget, setDeleteTarget] = useState<SystemInstance | null>(null)
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const isRoot =
+    useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
   const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false)
   const [deletingNodeName, setDeletingNodeName] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<'online' | 'all'>('online')
   const instancesQuery = useQuery({
     queryKey: ['system-info', 'instances'],
     queryFn: async () => {
@@ -694,19 +850,36 @@ export function SystemInstancesPanel() {
       }
       return res.data
     },
-    enabled: visibility.visible,
+    enabled: visibility.visible && canRead,
     refetchIntervalInBackground: false,
     staleTime: 30 * 1000,
     retry: false,
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
-  const syncQuery = useNodeSync(undefined, visibility.visible)
+  const syncQuery = useNodeSync(undefined, visibility.visible && canRead)
+  const secretBoxQuery = useQuery({
+    queryKey: SECRET_BOX_QUERY_KEY,
+    queryFn: getSecretBoxStatus,
+    enabled: visibility.visible && canRead,
+    refetchIntervalInBackground: false,
+    staleTime: INSTANCE_POLL_INTERVAL_MS,
+    retry: false,
+    meta: { errorToast: false, handleInternalServerError: true },
+    refetchOnWindowFocus: true,
+    refetchInterval: INSTANCE_POLL_INTERVAL_MS,
+  })
 
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
     (instance) => instance.status === 'stale'
   )
+  const visibleInstances =
+    statusFilter === 'all'
+      ? instances
+      : instances.filter((instance) => instance.status !== 'stale')
+  const onlineCount = instances.length - staleInstances.length
   const hasStaleInstances = staleInstances.length > 0
+  const filteredToEmpty = instances.length > 0 && visibleInstances.length === 0
   const loading = instancesQuery.isPending
   const refreshing = instancesQuery.isFetching && !instancesQuery.isLoading
 
@@ -805,11 +978,35 @@ export function SystemInstancesPanel() {
         </p>
       </div>
     )
+  } else if (filteredToEmpty) {
+    instancesContent = (
+      <div className='px-4 py-10 text-center sm:px-5'>
+        <div className='bg-muted mx-auto mb-3 flex size-10 items-center justify-center rounded-lg'>
+          <ServerCog
+            className='text-muted-foreground size-5'
+            aria-hidden='true'
+          />
+        </div>
+        <p className='text-muted-foreground text-sm'>
+          {t('All instances are stale.')}
+        </p>
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          className='mt-3'
+          onClick={() => setStatusFilter('all')}
+        >
+          {t('Show all instances')}
+        </Button>
+      </div>
+    )
   } else {
     instancesContent = (
       <div className='p-4 sm:p-5'>
         <InstanceList
-          instances={instances}
+          canWrite={canWrite}
+          instances={visibleInstances}
           sync={syncQuery.data}
           deletingNodeName={deletingNodeName}
           isDeletingInstance={
@@ -823,8 +1020,17 @@ export function SystemInstancesPanel() {
 
   return (
     <>
+      <SecretBoxStatusAlert
+        status={secretBoxQuery.data}
+        error={secretBoxQuery.isError ? secretBoxQuery.error : null}
+        isPending={secretBoxQuery.isPending}
+        onRetry={() => {
+          void secretBoxQuery.refetch()
+        }}
+      />
       <section
         ref={visibility.ref}
+        aria-busy={instancesQuery.isFetching}
         className='bg-card overflow-hidden rounded-lg border shadow-none'
       >
         <div className='flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5'>
@@ -844,12 +1050,67 @@ export function SystemInstancesPanel() {
             </div>
           </div>
           <div className='flex shrink-0 flex-wrap items-center gap-2 sm:justify-end'>
+            {instances.length > 0 ? (
+              <ToggleGroup
+                value={[statusFilter]}
+                onValueChange={(value) => {
+                  const next = value[0]
+                  if (next !== 'online' && next !== 'all') return
+                  setStatusFilter(next)
+                }}
+                aria-label={t('Filter instances by status')}
+                spacing={1}
+                className={STATUS_FILTER_CLASS}
+              >
+                <ToggleGroupItem
+                  value='online'
+                  className={STATUS_FILTER_ITEM_CLASS}
+                >
+                  {t('Online')}{' '}
+                  <span className={STATUS_FILTER_COUNT_CLASS}>
+                    {formatNumber(onlineCount, locale)}
+                  </span>
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value='all'
+                  className={STATUS_FILTER_ITEM_CLASS}
+                >
+                  {t('All')}{' '}
+                  <span className={STATUS_FILTER_COUNT_CLASS}>
+                    {formatNumber(instances.length, locale)}
+                  </span>
+                  {hasStaleInstances ? (
+                    <span
+                      className='min-w-5 rounded-full bg-amber-50 px-1.5 text-center text-xs text-amber-700 tabular-nums dark:bg-amber-500/15 dark:text-amber-300'
+                      title={t('Stale instances')}
+                    >
+                      {formatNumber(staleInstances.length, locale)}
+                    </span>
+                  ) : null}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            ) : null}
+            {isRoot && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => setUpdateDialogOpen(true)}
+              >
+                <RefreshCw
+                  data-icon='inline-start'
+                  className='size-3.5'
+                  aria-hidden='true'
+                />
+                {t('Update nodes')}
+              </Button>
+            )}
             <span className='text-muted-foreground text-xs' aria-live='polite'>
               {t('Auto-refreshing every {{seconds}}s', {
                 seconds: INSTANCE_POLL_INTERVAL_MS / 1000,
               })}
             </span>
-            {hasStaleInstances ? (
+            {hasStaleInstances && canWrite ? (
               <Button
                 type='button'
                 variant='destructive'
@@ -882,6 +1143,7 @@ export function SystemInstancesPanel() {
               onClick={() => {
                 void instancesQuery.refetch()
                 void syncQuery.refetch()
+                void secretBoxQuery.refetch()
               }}
               disabled={instancesQuery.isFetching}
               aria-label={t('Refresh')}
@@ -896,51 +1158,66 @@ export function SystemInstancesPanel() {
           </div>
         </div>
 
-        <div aria-busy={instancesQuery.isFetching}>{instancesContent}</div>
+        {instancesContent}
       </section>
 
-      <ConfirmDialog
-        open={deleteAllConfirmOpen}
-        onOpenChange={setDeleteAllConfirmOpen}
-        title={t('Delete stale instances')}
-        desc={t(
-          'Delete {{count}} stale instance records? Online instances will not be deleted.',
-          { count: staleInstances.length }
-        )}
-        destructive
-        isLoading={deleteStaleInstancesMutation.isPending}
-        confirmText={
-          deleteStaleInstancesMutation.isPending
-            ? t('Deleting...')
-            : t('Delete')
-        }
-        handleConfirm={() => deleteStaleInstancesMutation.mutate()}
-      />
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteAllConfirmOpen}
+          onOpenChange={setDeleteAllConfirmOpen}
+          title={t('Delete stale instances')}
+          desc={t(
+            'Delete {{count}} stale instance records? Online instances will not be deleted.',
+            { count: staleInstances.length }
+          )}
+          destructive
+          isLoading={deleteStaleInstancesMutation.isPending}
+          confirmText={
+            deleteStaleInstancesMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => deleteStaleInstancesMutation.mutate()}
+        />
+      )}
 
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
-        }}
-        title={t('Delete stale instance')}
-        desc={
-          deleteTarget
-            ? t(
-                'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
-                { name: getNodeName(deleteTarget) }
-              )
-            : ''
-        }
-        destructive
-        isLoading={deleteStaleInstanceMutation.isPending}
-        confirmText={
-          deleteStaleInstanceMutation.isPending ? t('Deleting...') : t('Delete')
-        }
-        handleConfirm={() => {
-          if (!deleteTarget) return
-          deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
-        }}
-      />
+      {canWrite && (
+        <ConfirmDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null)
+          }}
+          title={t('Delete stale instance')}
+          desc={
+            deleteTarget
+              ? t(
+                  'Delete stale instance "{{name}}"? If it has reported again, it will not be deleted.',
+                  { name: getNodeName(deleteTarget) }
+                )
+              : ''
+          }
+          destructive
+          isLoading={deleteStaleInstanceMutation.isPending}
+          confirmText={
+            deleteStaleInstanceMutation.isPending
+              ? t('Deleting...')
+              : t('Delete')
+          }
+          handleConfirm={() => {
+            if (!deleteTarget) return
+            deleteStaleInstanceMutation.mutate(deleteTarget.node_name)
+          }}
+        />
+      )}
+      {isRoot && (
+        <NodeUpdateDialog
+          open={updateDialogOpen}
+          onOpenChange={setUpdateDialogOpen}
+          onTriggered={() => {
+            void invalidateInstances()
+          }}
+        />
+      )}
     </>
   )
 }

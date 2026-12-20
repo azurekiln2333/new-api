@@ -110,6 +110,7 @@ func TestChannelTestOpenAIChatCompatibility(t *testing.T) {
 		{name: "GPT6 luna", model: "gpt-6-luna", upstream: "gpt-6-luna", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT6.1 sol", model: "gpt-6.1-sol", upstream: "gpt-6.1-sol", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT6.1 terra", model: "gpt-6.1-terra", upstream: "gpt-6.1-terra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
+		{name: "GPT6.2 astra", model: "gpt-6.2-astra", upstream: "gpt-6.2-astra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "alias maps to GPT6", model: "customer-model", upstream: "gpt-6-astra", channelType: constant.ChannelTypeOpenAI, wantLimit: "max_completion_tokens"},
 		{name: "GPT5 alias maps to Qwen", model: "gpt-5.6-luna", upstream: "qwen-turbo", channelType: constant.ChannelTypeAli, wantLimit: "max_tokens"},
 		{name: "GPT5 stream", model: "gpt-5.6-luna", upstream: "gpt-5.6-luna", channelType: constant.ChannelTypeOpenAI, stream: true, wantLimit: "max_completion_tokens"},
@@ -173,6 +174,7 @@ func TestOpenAIChatSamplingCompatibility(t *testing.T) {
 		{name: "GPT6.1 sol drops sampling", model: "gpt-6.1-sol", wantRole: "developer", wantParams: `{}`},
 		{name: "GPT6.1 terra default drops sampling", model: "gpt-6.1-terra", wantRole: "developer", wantParams: `{}`},
 		{name: "GPT6.1 terra none keeps sampling", model: "gpt-6.1-terra", effort: "none", wantEffort: "none", wantRole: "developer", wantParams: sampling},
+		{name: "GPT6.2 sol drops sampling", model: "gpt-6.2-sol", wantRole: "developer", wantParams: `{}`},
 		{name: "none effort suffix", model: "gpt-5.2-none", wantModel: "gpt-5.2", wantEffort: "none", wantRole: "developer", wantParams: sampling},
 		{name: "modifier overrides explicit effort", model: "gpt-5.2@thinking:off", effort: "high", wantModel: "gpt-5.2", wantEffort: "none", wantRole: "developer", wantParams: sampling},
 		{name: "mapped modifier wins", model: "customer-model@thinking:off", mapping: map[string]string{"customer-model": "gpt-5.2@effort:high"}, wantModel: "gpt-5.2", wantEffort: "high", wantRole: "developer", wantParams: `{}`},
@@ -987,7 +989,7 @@ func TestChannelDiagnosticUpstreamErrorPolicySaveReloadReset(t *testing.T) {
 				helper.SetEventStreamHeaders(c)
 				require.NoError(t, helper.PingData(c))
 				committedHeaders := w.Result().Header.Clone()
-				writeRelayStreamError(c, format, apiErr)
+				helper.StreamErrorData(c, format, apiErr)
 				snapshot, recorded := common.GetContextKeyType[service.GatewayErrorResponse](c, constant.ContextKeyGatewayErrorResponse)
 				require.True(t, recorded)
 				assert.Equal(t, projected.ToOpenAIError().Message, snapshot.Message, "the saved policy is the exact delivered snapshot")
@@ -1153,8 +1155,10 @@ func TestChannelDiagnosticResponseDetails(t *testing.T) {
 				endpoint = "openai-response"
 			}
 			if tc.local {
-				setting = `{"supported_endpoints":["responses"]}`
-				endpoint = "gemini"
+				// Compaction is a Responses-only operation, so a channel that
+				// declares only chat/messages still refuses it locally.
+				setting = `{"supported_endpoints":["chat","messages"]}`
+				endpoint = "openai-response-compact"
 			}
 			mapping := "{}"
 			if tc.mapped != 0 {
@@ -1794,11 +1798,11 @@ func TestChannelDiagnosticEndpointPolicy(t *testing.T) {
 		{name: "manual auto", setting: `{"supported_endpoints":["responses"]}`, wantPath: "/v1/responses"},
 		{name: "scheduled auto", setting: `{"supported_endpoints":["responses"]}`, scheduled: true, wantPath: "/v1/responses"},
 		{name: "no declaration retains chat", setting: `{}`, wantPath: "/v1/chat/completions"},
-		{name: "both follow global preference", setting: `{"supported_endpoints":["chat","responses"]}`, preferResponses: true, wantPath: "/v1/responses"},
+		{name: "both follow declared native chat", setting: `{"supported_endpoints":["chat","responses"]}`, preferResponses: true, wantPath: "/v1/chat/completions"},
 		{name: "chat only overrides global preference", setting: `{"supported_endpoints":["chat"]}`, preferResponses: true, wantPath: "/v1/chat/completions"},
-		{name: "explicit Responses cannot fall back to chat", setting: `{"supported_endpoints":["chat"]}`, endpoint: "openai-response"},
-		{name: "explicit Gemini cannot upgrade to Responses", setting: `{"supported_endpoints":["responses"]}`, endpoint: "gemini"},
-		{name: "automatic conversion conflicts with global passthrough", setting: `{"supported_endpoints":["responses"]}`, passthrough: true},
+		{name: "explicit Responses converts to declared chat", setting: `{"supported_endpoints":["chat"]}`, endpoint: "openai-response", wantPath: "/v1/chat/completions"},
+		{name: "explicit Gemini converts to declared Responses", setting: `{"supported_endpoints":["responses"]}`, endpoint: "gemini", wantPath: "/v1/responses"},
+		{name: "automatic conversion converts despite global passthrough", setting: `{"supported_endpoints":["responses"]}`, passthrough: true, wantPath: "/v1/responses"},
 		{name: "invalid per-channel passthrough combination", setting: `{"supported_endpoints":["responses"],"pass_through_body_enabled":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2042,9 +2046,10 @@ func TestChannelDiagnosticReadmissionUsesCurrentCapAndPolicy(t *testing.T) {
 			queries := model.DB.Callback().Query()
 			var reloads atomic.Int32
 			require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-				// Participant policy reads run inside a transaction before admission.
-				// Only the post-grant reload uses the ordinary pool and lease context.
-				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.ConnPool == model.DB.Statement.ConnPool && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && reloads.Add(1) == 1 {
+				// Participant policy reads carry an allocation projection mark and run
+				// inside a transaction on MySQL/PostgreSQL, and in autocommit on
+				// SQLite. Only the post-grant reload is an unmarked plain pool read.
+				if _, ok := tx.Statement.Dest.(*model.Channel); ok && tx.Statement.ConnPool == model.DB.Statement.ConnPool && tx.Statement.Context.Value(diagnosticRequest{}) != nil && tx.Statement.Context != ctx && !model.BatchedChannelKeyEntries(tx.Statement.Context) && reloads.Add(1) == 1 {
 					select {
 					case reads <- tx.Statement.Context:
 					case <-tx.Statement.Context.Done():

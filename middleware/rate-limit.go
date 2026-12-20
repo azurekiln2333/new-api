@@ -63,7 +63,19 @@ end
 return {1, count, ttl}
 `
 
+// statusClientClosedRequest is the nginx convention for a request the client
+// abandoned before the server responded. It is never seen by the client and
+// only keeps access logs from counting the abort as a server error.
+const statusClientClosedRequest = 499
+
 var inMemoryRateLimiter common.InMemoryRateLimiter
+
+// requestCanceledByClient reports whether a Redis rate limit failure was caused
+// by the client closing its request. A deadline or any other Redis failure is
+// still a server error, so the limiter keeps failing closed for those.
+func requestCanceledByClient(c *gin.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
+}
 
 var defNext = func(c *gin.Context) {
 	c.Next()
@@ -150,7 +162,7 @@ func rateLimitBypassRole(c *gin.Context) bool {
 		return false
 	}
 	role := c.GetInt("role")
-	if !common.IsValidateRole(role) || role < common.RoleAdminUser {
+	if !common.IsAdminRole(role) {
 		return false
 	}
 	return true
@@ -164,6 +176,10 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 		duration,
 	)
 	if err != nil {
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
 		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", mark, err))
 		c.Status(http.StatusInternalServerError)
 		c.Abort()
@@ -340,7 +356,7 @@ func peekConsoleSubject(c *gin.Context) (role int, ok bool) {
 }
 
 func isAdminOrRootRole(role int) bool {
-	return common.IsValidateRole(role) && role >= common.RoleAdminUser
+	return common.IsAdminRole(role)
 }
 
 // preAuthRateLimit runs an IP-keyed bucket mounted before authentication.
@@ -507,6 +523,35 @@ func CriticalRateLimitFor(scope CriticalRateLimitScope) gin.HandlerFunc {
 	return defNext
 }
 
+// InvitationValidationRateLimit secures the anonymous read-only invitation
+// probe. It deliberately uses its own window instead of
+// CriticalScopeRegistration: validating a code while filling the form must
+// never spend the single submit allowance that /api/user/register shares. The
+// limit is generous enough for a person correcting a typo and bounded enough
+// that the endpoint cannot be used to load the database at will. Turning off
+// the critical limiter leaves the probe unmetered like the other anonymous
+// account routes.
+const (
+	invitationValidationRateLimitMark = "IV"
+	invitationValidationMaxRequests   = 30
+	invitationValidationDuration      = 60
+)
+
+func InvitationValidationRateLimit() gin.HandlerFunc {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	limit := rateLimitFactory(invitationValidationMaxRequests, invitationValidationDuration, invitationValidationRateLimitMark)
+	return func(c *gin.Context) {
+		if rateLimitBypassRole(c) {
+			c.Next()
+			return
+		}
+		limit(c)
+	}
+}
+
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	if !common.CriticalRateLimitEnable {
 		return defNext
@@ -571,6 +616,10 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key string) {
 	allowed, _, ttlSeconds, err := redisFixedWindowTake(c.Request.Context(), key, maxRequestNum, duration)
 	if err != nil {
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
 		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (key=%s): %v", key, err))
 		c.Status(http.StatusInternalServerError)
 		c.Abort()

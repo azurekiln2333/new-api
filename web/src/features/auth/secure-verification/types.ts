@@ -46,6 +46,7 @@ export type SecurityProofScope =
   | 'admin.user.update'
   | 'admin.user.delete'
   | 'admin.user.manage'
+  | 'admin.user.role'
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
@@ -53,12 +54,14 @@ export type SecurityProofScope =
   | 'audit.clear'
   | 'audit.export'
   | 'audit.retention'
+  | 'audit.segment.start'
   | 'admin.account.manage'
   | 'cpa.settings.update'
   | 'cpa.connection.test'
   | 'instance_dns.update'
   | 'instance_dns.test'
   | 'instance_dns.rotation'
+  | 'instance_update.trigger'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
@@ -76,7 +79,9 @@ export type VerificationOperation =
           | 'export'
           | 'import-credentials'
           | 'export-credentials'
+          | 'rotate-registration-token'
         ids: number[]
+        expected_revision?: string
       }
     }
   | {
@@ -94,6 +99,10 @@ export type VerificationOperation =
         | 'instance_dns.test'
         | 'instance_dns.rotation'
       context: { digest: string }
+    }
+  | {
+      scope: 'instance_update.trigger'
+      context: { mode: 'rolling' | 'parallel'; nodes: string[] }
     }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
@@ -114,6 +123,7 @@ export type VerificationOperation =
       scope: 'admin.user.manage'
       context: { user_id: number; action: AdminUserManageAction }
     }
+  | { scope: 'admin.user.role'; context: { user_id: number; role: number } }
   | {
       scope: 'admin.user.binding.clear'
       context:
@@ -137,6 +147,7 @@ export type VerificationOperation =
   | { scope: 'audit.clear'; context?: Record<string, never> }
   | { scope: 'audit.export'; context?: Record<string, never> }
   | { scope: 'audit.retention'; context: { retention_days: number } }
+  | { scope: 'audit.segment.start'; context: { generation: number } }
   | {
       scope: Exclude<
         SecurityProofScope,
@@ -151,6 +162,7 @@ export type VerificationOperation =
         | 'audit.clear'
         | 'audit.export'
         | 'audit.retention'
+        | 'audit.segment.start'
         | `admin.user.${string}`
         | 'admin.account.manage'
         | 'cpa.settings.update'
@@ -158,6 +170,7 @@ export type VerificationOperation =
         | 'instance_dns.update'
         | 'instance_dns.test'
         | 'instance_dns.rotation'
+        | 'instance_update.trigger'
       >
       context?: Record<string, never>
     }

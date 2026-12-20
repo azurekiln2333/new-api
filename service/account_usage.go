@@ -36,6 +36,7 @@ type AccountCodexRateLimit struct {
 }
 
 type AccountUsageSnapshot struct {
+	QuotaBuckets []AccountQuotaBucket   `json:"quota_buckets,omitempty"`
 	FiveHour     *AccountUsageWindow    `json:"five_hour,omitempty"`
 	SevenDay     *AccountUsageWindow    `json:"seven_day,omitempty"`
 	SevenDayOpus *AccountUsageWindow    `json:"seven_day_opus,omitempty"`
@@ -43,6 +44,23 @@ type AccountUsageSnapshot struct {
 	ErrorClass   string                 `json:"error_class,omitempty"`
 	Message      string                 `json:"message,omitempty"`
 	FetchedAt    int64                  `json:"fetched_at"`
+}
+
+// AccountQuotaBucket is display-only native quota, never gateway billing. A
+// missing quantity is unknown; pointer zero is a measured zero. Units never mix.
+type AccountQuotaBucket struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"`
+	Label       string   `json:"label"`
+	Unit        string   `json:"unit"`
+	State       string   `json:"state"`
+	Total       *float64 `json:"total,omitempty"`
+	Used        *float64 `json:"used,omitempty"`
+	Remaining   *float64 `json:"remaining,omitempty"`
+	Frozen      *float64 `json:"frozen,omitempty"`
+	Utilization *float64 `json:"utilization,omitempty"`
+	ResetAt     *int64   `json:"reset_at,omitempty"`
+	ExpiresAt   *int64   `json:"expires_at,omitempty"`
 }
 
 var ErrAccountUsageResponse = errors.New("Invalid account usage response")
@@ -132,6 +150,9 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	account, err := model.GetAccount(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if account.Platform == "cnb" {
+		return RefreshCNBAccountQuota(ctx, account)
 	}
 	credentials, err := account.OpenCredentials()
 	if err != nil {
@@ -281,7 +302,7 @@ func (fetcher AccountUsageFetcher) fetch(ctx context.Context, account *model.Acc
 }
 
 func accountHasPendingProxy(account *model.Account) bool {
-	if account.ImportData == "" {
+	if account == nil || account.ProxyId != nil || model.AccountProxyUnbound(account) || account.ImportData == "" {
 		return false
 	}
 	raw, err := account.OpenImportData()

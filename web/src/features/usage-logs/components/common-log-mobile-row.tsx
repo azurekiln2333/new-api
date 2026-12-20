@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatNumber, formatUseTime } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole, ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -40,13 +40,14 @@ import {
   parseLogOther,
   renderLogContent,
 } from '../lib/format'
-import { countObservedHits } from '../lib/request-content'
+import { summarizeLogAudit } from '../lib/request-content'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
 import { CommonLogMobileCard } from './common-log-mobile-card'
+import { RequestPluginLogMarker } from './request-plugin-record'
 import { StreamTpsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -115,10 +116,12 @@ export function CommonLogMobileRow<TData>(props: {
   // any payload a regular user can receive. Gating on the role keeps the badge
   // off even if such a payload were ever delivered.
   const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
-  const observedHits =
-    role >= ROLE.ADMIN
-      ? countObservedHits(other?.admin_info?.request_plugins ?? [])
-      : 0
+  const adminInfo = isAdminRole(role) ? other?.admin_info : undefined
+  const auditSummary = displayable ? summarizeLogAudit(adminInfo) : null
+  const showAuditMarker =
+    displayable &&
+    isAdminRole(role) &&
+    (auditSummary != null || Boolean(other?.request_plugins?.length))
 
   // Operation logs carry rendered content instead of model/token metrics.
   const contentPreview = displayable
@@ -184,15 +187,6 @@ export function CommonLogMobileRow<TData>(props: {
             </span>
           )}
           {!showModel && <span className='min-w-0 flex-1' />}
-          {observedHits > 0 && (
-            <StatusBadge
-              label={t('Suspect hit')}
-              variant='warning'
-              size='sm'
-              copyable={false}
-              className='shrink-0'
-            />
-          )}
           {showCost && (
             <span className='text-foreground shrink-0 text-xs font-medium tabular-nums'>
               {formatLogQuota(log.quota)}
@@ -304,6 +298,14 @@ export function CommonLogMobileRow<TData>(props: {
           />
         </div>
       </div>
+      {showAuditMarker && (
+        <div className='min-w-0 px-3 pb-1.5'>
+          <RequestPluginLogMarker
+            items={other?.request_plugins}
+            adminInfo={adminInfo}
+          />
+        </div>
+      )}
       {expanded && (
         <div
           className='border-border/40 max-h-40 overflow-y-auto border-t px-3 pt-2 pb-2.5'
