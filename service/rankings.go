@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/go-redis/redis/v8"
 )
 
 const (
@@ -127,9 +129,13 @@ type rankingPeriodConfig struct {
 	location    *time.Location
 }
 
+// rankingCacheItem is one snapshot held by this node. ExpiresAt is the logical
+// refresh boundary: past it the entry is stale but still serveable, while the
+// data stays resident until Redis' retention bound drops it. The same item
+// travels through Redis, so its JSON fields are the cross-node wire format.
 type rankingCacheItem struct {
-	expiresAt time.Time
-	data      *RankingsResponse
+	ExpiresAt int64             `json:"expires_at"`
+	Data      *RankingsResponse `json:"data"`
 }
 
 type rankingModelMeta struct {
@@ -158,6 +164,108 @@ var (
 	rankingRefreshMu     sync.Mutex
 	rankingRefreshFlight = map[string]*rankingRefresh{}
 )
+
+// rankingRedisKeyPrefix namespaces the shared snapshot and lock keys. The
+// logical expiry travels inside the payload so a snapshot Redis returns without
+// waiting on Redis' own eviction.
+const rankingRedisKeyPrefix = "new-api:rankings"
+
+// rankingRedisLockReleaseScript only deletes the lock this node owns, so a
+// lease that expired and was retaken by another node is never released by us.
+const rankingRedisLockReleaseScript = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0`
+
+// rankingRedisEnabled reports whether snapshots can be shared across nodes.
+// common.RDB is populated only when Redis is configured; a test that installs
+// its own client therefore does not have to toggle the global switch.
+func rankingRedisEnabled() bool {
+	return common.RDB != nil
+}
+
+// rankingRedisClient returns the shared client for one operation. Callers keep
+// the pointer locally so a concurrent shutdown that clears common.RDB cannot
+// turn a checked client into a nil dereference mid-command.
+func rankingRedisClient() *redis.Client {
+	return common.RDB
+}
+
+func rankingRedisCacheKey(cacheKey string) string {
+	return rankingRedisKeyPrefix + ":snapshot:" + cacheKey
+}
+
+func rankingRedisLockKey(cacheKey string) string {
+	return rankingRedisKeyPrefix + ":lock:" + cacheKey
+}
+
+// loadRankingSnapshotFromRedis reads and revives a cross-node snapshot. A
+// missing key, a disabled Redis, or an undecodable payload all report absence so
+// the caller rebuilds instead of failing the page.
+func loadRankingSnapshotFromRedis(ctx context.Context, cacheKey string) (rankingCacheItem, bool) {
+	client := rankingRedisClient()
+	if client == nil {
+		return rankingCacheItem{}, false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	raw, err := client.Get(readCtx, rankingRedisCacheKey(cacheKey)).Bytes()
+	if err != nil {
+		return rankingCacheItem{}, false
+	}
+	var item rankingCacheItem
+	if common.Unmarshal(raw, &item) != nil || item.Data == nil || item.ExpiresAt <= 0 {
+		return rankingCacheItem{}, false
+	}
+	return item, true
+}
+
+// storeRankingSnapshotInRedis publishes one snapshot for every node. The
+// retention window is longer than the logical refresh window so another node
+// can serve a stale copy while this node rebuilds. Failures are not propagated:
+// Redis is an accelerator, never a dependency of the rankings page.
+func storeRankingSnapshotInRedis(cacheKey string, item rankingCacheItem) {
+	client := rankingRedisClient()
+	if client == nil {
+		return
+	}
+	payload, err := common.Marshal(item)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = client.Set(ctx, rankingRedisCacheKey(cacheKey), payload, rankingRedisRetention).Err()
+}
+
+// acquireRankingRefreshLock lets exactly one node run a period's prewarm. The
+// lease is short and self-expiring (no untimed drain barrier), so a node that
+// dies mid-build never blocks the other nodes. A held lease and an unavailable
+// Redis are different outcomes: the caller skips the rebuild only when another
+// node owns the lease, and keeps working locally when Redis errored.
+func acquireRankingRefreshLock(cacheKey string) (release func(), ok bool, err error) {
+	client := rankingRedisClient()
+	if client == nil {
+		return nil, false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	owner := common.GetRandomString(16)
+	key := rankingRedisLockKey(cacheKey)
+	acquired, err := client.SetNX(ctx, key, owner, rankingPrewarmLockTTL).Result()
+	if err != nil {
+		return nil, false, err
+	}
+	if !acquired {
+		return nil, false, nil
+	}
+	return func() {
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), time.Second)
+		defer releaseCancel()
+		_ = client.Eval(releaseCtx, rankingRedisLockReleaseScript, []string{key}, owner).Err()
+	}, true, nil
+}
 
 type rankingRefresh struct {
 	done chan struct{}
@@ -191,7 +299,11 @@ func rankingRefreshKey(ctx context.Context, config rankingPeriodConfig, now time
 // shared rebuild for concurrent visitors and the cache itself. When
 // skipEmptyCache is true (background startup prewarm), an empty snapshot is not
 // cached so a brand-new server shows its first recorded usage immediately.
-func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.Time, skipEmptyCache bool) *rankingRefresh {
+// When useSharedLease is true the rebuild claims the short Redis lease first, so
+// the node that already refreshed the period elsewhere is not duplicated by the
+// other nodes' stale-while-revalidate. A held lease skips the work; a Redis
+// error falls back to a local rebuild.
+func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.Time, skipEmptyCache bool, useSharedLease bool) *rankingRefresh {
 	rankingRefreshMu.Lock()
 	if flight, running := rankingRefreshFlight[cacheKey]; running {
 		rankingRefreshMu.Unlock()
@@ -210,6 +322,15 @@ func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.T
 			rankingRefreshMu.Unlock()
 			close(flight.done)
 		}()
+		if useSharedLease {
+			release, locked, lockErr := acquireRankingRefreshLock(cacheKey)
+			if lockErr == nil && rankingRedisClient() != nil && !locked {
+				return
+			}
+			if release != nil {
+				defer release()
+			}
+		}
 		refreshCtx, cancel := context.WithTimeout(context.Background(), rankingRefreshTimeout)
 		defer cancel()
 		data, err := rankingSnapshotBuilder(refreshCtx, config, now)
@@ -223,55 +344,86 @@ func startRankingRefresh(config rankingPeriodConfig, cacheKey string, now time.T
 	return flight
 }
 
-// publishRankingSnapshot stores one finished snapshot in memory.
+// publishRankingSnapshot stores one finished snapshot in this node's memory and
+// in the shared Redis cache, so the other nodes serve it immediately.
 func publishRankingSnapshot(cacheKey string, data *RankingsResponse) {
+	item := rankingCacheItem{ExpiresAt: time.Now().Add(rankingCacheTTL).Unix(), Data: data}
 	rankingCacheMu.Lock()
-	rankingCache[cacheKey] = rankingCacheItem{expiresAt: time.Now().Add(rankingCacheTTL), data: data}
+	rankingCache[cacheKey] = item
 	rankingCacheMu.Unlock()
+	storeRankingSnapshotInRedis(cacheKey, item)
 }
 
 // rankingSnapshotBuilder is the data loader behind one snapshot. Tests replace
 // it to control latency without a database; production reads the model.
 var rankingSnapshotBuilder = buildRankingsSnapshot
 
-// The default period is refreshed ahead of demand. It is a cache warmer, not
-// a database poller: one tick refreshes at most that single period, and a
-// still-fresh snapshot skips the rebuild entirely.
+// rankingPrewarmPeriods lists every period the page can request, in the order
+// the prewarm walks them. They are the canonical ids, so each warm entry is
+// addressable by every alias the request layer accepts.
+var rankingPrewarmPeriods = []string{
+	"calendar_today",
+	"calendar_week",
+	"calendar_month",
+	"calendar_year",
+	"rolling_24h",
+	"rolling_7d",
+	"rolling_30d",
+	"rolling_365d",
+	"all",
+}
+
+// The prewarm is a cache warmer, not a database poller: it never runs on the
+// request path, it walks periods one at a time on a short-lived lease held by a
+// single node, and a snapshot that is still fresh skips the rebuild entirely.
 const (
-	rankingPrewarmPeriod   = "rolling_7d"
-	rankingPrewarmInterval = 4 * time.Minute
+	rankingPrewarmInterval = 5 * time.Minute
 	rankingPrewarmLead     = 90 * time.Second
 	rankingPrewarmDelay    = time.Second
+	rankingPrewarmLockTTL  = 3 * time.Minute
+	// rankingRedisRetention keeps a shared snapshot readable for cross-node
+	// stale-while-revalidate long after its 5 minute logical refresh point.
+	rankingRedisRetention = 2 * time.Hour
 )
 
 var rankingPrewarmOnce sync.Once
 
-// StartRankingsPrewarm warms the default rolling_7d snapshot shortly after
-// startup when historical data already exists, and then keeps an already-warm
-// snapshot fresh on one low-frequency tick without pre-populating an unread
-// cache on a brand-new server. Failures leave the previous snapshot in place.
+// StartRankingsPrewarm warms all ranking periods shortly after startup and then
+// keeps them fresh every 5 minutes. Each tick claims a short Redis lease, so in
+// a multi-node deployment one node rebuilds while the others keep serving the
+// shared snapshot. Without Redis each node warms its own memory cache.
 func StartRankingsPrewarm() {
 	rankingPrewarmOnce.Do(func() {
 		go func() {
 			timer := time.NewTimer(rankingPrewarmDelay)
 			defer timer.Stop()
 			<-timer.C
-			prewarmRankingsSnapshot(false)
+			prewarmRankingsSnapshots()
 
 			ticker := time.NewTicker(rankingPrewarmInterval)
 			defer ticker.Stop()
 			for range ticker.C {
-				prewarmRankingsSnapshot(true)
+				prewarmRankingsSnapshots()
 			}
 		}()
 	})
 }
 
-func prewarmRankingsSnapshot(onlyIfCached bool) {
+// prewarmRankingsSnapshots refreshes every canonical period serially. A fresh
+// snapshot is skipped, but a missing one is always built: skipping unseen keys
+// would leave a restart or a midnight rollover on a new calendar key cold until
+// someone opened the page.
+func prewarmRankingsSnapshots() {
 	if model.DB == nil {
 		return
 	}
-	config, err := rankingConfig(rankingPrewarmPeriod)
+	for _, period := range rankingPrewarmPeriods {
+		prewarmRankingsSnapshot(period)
+	}
+}
+
+func prewarmRankingsSnapshot(period string) {
+	config, err := rankingConfig(period)
 	if err != nil {
 		return
 	}
@@ -282,16 +434,25 @@ func prewarmRankingsSnapshot(onlyIfCached bool) {
 	if err != nil {
 		return
 	}
-	rankingCacheMu.Lock()
-	item, cached := rankingCache[cacheKey]
-	rankingCacheMu.Unlock()
-	if onlyIfCached && !cached {
+
+	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, 0)
+	if cached && item.ExpiresAt-now.Unix() > int64(rankingPrewarmLead/time.Second) {
 		return
 	}
-	if cached && item.expiresAt.Sub(now) > rankingPrewarmLead {
+
+	// A shared lease keeps the rebuild on one node; a node without Redis falls
+	// back to its own memory flight below. A lease miss is not an error: the
+	// holder of that lease is already refreshing this period. A Redis error is a
+	// different case: this node still rebuilds so a Redis blip cannot freeze the
+	// prewarm everywhere.
+	release, locked, lockErr := acquireRankingRefreshLock(cacheKey)
+	if lockErr == nil && rankingRedisClient() != nil && !locked {
 		return
 	}
-	flight := startRankingRefresh(config, cacheKey, now, true)
+	if release != nil {
+		defer release()
+	}
+	flight := startRankingRefresh(config, cacheKey, now, true, false)
 	select {
 	case <-flight.done:
 	case <-ctx.Done():
@@ -313,17 +474,17 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 		return nil, err
 	}
 
-	rankingCacheMu.Lock()
-	item, cached := rankingCache[cacheKey]
-	rankingCacheMu.Unlock()
+	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, 0)
 	if cached {
-		if now.Before(item.expiresAt) {
-			return item.data, nil
+		if now.Unix() < item.ExpiresAt {
+			return item.Data, nil
 		}
 		// Stale-while-revalidate: return the previous snapshot immediately and
 		// rebuild it in the background, so a TTL boundary never blocks the page.
-		startRankingRefresh(config, cacheKey, now, false)
-		return item.data, nil
+		// The rebuild takes the shared lease first, so four nodes that all hold the
+		// expired snapshot do not each run the same full-table aggregation.
+		startRankingRefresh(config, cacheKey, now, false, true)
+		return item.Data, nil
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -331,14 +492,45 @@ func GetRankingsSnapshot(ctx context.Context, period string) (*RankingsResponse,
 	}
 
 	// Concurrent cold callers share one detached build so one cancelled
-	// browser request cannot abort the rebuild for other waiting visitors.
-	flight := startRankingRefresh(config, cacheKey, now, false)
+	// browser request cannot abort the rebuild for other waiting visitors. A
+	// cold node builds locally instead of waiting on a lease: the first visitor
+	// must never be served an error while another node happens to be rebuilding.
+	flight := startRankingRefresh(config, cacheKey, now, false, false)
 	select {
 	case <-flight.done:
 		return flight.data, flight.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// cachedRankingSnapshot resolves one snapshot, preferring this node's memory so
+// a warm node never waits on Redis. A local entry is only served without a
+// round trip while it is fresher than freshFor; once it is stale or nearing
+// expiry the shared cache is consulted, because another node may have rebuilt
+// the period already. Any newer shared snapshot replaces the local one, so a
+// node that did not run the rebuild still switches to fresh data without SQL.
+// A local entry that is merely stale is returned when Redis has nothing newer,
+// and the caller then rebuilds it in the background.
+func cachedRankingSnapshot(ctx context.Context, cacheKey string, now time.Time, freshFor time.Duration) (rankingCacheItem, bool) {
+	rankingCacheMu.Lock()
+	local, hasLocal := rankingCache[cacheKey]
+	rankingCacheMu.Unlock()
+	if hasLocal && local.ExpiresAt-now.Unix() > int64(freshFor/time.Second) {
+		return local, true
+	}
+
+	shared, hasShared := loadRankingSnapshotFromRedis(ctx, cacheKey)
+	if hasShared && (!hasLocal || shared.ExpiresAt > local.ExpiresAt) {
+		rankingCacheMu.Lock()
+		rankingCache[cacheKey] = shared
+		rankingCacheMu.Unlock()
+		return shared, true
+	}
+	if hasLocal {
+		return local, true
+	}
+	return rankingCacheItem{}, false
 }
 
 // RankingTimeRange is the resolved [start, end] window for a ranking period.
