@@ -50,7 +50,10 @@ import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel
 import type { Channel } from '@/features/channels/types'
 import { Models } from '@/features/models'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
-import { modelChannelPriorityQueryKeys } from '@/features/models/lib/query-keys'
+import {
+  modelChannelPriorityQueryKeys,
+  modelKeyRouteQueryKeys,
+} from '@/features/models/lib/query-keys'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityModel,
@@ -923,6 +926,14 @@ function renderModelsPage(
         }
       }
       const request = body as ModelKeyRouteSave
+      // Order and priorities arrive in one request, so the mock applies both
+      // before it answers: the saved snapshot already carries the new tiers.
+      const priorities = new Map(
+        (request.priority_changes ?? []).map((change) => [
+          change.entry_id,
+          change.priority,
+        ])
+      )
       serverOrder = {
         ...serverOrder,
         model: options.routedModel ?? request.model,
@@ -933,7 +944,13 @@ function renderModelsPage(
         items: request.entry_ids.map((id) => {
           const item = serverOrder.items.find((entry) => entry.entry_id === id)
           if (!item) throw new Error('Unexpected Key ID')
-          return item
+          if (!priorities.has(id)) return item
+          const priority = priorities.get(id) as number
+          return {
+            ...item,
+            priority_override: priority,
+            effective_priority: priority,
+          }
         }),
       }
       return { data: { success: true, data: serverOrder } }
@@ -2058,6 +2075,11 @@ test.each(['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'])(
           group: 'default',
           revision: 'alpha-default-v1',
           entry_ids: ['9007199254740995', '9007199254740993'],
+          priority_changes: [
+            name === 'Backup'
+              ? { entry_id: '9007199254740995', priority: 10 }
+              : { entry_id: '9007199254740993', priority: -10 },
+          ],
         },
         expect.anything()
       )
@@ -2090,6 +2112,7 @@ test('fallback responses preserve the requested model scope', async () => {
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )
@@ -3011,12 +3034,13 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
         group: 'default',
         revision: 'alpha-default-v1-settings',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: -10 }],
       },
       expect.anything()
     )
   )
   await waitFor(() =>
-    expect(within(row).getByText('Effective priority: 0')).toBeVisible()
+    expect(within(row).getByText('Effective priority: -10')).toBeVisible()
   )
   expect(within(row).getByText('Effective weight: 0')).toBeVisible()
 
@@ -3230,6 +3254,8 @@ test('dragging a Key into a lower tier saves the order and the matching priority
   // Drop after the lower tier: the dragged Key must outrank nothing and lose.
   fireEvent.pointerMove(list, { pointerId: 1, clientX: 340, clientY: 150 })
   fireEvent.pointerUp(list, { pointerId: 1, clientX: 340, clientY: 150 })
+  // The tier the drop implies travels with the permutation in one save, so the
+  // server never sees an order without its priority or the reverse.
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_key_route/order',
@@ -3238,24 +3264,192 @@ test('dragging a Key into a lower tier saves the order and the matching priority
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: 0 }],
+      },
+      expect.anything()
+    )
+  )
+  expect(
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/settings'
+    )
+  ).toHaveLength(0)
+})
+
+test('dragging a Key between siblings of one tier keeps the tier and sends no priority change', async () => {
+  const user = userEvent.setup()
+  const siblingA: ModelKeyRouteItem = {
+    ...firstKey,
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling A',
+  }
+  const siblingB: ModelKeyRouteItem = {
+    ...firstKey,
+    entry_id: '9007199254740994',
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling B',
+  }
+  const siblingC: ModelKeyRouteItem = {
+    ...secondKey,
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling C',
+  }
+  const { post } = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [siblingA, siblingB, siblingC],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  expect(routeListIDs(list)).toEqual([
+    siblingA.entry_id,
+    siblingB.entry_id,
+    siblingC.entry_id,
+  ])
+  // Pointer drag: drop Sibling A after Sibling B, inside the same 30 tier.
+  class KeyRoutePointerEvent extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: PointerEventInit) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 1
+    }
+  }
+  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+  for (const method of [
+    'setPointerCapture',
+    'releasePointerCapture',
+    'hasPointerCapture',
+  ]) {
+    Object.defineProperty(list, method, {
+      configurable: true,
+      value: () => false,
+    })
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(
+        this
+      )
+      return index < 0
+        ? new DOMRect(0, 0, 1000, 500)
+        : new DOMRect(index * 240, 100, 200, 100)
+    }
+  )
+  const handle = within(list).getByRole('button', {
+    name: 'Reorder Key Sibling A',
+  })
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 100,
+    clientY: 150,
+  })
+  fireEvent.pointerMove(list, { pointerId: 1, clientX: 420, clientY: 150 })
+  fireEvent.pointerUp(list, { pointerId: 1, clientX: 420, clientY: 150 })
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: [siblingB.entry_id, siblingA.entry_id, siblingC.entry_id],
+      },
+      expect.anything()
+    )
+  )
+  // Same tier means a pure permutation: no priority field rides along at all.
+  expect(
+    post.mock.calls
+      .filter(([url]) => url === '/api/channel/model_key_route/order')
+      .every(([, body]) => !('priority_changes' in (body as object)))
+  ).toBe(true)
+  expect(routeListIDs(list)).toEqual([
+    siblingB.entry_id,
+    siblingA.entry_id,
+    siblingC.entry_id,
+  ])
+  expect(within(list).getByText('Sibling A')).toBeVisible()
+  expect(
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/settings'
+    )
+  ).toHaveLength(0)
+})
+
+test('a saved cross-tier drag survives a refetch with its order and tiers intact', async () => {
+  const user = userEvent.setup()
+  const high: ModelKeyRouteItem = {
+    ...firstKey,
+    priority_override: 20,
+    effective_priority: 20,
+    key_name: 'High',
+  }
+  const low: ModelKeyRouteItem = {
+    ...secondKey,
+    priority_override: 10,
+    effective_priority: 10,
+    key_name: 'Low',
+  }
+  const fixture = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [high, low],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  expect(routeListIDs(list)).toEqual([high.entry_id, low.entry_id])
+  fireEvent.keyDown(
+    within(list).getByRole('button', { name: 'Reorder Key Low' }),
+    { key: 'ArrowLeft' }
+  )
+  await waitFor(() =>
+    expect(fixture.post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: [low.entry_id, high.entry_id],
+        // A fresh tier above the previous top, not a fraction.
+        priority_changes: [{ entry_id: low.entry_id, priority: 30 }],
       },
       expect.anything()
     )
   )
   await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/channel/model_key_route/settings',
-      {
-        model: 'model-alpha',
-        group: 'default',
-        revision: 'alpha-default-v2',
-        entry_id: '9007199254740993',
-        priority: 0,
-        weight: null,
-      },
-      expect.anything()
-    )
+    expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
   )
+  // Read the saved route back the way a reload does, then show every Key so
+  // the stored tier each one ended in stays visible.
+  await act(async () => {
+    await fixture.client.invalidateQueries({
+      queryKey: modelKeyRouteQueryKeys.all,
+    })
+  })
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
+  await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
+  expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
+  // Exactly one write carried both halves of the drop.
+  expect(
+    fixture.post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(1)
 })
 
 test('a channel edit refreshes the expanded routing cards without a reload', async () => {
@@ -3780,6 +3974,7 @@ test('All Groups saves and resets strictly serial Key routing without dropping g
         group: '',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )
@@ -4222,6 +4417,7 @@ test('saved channel tiers refresh inherited Keys and the revision used for the n
         group: 'default',
         revision: 'keys-after-priority',
         entry_ids: ['9007199254740993', '9007199254740995'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: 10 }],
       },
       expect.anything()
     )
@@ -6180,6 +6376,7 @@ test('header polling updates occupancy without replacing a pending full route sa
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )

@@ -190,7 +190,6 @@ export function ModelKeyRouteCard(props: {
           showDisabledKeys={props.showDisabledKeys}
           enabled={canEdit}
           save={order.save}
-          setPriority={order.setPriority}
           setPriorityBatch={order.settingsBatch}
           onDraggingChange={order.setDragging}
           onOpenChannel={props.onOpenChannel}
