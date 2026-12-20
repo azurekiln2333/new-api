@@ -43,6 +43,7 @@ func TestChannelStatusRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/settings", authz.ChannelWrite, controller.SaveModelKeyRouteSettings)
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/settings/batch", authz.ChannelWrite, controller.SaveModelKeyRouteSettingsBatch)
 	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/reset", authz.ChannelWrite, controller.ResetModelKeyRouteOrder)
+	assertChannelRoutePermission(t, http.MethodPost, "/model_key_route/apply_global", authz.ChannelWrite, controller.ApplyGlobalModelKeyRoute)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/vllm/status", authz.ChannelRead, controller.GetVLLMChannelStatus)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/sglang/status", authz.ChannelRead, controller.GetSGLangChannelStatus)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/checkin", authz.ChannelRead, controller.GetChannelCheckin)
