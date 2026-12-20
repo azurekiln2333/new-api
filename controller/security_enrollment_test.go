@@ -432,6 +432,51 @@ func decodeSecurityEnrollmentResponse(t *testing.T, response *httptest.ResponseR
 	return body
 }
 
+// assertAuditPayloadExcludesSecrets checks short secrets, such as a six-digit
+// TOTP code, against the business payload fields. Timestamps, random ids and
+// chain hashes are excluded because a short numeric secret legitimately
+// coincides with them; full-length credentials are asserted on the whole row.
+func assertAuditPayloadExcludesSecrets(t *testing.T, audits []model.AuditLog, secrets []string) {
+	t.Helper()
+	type auditPayload struct {
+		Username         string           `json:"username"`
+		Category         string           `json:"category"`
+		Action           string           `json:"action"`
+		TokenRef         string           `json:"token_ref"`
+		AuthMethod       string           `json:"auth_method"`
+		Ip               string           `json:"ip"`
+		UserAgent        string           `json:"user_agent"`
+		Method           string           `json:"method"`
+		Route            string           `json:"route"`
+		Content          string           `json:"content"`
+		Other            model.AuditOther `json:"other"`
+		CredentialMasked string           `json:"credential_masked"`
+		ActorEmail       string           `json:"actor_email"`
+	}
+	payloads := make([]auditPayload, 0, len(audits))
+	for _, audit := range audits {
+		payloads = append(payloads, auditPayload{
+			Username: audit.Username, Category: audit.Category, Action: audit.Action,
+			TokenRef: audit.TokenRef, AuthMethod: audit.AuthMethod, Ip: audit.Ip,
+			UserAgent: audit.UserAgent, Method: audit.Method, Route: audit.Route,
+			Content: audit.Content, Other: audit.Other,
+			CredentialMasked: audit.CredentialMasked, ActorEmail: audit.ActorEmail,
+		})
+	}
+	encoded, err := common.Marshal(payloads)
+	require.NoError(t, err)
+	for _, secret := range secrets {
+		assert.NotContains(t, string(encoded), secret)
+	}
+	for _, audit := range audits {
+		other, err := common.Marshal(audit.Other)
+		require.NoError(t, err)
+		for _, secret := range secrets {
+			assert.NotContains(t, string(other), secret)
+		}
+	}
+}
+
 // A scoped token completes step-up on its own pat:<id> identity. The change it
 // makes logs out every browser session and leaves the token usable.
 func TestSecurityEnrollmentAccessTokenStepUpDisablesTwoFA(t *testing.T) {
@@ -476,9 +521,12 @@ func TestSecurityEnrollmentAccessTokenStepUpDisablesTwoFA(t *testing.T) {
 	require.Len(t, audits, 2)
 	encoded, err := common.Marshal(audits)
 	require.NoError(t, err)
-	for _, secret := range []string{raw, proof.ProofToken, code} {
+	for _, secret := range []string{raw, proof.ProofToken} {
 		assert.NotContains(t, string(encoded), secret)
 	}
+	// A six-digit TOTP can coincide with a millisecond timestamp, random id or
+	// chain hash, so the code is checked against the business payload fields.
+	assertAuditPayloadExcludesSecrets(t, audits, []string{code})
 	for _, audit := range audits {
 		assert.Equal(t, "access_token", audit.AuthMethod)
 		require.NotNil(t, audit.Other.Op)
@@ -1307,9 +1355,10 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 	require.NotEmpty(t, logs)
 	encoded, err := common.Marshal(logs)
 	require.NoError(t, err)
-	for _, secret := range []string{setups[0].Secret, setups[1].Secret, proof, code, setups[1].FlowToken} {
+	for _, secret := range []string{setups[0].Secret, setups[1].Secret, proof, setups[1].FlowToken} {
 		assert.NotContains(t, string(encoded), secret)
 	}
+	assertAuditPayloadExcludesSecrets(t, logs, []string{code})
 }
 
 func TestSecurityEnrollmentSetupAndEnableRollback(t *testing.T) {
