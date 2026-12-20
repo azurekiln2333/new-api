@@ -2446,3 +2446,50 @@ func TestRequestContentCapacityHardLimitBackpressure(t *testing.T) {
 	common.OptionMapRWMutex.Unlock()
 	assert.False(t, requestContentShouldDropForCapacity(1024))
 }
+
+// TestFormatLogOtherJSONSkipsUnnecessaryWork covers the fast paths in the role
+// projection: an empty payload stays empty, a row without a privileged scope
+// keeps its stored text byte for byte, and the projection still strips what it
+// must when a privileged scope is present.
+func TestFormatLogOtherJSONSkipsUnnecessaryWork(t *testing.T) {
+	assert.Equal(t, "", formatLogOtherJSON("", logOtherVisibilityUser))
+	assert.Equal(t, "", formatLogOtherJSON("", logOtherVisibilityAdmin))
+	assert.Equal(t, "", formatLogOtherJSON("", logOtherVisibilityRoot))
+
+	const plain = `{"public_id":9007199254740993,"model_price":0.004}`
+	for _, visibility := range []logOtherVisibility{logOtherVisibilityUser, logOtherVisibilityAdmin, logOtherVisibilityRoot} {
+		assert.Equal(t, plain, formatLogOtherJSON(plain, visibility), "a row without a privileged scope keeps its stored text untouched")
+	}
+
+	const legacyKeys = `{"public_id":9007199254740993,"channel_id":7,"channel_name":"legacy-channel"}`
+	assert.Equal(t, `{"public_id":9007199254740993}`, formatLogOtherJSON(legacyKeys, logOtherVisibilityUser),
+		"the historical private keys are still stripped for a regular user")
+	assert.Equal(t, legacyKeys, formatLogOtherJSON(legacyKeys, logOtherVisibilityAdmin),
+		"the administrator projection keeps the historical channel keys")
+
+	const scoped = `{"public_id":9007199254740993,"admin_info":{"admin_id":9007199254740995},"root_info":{"generation":18446744073709551615}}`
+	assert.NotContains(t, formatLogOtherJSON(scoped, logOtherVisibilityUser), "admin_id")
+	assert.Contains(t, formatLogOtherJSON(scoped, logOtherVisibilityAdmin), "admin_id")
+	assert.NotContains(t, formatLogOtherJSON(scoped, logOtherVisibilityAdmin), "generation")
+	assert.Equal(t, scoped, formatLogOtherJSON(scoped, logOtherVisibilityRoot))
+
+	const rejectOnly = `{"public_id":9007199254740993,"reject_reason":"legacy-value"}`
+	var adminParsed map[string]json.RawMessage
+	adminReject := formatLogOtherJSON(rejectOnly, logOtherVisibilityAdmin)
+	require.NoError(t, common.UnmarshalJsonStr(adminReject, &adminParsed))
+	assert.NotContains(t, adminParsed, "reject_reason", "the legacy key never stays top level")
+	assert.Contains(t, string(adminParsed["admin_info"]), "legacy-value", "it moves into admin_info")
+
+	const malformed = `not-json`
+	assert.Equal(t, "{}", formatLogOtherJSON(malformed, logOtherVisibilityUser))
+	assert.Equal(t, "{}", formatLogOtherJSON(malformed, logOtherVisibilityAdmin))
+	assert.Equal(t, malformed, formatLogOtherJSON(malformed, logOtherVisibilityRoot))
+	assert.Equal(t, "{}", formatLogOtherJSON(`{"public_id":9007199254740993`, logOtherVisibilityUser),
+		"a truncated object is malformed and must not reach a regular user")
+
+	// A key spelled with a unicode escape must not slip past the plain-text
+	// membership checks: the slow path decodes it and still strips the scope.
+	const escapedKey = `{"public_id":9007199254740993,"\u0061dmin_info":{"admin_id":9007199254740995}}`
+	assert.NotContains(t, formatLogOtherJSON(escapedKey, logOtherVisibilityUser), "admin_id")
+	assert.NotContains(t, formatLogOtherJSON(escapedKey, logOtherVisibilityUser), `\u0061`)
+}
