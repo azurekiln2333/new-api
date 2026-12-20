@@ -6252,7 +6252,8 @@ const modelKeyGlobalApplyTranslations = {
     'Apply to global?': 'Áp dụng cho toàn cục?',
     'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.':
       'Ghi đè thứ tự, độ ưu tiên và trọng số của Key cho mọi nhóm của {{model}}. Mỗi nhóm vẫn giữ quyền truy cập riêng; các Key không có trong nhóm này giữ nguyên thiết lập toàn cục ban đầu.',
-    'Failed to load the global Key routing': 'Tải routing Key toàn cục thất bại',
+    'Failed to load the global Key routing':
+      'Tải routing Key toàn cục thất bại',
   },
 }
 
