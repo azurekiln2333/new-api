@@ -9,14 +9,18 @@ import (
 )
 
 var proxyMihomoOptionKeys = []string{
-	"proxy.mihomo_controller_url", "proxy.mihomo_secret", "proxy.mihomo_listen_host", "proxy.mihomo_port_base", proxyMihomoStateKey,
+	"proxy.mihomo_controller_url", "proxy.mihomo_secret", "proxy.mihomo_listen_host", "proxy.mihomo_port_base",
+	ProxyMihomoLocalOptionKey, proxyMihomoLocalSecretKey, proxyMihomoStateKey,
+	ProxyEgressNodeDomainsKey, ProxyEgressClusterSecretKey,
 }
 
 // IsProxyMihomoOption is the cheap namespace guard. Database-equivalent aliases
 // are checked independently at the write boundary using the real key collation.
 func IsProxyMihomoOption(key string) bool {
 	key = strings.ToLower(strings.TrimSpace(key))
-	return strings.HasPrefix(key, "proxy.mihomo_") || strings.HasPrefix(key, "internal.proxy_mihomo.")
+	return strings.HasPrefix(key, "proxy.mihomo_") ||
+		strings.HasPrefix(key, "internal.proxy_mihomo.") ||
+		strings.HasPrefix(key, "internal.proxy_egress.")
 }
 
 func proxyMihomoOptionKeyCollation(tx *gorm.DB) (string, string, error) {

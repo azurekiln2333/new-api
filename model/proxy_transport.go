@@ -45,6 +45,21 @@ func ReadyManagedProxy(ctx context.Context, expected *Proxy) error {
 			current.Status != "active" || current.IsExpired(time.Now().Unix()) || current.Host != settings.ListenHost || current.Port != *node.ListenerPort || current.Protocol != "socks5" {
 			return ErrProxyConflict
 		}
+		if settings.IsLocalController() {
+			// Local mode requires this process's own successful push. A shared row
+			// marked synced by another replica is not proof that this host bound
+			// the listener.
+			password, openErr := current.OpenPassword()
+			if openErr != nil {
+				clear(password)
+				return ErrProxyConflict
+			}
+			hash := LocalListenerCredentialHash(current.Username, string(password))
+			clear(password)
+			if !LocalMihomoNodeReady(node.Id, LocalMihomoEpoch(*settings), hash, current.Port) {
+				return ErrProxyConflict
+			}
+		}
 		return nil
 	})
 }

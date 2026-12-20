@@ -33,9 +33,27 @@ type ProxyMihomoSettings struct {
 	SecretConfigured bool   `json:"secret_configured"`
 	ListenHost       string `json:"listen_host"`
 	PortBase         int    `json:"port_base"`
+	// LocalSecretConfigured reports whether the deployment-wide listener secret
+	// exists without revealing it. The address itself is projected through the
+	// IsLocalController method so settings equality stays address-only.
+	LocalSecretConfigured bool `json:"local_secret_configured"`
 }
 
 func (settings ProxyMihomoSettings) Enabled() bool { return settings.ControllerURL != "" }
+
+// OpenProxyMihomoControllerSecret opens the stored controller secret for the
+// local sync caller. The caller clears the returned bytes after use.
+func OpenProxyMihomoControllerSecret(settings *ProxyMihomoSettings) ([]byte, error) {
+	if settings == nil || settings.Secret == "" {
+		return nil, ErrProxyInvalid
+	}
+	secret, err := common.OpenSecret(settings.Secret, "options/proxy.mihomo_secret")
+	if err != nil || len(secret) == 0 || len(secret) > 8192 {
+		clear(secret)
+		return nil, ErrProxyInvalid
+	}
+	return secret, nil
+}
 
 type ProxyMihomoSettingsInput struct {
 	ControllerURL *string `json:"controller_url"`
@@ -43,6 +61,12 @@ type ProxyMihomoSettingsInput struct {
 	ClearSecret   bool    `json:"clear_secret"`
 	ListenHost    *string `json:"listen_host"`
 	PortBase      *int    `json:"port_base"`
+	// LocalSecret seeds the deployment-wide listener secret for local mode. It is
+	// written once and is never echoed back.
+	LocalSecret *string `json:"local_secret"`
+	// LocalEnabled toggles root-owned proxy.mihomo_local_enabled together with
+	// the settings change, so one proven request owns both.
+	LocalEnabled *bool `json:"local_enabled"`
 }
 
 // One existing Option row serializes allocation, settings and sync ownership.
@@ -140,6 +164,14 @@ func loadProxyMihomoSettings(tx *gorm.DB) (*ProxyMihomoSettings, error) {
 	if err := validateProxyMihomoSettings(*settings); err != nil {
 		return nil, err
 	}
+	applyLocalSettings(settings)
+	if settings.IsLocalController() {
+		stored, readErr := readLocalMihomoSecret(tx)
+		if readErr != nil {
+			return nil, readErr
+		}
+		settings.LocalSecretConfigured = stored != ""
+	}
 	return settings, nil
 }
 
@@ -154,7 +186,7 @@ func validateProxyMihomoSettings(settings ProxyMihomoSettings) error {
 	if err != nil || len(settings.ControllerURL) > 2048 || address.Hostname() == "" || address.User != nil ||
 		address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || address.Opaque != "" ||
 		address.Path != "" && address.Path != "/" || strings.ContainsRune(settings.ControllerURL, '\\') ||
-		strings.ContainsFunc(settings.ControllerURL, unicode.IsControl) || !settings.SecretConfigured {
+		strings.ContainsFunc(settings.ControllerURL, unicode.IsControl) || (!settings.SecretConfigured && !settings.IsLocalController()) {
 		return ErrProxyInvalid
 	}
 	if port := address.Port(); port != "" {
@@ -221,10 +253,38 @@ func UpdateProxyMihomoSettings(ctx context.Context, input ProxyMihomoSettingsInp
 		if err := validateProxyMihomoSettings(*settings); err != nil {
 			return err
 		}
+		applyLocalSettings(settings)
 		if state.Generation == math.MaxInt64 {
 			return ErrProxyStorage
 		}
 		state.Generation++
+		ClearLocalMihomoReady()
+		// Entering local mode requires the root switch; the shared listener secret
+		// is seeded from the mode's own setting rather than the controller secret.
+		if settings.IsLocalController() && input.LocalSecret != nil {
+			if len(*input.LocalSecret) == 0 || len(*input.LocalSecret) > 8192 || strings.ContainsFunc(*input.LocalSecret, unicode.IsControl) {
+				return ErrProxyInvalid
+			}
+			if _, seedErr := LocalMihomoSharedSecretInTx(tx, *input.LocalSecret); seedErr != nil {
+				return seedErr
+			}
+		}
+		if input.LocalEnabled != nil {
+			// The switch is part of the same proven settings write. Turning it on
+			// requires the exact loopback controller; turning it off drops this
+			// process's readiness.
+			if *input.LocalEnabled && !settings.IsLocalController() {
+				return ErrProxyInvalid
+			}
+			value := "false"
+			if *input.LocalEnabled {
+				value = "true"
+			}
+			if tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).
+				Create(&Option{Key: ProxyMihomoLocalOptionKey, Value: value}).Error != nil {
+				return ErrProxyStorage
+			}
+		}
 		for key, value := range map[string]string{
 			"proxy.mihomo_controller_url": settings.ControllerURL, "proxy.mihomo_secret": settings.Secret,
 			"proxy.mihomo_listen_host": settings.ListenHost, "proxy.mihomo_port_base": strconv.Itoa(settings.PortBase),
@@ -312,13 +372,50 @@ func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode,
 			}
 		}
 		if enabled && found != nil {
-			password, err := common.GenerateRandomCharsKey(48)
-			if err != nil {
-				return ErrProxyStorage
+			// Local mode keeps one stable listener identity derived from the shared
+			// sealed envelope; it never rotates the password on enable.
+			var username, password string
+			if settings.IsLocalController() {
+				stored, readErr := readLocalMihomoSecret(tx)
+				if readErr != nil {
+					return readErr
+				}
+				if stored == "" {
+					generated, genErr := common.GenerateRandomCharsKey(48)
+					if genErr != nil {
+						return ErrProxyStorage
+					}
+					stored, readErr = LocalMihomoSharedSecretInTx(tx, generated)
+					clear([]byte(generated))
+					if readErr != nil {
+						return readErr
+					}
+				}
+				secret, openErr := OpenLocalMihomoSharedSecret(stored)
+				if openErr != nil {
+					return openErr
+				}
+				var credErr error
+				username, password, credErr = LocalListenerCredentials(node.Id, string(secret))
+				clear(secret)
+				if credErr != nil {
+					return credErr
+				}
+			} else {
+				var genErr error
+				username = "node-" + strconv.Itoa(node.Id)
+				password, genErr = common.GenerateRandomCharsKey(48)
+				if genErr != nil {
+					return ErrProxyStorage
+				}
+			}
+			initialStatus := "disabled"
+			if settings.IsLocalController() {
+				initialStatus = "active"
 			}
 			name := "mihomo-node-" + strconv.Itoa(node.Id)
 			proxy, err := CreateProxyTx(tx, ProxyInput{Name: &name, Protocol: common.GetPointer("socks5"), Host: &settings.ListenHost,
-				Port: node.ListenerPort, Username: common.GetPointer("node-" + strconv.Itoa(node.Id)), Password: &password, Status: common.GetPointer("disabled")})
+				Port: node.ListenerPort, Username: &username, Password: &password, Status: &initialStatus})
 			if err != nil {
 				return err
 			}
@@ -327,8 +424,29 @@ func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode,
 			}
 		} else if found == nil {
 			if enabled {
-				if tx.Model(&managed).Updates(map[string]any{"host": settings.ListenHost, "port": *node.ListenerPort, "status": "disabled"}).Error != nil {
+				nextStatus := "disabled"
+				if settings.IsLocalController() {
+					nextStatus = "active"
+				}
+				if tx.Model(&managed).Updates(map[string]any{"host": settings.ListenHost, "port": *node.ListenerPort, "status": nextStatus}).Error != nil {
 					return ErrProxyStorage
+				}
+				if settings.IsLocalController() {
+					stored, readErr := readLocalMihomoSecret(tx)
+					if readErr != nil {
+						return readErr
+					}
+					if stored != "" {
+						secret, openErr := OpenLocalMihomoSharedSecret(stored)
+						if openErr != nil {
+							return openErr
+						}
+						identityErr := ensureLocalListenerIdentity(tx, &managed, string(secret))
+						clear(secret)
+						if identityErr != nil {
+							return identityErr
+						}
+					}
 				}
 			} else if tx.Model(&managed).Updates(map[string]any{"password": "", "name_key": nil, "node_id": nil, "status": "disabled"}).Error != nil || tx.Delete(&managed).Error != nil {
 				return ErrProxyStorage
@@ -337,13 +455,25 @@ func SetProxyNodeEnabled(ctx context.Context, id int, enabled bool) (*ProxyNode,
 		node.Enabled, node.SyncError = enabled, ""
 		node.SyncStatus = "disabled"
 		if enabled {
-			node.SyncStatus = "pending"
+			if settings.IsLocalController() {
+				node.SyncStatus = "synced"
+			} else {
+				node.SyncStatus = "pending"
+			}
 		}
 		node.UpdatedTime = time.Now().Unix()
 		if state.Generation == math.MaxInt64 || tx.Save(&node).Error != nil {
 			return ErrProxyStorage
 		}
 		state.Generation++
+		if settings.IsLocalController() {
+			if bumpSyncTopic(tx, SyncTopicEgress) != nil {
+				return ErrProxyStorage
+			}
+		}
+		if !enabled {
+			ClearLocalMihomoNodeReady(id)
+		}
 		return nil
 	})
 	if err != nil {
@@ -358,6 +488,7 @@ type ProxyMihomoSnapshot struct {
 	Settings   ProxyMihomoSettings `json:"-"`
 	Generation int64               `json:"-"`
 	Lease      string              `json:"-"`
+	Epoch      string              `json:"-"`
 	Nodes      []ProxyNode         `json:"-"`
 	Proxies    []Proxy             `json:"-"`
 }
@@ -408,6 +539,26 @@ func BeginProxyMihomoSync(ctx context.Context) (*ProxyMihomoSnapshot, error) {
 			if proxy.NodeId == nil || byNode[*proxy.NodeId] == nil || proxy.Protocol != "socks5" || proxy.Port != *byNode[*proxy.NodeId].ListenerPort || proxy.Username == "" {
 				return ErrProxyConflict
 			}
+			if settings.IsLocalController() {
+				stored, readErr := readLocalMihomoSecret(tx)
+				if readErr != nil {
+					return readErr
+				}
+				secret, openErr := OpenLocalMihomoSharedSecret(stored)
+				if openErr != nil {
+					return openErr
+				}
+				identityErr := ensureLocalListenerIdentity(tx, proxy, string(secret))
+				clear(secret)
+				if identityErr != nil {
+					return identityErr
+				}
+				proxy.Host, proxy.Status = settings.ListenHost, "disabled"
+				if tx.Model(proxy).Update("status", proxy.Status).Error != nil {
+					return ErrProxyStorage
+				}
+				continue
+			}
 			password, err := common.GenerateRandomCharsKey(48)
 			if err != nil {
 				return ErrProxyStorage
@@ -439,6 +590,119 @@ func BeginProxyMihomoSync(ctx context.Context) (*ProxyMihomoSnapshot, error) {
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+// LocalListenerReady is one listener this host proved bound for the exact plan
+// and credential. The push reports them so the caller can mark readiness.
+type LocalListenerReady struct {
+	NodeID         int
+	Port           int
+	CredentialHash string
+}
+
+// FinishProxyMihomoLocalSync marks only the listeners this host verified. It
+// runs inside the shared sync fence, so an interleaved settings change or node
+// change is still reported as a conflict and nothing is marked ready.
+func FinishProxyMihomoLocalSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, ready []LocalListenerReady) error {
+	if snapshot == nil || snapshot.Lease == "" || !snapshot.Settings.IsLocalController() {
+		return ErrProxyInvalid
+	}
+	epoch := LocalMihomoEpoch(snapshot.Settings)
+	conflict := false
+	err := proxyMihomoTransaction(ctx, func(tx *gorm.DB, state *proxyMihomoState) error {
+		if state.Lease != snapshot.Lease || state.Generation != snapshot.Generation || state.LeaseUntil <= time.Now().Unix() {
+			return ErrProxyConflict
+		}
+		state.Lease, state.LeaseUntil = "", 0
+		settings, err := loadProxyMihomoSettings(tx)
+		if err != nil {
+			return err
+		}
+		var nodes []ProxyNode
+		var proxies []Proxy
+		if lockForUpdate(tx).Where("enabled = ?", true).Order("id").Limit(2001).Find(&nodes).Error != nil ||
+			lockForUpdate(tx).Where("node_id IS NOT NULL").Order("id").Limit(2001).Find(&proxies).Error != nil {
+			return ErrProxyStorage
+		}
+		conflict = *settings != snapshot.Settings || len(nodes) != len(snapshot.Nodes) || len(proxies) != len(snapshot.Proxies)
+		for i := range nodes {
+			if conflict {
+				break
+			}
+			before, current := snapshot.Nodes[i], nodes[i]
+			if before.Id != current.Id || before.Config != current.Config || before.Supported != current.Supported ||
+				before.Type != current.Type || before.Server != current.Server || before.Port != current.Port ||
+				(before.ListenerPort == nil) != (current.ListenerPort == nil) || before.ListenerPort != nil && *before.ListenerPort != *current.ListenerPort {
+				conflict = true
+			}
+		}
+		for i := range proxies {
+			if conflict {
+				break
+			}
+			before, current := snapshot.Proxies[i], proxies[i]
+			if before.Id != current.Id || before.Password != current.Password || before.Username != current.Username || before.Host != current.Host ||
+				before.Port != current.Port || before.Protocol != current.Protocol ||
+				(before.NodeId == nil) != (current.NodeId == nil) || before.NodeId != nil && *before.NodeId != *current.NodeId {
+				conflict = true
+			}
+		}
+		if conflict {
+			state.ErrorClass = "changed"
+			if tx.Model(&ProxyNode{}).Where("enabled = ?", true).Updates(map[string]any{"sync_status": "failed", "sync_error": "changed"}).Error != nil ||
+				tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Update("status", "disabled").Error != nil {
+				return ErrProxyStorage
+			}
+			return nil
+		}
+		state.ErrorClass = ""
+		readyNodes := make(map[int]bool, len(ready))
+		readyProxies := make(map[int]bool, len(ready))
+		for _, item := range ready {
+			if item.NodeID <= 0 || item.Port < 1024 || item.Port > 65535 || item.CredentialHash == "" {
+				return ErrProxyInvalid
+			}
+			readyNodes[item.NodeID] = true
+		}
+		for i := range proxies {
+			if proxies[i].NodeId != nil && readyNodes[*proxies[i].NodeId] {
+				readyProxies[proxies[i].Id] = true
+			}
+		}
+		if tx.Model(&ProxyNode{}).Where("enabled = ?", true).Updates(map[string]any{"sync_status": "pending", "sync_error": ""}).Error != nil {
+			return ErrProxyStorage
+		}
+		for _, item := range ready {
+			if tx.Model(&ProxyNode{}).Where("id = ? AND enabled = ?", item.NodeID, true).Updates(map[string]any{"sync_status": "synced", "sync_error": ""}).Error != nil {
+				return ErrProxyStorage
+			}
+		}
+		if tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Update("status", "disabled").Error != nil {
+			return ErrProxyStorage
+		}
+		for proxyID := range readyProxies {
+			if tx.Model(&Proxy{}).Where("id = ?", proxyID).Update("status", "active").Error != nil {
+				return ErrProxyStorage
+			}
+		}
+		snapshot.Epoch = epoch
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if conflict {
+		ClearLocalMihomoReady()
+		return ErrProxyConflict
+	}
+	keep := make(map[int]bool, len(ready))
+	for _, item := range ready {
+		keep[item.NodeID] = true
+		MarkLocalMihomoReady(item.NodeID, epoch, item.CredentialHash, item.Port)
+	}
+	PruneLocalMihomoReady(keep)
+	snapshot.Lease = ""
+	return nil
 }
 
 func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, failureClass string) error {
@@ -492,6 +756,19 @@ func FinishProxyMihomoSync(ctx context.Context, snapshot *ProxyMihomoSnapshot, f
 			status, proxyStatus = "failed", "disabled"
 		}
 		state.ErrorClass = failureClass
+		if settings.IsLocalController() {
+			// In local mode the shared rows stay disabled/pending until this process's
+			// own push succeeds. FinishProxyMihomoLocalSync owns that transition so a
+			// shared 'synced' written by another replica can never authorize traffic.
+			if failureClass != "" {
+				if tx.Model(&ProxyNode{}).Where("enabled = ?", true).Updates(map[string]any{"sync_status": "failed", "sync_error": failureClass}).Error != nil ||
+					tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Update("status", "disabled").Error != nil {
+					return ErrProxyStorage
+				}
+				ClearLocalMihomoReady()
+			}
+			return nil
+		}
 		if tx.Model(&ProxyNode{}).Where("enabled = ?", true).Updates(map[string]any{"sync_status": status, "sync_error": failureClass}).Error != nil ||
 			tx.Model(&Proxy{}).Where("node_id IS NOT NULL").Update("status", proxyStatus).Error != nil {
 			return ErrProxyStorage
