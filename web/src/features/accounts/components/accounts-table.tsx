@@ -1,6 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useRouterState } from '@tanstack/react-router'
 import type { RowSelectionState } from '@tanstack/react-table'
+import {
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Layers,
+  ListChecks,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Server,
+  Tags,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -866,7 +882,7 @@ function AccountsTableContent() {
       <SectionPageLayout fixedContent stackActionsOnMobile>
         <SectionPageLayout.Title>{t('Accounts')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <div className='flex flex-wrap gap-2'>
+          <div className='flex flex-wrap items-center gap-2'>
             <Button
               size='sm'
               variant='outline'
@@ -876,6 +892,7 @@ function AccountsTableContent() {
               }
               onClick={handleRefreshAll}
             >
+              <RefreshCw className='size-4' aria-hidden='true' />
               {t('Refresh usage')}
             </Button>
             <Button
@@ -883,6 +900,7 @@ function AccountsTableContent() {
               variant='outline'
               onClick={() => setCpaDialog({ open: true })}
             >
+              <Server className='size-4' aria-hidden='true' />
               {cpaSources.length > 0
                 ? t('CPA sources ({{count}})', { count: cpaSources.length })
                 : t('CPA sources')}
@@ -892,6 +910,7 @@ function AccountsTableContent() {
               variant='outline'
               onClick={() => setImportOpen(true)}
             >
+              <Upload className='size-4' aria-hidden='true' />
               {t('Import accounts')}
             </Button>
             <Button
@@ -900,9 +919,11 @@ function AccountsTableContent() {
               disabled={exportIDs.length === 0}
               onClick={() => setExportTargets(exportIDs)}
             >
+              <Download className='size-4' aria-hidden='true' />
               {t('Export accounts')}
             </Button>
             <Button size='sm' onClick={() => setEditor('create')}>
+              <Plus className='size-4' aria-hidden='true' />
               {t('Create account')}
             </Button>
           </div>
@@ -939,6 +960,7 @@ function AccountsTableContent() {
                         })
                       }
                     >
+                      <Server className='size-4' aria-hidden='true' />
                       {t('Manage source')}
                     </Button>
                   </AlertDescription>
@@ -1140,6 +1162,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <Pin className='size-4' aria-hidden='true' />
                         {t('Pin')}
                       </Button>
                       <Button
@@ -1155,6 +1178,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <PinOff className='size-4' aria-hidden='true' />
                         {t('Unpin')}
                       </Button>
                       <Button
@@ -1170,6 +1194,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <EyeOff className='size-4' aria-hidden='true' />
                         {t('Hide')}
                       </Button>
                       <Button
@@ -1185,6 +1210,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <Eye className='size-4' aria-hidden='true' />
                         {t('Restore')}
                       </Button>
                       <Button
@@ -1200,6 +1226,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <Layers className='size-4' aria-hidden='true' />
                         {t('Change group')}
                       </Button>
                       <Button
@@ -1215,6 +1242,7 @@ function AccountsTableContent() {
                           })
                         }
                       >
+                        <Tags className='size-4' aria-hidden='true' />
                         {t('Edit tags')}
                       </Button>
                       {selectedNativeIDs.length > 0 && (
@@ -1225,6 +1253,7 @@ function AccountsTableContent() {
                             disabled={refresh.isPending}
                             onClick={() => refresh.mutate(selectedNativeIDs)}
                           >
+                            <RefreshCw className='size-4' aria-hidden='true' />
                             {t('Refresh usage')}
                           </Button>
                           <Button
@@ -1233,6 +1262,7 @@ function AccountsTableContent() {
                             disabled={clearError.isPending}
                             onClick={() => clearError.mutate(selectedNativeIDs)}
                           >
+                            <ListChecks className='size-4' aria-hidden='true' />
                             {t('Clear errors')}
                           </Button>
                           <Button
@@ -1245,6 +1275,7 @@ function AccountsTableContent() {
                               setCredentialTargets(selectedNativeIDs)
                             }}
                           >
+                            <KeyRound className='size-4' aria-hidden='true' />
                             {t('Update credentials')}
                           </Button>
                           <Button
@@ -1252,6 +1283,7 @@ function AccountsTableContent() {
                             variant='destructive'
                             onClick={() => setDeleteTargets(selected)}
                           >
+                            <Trash2 className='size-4' aria-hidden='true' />
                             {t('Delete selected accounts')}
                           </Button>
                         </>

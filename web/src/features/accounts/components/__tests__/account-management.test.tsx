@@ -1232,12 +1232,12 @@ test('clicking a card opens its details while controls inside the card do not', 
 })
 
 test('browser back and forward navigation cannot resurrect selections from another page', async () => {
-  const user = userEvent.setup()
   const first = account
   const second = { ...account, id: 18, name: 'Second page account' }
   const all = [first, second]
   localStorage.setItem('page-size', '1')
   let history: { back: () => void; forward: () => void } | undefined
+  const user = userEvent.setup()
   const firstRow = await renderAccounts(false, {
     items: all,
     total: 2,
@@ -1475,4 +1475,103 @@ test('the accounts content keeps a single scrollable column instead of nested ta
   const column = document.querySelector<HTMLElement>('.min-h-0.flex-1')
   expect(column).not.toBeNull()
   expect(column?.className).toContain('min-h-0 flex-1')
+})
+
+test('row and header actions use icon-plus-label or uniform icon-only buttons', async () => {
+  await renderAccounts(false)
+  for (const name of [
+    'Refresh usage',
+    'CPA sources',
+    'Import accounts',
+    'Export accounts',
+    'Create account',
+  ]) {
+    const button = screen.getByRole('button', { name })
+    const icon = button.querySelector('svg')
+    expect(icon).not.toBeNull()
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(button).toHaveTextContent(name)
+  }
+  expect(screen.getByRole('button', { name: 'Create account' })).toHaveClass(
+    'bg-primary'
+  )
+  for (const name of [
+    'Refresh usage',
+    'CPA sources',
+    'Import accounts',
+    'Export accounts',
+  ]) {
+    expect(screen.getByRole('button', { name })).toHaveClass('border-border')
+  }
+  const row = screen.getByRole('row', {
+    name: 'Details #17: Synthetic Claude',
+  })
+  const actionNames = [
+    'Edit',
+    'Test',
+    'Change group',
+    'Edit tags',
+    'Pin',
+    'Hide',
+    'Delete',
+  ]
+  const buttons = actionNames.map((name) =>
+    within(row).getByRole('button', { name })
+  )
+  for (const button of buttons) {
+    expect(button.className.split(/\s+/)).toContain('size-8')
+    expect(button.textContent).toBe('')
+    expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  }
+  // Actions keep one DOM order per row with the destructive delete last.
+  const group = buttons[0].parentElement
+  expect(group).not.toBeNull()
+  const ordered = within(group as HTMLElement)
+    .getAllByRole('button')
+    .map((button) => button.getAttribute('aria-label'))
+  expect(ordered).toEqual(actionNames)
+  const last = buttons.at(-1)
+  expect(last).toBeDefined()
+  expect(last?.className).toContain('hover:text-destructive')
+  expect(buttons[0].className).not.toContain('hover:text-destructive')
+})
+
+test('CNB rows keep the Manage icon action in place of Test', async () => {
+  await renderAccounts(false, {
+    items: [cnbAccount],
+    cnb: [cnbOrganization],
+  })
+  const row = screen.getByRole('row', {
+    name: 'Details #42: Synthetic CNB organization',
+  })
+  const manageButton = within(row).getByRole('button', { name: 'Manage' })
+  expect(manageButton.className.split(/\s+/)).toContain('size-8')
+  expect(manageButton.textContent).toBe('')
+  expect(
+    within(row).queryByRole('button', { name: 'Test' })
+  ).not.toBeInTheDocument()
+})
+
+test('mobile rows keep every icon action inside the card without horizontal overflow', async () => {
+  const row = await renderAccounts(true)
+  const actions = [
+    'Edit',
+    'Test',
+    'Change group',
+    'Edit tags',
+    'Pin',
+    'Hide',
+    'Delete',
+  ]
+  const buttons = actions.map((name) =>
+    within(row).getByRole('button', { name })
+  )
+  for (const button of buttons) {
+    expect(button.className.split(/\s+/)).toContain('size-8')
+    expect(button.textContent).toBe('')
+  }
+  const group = buttons[0].parentElement
+  expect(group).not.toBeNull()
+  expect(group?.className).toContain('flex-wrap')
+  expect(group?.className).toContain('min-w-0')
 })

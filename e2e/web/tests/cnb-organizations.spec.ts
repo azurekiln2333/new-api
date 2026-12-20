@@ -75,6 +75,26 @@ for (const width of [1440, 375]) {
         await expect(row).toContainText('Online')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 
+        // Every row action is the same icon-only control with an accessible
+        // name; no row mixes text buttons with glyphs.
+        for (const name of [
+          'Edit',
+          'Manage',
+          'Change group',
+          'Edit tags',
+          'Pin',
+          'Hide',
+          'Delete',
+        ]) {
+          const action = row.getByRole('button', { name, exact: true })
+          await expect(action).toBeVisible()
+          await expect(action).toHaveAttribute('aria-label', name)
+          await expect(action).toHaveText('')
+        }
+        await expect(
+          row.getByRole('button', { name: 'Test', exact: true })
+        ).toHaveCount(0)
+
         await row.getByText(org, { exact: true }).click()
         const details = page.getByRole('dialog', {
           name: 'Account details',
