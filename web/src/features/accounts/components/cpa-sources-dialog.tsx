@@ -140,6 +140,14 @@ export function CpaSourcesDialog(props: CpaSourcesDialogProps) {
     void client.invalidateQueries({
       queryKey: [...scope.queryKey, 'cpa-credentials'],
     })
+    // Unified list and group options derive from CPA sources; refresh both
+    // identities (prefix match covers every filter scope).
+    void client.invalidateQueries({
+      queryKey: [...scope.queryKey, 'credentials'],
+    })
+    void client.invalidateQueries({
+      queryKey: [...scope.queryKey, 'account-groups'],
+    })
   }
 
   const openAddForm = () => {

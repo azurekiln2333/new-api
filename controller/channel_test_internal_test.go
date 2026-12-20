@@ -16,9 +16,11 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relaykittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -914,4 +916,88 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
+}
+
+func TestChannelTestHeaderPassthroughIsNotProofOfUpstreamOutage(t *testing.T) {
+	// Channel tests run through the channel adaptor with IsChannelTest set; the
+	// exported helper is what the adaptor applies before sending the probe.
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Request.Header.Set("X-Trace-Id", "trace-123")
+	info := &relaycommon.RelayInfo{
+		IsChannelTest: true,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			HeadersOverride: map[string]any{
+				"X-Upstream-Trace": "{client_header:X-Trace-Id}",
+				"*":                "",
+			},
+		},
+	}
+	headers, err := relaychannel.ResolveHeaderOverride(info, ctx)
+	require.NoError(t, err)
+	assert.NotContains(t, headers, "x-upstream-trace")
+	assert.Empty(t, headers, "a channel test never copies the CI client's headers upstream")
+	t.Run("an invalid passthrough pattern stays a channel-local error", func(t *testing.T) {
+		broken := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{
+				HeadersOverride: map[string]any{"re:[": ""},
+			},
+		}
+		_, err := relaychannel.ResolveHeaderOverride(broken, ctx)
+		require.Error(t, err)
+		var apiErr *relaykittypes.NewAPIError
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, relaykittypes.ErrorCodeChannelHeaderOverrideInvalid, apiErr.GetErrorCode())
+		assert.Equal(t, "channel", service.RelayErrorSource(apiErr))
+	})
+	t.Run("a scheduled passive-recovery run only revisits auto-disabled channels on its configured interval", func(t *testing.T) {
+		monitor := operation_setting.GetMonitorSetting()
+		previous := *monitor
+		t.Cleanup(func() { *monitor = previous })
+		for _, tc := range []struct {
+			name     string
+			enabled  bool
+			minutes  float64
+			interval time.Duration
+		}{
+			{name: "disabled", enabled: false, minutes: 5, interval: 5 * time.Minute},
+			{name: "configured cadence", enabled: true, minutes: 7.5, interval: 450 * time.Second},
+			{name: "zero minutes falls back to ten", enabled: true, minutes: 0, interval: 10 * time.Minute},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				monitor.AutoTestChannelEnabled = tc.enabled
+				monitor.AutoTestChannelMinutes = tc.minutes
+				monitor.ChannelTestMode = operation_setting.ChannelTestModePassiveRecovery
+				handler := channelTestHandler{}
+				assert.Equal(t, tc.enabled, handler.Enabled())
+				assert.Equal(t, tc.interval, handler.Interval())
+				channels := []*model.Channel{
+					{Id: 1, Name: "auto-disabled", Status: common.ChannelStatusAutoDisabled},
+					{Id: 2, Name: "enabled", Status: common.ChannelStatusEnabled},
+					{Id: 3, Name: "manual", Status: common.ChannelStatusManuallyDisabled},
+				}
+				selected := selectChannelsForAutomaticTest(channels, monitor.ChannelTestMode)
+				require.Len(t, selected, 1)
+				assert.Equal(t, 1, selected[0].Id)
+			})
+		}
+	})
+	t.Run("a scheduled all-channel run skips manually disabled channels when testing is off", func(t *testing.T) {
+		monitor := operation_setting.GetMonitorSetting()
+		previous := *monitor
+		t.Cleanup(func() { *monitor = previous })
+		monitor.AutoTestChannelEnabled = false
+		monitor.ChannelTestMode = operation_setting.ChannelTestModeScheduledAll
+		handler := channelTestHandler{}
+		assert.False(t, handler.Enabled())
+		assert.Equal(t, 10*time.Minute, handler.Interval())
+		channels := []*model.Channel{
+			{Id: 1, Name: "enabled", Status: common.ChannelStatusEnabled},
+			{Id: 2, Name: "manual", Status: common.ChannelStatusManuallyDisabled},
+		}
+		selected := selectChannelsForAutomaticTest(channels, monitor.ChannelTestMode)
+		require.Len(t, selected, 1)
+		assert.Equal(t, 1, selected[0].Id)
+	})
 }

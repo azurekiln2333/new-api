@@ -66,6 +66,9 @@ func SetApiRouter(router *gin.Engine) {
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
 		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		// The per-group fingerprint indicator is part of the public model plaza, so
+		// it shares the pricing module policy and optional viewer resolution.
+		apiRouter.GET("/model-fingerprints", middleware.HeaderNavModuleAuth("pricing"), controller.GetPublicModelFingerprints)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
@@ -274,12 +277,17 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/save", authz.SystemSettingWrite, controller.SaveWaffoPancake)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/subscription-product", authz.SystemSettingWrite, controller.CreateWaffoPancakeSubscriptionProduct)
 			handlePermissionRoute(optionRoute, http.MethodGet, "/waffo-pancake/subscription-product-options", authz.SystemSettingRead, controller.ListWaffoPancakeSubscriptionProductOptions)
+			// Scheduled channel fingerprints are root-only and off by default.
+			handlePermissionRoute(optionRoute, http.MethodGet, "/channel_fingerprints", authz.SystemSettingRead, middleware.DisableCache(), controller.GetChannelFingerprintSettings)
+			handlePermissionRoute(optionRoute, http.MethodPut, "/channel_fingerprints", authz.SystemSettingWrite, controller.UpdateChannelFingerprintSettings)
 		}
 
 		apiRouter.POST("/account/cnb/register", middleware.DisableCache(), controller.RegisterCNBOrganization)
 		accountRoute := apiRouter.Group("/account", middleware.DisableCache(), middleware.RootAuth())
 		{
 			handlePermissionRoute(accountRoute, http.MethodGet, "/", authz.UpstreamAccountRead, controller.ListAccounts)
+			handlePermissionRoute(accountRoute, http.MethodGet, "/credentials", authz.UpstreamAccountRead, controller.ListAccountCredentials)
+			handlePermissionRoute(accountRoute, http.MethodGet, "/groups", authz.UpstreamAccountRead, controller.ListAccountGroups)
 			handlePermissionRoute(accountRoute, http.MethodGet, "/cnb/orgs", authz.UpstreamAccountRead, controller.ListCNBOrganizations)
 			handlePermissionRoute(accountRoute, http.MethodGet, "/export", authz.UpstreamAccountRead, middleware.CriticalRateLimit(), controller.ExportAccounts)
 			handlePermissionRoute(accountRoute, http.MethodGet, "/:id", authz.UpstreamAccountRead, controller.GetAccount)
@@ -289,6 +297,7 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/cnb/orgs/:id/quota/refresh", authz.UpstreamAccountOperate, controller.RefreshCNBOrganizationQuota)
 			handlePermissionRoute(accountWriteRoute, http.MethodPatch, "/cnb/orgs/:id/enabled", authz.UpstreamAccountWrite, controller.UpdateCNBOrganization)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/", authz.UpstreamAccountWrite, controller.CreateAccount)
+			handlePermissionRoute(accountWriteRoute, http.MethodPatch, "/credentials/metadata", authz.UpstreamAccountWrite, controller.PatchAccountCredentialsMetadata)
 			handlePermissionRoute(accountWriteRoute, http.MethodPut, "/:id", authz.UpstreamAccountWrite, controller.UpdateAccount)
 			handlePermissionRoute(accountWriteRoute, http.MethodDelete, "/:id", authz.UpstreamAccountDelete, controller.DeleteAccount)
 			handlePermissionRoute(accountWriteRoute, http.MethodPost, "/import", authz.UpstreamAccountSensitiveWrite, controller.ImportAccounts)

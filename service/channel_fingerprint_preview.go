@@ -176,10 +176,11 @@ func StartChannelFingerprintPreview(
 	}
 	request = preview.request
 	request.TokenBudget = fingerprintDefaultTokenBudget
-	job, err := startChannelFingerprintWithChallenges(parent, request, preview.challenges, probe, func(accepted *FingerprintJob) {
+	job, err := startChannelFingerprintWithChallenges(parent, request, preview.challenges, probe, func(accepted *FingerprintJob) error {
 		preview.jobID = accepted.ID
 		preview.expiresAt = registry.now().Add(fingerprintPreviewRunLifetime + fingerprintJobTTL)
-	})
+		return nil
+	}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -229,8 +230,9 @@ func RetryChannelFingerprintProbe(parent context.Context, ownerID int, previewID
 		job.mu.Unlock()
 		return nil, errors.New("fingerprint sample cannot be retried")
 	}
-	// Terminal publication closes done under the same lock. Do not replace
-	// cancellation/done handles while the previous worker is still scoring.
+	// Terminal publication opens done only after the snapshot writer returned.
+	// Do not replace cancellation/done handles while the previous worker is still
+	// scoring or persisting its result.
 	select {
 	case <-job.done:
 	default:

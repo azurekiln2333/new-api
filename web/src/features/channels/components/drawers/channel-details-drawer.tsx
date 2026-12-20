@@ -49,6 +49,7 @@ import {
   getChannelStatusBadge,
   getChannelTypeIcon,
   getChannelTypeLabel,
+  parseModelsList,
 } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
 import { ChannelActions } from '../channel-actions'
@@ -57,6 +58,7 @@ import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
 import { ChannelCheckinPanel } from './channel-checkin-panel'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
+import { ChannelFingerprintSection } from './channel-fingerprint-section'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelModelAvailability } from './channel-model-availability'
 import { ChannelUsageSummary } from './channel-usage-summary'
@@ -101,7 +103,7 @@ function ChannelIdentity(props: { channel: Channel }) {
 
 export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
   const { t } = useTranslation()
-  const { sensitiveVisible } = useChannels()
+  const { sensitiveVisible, setCurrentRow } = useChannels()
   // A closed drawer must not fetch, so the channel id only reaches the hook
   // while the details are actually visible.
   const channelId = props.open ? (props.channel?.id ?? null) : null
@@ -214,10 +216,25 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 />
               ) : null}
               {props.open ? (
-                <ChannelCheckinPanel
-                  channel={props.channel}
-                  open={props.open}
-                />
+                <>
+                  <ChannelFingerprintSection
+                    key={`fingerprint-${props.channel.id}`}
+                    channelId={props.channel.id}
+                    models={parseModelsList(props.channel.models ?? '')}
+                    onMappingApplied={(saved) => {
+                      if (!props.channel) return
+                      setCurrentRow({
+                        ...props.channel,
+                        models: saved.models.join(','),
+                        model_mapping: JSON.stringify(saved.model_mapping),
+                      })
+                    }}
+                  />
+                  <ChannelCheckinPanel
+                    channel={props.channel}
+                    open={props.open}
+                  />
+                </>
               ) : null}
               {body}
             </div>

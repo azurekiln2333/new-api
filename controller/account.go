@@ -42,7 +42,7 @@ func accountError(c *gin.Context, err error) {
 		status, message = http.StatusUnauthorized, "The current session is no longer active"
 	case errors.Is(err, model.ErrAccountConflict):
 		status, message = http.StatusConflict, model.ErrAccountConflict.Error()
-	case errors.Is(err, gorm.ErrRecordNotFound):
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, model.ErrAccountMetadataNotFound):
 		status, message = http.StatusNotFound, "Account was not found"
 	case errors.Is(err, model.ErrAccountInvalid), errors.Is(err, service.ErrAccountDataInvalid), errors.Is(err, model.ErrAccountCNBRegistrationInvalid):
 		status, message = http.StatusBadRequest, "Invalid account data"

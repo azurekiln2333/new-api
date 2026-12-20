@@ -6,11 +6,26 @@ P1 raw request log capacity retention
 
 ## Requirements
 
-- TBD
+- Keep `log_request_details` limited to the existing client-input allowlist; never add request headers, media bytes or upstream responses as part of capacity management.
+- Add an optional maximum retained raw-request capacity (bytes). When exceeded, reclaim the oldest eligible retained content in bounded, resumable, writer-safe passes. Day retention and capacity retention coexist; whichever limit selects a row first may remove it.
+- Report measured logical stored content and the configured ceiling honestly in the existing settings surface. Do not label logical payload accounting or reusable database pages as physical disk bytes returned to the OS.
+- Keep cleanup idempotent, oldest-first, bounded and safe with live writers, tasks, late publication and independent log stores.
+- Do not silently weaken the original physical-disk requirement or silently introduce blocking `VACUUM FULL`, partition drops, or other operationally unsafe reclamation. Any engine policy that does not satisfy the original disk-space promise must be recorded as an acceptance gap for coordinator/user resolution.
 
 ## Acceptance Criteria
 
-- [ ] TBD
+- [ ] Settings expose the maximum capacity and current measured usage/limit with explicit units and freshness.
+- [ ] Capacity reclamation is bounded, resumable, writer/task safe and oldest-first; day retention continues to apply.
+- [ ] Tests prove accounting, oldest-first order, retention interaction, repeated-sweep idempotency and protection fences.
+- [ ] SQLite, MySQL/InnoDB, PostgreSQL and ClickHouse each meet the originally requested physical-space return contract, or an explicit product decision revises that contract. Logical deletion, reusable-page status or pending ClickHouse parts alone do not pass this criterion.
+- [ ] Real hosted engine checks run on the exact final SHA; no local build/test/database probe substitutes for them.
+
+## Audit reconciliation — 2026-12-17
+
+- The implementation distinguishes retained logical payload bytes from allocated database-file space in `model/log_request_capacity.go:14-18` and the settings status.
+- Engine behavior currently reports SQLite `reclaimed` after VACUUM/checkpoint, private InnoDB `reclaimed` when table allocation shrinks, shared/general InnoDB `reusable`, PostgreSQL plain VACUUM `reusable`, and ClickHouse `pending_parts`. `model/log_format_test.go:568-742` asserts these distinctions. In particular, PostgreSQL test accepts reuse without OS-level shrink; ClickHouse waits for inactive-part deletion; shared InnoDB cannot promise file return.
+- This operationally safe policy does not meet the unchanged original blanket “physical disk below configured cap” acceptance for every log engine. Do not archive the task as fully accepted or change it to VACUUM FULL / partition deletion without coordinator/user decision. Preserve this acceptance gap and the exact state labels in UI/reporting.
+- The task's original artifact status remains `planning`; this audit does not claim implementation completion, real engine acceptance, or release.
 
 ## Notes
 
