@@ -167,6 +167,8 @@ type responsesWSCallState struct {
 	cancelEventID atomic.Pointer[string]
 	streamID      string
 	terminal      *responsesWSMessage
+	lease         *service.ChannelCapacityLease
+	leaseTarget   *websocket.Conn
 	// A nonzero closeCode ends the connection after this request.
 	closeCode   int
 	closeReason string
@@ -327,6 +329,9 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 		}
 		s.clientWriteMu.Lock()
 		s.stateMu.Lock()
+		// Settlement, report hooks and middleware have finished. Release before
+		// publishing the terminal, while the next turn is still fenced out.
+		s.releaseTurnLease(state.leaseTarget, state.lease)
 		if outgoing != nil {
 			if err := s.client.SetWriteDeadline(s.clientWriteBudget.Deadline(time.Now(), len(outgoing.body))); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
@@ -501,16 +506,22 @@ retryEncrypted:
 	for {
 		apiErr = nil
 		if s.lockedChannelID != 0 {
-			s.connectionMu.Lock()
-			connectionLease := s.targetLease
-			s.connectionMu.Unlock()
-			if connectionLease != nil {
-				c.Request = c.Request.WithContext(connectionLease.Context())
-			}
 			service.GetPreferredChannelByAffinity(c, modelName, common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup))
 			if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
 				return apiErr
 			}
+			settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, appconstant.ContextKeyChannelSetting)
+			pendingLease, apiErr = service.AcquireSelectedChannelCapacity(originalCallRequest.Context(), c, s.lockedChannelID, settings)
+			if apiErr != nil {
+				return apiErr
+			}
+			target := s.getTarget()
+			if target == nil || !s.setTarget(target, pendingLease) {
+				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
+			state.lease, state.leaseTarget = pendingLease, target
+			c.Request = c.Request.WithContext(pendingLease.Context())
+			pendingLease = nil
 			info = relaycommon.GenRelayInfoResponses(c, &create.Request)
 			info.IsStream = true
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
@@ -554,9 +565,8 @@ retryEncrypted:
 						}
 						return selectionErr
 					}
-					// The upstream socket outlives this response.create's middleware
-					// invocation, so its lease belongs to the whole session context.
-					pendingLease, selectionErr = service.AcquireSelectedChannelCapacity(s.ctx, c, channel.Id, channel.GetSetting())
+					// The physical socket is reusable; capacity belongs to this turn.
+					pendingLease, selectionErr = service.AcquireSelectedChannelCapacity(originalCallRequest.Context(), c, channel.Id, channel.GetSetting())
 					if selectionErr == nil {
 						break
 					}
@@ -571,6 +581,7 @@ retryEncrypted:
 					}
 					lastBusy = selectionErr
 				}
+				c.Request = originalCallRequest.WithContext(pendingLease.Context())
 				if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
 					draft.Write(nil)
 				}
@@ -614,6 +625,7 @@ retryEncrypted:
 					coordinationErr := pendingLease.Err()
 					pendingLease.Release()
 					pendingLease = nil
+					c.Request = originalCallRequest
 					if coordinationErr != nil {
 						return coordinationErr
 					}
@@ -653,7 +665,8 @@ retryEncrypted:
 					return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 				}
 				c.Request = c.Request.WithContext(pendingLease.Context())
-				pendingLease = nil // ownership transferred to the connection
+				state.lease, state.leaseTarget = pendingLease, target
+				pendingLease = nil // the active turn, not the idle socket, owns it
 				// DoWssRequest admitted this first turn before dialing the socket.
 				if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 					state.closeCode = websocket.CloseInternalServerErr
@@ -1219,7 +1232,7 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 	// Chat and Messages conversions are HTTP-only. Refuse before either a
 	// dial or a send on a reused socket; never put their bodies in a Responses
 	// WebSocket event or silently switch the selected Key's protocol.
-	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI {
+	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI || info.UpstreamTextEndpoint == types.RelayFormatGemini {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)),
 			types.ErrorCodeInvalidRequest,
@@ -1332,6 +1345,23 @@ func (s *responsesWSSession) releaseIdleConnectionLease(closedTarget *websocket.
 		lease.Release()
 	}
 }
+func (s *responsesWSSession) releaseTurnLease(target *websocket.Conn, lease *service.ChannelCapacityLease) {
+	if lease == nil {
+		return
+	}
+	s.connectionMu.Lock()
+	var stop func() bool
+	if s.target == target && s.targetLease == lease {
+		s.targetLease = nil
+		stop, s.stopLeaseClose = s.stopLeaseClose, nil
+	}
+	s.connectionMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	lease.Release()
+}
+
 func (s *responsesWSSession) getTarget() *websocket.Conn {
 	s.connectionMu.Lock()
 	defer s.connectionMu.Unlock()
@@ -1346,13 +1376,22 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn, lease *service.Ch
 		_ = target.Close()
 		return false
 	}
-	s.target = target
-	s.targetClosed = make(chan struct{})
-	s.targetReaderDone = make(chan struct{})
+	if s.target != target {
+		s.target = target
+		s.targetClosed = make(chan struct{})
+		s.targetReaderDone = make(chan struct{})
+	}
 	s.targetLease = lease
 	s.stopLeaseClose = context.AfterFunc(lease.Context(), func() {
 		s.connectionMu.Lock()
+		if s.target != target || s.targetLease != lease {
+			s.connectionMu.Unlock()
+			return
+		}
 		s.capacityErr = lease.Err()
+		// Fence a concurrent next turn before releasing connectionMu. Merely
+		// checking target is insufficient when the same socket is reused.
+		s.cancel()
 		s.connectionMu.Unlock()
 		s.shutdown(websocket.CloseInternalServerErr, "channel capacity lease ended")
 	})

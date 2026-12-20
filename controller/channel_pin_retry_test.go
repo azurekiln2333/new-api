@@ -332,6 +332,11 @@ func TestResponsesEncryptedResumePlainIngressKeepsSelectedRoute(t *testing.T) {
 			}
 			_, err = model.SaveModelKeyRouteOrder("gpt-r46-resume", "default", order.Revision, entryIDs)
 			require.NoError(t, err)
+			order, err = model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
+			require.NoError(t, err)
+			topPriority := int64(10)
+			_, err = model.SaveModelKeyRouteSettings("gpt-r46-resume", "default", order.Revision, entryIDs[0], &topPriority, nil)
+			require.NoError(t, err)
 			path := "/instructions"
 			if scopeChange {
 				path = "/prompt_cache_key"
@@ -2013,7 +2018,15 @@ func TestChannelCapacityFailover(t *testing.T) {
 		require.NotNil(t, lease)
 		defer lease.Release()
 		assert.Equal(t, channel.Id, got.Id)
-		assert.Equal(t, int32(1), channelReads.Load(), "only admission's authoritative policy read is needed")
+		// SQLite fences the projection with a before/after row comparison instead
+		// of a row lock, because the production DSN starts GORM transactions with
+		// BEGIN IMMEDIATE. That pair is the only extra read; MySQL/PostgreSQL
+		// still read the channel exactly once under repeatable-read MVCC.
+		wantReads := int32(1)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			wantReads = 2
+		}
+		assert.Equal(t, wantReads, channelReads.Load(), "only admission's authoritative policy read is needed")
 		current, _ := common.GetContextKeyType[model.ChannelAllocation](c, constant.ContextKeyChannelAllocation)
 		assert.Equal(t, selected, current)
 		for _, changed := range []string{"revision", "credential"} {

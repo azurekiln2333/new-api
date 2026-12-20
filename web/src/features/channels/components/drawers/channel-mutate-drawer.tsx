@@ -233,6 +233,10 @@ import {
   assessBaseUrlTrust,
   nextTaskPluginBaseUrl,
 } from '../../lib/task-plugin-base-url'
+import {
+  modelUpstreamEndpoint,
+  UPSTREAM_ENDPOINT_LABEL_KEYS,
+} from '../../lib/upstream-endpoints'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelRequestLimits } from '../channel-request-limits'
@@ -244,6 +248,7 @@ import {
   MissingModelsConfirmationDialog,
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
+import { ModelEndpointEditor } from '../dialogs/model-endpoint-editor'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import {
   PassthroughWarningDialog,
@@ -348,13 +353,12 @@ const ADVANCED_CUSTOM_ROUTE_TYPE_PREVIEW_LIMIT = 3
 const UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT = 8
 
 // Every accepted capability set is one select option. `messages` is an additional
-// upstream capability on OpenAI channels. It does not make every client protocol
-// work: a Messages-only declaration still refuses Gemini, compaction and any
-// cross-format path without a conversion, such as Responses WebSocket.
+// upstream capability on OpenAI channels and `gemini` is the Gemini native
+// generateContent endpoint on channels that accept supported_endpoints.
 const CAPABILITY_OPTIONS: Array<{
   value: string
   label: string
-  endpoints: readonly ('chat' | 'responses' | 'messages')[]
+  endpoints: readonly ('chat' | 'responses' | 'messages' | 'gemini')[]
   messages?: boolean
 }> = [
   { value: 'inherit', label: 'Inherit existing routing', endpoints: [] },
@@ -365,6 +369,11 @@ const CAPABILITY_OPTIONS: Array<{
     label: 'Anthropic Messages (/v1/messages)',
     endpoints: ['messages'],
     messages: true,
+  },
+  {
+    value: 'gemini',
+    label: 'Gemini generateContent (:generateContent)',
+    endpoints: ['gemini'],
   },
   {
     value: 'chat-responses',
@@ -378,15 +387,54 @@ const CAPABILITY_OPTIONS: Array<{
     messages: true,
   },
   {
+    value: 'chat-gemini',
+    label: 'Chat Completions and Gemini generateContent',
+    endpoints: ['chat', 'gemini'],
+  },
+  {
     value: 'responses-messages',
     label: 'Responses and Anthropic Messages',
     endpoints: ['responses', 'messages'],
     messages: true,
   },
   {
+    value: 'responses-gemini',
+    label: 'Responses and Gemini generateContent',
+    endpoints: ['responses', 'gemini'],
+  },
+  {
+    value: 'messages-gemini',
+    label: 'Anthropic Messages and Gemini generateContent',
+    endpoints: ['messages', 'gemini'],
+    messages: true,
+  },
+  {
     value: 'all',
     label: 'Chat Completions, Responses and Anthropic Messages',
     endpoints: ['chat', 'responses', 'messages'],
+    messages: true,
+  },
+  {
+    value: 'chat-responses-gemini',
+    label: 'Chat Completions, Responses and Gemini generateContent',
+    endpoints: ['chat', 'responses', 'gemini'],
+  },
+  {
+    value: 'chat-messages-gemini',
+    label: 'Chat Completions, Anthropic Messages and Gemini generateContent',
+    endpoints: ['chat', 'messages', 'gemini'],
+    messages: true,
+  },
+  {
+    value: 'responses-messages-gemini',
+    label: 'Responses, Anthropic Messages and Gemini generateContent',
+    endpoints: ['responses', 'messages', 'gemini'],
+    messages: true,
+  },
+  {
+    value: 'all-gemini',
+    label: 'All upstream endpoints (Chat, Responses, Messages, Gemini)',
+    endpoints: ['chat', 'responses', 'messages', 'gemini'],
     messages: true,
   },
 ]
@@ -413,6 +461,8 @@ const SENSITIVE_FORM_FIELDS = [
   'azure_responses_version',
   'force_format',
   'supported_endpoints',
+  'model_endpoints',
+  'gemini_upstream_auth',
   'thinking_to_content',
   'proxy',
   'max_concurrent_requests',
@@ -622,6 +672,9 @@ export function ChannelMutateDrawer({
   const [choosingProvider, setChoosingProvider] = useState(true)
   const [configurationSection, setConfigurationSection] =
     useState<ChannelConfigurationSection>('connection')
+  const [modelEndpointModel, setModelEndpointModel] = useState<string | null>(
+    null
+  )
   const [pendingErrorFocus, setPendingErrorFocus] = useState<string | null>(
     null
   )
@@ -810,6 +863,9 @@ export function ChannelMutateDrawer({
 
   // Watch values once for conditional fields and configuration indicators.
   const formValues = form.watch()
+  const supportedModelEndpointEditor = supportsChannelEndpointSelection(
+    formValues.type
+  )
   const multiKeyMode = formValues.multi_key_mode
   const multiKeyType = formValues.multi_key_type
   const keyMode = formValues.key_mode
@@ -1318,17 +1374,34 @@ export function ChannelMutateDrawer({
     ])
     return [...allModels].map((model) => {
       const target = targetBySource.get(model)
+      const endpoint = modelUpstreamEndpoint(formValues.model_endpoints, model)
+      const hints: string[] = []
+      if (target) {
+        hints.push(
+          t('Redirects to {{model}}', {
+            model: target,
+            interpolation: { escapeValue: false },
+          })
+        )
+      }
+      if (endpoint) {
+        hints.push(
+          t('Upstream endpoint: {{endpoint}}', {
+            endpoint: t(UPSTREAM_ENDPOINT_LABEL_KEYS[endpoint]),
+            interpolation: { escapeValue: false },
+          })
+        )
+      }
       return {
         value: model,
         label: model,
-        hint: target
-          ? t('Redirects to {{model}}', { model: target })
-          : undefined,
+        hint: hints.length ? hints.join(' · ') : undefined,
       }
     })
   }, [
     allModelsList,
     currentModelsArray,
+    formValues.model_endpoints,
     pluginExtensions,
     modelMappingGuardrail.entries,
     t,
@@ -2479,7 +2552,7 @@ export function ChannelMutateDrawer({
             <FormDescription>
               {supported
                 ? t(
-                    'Responses only converts Chat Completions and Messages requests. Chat Completions only rejects native Responses requests.'
+                    'Compatible requests are automatically converted to a selected endpoint. Model rules take priority over this default.'
                   )
                 : t(
                     'Available for OpenAI, Azure, OpenAIMax, OpenRouter, and Xinference channels.'
@@ -2496,6 +2569,13 @@ export function ChannelMutateDrawer({
               <FormDescription>
                 {t(
                   'Messages-only supports Chat Completions, Claude Messages and HTTP Responses through protocol conversion.'
+                )}
+              </FormDescription>
+            )}
+            {supported && (
+              <FormDescription>
+                {t(
+                  'Gemini generateContent calls the Gemini native endpoint with the Gemini version setting. Each model can override the endpoint in the model endpoint editor.'
                 )}
               </FormDescription>
             )}
@@ -3397,6 +3477,49 @@ export function ChannelMutateDrawer({
               </FormItem>
             )}
           />
+          <FormField
+            control={form.control}
+            name='site_type'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Site type')}</FormLabel>
+                <Select
+                  items={[
+                    { value: 'none', label: t('None') },
+                    { value: 'sub2api', label: t('Sub2API') },
+                    { value: 'newapi', label: t('New API') },
+                  ]}
+                  value={field.value ?? 'none'}
+                  onValueChange={(value) => field.onChange(value ?? 'none')}
+                  disabled={sensitiveLocked || isSubmitting}
+                >
+                  <FormControl>
+                    <SelectTrigger aria-label={t('Site type')}>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      <SelectItem value='none'>{t('None')}</SelectItem>
+                      <SelectItem value='sub2api'>{t('Sub2API')}</SelectItem>
+                      <SelectItem value='newapi'>{t('New API')}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FormDescription>
+                  {t(
+                    'Choose a site type to enable site check-in for this channel.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+                {field.value === 'sub2api' || field.value === 'newapi' ? (
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Root binds the sign-in account in channel details.')}
+                  </p>
+                ) : null}
+              </FormItem>
+            )}
+          />
         </div>
 
         {!isEditing && (
@@ -4051,6 +4174,43 @@ export function ChannelMutateDrawer({
                     </Button>
                   </div>
                   {siteModelCatalogStatus}
+                  {formValues.supported_endpoints?.length ||
+                  supportedModelEndpointEditor ? (
+                    <FormField
+                      control={form.control}
+                      name='model_endpoints'
+                      render={({ field }) => (
+                        <FormItem>
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <FormControl>
+                              <Button
+                                type='button'
+                                variant='outline'
+                                size='sm'
+                                disabled={sensitiveLocked || isSubmitting}
+                                onClick={() =>
+                                  setModelEndpointModel(
+                                    currentModelsArray[0] ?? ''
+                                  )
+                                }
+                              >
+                                {t('Set model upstream endpoints')}
+                              </Button>
+                            </FormControl>
+                            {field.value &&
+                              Object.keys(field.value).length > 0 && (
+                                <span className='text-muted-foreground text-xs'>
+                                  {t('{{count}} model mapping(s)', {
+                                    count: Object.keys(field.value).length,
+                                  })}
+                                </span>
+                              )}
+                          </div>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  ) : null}
                   <FormControl>
                     <ModelListEditor
                       key={`${channelId ?? 'new'}:${detailOpening.generation}`}
@@ -6276,6 +6436,38 @@ export function ChannelMutateDrawer({
           onRedirect={(model) => requestMappingDraft(model, '')}
         />
       )}
+
+      {modelEndpointModel !== null &&
+        supportedModelEndpointEditor &&
+        (!modelEndpointModel ||
+          currentModelsArray.includes(modelEndpointModel)) && (
+          <ModelEndpointEditor
+            open
+            model={modelEndpointModel}
+            models={currentModelsArray}
+            channelEndpoints={formValues.supported_endpoints}
+            modelEndpoints={formValues.model_endpoints}
+            allowMessages={supportsMessagesEndpoint(currentType)}
+            geminiUpstreamAuth={formValues.gemini_upstream_auth}
+            disabled={sensitiveLocked || isSubmitting}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setModelEndpointModel(null)
+            }}
+            onSelectModel={setModelEndpointModel}
+            onChange={(next) => {
+              form.setValue('model_endpoints', next, {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }}
+            onAuthChange={(value) => {
+              form.setValue('gemini_upstream_auth', value, {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }}
+          />
+        )}
 
       {open && batchMapping && (
         <ModelMappingBatchDialog

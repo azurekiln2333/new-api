@@ -233,7 +233,7 @@ func ResponsesAffinityChannel(c *gin.Context, channel *model.Channel, modelName 
 	if state.unavailable {
 		return nil, types.NewError(model.ErrChannelKeyEntryNotFound, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
-	current, err := model.ReadChannelKeyEntriesSnapshot(c.Request.Context(), channel.Id)
+	current, err := model.ReadChannelKeyEntriesForAdmission(c.Request.Context(), channel.Id)
 	if err == nil {
 		index := slices.Index(current.KeyEntryIDs, state.producer.KeyEntryID)
 		allocation, found := current.ChannelAllocationByPosition(index)

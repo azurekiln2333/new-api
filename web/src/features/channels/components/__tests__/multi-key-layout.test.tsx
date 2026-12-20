@@ -203,6 +203,7 @@ test('R35 displays Key ID, Name and Key first, preserves the other columns and k
     'Key',
     'Allowed Models',
     'Remark',
+    'Concurrency group',
     'Priority',
     'Weight',
     'Quota',
@@ -318,4 +319,46 @@ test('opening the models editor keeps it outside the scrolling key list', async 
   })
   expect(keyList).not.toContainElement(modelsSelect)
   expect(within(editor).getByRole('button', { name: 'Save' })).toBeVisible()
+})
+
+test('the Edit Key dialog widens to a readable desktop width and never overflows horizontally', async () => {
+  await findKeyList()
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/channel/multi_key/manage') {
+      return {
+        data: {
+          success: true,
+          data: {
+            keys: manyKeys.map((key, index) =>
+              index === 0 ? { ...key, id: '1001', rev: 2 } : key
+            ),
+            total: 40,
+            page: 1,
+            page_size: 10,
+            total_pages: 4,
+            revision: 10,
+          },
+        },
+      }
+    }
+    return { data: { success: true } }
+  })
+
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() =>
+    expect(screen.getByRole('row', { name: /1001/ })).toBeVisible()
+  )
+  await user.click(screen.getAllByRole('button', { name: 'Open menu' })[0])
+  await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+
+  const editor = await screen.findByRole('dialog', { name: 'Edit Key' })
+  // A viewport-relative width keeps long model names and Key IDs wrapping
+  // instead of pushing the dialog past the screen edges.
+  expect(editor).toHaveClass('w-[min(96vw,56rem)]', 'min-w-0')
+  expect(editor).toHaveClass('sm:max-w-[min(96vw,56rem)]')
+  expect(editor).not.toHaveClass('sm:max-w-2xl')
+  const scroller = editor.querySelector(':scope > div.overscroll-contain')
+  expect(scroller).not.toBeNull()
+  expect(scroller).toHaveClass('overflow-x-hidden')
 })

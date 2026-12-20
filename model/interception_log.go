@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -242,22 +243,123 @@ func QueryInterceptionLog(ctx context.Context, query InterceptionQuery) (Interce
 		page.Total += count.Amount
 		page.Counts[count.Kind] = count.Amount
 	}
-	if int64(page.Page-1) > page.Total/int64(page.PageSize) {
-		return page, nil
-	}
 	var records []InterceptionRecord
-	if err := db.Omit("RequestSnapshot", "ReviewSnapshot", "CompletionSnapshot").Order("created_at DESC").Order("id ASC").Limit(page.PageSize).Offset((page.Page - 1) * page.PageSize).Find(&records).Error; err != nil {
-		return page, err
-	}
-	for i := range records {
-		if records[i].Summary != "" {
-			if err := common.UnmarshalJsonStr(string(records[i].Summary), &records[i].Log); err != nil {
-				return page, err
+	if err := db.Omit("RequestSnapshot", "ReviewSnapshot", "CompletionSnapshot").Order("created_at DESC").Order("id ASC").Limit(page.PageSize).Offset((page.Page - 1) * page.PageSize).Find(&records).Error; err == nil {
+		for i := range records {
+			if records[i].Summary != "" {
+				if err := common.UnmarshalJsonStr(string(records[i].Summary), &records[i].Log); err != nil {
+					return page, err
+				}
 			}
+			page.Items = append(page.Items, records[i].InterceptionEntry)
 		}
-		page.Items = append(page.Items, records[i].InterceptionEntry)
 	}
+
+	// Durable async-review findings live in their own store. They are projected
+	// into the same list and counts so one interception log shows both on-path
+	// and background results, and they survive usage-log retention.
+	asyncEntries, asyncErr := queryAsyncInterceptionEntries(ctx, query)
+	if asyncErr != nil {
+		return page, asyncErr
+	}
+	for _, entry := range asyncEntries {
+		page.Total++
+		page.Counts[entry.Kind]++
+	}
+	page.Items = mergeAsyncInterceptionEntries(page, records, asyncEntries)
 	return page, nil
+}
+
+// queryAsyncInterceptionEntries projects durable async-review findings into the
+// same C5 list. The findings are their own store (the source usage log is
+// retention-managed and may already be gone), so the projection reads the row
+// columns only, never a joined request store.
+func queryAsyncInterceptionEntries(ctx context.Context, query InterceptionQuery) ([]InterceptionEntry, error) {
+	if DB == nil {
+		return nil, nil
+	}
+	db := DB.WithContext(ctx).Model(&AsyncReviewFinding{}).
+		Where("kind IN ?", []string{InterceptionKindAsyncFlagged, InterceptionKindReviewError})
+	if query.StartAt > 0 {
+		db = db.Where("created_at >= ?", query.StartAt)
+	}
+	if query.EndAt > 0 {
+		db = db.Where("created_at <= ?", query.EndAt)
+	}
+	if query.RequestID != "" {
+		db = db.Where("request_id = ?", query.RequestID)
+	}
+	if query.ModelName != "" {
+		db = db.Where("model = ?", query.ModelName)
+	}
+	var rows []AsyncReviewFinding
+	if err := db.Order("created_at DESC").Order("id DESC").Limit(interceptionPageSizeMax).Find(&rows).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		// A deployment that predates the finding table (or a test fixture with a
+		// usage-log-only store) has no async findings yet; the ordinary log list
+		// must still work.
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "no such table") || strings.Contains(lower, "doesn't exist") || strings.Contains(lower, "does not exist") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries := make([]InterceptionEntry, 0, len(rows))
+	for index := range rows {
+		row := &rows[index]
+		if query.Kind != "" && row.Kind != query.Kind {
+			continue
+		}
+		if query.Category != "" && row.Category != query.Category {
+			continue
+		}
+		if query.Username != "" && row.Username != query.Username {
+			continue
+		}
+		source := strings.ToLower(strings.TrimSpace(query.Source))
+		if source != "" && !strings.Contains(strings.ToLower(row.Instance), source) &&
+			!strings.Contains(strings.ToLower(row.Plugin), source) && !strings.Contains(strings.ToLower(row.Stage), source) {
+			continue
+		}
+		entry := InterceptionEntry{
+			RequestID: row.RequestID, Kind: row.Kind, Outcome: row.Outcome,
+			Instance: row.Instance, Name: row.Name, Plugin: row.Plugin, Stage: row.Stage,
+			Username: row.Username, ModelName: row.Model, CreatedAt: row.CreatedAt,
+			MatchCount: 1, ErrorClass: row.Failure,
+		}
+		if row.Category != "" {
+			entry.Categories = []string{row.Category}
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// mergeAsyncInterceptionEntries folds the async findings into the page selected
+// from the primary store and returns it ordered by created_at DESC.
+func mergeAsyncInterceptionEntries(page InterceptionPage, records []InterceptionRecord, asyncEntries []InterceptionEntry) []InterceptionEntry {
+	if len(asyncEntries) == 0 {
+		return page.Items
+	}
+	items := append([]InterceptionEntry(nil), page.Items...)
+	items = append(items, asyncEntries...)
+	slices.SortStableFunc(items, func(a, b InterceptionEntry) int {
+		switch {
+		case a.CreatedAt > b.CreatedAt:
+			return -1
+		case a.CreatedAt < b.CreatedAt:
+			return 1
+		default:
+			return 0
+		}
+	})
+	start := (page.Page - 1) * page.PageSize
+	if start >= len(items) || start < 0 {
+		return []InterceptionEntry{}
+	}
+	return items[start:min(start+page.PageSize, len(items))]
 }
 
 func InterceptionCounts(ctx context.Context) (map[string]int64, error) {

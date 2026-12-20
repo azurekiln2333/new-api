@@ -397,12 +397,47 @@ func TestLogRequestDetailRetentionDatabaseMatrix(t *testing.T) {
 		for _, table := range GetLogStorageTables(t.Context()) {
 			if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
 				assert.Nil(t, table.Bytes, "SQLite without cheap per-table metadata reports unknown")
-			} else if table.Name != "log_request_content_protections" {
+			} else if !IsMainDatabaseLogStorageTable(table.Name) {
 				require.NotNil(t, table.Bytes, "metadata must be available with fixture privileges")
 				assert.GreaterOrEqual(t, *table.Bytes, int64(0))
 			}
 		}
 	})
+}
+
+// TestLogStorageTableStoreOnIndependentLogDatabase pins the store a table's
+// metadata query runs on when the primary and log databases share a dialect.
+// An independent deployment sets both Database fields to the same type, so only
+// the table name can decide between the payload store and the primary.
+func TestLogStorageTableStoreOnIndependentLogDatabase(t *testing.T) {
+	main := openRequestLogSQLite(t)
+	logs := openRequestLogSQLite(t)
+	require.NoError(t, main.AutoMigrate(&LogRequestContentProtection{}, &UsageEventArchiveHour{}))
+	require.NoError(t, logs.AutoMigrate(&Log{}, &LogRequestDetail{}, &LogRequestManifest{}, &LogRequestChunkRef{}, &LogRequestBlob{}))
+	useRequestLogTestStores(t, main, logs, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+
+	require.Equal(t, string(common.DatabaseTypeSQLite), string(common.MainDatabaseType()))
+	require.Equal(t, string(common.DatabaseTypeSQLite), string(common.LogDatabaseType()))
+
+	for _, name := range []string{"logs", "log_request_details", "log_request_manifests", "log_request_chunk_refs", "log_request_blobs"} {
+		store, _ := logStorageTableStore(name)
+		assert.Same(t, logs, store, "%s belongs to the log database even when both stores share a dialect", name)
+	}
+	for _, name := range []string{"log_request_content_protections", "usage_events", "usage_event_archive_hours", "usage_legacy_acknowledgements"} {
+		store, _ := logStorageTableStore(name)
+		assert.Same(t, main, store, "%s belongs to the primary database", name)
+	}
+
+	// The reported Database labels still describe each table's owning store,
+	// so an independent deployment can tell them apart in the settings UI.
+	for _, table := range GetLogStorageTables(t.Context()) {
+		want := string(common.LogDatabaseType())
+		if IsMainDatabaseLogStorageTable(table.Name) {
+			want = string(common.MainDatabaseType())
+		}
+		assert.Equal(t, want, table.Database, "%s database label", table.Name)
+		assert.Nil(t, table.Bytes, "SQLite reports unknown table sizes")
+	}
 }
 
 func TestLogRequestDetailCapacityDatabaseMatrix(t *testing.T) {
@@ -2346,7 +2381,8 @@ func TestFlushLogRequestRawWriter(t *testing.T) {
 }
 
 func TestRequestContentCapacityHardLimitBackpressure(t *testing.T) {
-	assert.EqualValues(t, 2<<30, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+	assert.EqualValues(t, operation_setting.DefaultRequestContentCapacityBytes, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+	assert.EqualValues(t, int64(2_000_000_000), operation_setting.DefaultRequestContentCapacityBytes)
 
 	settings := operation_setting.GetLogSetting()
 	common.OptionMapRWMutex.RLock()

@@ -127,10 +127,13 @@ redis.call('PEXPIRE',KEYS[1],ARGV[2])
 return 1
 `)
 
-var channelPoolReleaseScript = redis.NewScript(`
+// Pool releases go through the shared owner protocol so the node owner index,
+// not only the ZSET, drops the exact member. A raw ZREM would leave an index
+// entry the manual concurrency refresh cannot resolve.
+var channelPoolReleaseScript = redis.NewScript(channelCapacityOwnerLua + `
 for _,owner in ipairs(ARGV) do
-  redis.call('ZREM',KEYS[1],owner)
-  redis.call('ZREM',KEYS[2],owner)
+  capacityRemove(KEYS[1],owner)
+  capacityRemove(KEYS[2],owner)
 end
 if redis.call('ZCARD',KEYS[2])==0 then
   redis.call('DEL',KEYS[2])
@@ -140,9 +143,9 @@ return 1
 
 // channelCapacityPoolReleaseOneKeyScript removes one exact member from the
 // channel total key when no pool key was written (a pool-0 candidate).
-var channelCapacityPoolReleaseOneKeyScript = redis.NewScript(`
+var channelCapacityPoolReleaseOneKeyScript = redis.NewScript(channelCapacityOwnerLua + `
 for _,owner in ipairs(ARGV) do
-  redis.call('ZREM',KEYS[1],owner)
+  capacityRemove(KEYS[1],owner)
 end
 return 1
 `)

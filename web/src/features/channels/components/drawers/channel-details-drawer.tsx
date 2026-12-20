@@ -52,8 +52,10 @@ import {
 } from '../../lib/channel-utils'
 import type { Channel } from '../../types'
 import { ChannelActions } from '../channel-actions'
+import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { ChannelGroupWarning } from '../channel-group-warning'
 import { useChannels } from '../channels-provider'
+import { ChannelCheckinPanel } from './channel-checkin-panel'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelGroupModels } from './channel-group-models'
 import { ChannelKeyConcurrencyList } from './channel-key-concurrency-list'
@@ -195,6 +197,9 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
         <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5'>
           {props.channel ? (
             <div className='space-y-6'>
+              <div className='flex flex-wrap justify-end'>
+                <ChannelConcurrencyRefreshButton />
+              </div>
               <ChannelConcurrencySummary channelId={props.channel.id} />
               {props.open ? (
                 <ChannelKeyConcurrencyList channelId={props.channel.id} />
@@ -210,6 +215,12 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 <ChannelModelAvailability
                   key={props.channel.id}
                   channel={props.channel}
+                />
+              ) : null}
+              {props.open ? (
+                <ChannelCheckinPanel
+                  channel={props.channel}
+                  open={props.open}
                 />
               ) : null}
               {body}

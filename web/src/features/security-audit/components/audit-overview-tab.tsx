@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
 import { Activity, Fingerprint, ShieldAlert, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,9 +26,8 @@ import { PanelWrapper } from '@/features/dashboard/components/ui/panel-wrapper'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestamp } from '@/lib/format'
 
-import { getAuditOverview } from '../api'
 import { categoryLabel, chainReasonLabel } from '../lib/labels'
-import type { AuditRow } from '../types'
+import type { AuditOverview, AuditRow } from '../types'
 import { EmptyPanel, EvidenceLinks } from './audit-primitives'
 import { ChainStatusBadge } from './chain-status-badge'
 
@@ -39,16 +37,15 @@ import { ChainStatusBadge } from './chain-status-badge'
  * exactly which period the totals cover.
  */
 export function AuditOverviewTab(props: {
+  data?: AuditOverview
+  error: boolean
+  isPending: boolean
   onOpenDetail: (eventId: string) => void
+  onRetry: () => void
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const query = useQuery({
-    queryKey: ['security-audit-overview'],
-    queryFn: ({ signal }) => getAuditOverview('24h', signal),
-    retry: false,
-  })
-  if (query.isPending) {
+  if (props.isPending) {
     return (
       <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
         {Array.from({ length: 4 }, (_, index) => (
@@ -57,16 +54,18 @@ export function AuditOverviewTab(props: {
       </div>
     )
   }
-  if (query.isError) {
+  if (props.error || !props.data) {
     return (
       <ErrorState
         title={t('Failed to load the security overview')}
-        onRetry={() => void query.refetch()}
+        onRetry={props.onRetry}
       />
     )
   }
-  const overview = query.data
+  const overview = props.data
   const coverage = overview.coverage
+  const chainVerified =
+    overview.chain_ok && overview.chain_status === 'verified'
   return (
     <div className='space-y-3'>
       <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
@@ -98,20 +97,61 @@ export function AuditOverviewTab(props: {
           <div className='mt-2 flex flex-wrap items-center gap-2'>
             <ChainStatusBadge
               chain={{
-                supported: true,
-                verifiable: overview.chain_ok,
+                supported: overview.chain_status !== 'unsupported',
+                verifiable: chainVerified,
                 partial: overview.chain_status === 'partial',
-                reason: overview.chain_ok ? undefined : overview.chain_status,
+                reason: chainVerified ? undefined : overview.chain_status,
+                previous_key_rows: overview.previous_key_rows,
                 verified_rows: 0,
                 total_rows: 0,
                 generation: 0,
               }}
             />
-            {!overview.chain_ok && (
+            {!chainVerified && (
               <span className='text-muted-foreground text-xs'>
                 {chainReasonLabel(overview.chain_status, t) ||
                   t('Not verified')}
               </span>
+            )}
+            {(overview.previous_key_rows ?? 0) > 0 && (
+              <div className='space-y-1'>
+                <span className='text-muted-foreground text-xs'>
+                  {t('Previous-key rows: {{count}}', {
+                    count: formatNumber(
+                      overview.previous_key_rows ?? 0,
+                      locale
+                    ),
+                  })}
+                </span>
+                <p className='text-muted-foreground text-xs'>
+                  {chainVerified
+                    ? t(
+                        'Only the current segment is verified. {{count}} earlier rows remain stored but cannot be verified without the previous key.',
+                        {
+                          count: formatNumber(
+                            overview.previous_key_rows ?? 0,
+                            locale
+                          ),
+                        }
+                      )
+                    : t(
+                        '{{count}} earlier rows signed with the previous key remain stored but cannot be verified without that key.',
+                        {
+                          count: formatNumber(
+                            overview.previous_key_rows ?? 0,
+                            locale
+                          ),
+                        }
+                      )}
+                </p>
+              </div>
+            )}
+            {overview.chain_status === 'secret_changed' && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'A signing-key change does not by itself mean the audit data was tampered with. Starting a new segment keeps existing rows; rows signed with the previous key remain stored but cannot be verified without that key.'
+                )}
+              </p>
             )}
           </div>
         </div>

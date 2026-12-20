@@ -33,10 +33,16 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { supportsChannelUpstreamPool } from '../../lib'
 import type { KeyConfigurationField } from '../../lib/key-configuration'
-import type { ChannelUpstreamProtocol, KeyStatus } from '../../types'
+import type {
+  ChannelUpstreamProtocol,
+  KeyConcurrencyGroup,
+  KeyStatus,
+} from '../../types'
 import { MultiKeyModelsEditor } from './multi-key-models-editor'
 
 export type KeyConfigurationChange = {
@@ -45,7 +51,10 @@ export type KeyConfigurationChange = {
   reason?: string
   secret?: string
   upstreamProtocol?: ChannelUpstreamProtocol
+  /** Absent leaves the saved limit untouched; null restores inheritance. */
   maxConcurrentRequests?: number | null
+  /** Absent leaves the saved group untouched; '' removes it; an ID names it. */
+  concurrencyGroupId?: string
   models?: string[]
   scopeMode?: 'all' | 'allowlist'
 }
@@ -65,6 +74,10 @@ export function MultiKeyKeyEditor(props: {
   onRetryLoad?: () => void
   serverErrorField?: KeyConfigurationField | null
   mappingModelAdditions?: { revision: number; models: string[] }
+  /** Named shared pools of this channel, from get_concurrency_groups. */
+  concurrencyGroups?: KeyConcurrencyGroup[]
+  /** Opens the group manager; omit when the operator cannot edit groups. */
+  onManageConcurrencyGroups?: () => void
   onUpstreamModelsChange?: (models: string[]) => void
   onEditMapping?: (models: string[]) => void
   onHintClick?: (value: string, target: string, models: string[]) => void
@@ -72,7 +85,8 @@ export function MultiKeyKeyEditor(props: {
   onConflict: () => void
   onCancel?: () => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const { keyStatus } = props
   const protocolSupported = supportsChannelUpstreamPool(props.channelType)
   const initialLimit = keyStatus.max_concurrent_requests ?? null
@@ -88,6 +102,8 @@ export function MultiKeyKeyEditor(props: {
     initialLimit === null
   )
   const [limitText, setLimitText] = useState(String(initialLimit ?? 0))
+  const serverGroupId = keyStatus.concurrency_group_id ?? ''
+  const [groupId, setGroupId] = useState(serverGroupId)
   const [modelListInvalid, setModelListInvalid] = useState(false)
   const [invalidField, setInvalidField] =
     useState<KeyConfigurationField | null>(null)
@@ -133,7 +149,30 @@ export function MultiKeyKeyEditor(props: {
     return !/[\r\n]/.test(value) && !value.startsWith('[')
   })()
   const parsedLimit = Number(limitText)
+  const groups = props.concurrencyGroups ?? []
+  // A group is saved as a shared pool; the selector only offers groups the
+  // channel currently has. When the list has not caught up with a saved group,
+  // the draft still disables the independent limit and saves only what changed.
+  const groupSelected = groupId !== ''
+  const pendingLeave = serverGroupId !== '' && groupId === ''
+  // A group owns the Key's concurrency: while a group is selected the editor
+  // never sends an independent limit, because the server treats one as a
+  // request to drop the membership. Leaving a saved group says so explicitly
+  // and restores the limit control's value in the same write.
+  let groupPatch: { concurrencyGroupId?: string } = {}
+  if (groupSelected && groupId !== serverGroupId) {
+    groupPatch = { concurrencyGroupId: groupId }
+  } else if (pendingLeave) {
+    groupPatch = { concurrencyGroupId: '' }
+  }
+  const concurrencyPayload = {
+    ...groupPatch,
+    ...(groupSelected
+      ? {}
+      : { maxConcurrentRequests: inheritConcurrency ? null : parsedLimit }),
+  }
   const limitValid =
+    groupSelected ||
     inheritConcurrency ||
     (/^\d+$/.test(limitText) &&
       Number.isSafeInteger(parsedLimit) &&
@@ -188,7 +227,7 @@ export function MultiKeyKeyEditor(props: {
         remark,
         reason,
         ...(protocolSupported ? { upstreamProtocol: protocol } : {}),
-        maxConcurrentRequests: inheritConcurrency ? null : parsedLimit,
+        ...concurrencyPayload,
         models: modelsDraftRef.current.models,
         scopeMode: modelsDraftRef.current.scopeMode,
       })
@@ -199,8 +238,8 @@ export function MultiKeyKeyEditor(props: {
   }
 
   return (
-    <div className='space-y-4'>
-      <div className='space-y-2'>
+    <div className='w-full min-w-0 space-y-4'>
+      <div className='min-w-0 space-y-2'>
         <Label htmlFor='key-config-name'>{t('Name')}</Label>
         <Input
           id='key-config-name'
@@ -312,6 +351,65 @@ export function MultiKeyKeyEditor(props: {
       )}
 
       <div className='space-y-2'>
+        <Label htmlFor='key-config-group'>{t('Concurrency group')}</Label>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Select
+            items={[
+              { value: 'none', label: t('No concurrency group') },
+              ...groups.map((group) => ({
+                value: group.id,
+                label: `${group.name} · ${formatNumber(group.current, locale)} / ${formatNumber(group.max_concurrent_requests, locale)}`,
+              })),
+            ]}
+            value={groupSelected ? groupId : 'none'}
+            disabled={saving}
+            onValueChange={(value) => {
+              if (value === null) return
+              setGroupId(value === 'none' ? '' : value)
+              setInvalidField(null)
+            }}
+          >
+            <SelectTrigger id='key-config-group' className='min-w-0 flex-1'>
+              <SelectValue placeholder={t('No concurrency group')} />
+            </SelectTrigger>
+            <SelectContent alignItemWithTrigger={false}>
+              <SelectGroup>
+                <SelectItem value='none'>
+                  {t('No concurrency group')}
+                </SelectItem>
+                {groups.map((group) => (
+                  <SelectItem key={group.id} value={group.id}>
+                    <span className='truncate'>{group.name}</span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {props.onManageConcurrencyGroups && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={saving}
+              onClick={props.onManageConcurrencyGroups}
+            >
+              {t('Manage concurrency groups')}
+            </Button>
+          )}
+        </div>
+        {groupSelected && (
+          <p role='status' className='text-muted-foreground text-xs'>
+            {t('This Key uses its concurrency group limit.')}
+          </p>
+        )}
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Keys in the same group share its limit. Leaving restores the saved Key policy.'
+          )}
+        </p>
+      </div>
+
+      <div className='space-y-2'>
         <Label htmlFor='key-config-concurrency'>{t('Concurrency limit')}</Label>
         <div className='flex items-center justify-between gap-3'>
           <Label htmlFor='key-config-inherit' className='font-normal'>
@@ -320,7 +418,7 @@ export function MultiKeyKeyEditor(props: {
           <Switch
             id='key-config-inherit'
             checked={inheritConcurrency}
-            disabled={saving}
+            disabled={saving || groupSelected}
             onCheckedChange={(checked) => {
               setInheritConcurrency(checked)
               setInvalidField(null)
@@ -331,17 +429,22 @@ export function MultiKeyKeyEditor(props: {
           id='key-config-concurrency'
           inputMode='numeric'
           value={limitText}
-          disabled={inheritConcurrency || saving}
+          disabled={inheritConcurrency || saving || groupSelected}
           aria-invalid={!limitValid}
           onChange={(event) => {
             setLimitText(event.target.value)
             setInvalidField(null)
           }}
         />
+        {groupSelected && (
+          <p className='text-muted-foreground text-xs'>
+            {t('This Key uses its concurrency group limit.')}
+          </p>
+        )}{' '}
         {errorFor('concurrency')}
       </div>
 
-      <div className='space-y-2'>
+      <div className='min-w-0 space-y-2'>
         <Label className='text-sm font-medium'>{t('Allowed Models')}</Label>
         <MultiKeyModelsEditor
           key={`${keyStatus.id}:${(props.initialModels ?? keyStatus.models ?? []).join(',')}`}
@@ -385,7 +488,7 @@ export function MultiKeyKeyEditor(props: {
         )}
       </div>
 
-      <div className='flex items-center justify-between gap-2'>
+      <div className='flex min-w-0 flex-wrap items-center justify-between gap-2'>
         <div className='min-w-0 flex-1'>
           {statusBlocked &&
             (props.onRetryLoad ? (
@@ -406,7 +509,7 @@ export function MultiKeyKeyEditor(props: {
               </p>
             ))}
         </div>
-        <div className='flex justify-end gap-2'>
+        <div className='flex min-w-0 justify-end gap-2'>
           {props.onCancel && (
             <Button
               type='button'

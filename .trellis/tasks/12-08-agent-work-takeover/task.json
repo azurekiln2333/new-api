@@ -24,7 +24,9 @@
     "12-10-homepage-differentiate",
     "12-15-pr-backlog-merge",
     "12-17-playground-suite-audit",
-    "12-17-raw-content-timeout"
+    "12-17-raw-content-timeout",
+    "12-17-ghost-channel-concurrency",
+    "12-17-channel-concurrency-refresh"
   ],
   "parent": null,
   "relatedFiles": [],

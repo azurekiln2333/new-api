@@ -160,6 +160,69 @@ func SaveModelKeyRouteSettings(c *gin.Context) {
 	writeModelKeyRouteOrder(c, order)
 }
 
+type modelKeyRouteSettingsBatchRequest struct {
+	Model    string          `json:"model"`
+	Group    string          `json:"group"`
+	Revision string          `json:"revision"`
+	EntryIDs []string        `json:"entry_ids"`
+	Priority json.RawMessage `json:"priority"`
+	Weight   json.RawMessage `json:"weight"`
+}
+
+func SaveModelKeyRouteSettingsBatch(c *gin.Context) {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	var request modelKeyRouteSettingsBatchRequest
+	if err := decoder.Decode(&request); err != nil {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	if len(request.EntryIDs) == 0 || len(request.Priority) == 0 || len(request.Weight) == 0 {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	entryIDs := make([]int64, 0, len(request.EntryIDs))
+	for _, value := range request.EntryIDs {
+		entryID, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || entryID <= 0 || strconv.FormatInt(entryID, 10) != value {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		entryIDs = append(entryIDs, entryID)
+	}
+	priorityRaw, priorityOK := decodeModelKeyRouteSetting(request.Priority)
+	weightRaw, weightOK := decodeModelKeyRouteSetting(request.Weight)
+	if !priorityOK || !weightOK {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	var priority *int64
+	if priorityRaw != nil {
+		value, ok := decodeKeyRoutingInt(priorityRaw)
+		if !ok || value < -model.MaxKeyRoutingPriority || value > model.MaxKeyRoutingPriority {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		priority = &value
+	}
+	var weight *uint
+	if weightRaw != nil {
+		value, ok := decodeKeyRoutingInt(weightRaw)
+		if !ok || value < 0 || value > model.MaxKeyRoutingWeight {
+			common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+			return
+		}
+		converted := uint(value)
+		weight = &converted
+	}
+	order, err := model.SaveModelKeyRouteSettingsBatch(request.Model, request.Group, request.Revision, entryIDs, priority, weight)
+	if err != nil {
+		writeModelKeyRouteError(c, err)
+		return
+	}
+	writeModelKeyRouteOrder(c, order)
+}
+
 func ResetModelKeyRouteOrder(c *gin.Context) {
 	var request modelKeyRouteRequest
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil {

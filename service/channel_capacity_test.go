@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -392,9 +394,15 @@ func TestChannelCapacityPendingHotfixDatabaseMatrix(t *testing.T) {
 						first, apiErr := AcquireAllocationChannelCapacity(t.Context(), allocation)
 						require.Nil(t, apiErr, "SQL pending is advisory even when the old boot never reported drained")
 						t.Cleanup(first.Release)
-						var participant model.ChannelCapacityParticipant
-						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).First(&participant).Error)
-						assert.True(t, participant.Active, "the admitted boot remains visible while pending")
+						// A participant row is durable policy metadata, so the traffic
+						// path must never write it: P0 admission stays off the SQL row
+						// lock and does not resurrect a drained boot.
+						var participants int64
+						require.NoError(t, database.Model(&model.ChannelCapacityParticipant{}).Where("channel_id = ? AND boot_id = ?", channel.Id, channelPoolPolicies.bootID).Count(&participants).Error)
+						assert.Zero(t, participants, "admission must not create a durable participant row")
+						var pending model.ChannelCapacityParticipant
+						require.NoError(t, database.Where("channel_id = ? AND boot_id = ?", channel.Id, "dead-boot-hotfix").First(&pending).Error)
+						assert.True(t, pending.Active, "the retired boot row stays visible for the administrator")
 						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 						defer cancel()
 						admission := NewChannelDiagnosticAdmission(ctx, 1)
@@ -1215,6 +1223,30 @@ func (h *capacityRedisFaultHook) releasesChannelCapacity(cmd redis.Cmder) bool {
 	return false
 }
 
+// isNodeClaim reports the lazy boot-fence claim issued by
+// ensureChannelCapacityNodeClaimed on a fresh Redis client. Fault hooks that
+// inject admission or dispatch pipeline reply loss must let this prerequisite
+// claim succeed so the target command actually executes.
+func (h *capacityRedisFaultHook) isNodeClaim(cmd redis.Cmder) bool {
+	for _, arg := range cmd.Args() {
+		if key, ok := arg.(string); ok && (strings.HasPrefix(key, channelCapacityNodePrefix) || key == channelCapacityNodesKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// removesCapacityOwner reports the commands that remove channel-capacity
+// owners: a plain ZREM, or the shared release script that issues those ZREMs
+// inside Lua. Tests gate the removal of an owner, not the concrete wire
+// command, so both paths must be observable.
+func (h *capacityRedisFaultHook) removesCapacityOwner(cmd redis.Cmder) bool {
+	if cmd.Name() == "zrem" {
+		return true
+	}
+	return (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.releasesChannelCapacity(cmd)
+}
+
 func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
 	if (cmd.Name() == "eval" || cmd.Name() == "evalsha") && h.beforePoolRelease.CompareAndSwap(true, false) {
 		return ctx, errors.New("pool release before-write failure")
@@ -1225,7 +1257,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 		}
 		<-h.allowZRem
 	}
-	if cmd.Name() == "zrem" {
+	if h.removesCapacityOwner(cmd) {
 		if h.beforeZRem.CompareAndSwap(true, false) {
 			if h.holdRetryAfterFailure.Load() {
 				h.holdZRem.Store(true)
@@ -1242,7 +1274,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 			<-h.allowZRem
 		}
 	}
-	if h.before.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.before.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && !h.isNodeClaim(cmd) {
 		if h.failure != nil {
 			return ctx, h.failure
 		}
@@ -1252,7 +1284,7 @@ func (h *capacityRedisFaultHook) BeforeProcess(ctx context.Context, cmd redis.Cm
 }
 
 func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder) error {
-	if cmd.Name() == "zrem" {
+	if h.removesCapacityOwner(cmd) {
 		if h.afterZRem.CompareAndSwap(true, false) {
 			if h.holdAfterZRem.Load() {
 				h.holdZRem.Store(true)
@@ -1260,7 +1292,7 @@ func (h *capacityRedisFaultHook) AfterProcess(_ context.Context, cmd redis.Cmder
 			return context.DeadlineExceeded
 		}
 	}
-	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") {
+	if h.after.Load() && (cmd.Name() == "eval" || cmd.Name() == "evalsha") && !h.isNodeClaim(cmd) {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -2605,6 +2637,27 @@ func TestChannelCapacityAdmissionIgnoresChannelRowLock(t *testing.T) {
 	}
 }
 
+// TestChannelCapacityPolicyNeverReadsSnapshotOrLocks guards the admission
+// hot path against regressions back to synchronous snapshot reads or row
+// locks: channel_capacity_policy.go resolves the read-only admission snapshot
+// and channel_key_wait.go never takes a database lock.
+func TestChannelCapacityPolicyNeverReadsSnapshotOrLocks(t *testing.T) {
+	sources := map[string][]string{
+		"channel_capacity_policy.go": {"ReadChannelKeyEntriesForAdmission"},
+		"channel_key_wait.go":        {},
+	}
+	for file, required := range sources {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		source := string(content)
+		assert.NotContains(t, source, "ReadChannelKeyEntriesSnapshot", file)
+		assert.NotContains(t, source, "lockForUpdate", file)
+		for _, call := range required {
+			assert.Contains(t, source, call, file)
+		}
+	}
+}
+
 // TestChannelCapacityStalePendingAndDeadBootsDoNotBlock seeds durable
 // participants and a pending fingerprint left by dead boots. Unlimited and
 // limited admission, queued grants and configuration changes must all take
@@ -2807,10 +2860,23 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	queueKey := "new-api:channel-wait:pool:91001:42"
 	globalKey := "new-api:channel-wait:active"
 
+	// Owners are boot-identified c1 members. Each owner's node fence must name
+	// its own boot, so use one node per boot.
+	bootA, bootB := uuid.NewString(), uuid.NewString()
+	const nodeA, nodeB = "aaaa0001", "aaaa0002"
+	ownerFor := func(node, boot string, entryID int) string {
+		return "c1:" + node + ":" + boot + ":" + uuid.NewString() + "|" + fmt.Sprint(entryID)
+	}
+	currentA, _, _, _ := channelCapacityNodeKeys(nodeA, bootA)
+	currentB, _, _, _ := channelCapacityNodeKeys(nodeB, bootB)
+	require.NoError(t, client.Set(ctx, currentA, bootA, 0).Err())
+	require.NoError(t, client.Set(ctx, currentB, bootB, 0).Err())
+	ownerA, ownerB := ownerFor(nodeA, bootA, 42), ownerFor(nodeB, bootB, 42)
+
 	// 1. Live unlimited lease in totalKey must NEVER cause -2 (503) when the
 	// pool switches to limited.
-	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: "old-unlimited|42"}).Err())
-	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-1|42", int64(30000)).Int()
+	require.NoError(t, client.ZAdd(ctx, totalKey, &redis.Z{Score: float64(now.Add(30 * time.Second).UnixMilli()), Member: ownerA}).Err())
+	admitted, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerB, int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, admitted, "active unlimited lease in totalKey must not reject limited pool admission with -2")
 
@@ -2818,19 +2884,19 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// ahead even when pool capacity is not yet full.
 	require.NoError(t, client.ZAdd(ctx, queueKey, &redis.Z{Score: 1, Member: "ticket-1"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
-	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, "owner-2|42", int64(30000)).Int()
+	cut, err := channelPoolAcquireScript.Run(ctx, client, []string{totalKey, poolKey, queueKey, globalKey}, 2, ownerFor(nodeB, bootB, 43), int64(30000)).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, cut, "newcomer must not cut ahead of a live queued waiter in KEYS[3]/KEYS[4]")
 
 	// 3. channelPoolRenewScript must check KEYS[3] (control hash), never KEYS[2]
 	// (pool ZSET), so renewal succeeds without WRONGTYPE and still stops when
 	// the boot is explicitly retired on controlKey.
-	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	renewed, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 1, renewed, "active pool lease renewal must succeed without WRONGTYPE")
 
-	require.NoError(t, client.HSet(ctx, controlKey, "retired:boot-a", "1").Err())
-	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, "owner-1|42", int64(30000), "boot-a").Int()
+	require.NoError(t, client.HSet(ctx, controlKey, "retired:"+bootB, "1").Err())
+	fenced, err := channelPoolRenewScript.Run(ctx, client, []string{totalKey, poolKey, controlKey}, ownerB, int64(30000), bootB).Int()
 	require.NoError(t, err)
 	assert.Equal(t, 0, fenced, "retired boot in controlKey must fence renewal")
 
@@ -2843,7 +2909,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-1"}).Err())
 	res, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, res, "queued limited grant must succeed")
@@ -2851,7 +2917,7 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	// Replay the same receipt -> must confirm {1, 0} by inspecting poolKey (KEYS[i+1]).
 	replayed, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, receiptKey, queueKey, poolKey, totalKey, busyKey},
-		"ticket-1", "wait-owner", int64(30000), channelWaitNotifications, "boot-b", 2, 42,
+		"ticket-1", ownerB, int64(30000), channelWaitNotifications, bootB, 2, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, replayed, "limited grant receipt replay must confirm live poolKey member")
@@ -2863,16 +2929,17 @@ func TestChannelPoolRedisScriptsRenewQueueAndUnlimitedSwitch(t *testing.T) {
 	require.NoError(t, client.ZAdd(ctx, unlimQueue, &redis.Z{Score: 2, Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, globalKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
 	require.NoError(t, client.ZAdd(ctx, userKey, &redis.Z{Score: float64(now.Add(10 * time.Second).UnixMilli()), Member: "ticket-2"}).Err())
+	unlimOwner := ownerFor(nodeB, bootB, 0)
 	unlimRes, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimRes, "unlimited queued grant must succeed even when totalKey has live members")
 
 	unlimReplay, err := client.Eval(ctx, channelPoolWaitAcquireLua,
 		[]string{globalKey, userKey, unlimReceipt, unlimQueue, unlimPool, totalKey, busyKey},
-		"ticket-2", "unlim-owner", int64(30000), channelWaitNotifications, "boot-b", 0, 42,
+		"ticket-2", unlimOwner, int64(30000), channelWaitNotifications, bootB, 0, 42,
 	).Int64Slice()
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 0}, unlimReplay, "unlimited grant receipt replay must confirm live totalKey member")
@@ -3310,4 +3377,240 @@ func TestChannelCapacityReleaseSymmetry(t *testing.T) {
 			})
 		})
 	}
+
+// TestChannelCapacityRedisLeaseRenewsAcrossOldTTL proves that a healthy peer
+// lease keeps its exact score while renewing across the original 30s TTL, so
+// the manual refresh never mistakes a live gateway for a dead one.
+func TestChannelCapacityRedisLeaseRenewsAcrossOldTTL(t *testing.T) {
+	server := miniredis.RunT(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	server.SetTime(now)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), DB: 14, MaxRetries: -1})
+	t.Cleanup(func() { _ = client.Close() })
+	previousRedis, previousClient, previousNodeName := common.RedisEnabled, common.RDB, common.NodeName
+	common.RedisEnabled, common.RDB = true, client
+	common.NodeName = fmt.Sprintf("refresh-renewal-%d", now.UnixNano())
+	t.Cleanup(func() {
+		common.RedisEnabled, common.RDB, common.NodeName = previousRedis, previousClient, previousNodeName
+	})
+	require.NoError(t, i18n.Init())
+	channelID := int(now.UnixNano()%1_000_000) + 770_000
+	require.NoError(t, InitChannelCapacityNode(t.Context()))
+	node := channelCapacityNodeHex()
+	boot := channelPoolPolicies.bootID
+	current, boots, seen, owners := channelCapacityNodeKeys(node, boot)
+	capacityKey := channelCapacityKey(channelID)
+	nodeSet := channelCapacityNodePrefix + node + ":set:" + capacityKey + ":owners"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		require.NoError(t, client.Del(ctx, current, boots, seen, owners, channelCapacityNodeSetsKey(node), nodeSet).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacityNodesKey, node).Err())
+		require.NoError(t, client.SRem(ctx, channelCapacitySetsKey, capacityKey).Err())
+	})
+	key := channelCapacityKey(channelID)
+	settings := dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(2)}
+	lease, apiErr := AcquireChannelCapacity(t.Context(), channelID, settings)
+	require.Nil(t, apiErr)
+	owner := lease.owner
+	require.NotEmpty(t, owner)
+	t.Cleanup(func() {
+		require.NoError(t, client.Del(context.Background(), key, channelCapacityMarkerKey(channelID)).Err())
+	})
+	t.Cleanup(func() {
+		lease.Release()
+		require.NoError(t, ShutdownChannelCapacityNode(context.Background()))
+	})
+	initial, err := client.ZScore(t.Context(), key, owner).Result()
+	require.NoError(t, err)
+	assert.Greater(t, initial, float64(now.UnixMilli()), "the fresh owner must expire after the simulated clock")
+	for step := range 3 {
+		elapsed := time.Duration(step+1) * channelCapacityLeaseTTL / 2
+		server.FastForward(channelCapacityLeaseTTL / 2)
+		server.SetTime(now.Add(elapsed))
+		before, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err, "step %d: the healthy owner must still exist before renewal", step)
+		require.True(t, lease.renew(), "step %d: a healthy peer renews through the old TTL boundary", step)
+		renewed, err := client.ZScore(t.Context(), key, owner).Result()
+		require.NoError(t, err)
+		assert.Greater(t, renewed, before, "step %d: renewal extends the same owner score", step)
+		result, err := ReconcileChannelCapacity(t.Context())
+		require.NoError(t, err, "shared reconciliation must preserve the healthy renewed lease at step %d", step)
+		assert.Zero(t, result.ExpiredOwners)
+		assert.Zero(t, result.RetiredBootOwners)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), key, owner).Val(), "manual reconciliation does not rewrite a healthy owner score")
+		indexTuple, err := common.Marshal([]string{key, owner})
+		require.NoError(t, err)
+		assert.Equal(t, renewed, client.ZScore(t.Context(), owners, string(indexTuple)).Val(), "the owner index renews with the live lease")
+		assert.Equal(t, renewed, client.ZScore(t.Context(), nodeSet, owner).Val(), "the node-set index renews with the live lease")
+		assert.Equal(t, boot, client.Get(t.Context(), current).Val(), "refresh keeps the current healthy boot fence")
+	}
+	limit := int64(channelCapacityLeaseTTL / time.Millisecond)
+	assert.Greater(t, client.ZScore(t.Context(), key, owner).Val(), initial+float64(limit), "the renewed score passed the original TTL")
+	assert.Equal(t, []string{owner}, client.ZRange(t.Context(), key, 0, -1).Val(), "healthy owner records stay exact")
+}
+
+// newConcurrencyGroupTestChannel builds a three-Key multi-key channel whose
+// first two Keys share group 1 (limit 2) and whose third Key keeps an
+// independent pool (limit 1). Keys 1 and 2 must share one pool identity
+// (-1); Key 3 uses its own positive entry ID.
+func newConcurrencyGroupTestChannel(t *testing.T, channelID int, groupLimit, independentLimit int) model.Channel {
+	t.Helper()
+	database, err := gorm.Open(sqlite.Open(t.TempDir()+"/groups.db"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.ChannelKeyEntry{}, &model.Ability{}, &model.Option{}))
+	previousDB, previousType := model.DB, common.MainDatabaseType()
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	model.DB = database
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		common.RedisEnabled, common.RDB = previousRedis, previousClient
+		channelPoolPolicies.Lock()
+		for id, policy := range channelPoolPolicies.entries {
+			if policy.database == database {
+				delete(channelPoolPolicies.entries, id)
+			}
+		}
+		channelPoolPolicies.Unlock()
+		require.NoError(t, sqlDB.Close())
+	})
+	channel := model.Channel{Id: channelID, Type: 1, Name: t.Name(), Key: "group-key-a\ngroup-key-b\nindependent-key",
+		Models: "m", Group: "default", Status: common.ChannelStatusEnabled,
+		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 3}}
+	channel.SetSetting(dto.ChannelSettings{MaxConcurrentRequests: common.GetPointer(9)})
+	require.NoError(t, channel.Insert())
+	require.NoError(t, database.Model(&model.ChannelKeyEntry{}).Where("id = ?", channel.KeyEntryIDs[2]).Update("max_concurrent_requests", independentLimit).Error)
+	channel.ChannelInfo.ConcurrencyGroups = []model.ChannelConcurrencyGroup{{ID: 1, Name: "Shared", MaxConcurrentRequests: groupLimit}}
+	channel.ChannelInfo.ConcurrencyGroupSequence = 1
+	channel.ChannelInfo.KeyConcurrencyGroups = map[string]int64{
+		strconv.FormatInt(channel.KeyEntryIDs[0], 10): 1,
+		strconv.FormatInt(channel.KeyEntryIDs[1], 10): 1,
+	}
+	require.NoError(t, database.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("channel_info", channel.ChannelInfo).Error)
+	loaded, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+	return *loaded
+}
+
+func TestChannelConcurrencyGroupSharesPoolAcrossKeys(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, backend := range []string{"memory", "miniredis"} {
+		t.Run(backend, func(t *testing.T) {
+			channel := newConcurrencyGroupTestChannel(t, 72001, 2, 1)
+			if backend == "miniredis" {
+				server := miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+				require.NoError(t, client.Ping(t.Context()).Err())
+				common.RedisEnabled, common.RDB = true, client
+				t.Cleanup(func() { require.NoError(t, client.Close()) })
+			} else {
+				common.RedisEnabled, common.RDB = false, nil
+			}
+			memberA, ok := channel.ChannelAllocationByPosition(0)
+			require.True(t, ok)
+			memberB, ok := channel.ChannelAllocationByPosition(1)
+			require.True(t, ok)
+			independent, ok := channel.ChannelAllocationByPosition(2)
+			require.True(t, ok)
+			require.Equal(t, int64(-1), memberA.CapacityPoolID())
+			require.Equal(t, int64(-1), memberB.CapacityPoolID())
+
+			ctx := context.Background()
+			first, apiErr := AcquireAllocationChannelCapacity(ctx, memberA)
+			require.Nil(t, apiErr)
+			second, apiErr := AcquireAllocationChannelCapacity(ctx, memberB)
+			require.Nil(t, apiErr)
+			// Third admission to the same shared group is saturated, whichever
+			// member asks for it: the two Keys share one limit of 2.
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, memberA)
+			require.NotNil(t, apiErr)
+			assert.True(t, IsChannelCapacityError(apiErr))
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			// A group member never spends the channel pool's slots.
+			channelSample := ReadChannelConcurrency(ctx, []int{channel.Id})[channel.Id]
+			require.NotNil(t, channelSample.Current)
+			assert.Equal(t, 2, *channelSample.Current)
+
+			// The independent Key has its own positive pool and limit 1.
+			ind, apiErr := AcquireAllocationChannelCapacity(ctx, independent)
+			require.Nil(t, apiErr)
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, independent)
+			require.NotNil(t, apiErr)
+			assert.True(t, IsChannelCapacityError(apiErr))
+
+			// Group samples attribute live owners by member entry IDs.
+			samples := ReadChannelConcurrencyGroups(ctx, channel.Id, []int64{1}, map[int64][]int64{1: {memberA.EntryID, memberB.EntryID}})
+			require.NotNil(t, samples[1].Current)
+			assert.Equal(t, 2, *samples[1].Current)
+			if backend == "memory" {
+				assert.Equal(t, ChannelConcurrencyScopeInstance, samples[1].Scope)
+			} else {
+				assert.Equal(t, ChannelConcurrencyScopeCluster, samples[1].Scope)
+			}
+
+			first.Release()
+			// Releasing one member frees exactly one slot: the next admission
+			// by the other member succeeds while the group still holds one.
+			third, apiErr := AcquireAllocationChannelCapacity(ctx, memberB)
+			require.Nil(t, apiErr)
+			_, apiErr = AcquireAllocationChannelCapacity(ctx, memberA)
+			require.NotNil(t, apiErr)
+			third.Release()
+			second.Release()
+			ind.Release()
+			sample := ReadChannelConcurrencyGroups(ctx, channel.Id, []int64{1}, map[int64][]int64{1: {memberA.EntryID, memberB.EntryID}})
+			require.NotNil(t, sample[1].Current)
+			assert.Equal(t, 0, *sample[1].Current)
+		})
+	}
+}
+
+func TestChannelConcurrencyGroupMembershipTakesEffectOnNextRequest(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	common.RedisEnabled, common.RDB = false, nil
+	channel := newConcurrencyGroupTestChannel(t, 72002, 1, 5)
+	ctx := context.Background()
+	first, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	second, ok := channel.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	independent, ok := channel.ChannelAllocationByPosition(2)
+	require.True(t, ok)
+	lease, apiErr := AcquireAllocationChannelCapacity(ctx, first)
+	require.Nil(t, apiErr)
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, second)
+	require.NotNil(t, apiErr, "both members share limit 1")
+
+	// Remove the second Key from the group and give it an independent limit:
+	// no drain or restart is involved; its next request resolves a new pool.
+	require.NoError(t, model.DB.Model(&model.ChannelKeyEntry{}).Where("id = ?", second.EntryID).Update("max_concurrent_requests", 1).Error)
+	updated, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	delete(updated.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(second.EntryID, 10))
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", updated.Id).Update("channel_info", updated.ChannelInfo).Error)
+	fresh, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	model.InitChannelCache()
+	newSecond, ok := fresh.ChannelAllocationByPosition(1)
+	require.True(t, ok)
+	assert.Equal(t, second.EntryID, newSecond.CapacityPoolID())
+	assert.Zero(t, newSecond.ConcurrencyGroupID)
+
+	use, apiErr := AcquireAllocationChannelCapacity(ctx, newSecond)
+	require.Nil(t, apiErr)
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, independent)
+	require.Nil(t, apiErr, "independent Key's limit 5 is untouched")
+	// The group member still holds the shared pool.
+	_, apiErr = AcquireAllocationChannelCapacity(ctx, first)
+	require.NotNil(t, apiErr)
+	lease.Release()
+	use.Release()
+	reacquired, apiErr := AcquireAllocationChannelCapacity(ctx, first)
+	require.Nil(t, apiErr)
+	reacquired.Release()
 }

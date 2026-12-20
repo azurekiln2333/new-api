@@ -175,6 +175,68 @@ func appendSecurityAuditRow(t *testing.T, entry AuditLog) *AuditLog {
 	return &entry
 }
 
+func TestSecurityAuditSegmentRollsBackOnEventFailure(t *testing.T) {
+	db := securityAuditFixture(t, "sqlite")
+	appendSecurityAuditRow(t, AuditLog{EventId: "segment-original", Content: "original evidence", Category: AuditCategorySecurity})
+	common.CryptoSecret = "synthetic-new-audit-key"
+	before := GetSecurityAuditChainState(t.Context())
+	require.Equal(t, AuditChainStatusSecretChanged, before.Reason)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:reject-segment-event", func(tx *gorm.DB) {
+		if entry, ok := tx.Statement.Dest.(*AuditLog); ok && entry.Action == SecurityAuditActionStartSegment {
+			tx.AddError(gorm.ErrInvalidData)
+		}
+	}))
+	actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator"}
+	result, err := startSecurityAuditSegment(t.Context(), db, actor, before.Generation)
+	require.ErrorIs(t, err, gorm.ErrInvalidData)
+	assert.Empty(t, result)
+	assert.Equal(t, before, GetSecurityAuditChainState(t.Context()))
+}
+
+func TestSecurityAuditStartSegment(t *testing.T) {
+	db := securityAuditFixture(t, "sqlite")
+	actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator", RequestId: "segment-request"}
+	old := appendSecurityAuditRow(t, AuditLog{EventId: "before-rotation", Content: "original evidence", Category: AuditCategorySecurity})
+	_, err := startSecurityAuditSegment(t.Context(), db, actor, 1)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	common.CryptoSecret = "synthetic-audit-second"
+	common.CryptoSecretStable = false
+	_, err = startSecurityAuditSegment(t.Context(), db, actor, 1)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	common.CryptoSecretStable = true
+	assert.Equal(t, AuditChainStatusSecretChanged, GetSecurityAuditChainState(t.Context()).Reason)
+	for generation := int64(1); generation <= 2; generation++ {
+		started, err := startSecurityAuditSegment(t.Context(), db, actor, generation)
+		require.NoError(t, err)
+		assert.Equal(t, generation+1, started.Generation)
+		var event AuditLog
+		require.NoError(t, db.Where("event_id = ?", started.EventID).Take(&event).Error)
+		assert.Equal(t, "audit.segment.start", event.Action)
+		assert.Equal(t, actor.UserId, event.UserId)
+		assert.Equal(t, actor.RequestId, event.RequestId)
+		assert.Equal(t, generation+1, event.ChainGeneration)
+		assert.EqualValues(t, 1, event.ChainSeq)
+		assert.Empty(t, event.ChainPrev)
+		appendSecurityAuditRow(t, AuditLog{Content: "after rotation", Category: AuditCategorySecurity})
+		state := GetSecurityAuditChainState(t.Context())
+		require.True(t, state.Verifiable, state.Reason)
+		assert.EqualValues(t, 2, state.VerifiedRows)
+		assert.Equal(t, 2*generation-1, state.PreviousKeyRows)
+		assert.Equal(t, state.VerifiedRows+state.PreviousKeyRows, state.TotalRows)
+		common.CryptoSecret = "synthetic-audit-third"
+		_, err = startSecurityAuditSegment(t.Context(), db, actor, generation)
+		require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+	}
+	var retained AuditLog
+	require.NoError(t, db.Where("event_id = ?", old.EventId).Take(&retained).Error)
+	assert.Equal(t, old.Content, retained.Content)
+	assert.Equal(t, old.ChainHash, retained.ChainHash)
+	require.NoError(t, db.Model(&AuditLog{}).Where("chain_generation = 3 AND chain_seq = 1 AND event_id <> ?", AuditChainCheckpointEventId).Update("content", "changed").Error)
+	assert.Equal(t, "hash_mismatch", GetSecurityAuditChainState(t.Context()).Reason)
+	_, err = startSecurityAuditSegment(t.Context(), db, actor, 3)
+	require.ErrorIs(t, err, ErrAuditSegmentUnavailable)
+}
+
 func securityAuditQueryPage(t *testing.T, filter SecurityAuditQuery, page, pageSize int) SecurityAuditPage {
 	t.Helper()
 	result, err := QuerySecurityAuditLogs(context.Background(), filter, page, pageSize, common.RoleRootUser)
@@ -592,6 +654,44 @@ func TestSecurityAuditRetentionCutoff(t *testing.T) {
 	assert.EqualValues(t, now.Unix()-30*86400, SecurityAuditRetentionCutoff(30, now))
 	assert.EqualValues(t, now.Unix()-SecurityAuditRetentionMaxDays*86400, SecurityAuditRetentionCutoff(SecurityAuditRetentionMaxDays+100, now),
 		"a value above the maximum is clamped, never extended indefinitely")
+}
+
+func TestSecurityAuditRetentionAfterSegmentRecovery(t *testing.T) {
+	for _, dialect := range securityAuditDialects() {
+		t.Run(dialect, func(t *testing.T) {
+			db := securityAuditFixture(t, dialect)
+			actor := SecurityAuditActor{UserId: 42, Role: common.RoleRootUser, Username: "operator"}
+			now := common.GetTimestamp()
+			appendSecurityAuditRow(t, AuditLog{CreatedAt: now - 30*86400, Category: AuditCategorySecurity})
+			kept := appendSecurityAuditRow(t, AuditLog{CreatedAt: now - 5*86400, Category: AuditCategorySecurity, Content: "retained history"})
+			common.CryptoSecret = "synthetic-audit-second"
+			_, err := startSecurityAuditSegment(t.Context(), db, actor, 1)
+			require.NoError(t, err)
+
+			deleted, err := TrimSecurityAuditRetention(t.Context(), 10, actor)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, deleted)
+			state := GetSecurityAuditChainState(t.Context())
+			require.True(t, state.Verifiable, state.Reason)
+			assert.EqualValues(t, 1, state.PreviousKeyRows)
+			assert.EqualValues(t, 2, state.VerifiedRows)
+			var retained AuditLog
+			require.NoError(t, db.Where("event_id = ?", kept.EventId).Take(&retained).Error)
+			assert.Equal(t, kept.ChainHash, retained.ChainHash)
+
+			deleted, err = TrimSecurityAuditRetention(t.Context(), 1, actor)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, deleted)
+			state = GetSecurityAuditChainState(t.Context())
+			require.True(t, state.Verifiable, state.Reason)
+			assert.Zero(t, state.PreviousKeyRows)
+			assert.EqualValues(t, 3, state.VerifiedRows)
+			assert.Equal(t, state.VerifiedRows, state.TotalRows)
+			deleted, err = TrimSecurityAuditRetention(t.Context(), 1, actor)
+			require.NoError(t, err)
+			assert.Zero(t, deleted)
+		})
+	}
 }
 
 func TestSecurityAuditRetentionTrimsPrefixOnly(t *testing.T) {

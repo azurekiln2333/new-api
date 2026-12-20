@@ -42,17 +42,27 @@ export const channelsQueryKeys = {
   // this single sample, so there is no per-card query and no per-card timer.
   // The id set is part of the key so a page change resamples instead of
   // serving another page's numbers.
+  concurrencyFamily: () => [...channelsQueryKeys.all, 'concurrency'] as const,
   concurrency: (ids: number[]) =>
-    [...channelsQueryKeys.all, 'concurrency', ids] as const,
+    [...channelsQueryKeys.concurrencyFamily(), ids] as const,
   pluginCredentials: (id: number) =>
     [...channelsQueryKeys.detail(id), 'plugin_credentials'] as const,
   /**
    * The bounded page of Key allocations the channel test dropdown is showing.
    * The page is part of the key so two pages never share an entry.
    */
-  multiKeyStatusPage: (id: number, page: number, pageSize: number) =>
+  multiKeyStatusPage: (
+    id: number,
+    page: number,
+    pageSize: number,
+    showDisabledKeys = true
+  ) =>
     [
       ...channelsQueryKeys.multiKeyStatus(id),
-      { page, page_size: pageSize },
+      {
+        page,
+        page_size: pageSize,
+        ...(showDisabledKeys ? {} : { status: 1 }),
+      },
     ] as const,
 }

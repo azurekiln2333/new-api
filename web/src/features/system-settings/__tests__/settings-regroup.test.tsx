@@ -561,6 +561,7 @@ describe('settings regrouping', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
     )
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
     expect(
       screen.getByRole('row', { name: /Saved list announcement/ })
     ).toBeVisible()
@@ -892,11 +893,13 @@ describe('settings regrouping', () => {
       })
     ).toBeVisible()
     expect(
-      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
-    ).toBeVisible()
-    expect(
       screen.getByRole('textbox', { name: 'Announcement content' })
     ).toHaveValue(savedNotice)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
+    expect(
+      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+    ).toBeVisible()
     expect(
       screen.getByRole('row', { name: /Saved list announcement/ })
     ).toBeVisible()
@@ -931,16 +934,17 @@ describe('settings regrouping', () => {
     expect(api.put).not.toHaveBeenCalled()
   })
 
-  it('the unified announcements page exposes both editor headings and a content-sized bounded Notice textarea', async () => {
+  it('the unified announcements page switches between both editors via tabs and keeps a bounded Notice textarea', async () => {
+    const user = userEvent.setup()
     await renderSettings('/system-settings/content/announcements')
     expect(
       await screen.findByRole('heading', { name: 'Announcements', level: 2 })
     ).toBeVisible()
     expect(
-      screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })
-    ).toBeVisible()
+      screen.getByRole('tab', { name: 'Site Pop-up Notice' })
+    ).toHaveAttribute('aria-selected', 'true')
     expect(
-      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+      screen.getByRole('heading', { name: 'Site Pop-up Notice', level: 3 })
     ).toBeVisible()
     const notice = screen.getByRole('textbox', { name: 'Announcement content' })
     expect(notice).toHaveValue(savedNotice)
@@ -952,6 +956,10 @@ describe('settings regrouping', () => {
       'overflow-y-auto'
     )
     expect(screen.getByRole('button', { name: 'Save notice' })).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
+    expect(
+      screen.getByRole('heading', { name: 'Announcement List', level: 3 })
+    ).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Add Announcement' })
     ).toBeVisible()
@@ -965,6 +973,7 @@ describe('settings regrouping', () => {
     const notice = await screen.findByRole('textbox', {
       name: 'Announcement content',
     })
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0])
     const dialog = await screen.findByRole('dialog', {
       name: 'Edit Announcement',
@@ -974,6 +983,7 @@ describe('settings regrouping', () => {
     await user.type(content, 'Unsaved list draft')
     await user.click(within(dialog).getByRole('button', { name: 'Update' }))
     await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    await user.click(screen.getByRole('tab', { name: 'Site Pop-up Notice' }))
     await user.clear(notice)
     await user.type(notice, '# Updated pop-up notice')
     await user.click(screen.getByRole('button', { name: 'Save notice' }))
@@ -986,6 +996,7 @@ describe('settings regrouping', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
     )
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
     expect(
       screen.getByRole('row', { name: /Unsaved list draft/ })
     ).toBeVisible()
@@ -996,6 +1007,7 @@ describe('settings regrouping', () => {
         ?.data.find((option) => option.key === 'console_setting.announcements')
         ?.value
     ).toBe(JSON.stringify([savedAnnouncement]))
+    await user.click(screen.getByRole('tab', { name: 'Site Pop-up Notice' }))
     await user.clear(notice)
     await user.click(screen.getByRole('button', { name: 'Save notice' }))
     await waitFor(() =>
@@ -1008,6 +1020,7 @@ describe('settings regrouping', () => {
       expect(screen.getByRole('button', { name: 'Save notice' })).toBeEnabled()
     )
     expect(notice).toHaveValue('')
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
     expect(
       screen.getByRole('row', { name: /Unsaved list draft/ })
     ).toBeVisible()
@@ -1022,6 +1035,7 @@ describe('settings regrouping', () => {
     })
     await user.clear(notice)
     await user.type(notice, '# Unsaved pop-up notice')
+    await user.click(screen.getByRole('tab', { name: 'Announcement List' }))
     await user.click(screen.getAllByRole('button', { name: 'Edit' })[0])
     const dialog = await screen.findByRole('dialog', {
       name: 'Edit Announcement',
@@ -1045,7 +1059,6 @@ describe('settings regrouping', () => {
         screen.getByRole('button', { name: 'Save Settings' })
       ).toBeDisabled()
     )
-    expect(notice).toHaveValue('# Unsaved pop-up notice')
     const enabled = screen.getByRole('switch')
     await waitFor(() =>
       expect(enabled).not.toHaveAttribute('aria-disabled', 'true')
@@ -1058,6 +1071,7 @@ describe('settings regrouping', () => {
       })
     )
     await waitFor(() => expect(enabled).not.toBeChecked())
+    await user.click(screen.getByRole('tab', { name: 'Site Pop-up Notice' }))
     expect(notice).toHaveValue('# Unsaved pop-up notice')
     expect(
       client

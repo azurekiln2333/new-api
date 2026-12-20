@@ -73,8 +73,13 @@ func TestChannelSettingsSupportedEndpoints(t *testing.T) {
 		{name: "chat and messages", body: `{"supported_endpoints":["chat","messages"]}`, wantEndpoints: []string{"chat", "messages"}},
 		{name: "responses and messages", body: `{"supported_endpoints":["responses","messages"]}`, wantEndpoints: []string{"responses", "messages"}},
 		{name: "all preserves declared order", body: `{"supported_endpoints":["messages","chat","responses"]}`, wantEndpoints: []string{"messages", "chat", "responses"}},
-		{name: "unknown", body: `{"supported_endpoints":["realtime"]}`, wantError: "supported_endpoints must contain only chat, responses or messages"},
-		{name: "noncanonical name", body: `{"supported_endpoints":[" Messages "]}`, wantError: "supported_endpoints must contain only chat, responses or messages"},
+		{name: "gemini", body: `{"supported_endpoints":["gemini"]}`, wantEndpoints: []string{"gemini"}},
+		{name: "all four preserves declared order", body: `{"supported_endpoints":["gemini","messages","chat","responses"]}`, wantEndpoints: []string{"gemini", "messages", "chat", "responses"}},
+		{name: "unknown", body: `{"supported_endpoints":["realtime"]}`, wantError: "supported_endpoints must contain only chat, responses, messages or gemini"},
+		{name: "noncanonical name", body: `{"supported_endpoints":[" Messages "]}`, wantError: "supported_endpoints must contain only chat, responses, messages or gemini"},
+		{name: "model endpoint pin unknown", body: `{"model_endpoints":{"gpt-4o":"realtime"}}`, wantError: "model_endpoints must contain only chat, responses, messages or gemini"},
+		{name: "model endpoint pin empty model", body: `{"model_endpoints":{" ":"gemini"}}`, wantError: "model_endpoints must not contain an empty model name"},
+		{name: "gemini auth unknown", body: `{"gemini_upstream_auth":"query"}`, wantError: "gemini_upstream_auth must be x-goog-api-key or bearer"},
 		{name: "duplicates", body: `{"supported_endpoints":["chat","chat"]}`, wantError: "supported_endpoints must not contain duplicates"},
 		{name: "messages duplicate", body: `{"supported_endpoints":["messages","chat","messages"]}`, wantError: "supported_endpoints must not contain duplicates"},
 		{name: "passthrough conflict", body: `{"supported_endpoints":["responses"],"pass_through_body_enabled":true}`, wantError: "supported_endpoints cannot be combined with pass_through_body_enabled"},
@@ -931,4 +936,19 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	err := (&ChannelOtherSettings{ToolLossPolicy: "drop"}).ValidateToolLossPolicy()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
+}
+
+func TestModelEndpointExactAndPrefix(t *testing.T) {
+	settings := ChannelSettings{SupportedEndpoints: []string{"chat"}, ModelEndpoints: map[string]string{
+		"gemini-*": "gemini", "gemini-3*": "responses", "gemini-3-pro": "messages",
+	}}
+	require.NoError(t, settings.ValidateSupportedEndpoints())
+	assert.Equal(t, "messages", settings.ModelEndpoint("gemini-3-pro"))
+	assert.Equal(t, "responses", settings.ModelEndpoint("gemini-3-flash"))
+	assert.Equal(t, "gemini", settings.ModelEndpoint("gemini-2"))
+	assert.Empty(t, settings.ModelEndpoint("other"))
+	for _, pattern := range []string{"*", "gem*ini", "gemini-**", " gemini-*"} {
+		settings.ModelEndpoints = map[string]string{pattern: "gemini"}
+		require.Error(t, settings.ValidateSupportedEndpoints(), pattern)
+	}
 }
