@@ -6215,3 +6215,141 @@ test('header polling updates occupancy without replacing a pending full route sa
     within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')
   ).toBeVisible()
 })
+
+test('a failed capacity read shows the Failed to load model concurrency banner and Retry reloads the header', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({
+    models: [catalog[0]],
+    failCapacity: true,
+  })
+  const title = await screen.findByText('Failed to load model concurrency')
+  const banner = title.closest('[data-slot="empty"]') as HTMLElement
+  expect(title).toBeVisible()
+  expect(banner).toBeVisible()
+  expect(within(banner).getByText('Capacity refresh failed')).toBeVisible()
+  const summary = screen.getByRole('group', {
+    name: 'Model concurrency for model-alpha',
+  })
+  expect(within(summary).getByText('Unavailable')).toBeVisible()
+  expect(within(summary).queryByText('3/3')).not.toBeInTheDocument()
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  fixture.allowCapacity()
+  await user.click(within(banner).getByRole('button', { name: 'Retry' }))
+  expect(await within(summary).findByText('3/3')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.queryByText('Failed to load model concurrency')
+    ).not.toBeInTheDocument()
+  )
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test.each([
+  {
+    errorClass: 'graph_too_large',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'count_out_of_range',
+    state: 'partial',
+    label: 'Unavailable/3',
+  },
+  {
+    errorClass: 'scope_unavailable',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'coordinator_missing',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'config_changed',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+] as const)(
+  'model concurrency treats $errorClass ($state) as an unavailable sample instead of a fabricated zero',
+  async ({ errorClass, state, label }) => {
+    const unknownBound = errorClass !== 'count_out_of_range'
+    const data = modelConcurrencyBatch([
+      modelConcurrencyFixture('model-alpha', 'default', {
+        current: null,
+        state,
+        error_class: errorClass,
+        configured_limit: unknownBound
+          ? { kind: 'unavailable' }
+          : { kind: 'finite', value: 3 },
+        configured_remaining: { kind: 'unavailable' },
+        effective_limit: unknownBound
+          ? { kind: 'unavailable' }
+          : { kind: 'finite', value: 3 },
+        effective_remaining: { kind: 'unavailable' },
+      }),
+    ])
+    data.resources = data.resources.map((resource) => ({
+      ...resource,
+      current: null,
+      state,
+      error_class: errorClass,
+      configured_limit: unknownBound
+        ? { kind: 'unavailable' }
+        : { kind: 'finite', value: 3 },
+    }))
+    const fixture = renderModelsPage({
+      models: [catalog[0]],
+      capacityData: data,
+    })
+    const summary = await screen.findByRole('group', {
+      name: 'Model concurrency for model-alpha',
+    })
+    expect(await within(summary).findByText(label)).toBeVisible()
+    expect(within(summary).queryByText('0/3')).not.toBeInTheDocument()
+    expect(
+      within(summary).queryByText('Refresh failed')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Failed to load model concurrency')
+    ).not.toBeInTheDocument()
+    expect(fixture.post).not.toHaveBeenCalled()
+  }
+)
+
+test('capacity tooltip shows the server sample time and membership arrows', async () => {
+  const user = userEvent.setup()
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
+  data.sample_time = new Date(2024, 0, 1, 12).getTime()
+  data.memberships.push({
+    id: 'pool-only-edge',
+    channel_pool_id: 'channel:1:pool:0',
+    account_resource_id: null,
+  })
+  data.items[0].membership_ids.push('pool-only-edge')
+  renderModelsPage({ models: [catalog[0]], capacityData: data })
+  const reading = await screen.findByLabelText('Concurrency: 3/3')
+  act(() =>
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' }).focus()
+  )
+  await user.tab()
+  expect(reading).toHaveFocus()
+  const tooltip = (
+    await screen.findByText(
+      'Shared serving-pool occupancy, including other models'
+    )
+  ).closest('[data-slot="tooltip-content"]') as HTMLElement
+  expect(tooltip).toBeVisible()
+  expect(tooltip).toHaveTextContent('Last updated: 2024-01-01 12:00:00')
+  // A membership without an Account renders the pool alone, one with an
+  // Account renders the arrow. Both are server facts, not a local join.
+  const membershipLines = Array.from(
+    tooltip.querySelectorAll('p'),
+    (node) => node.textContent?.trim() ?? ''
+  ).filter((line) => line === 'channel:1:pool:0' || line.includes(' \u2192 '))
+  expect(membershipLines).toEqual([
+    'channel:1:pool:0 \u2192 account:42',
+    'channel:1:pool:0',
+  ])
+})
