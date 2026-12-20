@@ -1,8 +1,34 @@
 /**
- * Shared account-platform presentation helpers for the unified credentials
- * view. Keep this module free of feature-specific imports so the list, cards,
- * details dialog and toolbar filters all agree on one canonical label.
+ * Maps an account platform onto the shared lobe icon key used by
+ * `@/components/provider-badge` (`getLobeIcon`). The `.Color` variant matches
+ * the channel type logo; unknown platforms fall back to the first letter of
+ * their label inside `getLobeIcon`.
  */
+const PLATFORM_ICON_KEYS: Record<string, string> = {
+  anthropic: 'Claude',
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+  google: 'Google',
+  azure: 'Azure',
+  aws: 'Aws',
+  bedrock: 'Aws',
+  deepseek: 'DeepSeek',
+  xai: 'XAI',
+  mistral: 'Mistral',
+  cohere: 'Cohere',
+  ollama: 'Ollama',
+  perplexity: 'Perplexity',
+  openrouter: 'OpenRouter',
+  qwen: 'Qwen',
+  moonshot: 'Moonshot',
+  minimax: 'Minimax',
+  doubao: 'Doubao',
+  volcengine: 'Volcengine',
+  siliconflow: 'SiliconCloud',
+  sub2api: 'Sub2API',
+  sglang: 'SGLang',
+}
+
 const PLATFORM_LABELS: Record<string, string> = {
   anthropic: 'Claude',
   openai: 'Codex',
@@ -19,6 +45,12 @@ export function canonicalPlatform(raw: string): string {
 export function formatPlatformLabel(platform: string): string {
   const canonical = canonicalPlatform(platform)
   return PLATFORM_LABELS[canonical] ?? platform
+}
+
+/** Shared `ProviderBadge` icon key: `.Color` for dedicated logos, null for the first-letter fallback. */
+export function platformIconKey(platform: string): string | null {
+  const key = PLATFORM_ICON_KEYS[canonicalPlatform(platform)]
+  return key ? `${key}.Color` : null
 }
 
 /** Platforms always offered in the toolbar filter, even before data loads. */

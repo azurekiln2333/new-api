@@ -26,14 +26,19 @@ import {
 } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
-function ringColorClass(percent: number | null) {
+function ringColorClass(percent: number | null, quality: boolean) {
   if (percent === null) return 'text-muted-foreground/40'
+  if (quality) {
+    if (percent >= 90) return 'text-emerald-600 dark:text-emerald-400'
+    if (percent >= 70) return 'text-amber-600 dark:text-amber-400'
+    return 'text-red-600 dark:text-red-400'
+  }
   if (percent >= 90) return 'text-red-500'
   if (percent >= 70) return 'text-amber-500'
   return 'text-emerald-500'
 }
 
-function RingProgress(props: { percent: number | null }) {
+function RingProgress(props: { percent: number | null; quality: boolean }) {
   const size = 22
   const stroke = 2.5
   const radius = (size - stroke) / 2
@@ -72,7 +77,7 @@ function RingProgress(props: { percent: number | null }) {
         strokeDashoffset={offset}
         className={cn(
           'transition-[stroke-dashoffset] duration-500',
-          ringColorClass(props.percent)
+          ringColorClass(props.percent, props.quality)
         )}
       />
     </svg>
@@ -84,6 +89,15 @@ export function ResourceUsage(props: {
   value?: number | null
   unknownLabel?: string
   tooltip?: ReactNode
+  /** Use positive semantics for a reference-match percentage. */
+  quality?: boolean
+  ariaLabel?: string
+  compact?: boolean
+  className?: string
+  /** Optional explicit locale; omit to preserve the browser-default formatting. */
+  locale?: Intl.LocalesArgument
+  /** Retain the existing one-decimal resource display unless explicitly set. */
+  maximumFractionDigits?: number
 }) {
   const value =
     typeof props.value === 'number' && !Number.isNaN(props.value)
@@ -93,12 +107,18 @@ export function ResourceUsage(props: {
   const valueText =
     value === null
       ? (props.unknownLabel ?? '-')
-      : `${new Intl.NumberFormat(undefined, {
-          maximumFractionDigits: 1,
+      : `${new Intl.NumberFormat(props.locale, {
+          maximumFractionDigits: props.maximumFractionDigits ?? 1,
         }).format(value)}%`
   const content = (
-    <div className='flex items-center gap-2'>
-      <RingProgress percent={percent} />
+    <div
+      className={cn(
+        'flex items-center gap-2',
+        props.compact && 'gap-1',
+        props.className
+      )}
+    >
+      <RingProgress percent={percent} quality={props.quality === true} />
       <span className='font-mono text-[11px] tabular-nums'>{valueText}</span>
     </div>
   )
@@ -108,7 +128,13 @@ export function ResourceUsage(props: {
   return (
     <TooltipProvider delay={100}>
       <Tooltip>
-        <TooltipTrigger className='block w-full rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none'>
+        <TooltipTrigger
+          {...(props.ariaLabel ? { 'aria-label': props.ariaLabel } : {})}
+          className={cn(
+            'block rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none',
+            props.compact ? 'w-auto' : 'w-full'
+          )}
+        >
           {content}
         </TooltipTrigger>
         <TooltipContent className='max-w-80'>{props.tooltip}</TooltipContent>

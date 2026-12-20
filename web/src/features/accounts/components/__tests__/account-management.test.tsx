@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -56,6 +60,88 @@ const account: Account = {
   usage_fetched_at: Math.floor(Date.now() / 1000),
   created_time: 1,
   updated_time: 1,
+}
+
+const cnbAccount: Account = {
+  ...account,
+  id: 42,
+  name: 'Synthetic CNB organization',
+  platform: 'cnb',
+  type: 'apikey',
+  credentials_masked: { apiKey: 'set' },
+  usage_snapshot: {
+    fetched_at: 1_900_000_020,
+    quota_buckets: [
+      {
+        id: 'credits',
+        kind: 'credits',
+        label: 'CNB credits',
+        unit: 'credits',
+        state: 'known',
+        total: 10,
+        used: 4,
+        remaining: 6,
+        frozen: 0,
+      },
+    ],
+  },
+  usage_fetched_at: 1_900_000_020,
+}
+
+const cnbOrganization: CNBOrganization = {
+  id: 42,
+  org: 'synthetic-org',
+  name: 'Synthetic CNB organization',
+  repo: 'synthetic-org/repository',
+  endpoint: 'https://synthetic-org-9001.cnb.run',
+  upstream_mode: 'inherit',
+  status: 'online',
+  enabled: true,
+  registered_at: 1_900_000_000,
+  probed_at: 1_900_000_010,
+  registration_token_configured: true,
+  registration_token_masked: '••••••••',
+  account_ids: [42],
+  revision: '17',
+  quota_state: 'known',
+  quota_snapshot: cnbAccount.usage_snapshot,
+}
+
+function unifiedLocalResponse(
+  accounts: Account[],
+  total = accounts.length,
+  params?: { p?: number; page_size?: number }
+) {
+  const p = params?.p ?? 1
+  const pageSize = params?.page_size ?? 20
+  const pageItems = accounts.slice((p - 1) * pageSize, p * pageSize)
+  return {
+    data: {
+      success: true,
+      data: {
+        items: pageItems.map((item) => ({
+          kind: 'local',
+          row_id: `local:${item.id}`,
+          source_key: 'local',
+          source_label: 'Local',
+          name: item.name,
+          platform: item.platform,
+          type: item.type,
+          status: item.status,
+          pinned: false,
+          hidden: false,
+          group_name: '',
+          tags: [],
+          account: item,
+        })),
+        total,
+        page: p,
+        page_size: pageSize,
+        groups: [],
+        errors: [],
+      },
+    },
+  }
 }
 
 function wrapper(children: React.ReactNode) {
@@ -273,6 +359,79 @@ test('a Claude zero-percent window and weekly usage render with accessible progr
   expect(screen.getByText(/2030-01-02/)).toBeVisible()
 })
 
+test('a failed manual refresh keeps the previous quota bars and summarizes an upstream error body', async () => {
+  const longBody = JSON.stringify({
+    type: 'error',
+    error: {
+      type: 'rate_limit_error',
+      message:
+        'Rate limit reached for account usage requests, please retry later after the rolling window resets and avoid polling in the background.',
+    },
+  })
+  vi.spyOn(api, 'post').mockRejectedValue(
+    new Error(`Request failed with status code 429: ${longBody}`)
+  )
+  render(
+    wrapper(
+      <AccountUsageCell
+        account={account}
+        snapshot={{
+          fetched_at: 1,
+          five_hour: { utilization: 42 },
+        }}
+      />
+    )
+  )
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '42'
+  )
+  await userEvent
+    .setup()
+    .click(
+      screen.getByRole('button', { name: 'Refresh usage for Synthetic Claude' })
+    )
+  // The old quota bar stays visible next to the failure message.
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Failed to fetch account usage'
+    )
+  )
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '42'
+  )
+  expect(screen.queryByText(/\{\s*"type"/)).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('alert').querySelector('.line-clamp-2')
+  ).not.toBeNull()
+})
+
+test('an upstream JSON error message is reduced to its message fragment inline', () => {
+  render(
+    wrapper(
+      <AccountUsageCell
+        account={account}
+        snapshot={{
+          fetched_at: 1,
+          error_class: 'rate_limit',
+          message: JSON.stringify({
+            type: 'error',
+            error: {
+              type: 'rate_limit_error',
+              message: 'Account usage is rate limited; retry later.',
+            },
+          }),
+        }}
+      />
+    )
+  )
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent('Account usage is rate limited; retry later.')
+  expect(alert.textContent).not.toContain('{')
+  expect(screen.queryByText(/rate_limit_error/)).not.toBeInTheDocument()
+})
+
 test('a cached auth failure and a failed manual refresh both remain visible inline', async () => {
   vi.spyOn(api, 'post').mockRejectedValue(
     new Error('synthetic upstream unavailable')
@@ -438,6 +597,214 @@ test('a late usage refresh cannot attach to another row or a different viewer ca
   })
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   expect(client.getQueryData(otherKey)).toEqual({ items: [account], total: 1 })
+})
+
+test('a newer server snapshot overrides a local refresh, and skipped pages keep their invalidated state', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const now = Math.floor(Date.now() / 1000)
+  // The refresh estimate is slightly older than the later server snapshot.
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: { fetched_at: now + 15, five_hour: { utilization: 70 } },
+    },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const prefix = ['accounts', 1, 100, '', 'credentials']
+  const withB = [...prefix, JSON.stringify({ visibility: 'visible', page: 1 })]
+  const withoutB = [
+    ...prefix,
+    JSON.stringify({ visibility: 'visible', page: 2 }),
+  ]
+  // A previously cached filter page that lists B (e.g. the visible page
+  // before B was hidden). It was invalidated when A was hidden and must not be
+  // resurrected when B is refreshed from another page.
+  const invalidatedWithB = [
+    ...prefix,
+    JSON.stringify({ visibility: 'visible', page: 3 }),
+  ]
+  const withA = [...prefix, JSON.stringify({ visibility: 'all', page: 1 })]
+  const otherViewer = [
+    'accounts',
+    2,
+    100,
+    '',
+    'credentials',
+    JSON.stringify({ visibility: 'visible', page: 1 }),
+  ]
+  const nested = (account: Account) => ({
+    kind: 'local',
+    account: {
+      ...account,
+      usage_snapshot: { fetched_at: now, five_hour: { utilization: 10 } },
+    },
+  })
+  const b = { ...account, id: 18, name: 'B account' }
+  const a = { ...account, id: 17, name: 'A account' }
+  // setQueryData clones the stored value; keep the stored objects so the
+  // identity of untouched pages can be asserted below.
+  type Page = { items: ReturnType<typeof nested>[]; total: number }
+  client.setQueryData<Page>(withB, { items: [nested(b)], total: 1 })
+  client.setQueryData<Page>(withoutB, { items: [], total: 0 })
+  client.setQueryData<Page>(invalidatedWithB, { items: [nested(b)], total: 1 })
+  client.setQueryData<Page>(withA, { items: [nested(a)], total: 1 })
+  client.setQueryData<Page>(otherViewer, { items: [nested(b)], total: 1 })
+  const pageWithoutB = client.getQueryData<Page>(withoutB)
+  const pageInvalidatedWithB = client.getQueryData<Page>(invalidatedWithB)
+  const viewerPage = client.getQueryData<Page>(otherViewer)
+  // A non-active filter page is invalidated by the table; pages which do not
+  // belong to the refreshed row must keep that state after an unrelated
+  // row refresh.
+  await client.invalidateQueries({ queryKey: withoutB, exact: true })
+  await client.invalidateQueries({ queryKey: invalidatedWithB, exact: true })
+  const invalidatedBefore = client.getQueryState(withoutB)?.isInvalidated
+  const updatedBefore = client.getQueryState(withoutB)?.dataUpdatedAt
+  const invalidatedWithBBefore =
+    client.getQueryState(invalidatedWithB)?.isInvalidated
+  const invalidatedWithBUpdatedBefore =
+    client.getQueryState(invalidatedWithB)?.dataUpdatedAt
+  expect(invalidatedBefore).toBe(true)
+  expect(invalidatedWithBBefore).toBe(true)
+
+  // Make the page that holds B the page currently on screen (an active
+  // observer); any other cached page is inactive and must stay untouched.
+  const observerWithB = new QueryObserver(client, {
+    queryKey: withB,
+  })
+  const unsubscribeWithB = observerWithB.subscribe(() => undefined)
+
+  const result = render(
+    <QueryClientProvider client={client}>
+      <AccountUsageCell account={b} />
+    </QueryClientProvider>
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Refresh usage for B account' }))
+  await waitFor(() =>
+    expect(client.getQueryData<Page>(withB)?.items[0]).toMatchObject({
+      account: { usage_snapshot: { five_hour: { utilization: 70 } } },
+    })
+  )
+  unsubscribeWithB()
+
+  // The page without the refreshed row is untouched: same data object,
+  // invalidated flag and dataUpdatedAt (it was not re-fetched).
+  expect(client.getQueryData<Page>(withoutB)).toBe(pageWithoutB)
+  expect(client.getQueryState(withoutB)?.isInvalidated).toBe(true)
+  expect(client.getQueryState(withoutB)?.dataUpdatedAt).toBe(updatedBefore)
+  // The invalidated visible page that still lists B (the row was hidden by a
+  // filter change) must keep its old snapshot and invalidated state.
+  expect(client.getQueryData<Page>(invalidatedWithB)).toBe(pageInvalidatedWithB)
+  expect(client.getQueryState(invalidatedWithB)?.isInvalidated).toBe(true)
+  expect(client.getQueryState(invalidatedWithB)?.dataUpdatedAt).toBe(
+    invalidatedWithBUpdatedBefore
+  )
+  // The active all-visibility page containing A (not B) keeps A's snapshot
+  // untouched: refresh by id never leaks into another account.
+  expect(client.getQueryData<Page>(withA)?.items[0]).toMatchObject({
+    account: { usage_snapshot: { five_hour: { utilization: 10 } } },
+  })
+  // Another viewer/session prefix is unchanged.
+  expect(client.getQueryData<Page>(otherViewer)).toBe(viewerPage)
+
+  // A list refetch delivering a newer server snapshot (same account id, same
+  // session) wins over the local refresh estimate.
+  result.rerender(
+    <QueryClientProvider client={client}>
+      <AccountUsageCell
+        account={{
+          ...b,
+          usage_snapshot: {
+            fetched_at: now + 20,
+            five_hour: { utilization: 71 },
+          },
+          usage_fetched_at: now + 20,
+        }}
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '71'
+  )
+})
+
+test('a same-second later refresh and a server reset win over the local estimate', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const now = Math.floor(Date.now() / 1000)
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { fetched_at: now, five_hour: { utilization: 70 } },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { fetched_at: now, five_hour: { utilization: 71 } },
+      },
+    })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  const key = ['accounts', 1, 100, '', 'native', {}]
+  client.setQueryData(key, { items: [account], total: 1 })
+  const result = render(
+    <QueryClientProvider client={client}>
+      <AccountUsageCell account={account} />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  await user.click(
+    screen.getByRole('button', { name: 'Refresh usage for Synthetic Claude' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+      'aria-valuenow',
+      '70'
+    )
+  )
+  // A server row carrying the refreshed value at the same second (as the
+  // list refetch would) must not keep the older 70% local estimate: the
+  // later successful callback replaces it.
+  result.rerender(
+    <QueryClientProvider client={client}>
+      <AccountUsageCell
+        account={{
+          ...account,
+          usage_snapshot: {
+            fetched_at: now,
+            five_hour: { utilization: 71 },
+          },
+          usage_fetched_at: now,
+        }}
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.getByRole('progressbar', { name: '5h' })).toHaveAttribute(
+    'aria-valuenow',
+    '71'
+  )
+  // A list refetch after replacing the same account's credential clears the
+  // server snapshot (usage_snapshot: null); the stale local estimate must not
+  // hide that reset.
+  result.rerender(
+    <QueryClientProvider client={client}>
+      <AccountUsageCell
+        account={{ ...account, usage_snapshot: null, usage_fetched_at: 0 }}
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.getByText('Usage has not been fetched')).toBeVisible()
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledTimes(1)
 })
 
 test('a successful row refresh updates only the native list and preserves CPA caches', async () => {
@@ -729,22 +1096,27 @@ async function renderAccounts(
     matches: query === '(max-width: 640px)' ? mobile : original(query).matches,
   }))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+  const fixture = options
+  vi.spyOn(api, 'get').mockImplementation(async (url, request) => {
+    // request is the axios config; the fixture options never shadow it.
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
     }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
     if (url === '/api/account/cnb/orgs') {
-      return { data: { success: true, data: { items: options.cnb ?? [] } } }
+      return { data: { success: true, data: { items: fixture.cnb ?? [] } } }
     }
-    return {
-      data: {
-        success: true,
-        data: {
-          items: options.items ?? [account],
-          total: options.total ?? options.items?.length ?? 1,
-        },
-      },
+    const params = (request?.params ?? {}) as {
+      p?: number
+      page_size?: number
     }
+    const items = fixture.items ?? [account]
+    const total = fixture.total ?? fixture.items?.length ?? 1
+    // Paginate exactly once, using the requested page and the fixture total.
+    // Single shared list so a requested page can resolve to any row in it.
+    return unifiedLocalResponse(items, total, params)
   })
   const root = createRootRoute()
   const authenticated = createRoute({
@@ -776,44 +1148,115 @@ async function renderAccounts(
       wrapper(app)
     )
   )
+  if (localStorage.getItem('accounts:view-mode') === 'card') {
+    const first = fixture.items?.[0] ?? account
+    return screen.findByRole('button', {
+      name: `Details #${first.id}: ${first.name}`,
+    })
+  }
   return screen.findByRole(mobile ? 'group' : 'row', {
     name: `Details #${options.items?.[0]?.id ?? account.id}: ${options.items?.[0]?.name ?? account.name}`,
   })
 }
 
+test('accounts render the persisted card view, toggle the list view and open details from a card', async () => {
+  const user = userEvent.setup()
+  localStorage.setItem('accounts:view-mode', 'card')
+  await renderAccounts(false)
+  // Card view renders the shared provider logo badge and no table rows.
+  const card = screen.getByRole('button', {
+    name: /^Details #17: Synthetic Claude$/,
+  })
+  expect(card).toBeVisible()
+  expect(card.querySelector('[data-slot="provider-badge"]')).not.toBeNull()
+  expect(screen.queryByRole('row')).not.toBeInTheDocument()
+  // The platform icon comes from the shared ProviderBadge (lobe icon), not a
+  // plain text cell.
+  expect(
+    screen.queryByRole('columnheader', { name: 'Platform' })
+  ).not.toBeInTheDocument()
+  // The toggle switches to the table view and persists the choice.
+  const tableToggle = screen.getByRole('button', { name: 'Table view' })
+  expect(tableToggle).toHaveAttribute('aria-pressed', 'false')
+  await user.click(tableToggle)
+  expect(
+    await screen.findByRole('row', { name: 'Details #17: Synthetic Claude' })
+  ).toBeVisible()
+  expect(localStorage.getItem('accounts:view-mode')).toBe('table')
+  // Switching back to cards keeps the stored choice.
+  await user.click(screen.getByRole('button', { name: 'Card view' }))
+  expect(
+    await screen.findByRole('button', {
+      name: /^Details #17: Synthetic Claude$/,
+    })
+  ).toBeVisible()
+  expect(localStorage.getItem('accounts:view-mode')).toBe('card')
+})
+
+test('clicking a card opens its details while controls inside the card do not', async () => {
+  localStorage.setItem('accounts:view-mode', 'card')
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        fetched_at: Math.floor(Date.now() / 1000),
+        five_hour: { utilization: 5 },
+      },
+    },
+  })
+  await renderAccounts(false)
+  const card = await screen.findByRole('button', {
+    name: /^Details #17: Synthetic Claude$/,
+  })
+  // A control inside the card handles its own click: selecting the row does
+  // not open the details dialog.
+  fireEvent.click(within(card).getByRole('checkbox'))
+  expect(within(card).getByRole('checkbox')).toBeChecked()
+  expect(
+    screen.queryByRole('dialog', { name: 'Account details' })
+  ).not.toBeInTheDocument()
+  // The per-row refresh button also stays independent from the card body.
+  fireEvent.click(
+    within(card).getByRole('button', {
+      name: 'Refresh usage for Synthetic Claude',
+    })
+  )
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(
+    screen.queryByRole('dialog', { name: 'Account details' })
+  ).not.toBeInTheDocument()
+  fireEvent.click(card)
+  expect(
+    await screen.findByRole('dialog', { name: 'Account details' })
+  ).toBeVisible()
+})
+
 test('browser back and forward navigation cannot resurrect selections from another page', async () => {
   const user = userEvent.setup()
   const first = account
   const second = { ...account, id: 18, name: 'Second page account' }
+  const all = [first, second]
   localStorage.setItem('page-size', '1')
   let history: { back: () => void; forward: () => void } | undefined
   const firstRow = await renderAccounts(false, {
+    items: all,
     total: 2,
     onHistory: (value) => {
       history = value
     },
   })
   await user.click(within(firstRow).getByRole('checkbox'))
-  vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/cpa/sources') {
-      return { data: { success: true, data: [] } }
-    }
-    return { data: { success: true, data: { items: [second], total: 2 } } }
-  })
   await user.click(screen.getByRole('button', { name: /^Go to next page$/ }))
   const secondRow = await screen.findByRole('row', {
     name: 'Details #18: Second page account',
   })
+  expect(
+    screen.queryByRole('row', { name: 'Details #17: Synthetic Claude' })
+  ).not.toBeInTheDocument()
   await user.click(within(secondRow).getByRole('checkbox'))
   expect(within(secondRow).getByRole('checkbox')).toBeChecked()
   expect(history).toBeDefined()
 
-  vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/cpa/sources') {
-      return { data: { success: true, data: [] } }
-    }
-    return { data: { success: true, data: { items: [first], total: 2 } } }
-  })
   await act(async () => {
     history?.back()
   })
@@ -822,12 +1265,6 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   })
   expect(within(firstPageRow).getByRole('checkbox')).not.toBeChecked()
 
-  vi.mocked(api.get).mockImplementation(async (url) => {
-    if (url === '/api/cpa/sources') {
-      return { data: { success: true, data: [] } }
-    }
-    return { data: { success: true, data: { items: [second], total: 2 } } }
-  })
   await act(async () => {
     history?.forward()
   })
@@ -842,7 +1279,7 @@ test('browser back and forward navigation cannot resurrect selections from anoth
   ).not.toBeInTheDocument()
 })
 
-test('automatic quota batches abort on viewer replacement and leave another session cache untouched', async () => {
+test('mounting never POSTs usage; a manual batch refresh aborts on viewer replacement and leaves another session cache untouched', async () => {
   const items = [17, 18, 19, 20, 21].map((id) => ({
     ...account,
     id,
@@ -868,12 +1305,22 @@ test('automatic quota batches abort on viewer replacement and leave another sess
   const otherKey = ['accounts', 2, 100, 'other-session', 'native', {}]
   client.setQueryData(otherKey, { items: [account], total: 1 })
   await renderAccounts(false, { items, queryClient: client })
+  // Opening the page shows the persisted snapshot; stale rows are never
+  // refreshed automatically on mount.
+  expect(post).not.toHaveBeenCalled()
+  expect(pending).toHaveLength(0)
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Refresh usage' }))
   await waitFor(() => expect(pending).toHaveLength(4))
   vi.mocked(api.get).mockImplementation(async (url) => {
     if (url === '/api/cpa/sources') {
       return { data: { success: true, data: [] } }
     }
-    return { data: { success: true, data: { items: [], total: 0 } } }
+    if (url === '/api/account/groups') {
+      return { data: { success: true, data: { items: [] } } }
+    }
+    return unifiedLocalResponse([], 0)
   })
   act(() =>
     useAuthStore
@@ -966,51 +1413,6 @@ test.each([false, true])(
   }
 )
 
-const cnbAccount: Account = {
-  ...account,
-  id: 42,
-  name: 'Synthetic CNB organization',
-  platform: 'cnb',
-  type: 'apikey',
-  credentials_masked: { apiKey: 'set' },
-  usage_snapshot: {
-    fetched_at: 1_900_000_020,
-    quota_buckets: [
-      {
-        id: 'credits',
-        kind: 'credits',
-        label: 'CNB credits',
-        unit: 'credits',
-        state: 'known',
-        total: 10,
-        used: 4,
-        remaining: 6,
-        frozen: 0,
-      },
-    ],
-  },
-  usage_fetched_at: 1_900_000_020,
-}
-
-const cnbOrganization: CNBOrganization = {
-  id: 42,
-  org: 'synthetic-org',
-  name: 'Synthetic CNB organization',
-  repo: 'synthetic-org/repository',
-  endpoint: 'https://synthetic-org-9001.cnb.run',
-  upstream_mode: 'inherit',
-  status: 'online',
-  enabled: true,
-  registered_at: 1_900_000_000,
-  probed_at: 1_900_000_010,
-  registration_token_configured: true,
-  registration_token_masked: '••••••••',
-  account_ids: [42],
-  revision: '17',
-  quota_state: 'known',
-  quota_snapshot: cnbAccount.usage_snapshot,
-}
-
 test('a CNB organization is an ordinary credentials row with its organization status and no separate tab', async () => {
   const user = userEvent.setup()
   const row = await renderAccounts(false, {
@@ -1020,9 +1422,6 @@ test('a CNB organization is an ordinary credentials row with its organization st
   expect(within(row).getByText('Online')).toBeVisible()
   expect(within(row).getByText('Synthetic CNB organization')).toBeVisible()
   expect(screen.queryByRole('tab')).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('tab', { name: 'CNB Organizations' })
-  ).not.toBeInTheDocument()
   await user.click(within(row).getByText(cnbAccount.name))
   const dialog = await screen.findByRole('dialog', { name: 'Account details' })
   expect(
@@ -1057,7 +1456,7 @@ test('the platform filter always offers CNB and requests platform=cnb', async ()
         .mocked(api.get)
         .mock.calls.some(
           ([url, options]) =>
-            url === '/api/account/' &&
+            url === '/api/account/credentials' &&
             (options?.params as { platform?: string } | undefined)?.platform ===
               'cnb'
         )

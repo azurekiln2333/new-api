@@ -33,10 +33,19 @@ type SystemInstanceInfo struct {
 	Runtime              SystemInstanceRuntimeInfo `json:"runtime"`
 	Host                 SystemInstanceHostInfo    `json:"host"`
 	Resources            SystemInstanceResources   `json:"resources"`
+	Egress               *SystemInstanceEgressInfo `json:"egress,omitempty"`
 	SecretBoxFingerprint string                    `json:"secret_box_fingerprint,omitempty"`
 	// Sync is what this node has applied of each sync topic.
 	Sync  map[string]NodeSyncTopicState `json:"sync,omitempty"`
 	Extra map[string]any                `json:"extra,omitempty"`
+}
+
+// SystemInstanceEgressInfo publishes only the explicit dedicated relay origin.
+// Readiness describes the local receiver; observers must separately probe it.
+type SystemInstanceEgressInfo struct {
+	RelayURL        string `json:"relay_url"`
+	Ready           bool   `json:"ready"`
+	ProtocolVersion int    `json:"protocol_version"`
 }
 
 type SecretBoxNodeStatus struct {
@@ -198,7 +207,8 @@ func ReportCurrentSystemInstance() error {
 			},
 			Monitoring: monitoring,
 		},
-		Sync: NodeSyncStates(),
+		Egress: configuredNodeEgress(),
+		Sync:   NodeSyncStates(),
 	}
 	if keys, err := common.SecretBoxKeyFingerprints(); err == nil {
 		info.SecretBoxFingerprint = keys.Current
@@ -225,6 +235,11 @@ func reportSystemInstanceWithLog() {
 		logger.LogWarn(context.Background(), common.LogText("system instance report failed: %v", model.HeartbeatFailureCause(err)))
 		return
 	}
+	registrationCtx, cancelRegistration := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := model.RegisterSystemInstanceEgressEndpoints(registrationCtx); err != nil {
+		logger.LogWarn(context.Background(), "egress endpoint registration failed")
+	}
+	cancelRegistration()
 	// A rotation can initially be deferred while an old instance's heartbeat
 	// remains live. Retry on this existing schedule once the cluster converges.
 	if _, err := model.RevokeStaleUserSessions(common.GetTimestamp()); err != nil {

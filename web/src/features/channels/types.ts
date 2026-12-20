@@ -874,6 +874,38 @@ export interface ChannelUsageDetail extends ChannelUsageSummary {
   models: ChannelModelUsage[]
 }
 
+/**
+ * One persisted fingerprint measurement of an exact channel/model pair. A
+ * measurement only describes the configuration it was sampled under, so
+ * `fresh` and `revision` decide whether an action may still use it.
+ */
+export interface ChannelModelFingerprintSnapshot {
+  model_name: string
+  effective_upstream_model: string
+  requested_match_percent: number | null
+  top_matched_model: string
+  top_match_percent: number | null
+  is_routed_mismatch: boolean
+  sampled_at: number
+  status: string
+  error_code: string
+  fresh: boolean
+  revision: string
+}
+
+/** The exact correction the server would save; it never mutates the channel. */
+export interface ChannelFingerprintMappingPreview {
+  revision: string
+  model_name: string
+  detected_model: string
+  effective_upstream_model: string
+  previous_target: string | null
+  overwrite_required: boolean
+  remove_requested: boolean
+  models: string[]
+  model_mapping: Record<string, string>
+}
+
 /** Which coordinator produced a live concurrency sample. */
 export type ChannelConcurrencyScope = 'cluster' | 'instance'
 

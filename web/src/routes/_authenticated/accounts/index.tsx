@@ -19,6 +19,10 @@ export const Route = createFileRoute('/_authenticated/accounts/')({
     platform: z.array(z.string()).optional().catch([]),
     type: z.array(z.string()).optional().catch([]),
     status: z.array(z.string()).optional().catch([]),
+    group_name: z.array(z.string()).optional().catch([]),
+    pinned: z.array(z.string()).optional().catch([]),
+    visibility: z.array(z.string()).optional().catch([]),
+    sort: z.array(z.string()).optional().catch([]),
   }),
   component: Accounts,
 })

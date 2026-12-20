@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/node-coordination.md","reason":"Check relay candidate freshness, publication failure, and no stale snapshot acknowledgement."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Check model migrations and channel JSON preservation across supported databases."}
+{"file":".trellis/spec/backend/secure-verification.md","reason":"Check root-only management and sensitive audit/proof handling."}
+{"file":"web/AGENTS.md","reason":"Check channel editor/IP management component reuse, i18n, accessibility, and test conventions."}

@@ -1143,9 +1143,27 @@ jobs:
       - name: Verify channel configuration, discovery and fingerprint on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
         run: |
-          for CHANNEL_TEST_DSN in "" "$TEST_MYSQL_DSN" "$TEST_POSTGRES_DSN"; do
+          # Engine coverage is declared per leg rather than assumed from the step name:
+          #   ./controller runs once per iteration below with TEST_CHANNEL_SQL_DSN set to
+          #                 "" then MySQL then PostgreSQL; setupChannelCreateTest opens that DSN.
+          #   ./model       runs once per iteration below with TEST_TASK_DB_DIALECT set to
+          #                 sqlite/mysql/postgres; useScheduledChannelDatabase opens a real engine.
+          #   ./service     drives the in-memory job registry with in-process probe stubs and
+          #                 opens no database, so it runs once after the loop.
+          for CHANNEL_TEST_DIALECT in sqlite mysql postgres; do
+            case "$CHANNEL_TEST_DIALECT" in
+              sqlite) CHANNEL_TEST_DSN="" ;;
+              mysql) CHANNEL_TEST_DSN="$TEST_MYSQL_DSN" ;;
+              postgres) CHANNEL_TEST_DSN="$TEST_POSTGRES_DSN" ;;
+            esac
+            echo "fingerprint controller leg: engine=$CHANNEL_TEST_DIALECT (TEST_CHANNEL_SQL_DSN selects the engine)"
+            echo "fingerprint model leg: engine=$CHANNEL_TEST_DIALECT (TEST_TASK_DB_DIALECT=$CHANNEL_TEST_DIALECT)"
             TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run 'TestChannelSupportedEndpointsPersistThroughCreateAndUpdate|TestMultiKeyEnableRestoresOnlyExhaustedChannels|TestUpdateChannelKeepsCurrentKeyState|TestUpdateChannelConvertsSingleKeyChannel|TestMultiKeyManageKeepsKeyScopesOnTheirKey|TestMultiKeyModelDiscoveryUsesOneKey|TestMultiKeyModelSyncPreviewAndApply|TestFetchModelsDiscoversEveryDraftMultiKeyAndReturnsPerKeyCandidates|TestFetchModelsDraftMultiKeyReportsFailuresAndKeepsSuccessfulUnionCandidateOnly|TestFetchModelsDraftCredentialParsingMatchesCreatedAllocations|TestGetChannelConcurrency|TestFingerprint|TestAppendStaticCredentialsRequiresAllocationIdentityForDuplicates|TestAppendDuplicateStaticCredentialWithoutLedgerKeepsAllocationIdentity|TestAppendKeyMetadata|TestChannelEditDiscoveryKeepsAllKeyResultsAndExistingModels|TestKeyDiscoveryAdditionsPreserveMappingAndSiblingScope|TestManualAllModelModePinsKeyAndPreservesRoutingScope|TestChannelAllocationsMappedModelScope'
+            TEST_CHANNEL_SQL_DSN="$CHANNEL_TEST_DSN" go test -p 1 -count=1 -v ./controller -run '^(TestChannelFingerprintSnapshotsReadAndFreshness|TestChannelFingerprintMappingPreviewApplyCAS|TestChannelFingerprintMappingFollowsRelayBaseNameHops|TestChannelFingerprintMappingRejectsUnconfirmedOverwrite|TestChannelFingerprintMappingRejectsStaleProvenance|TestChannelFingerprintMappingAllowsSelfMapAndRejectsEffectiveKeyCycle|TestChannelFingerprintMappingRejectsSupersededSnapshotRevision|TestChannelFingerprintProbeSelectionModes|TestChannelFingerprintSettingsRoundTrip|TestChannelFingerprintSchedulerGating|TestPublicModelFingerprintsResponseExposesOnlyFiveFields|TestPublicModelFingerprintsRejectsNonConcreteAndForeignGroups|TestChannelFingerprintMappingKeepsDetectedModelRoutable|TestChannelFingerprintMappingRejectsExpiredSample|TestChannelFingerprintMappingAuditKeepsDecisionFacts|TestChannelFingerprintMappingRevivesNothingAfterUpstreamRemove|TestScheduledFingerprintRunStopsWhenDisabled|TestFingerprintGateErrorsAreStableCodes)$'
+            TEST_TASK_DB_DIALECT="$CHANNEL_TEST_DIALECT" go test -p 1 -count=1 -v ./model -run '^(TestChannelAllocationByPositionCarriesRevision|TestChannelModelFingerprintRoutedMismatchFollowsDetection|TestChannelModelFingerprintCompletionFencesBaseURL|TestChannelModelFingerprintPrunedWhenModelRemoved|TestChannelModelFingerprintPrunedByTagBulkEdit|TestChannelModelFingerprintPrunedByUpstreamModelSync|TestChannelModelFingerprintSampleFreshness|TestPublicModelFingerprintsRequireMeasuredAllocationProvenance|TestPublicModelFingerprintsFreshnessGroupAndValueBoundaries|TestPublicModelFingerprintsResolvePrioritiesInOneRead|TestPublicModelFingerprintsUseHighestPriorityTierAndWeight)$'
           done
+          echo "fingerprint service leg: in-memory registry, no database (engine-independent, runs once)"
+          go test -p 1 -count=1 -v ./service -run '^(TestChannelFingerprintRunHonorsCallerCancellation|TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe|TestFingerprintGateStopMarksRunForAbandon|TestScheduledRunStopsSpendingWhenSchedulingDisabledMidRun|TestFingerprintTerminalFreezesEvidenceWithoutCopyingJobLock)$'
 
       - name: Verify health probe opt-out on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
@@ -1349,6 +1367,8 @@ jobs:
           run_stats_tests sources ./service -run '^(TestFixedPriceBillingDatabaseMatrix|TestRelayUsageReportsDatabaseMatrix|TestTaskUsageReportsDatabaseMatrix)$'
           run_stats_tests readers ./model -run '^TestUsageStatisticsReadersDatabaseMatrix$'
           run_stats_tests rates ./model -run '^TestUsageEventRateSeriesDatabaseMatrix$'
+          : "${TEST_CLICKHOUSE_DSN:?Required log-filter ClickHouse fixture DSN is missing}"
+          run_stats_tests log-filter ./model -run '^(TestLogFilterTextMatchModes|TestLogUserScopesShareListStatAndStream)$'
           run_stats_tests log-stat-api ./controller -run '^(TestLogStatisticsObservedDurableFactsDatabaseMatrix|TestGetSiteUsageSummaryDatabaseMatrix)$'
           run_stats_tests transition ./model -run '^(TestUsageStatisticsTransition(DatabaseMatrix|RejectsAmbiguousHistoryAndBuffers)|TestInstallUsageReadLineageRequiresRetainedSetProof)$'
           run_stats_tests transition-race -race ./model -run '^TestUsageStatisticsTransitionDatabaseMatrix$'
@@ -1383,6 +1403,10 @@ jobs:
               }),
               "rates": ("github.com/QuantumNous/new-api/model", {
                   "TestUsageEventRateSeriesDatabaseMatrix", "TestUsageEventRateSeriesDatabaseMatrix/sqlite", "TestUsageEventRateSeriesDatabaseMatrix/mysql", "TestUsageEventRateSeriesDatabaseMatrix/postgres",
+              }),
+              "log-filter": ("github.com/QuantumNous/new-api/model", {
+                  "TestLogFilterTextMatchModes", "TestLogFilterTextMatchModes/sqlite", "TestLogFilterTextMatchModes/mysql", "TestLogFilterTextMatchModes/postgres", "TestLogFilterTextMatchModes/clickhouse",
+                  "TestLogUserScopesShareListStatAndStream", "TestLogUserScopesShareListStatAndStream/sqlite", "TestLogUserScopesShareListStatAndStream/mysql", "TestLogUserScopesShareListStatAndStream/postgres", "TestLogUserScopesShareListStatAndStream/clickhouse",
               }),
               "log-stat-api": ("github.com/QuantumNous/new-api/controller", {
                   "TestLogStatisticsObservedDurableFactsDatabaseMatrix", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/sqlite", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/mysql", "TestLogStatisticsObservedDurableFactsDatabaseMatrix/postgres",
@@ -1764,6 +1788,14 @@ jobs:
         run: >-
           go test -p 1 -count=1 -v ./model
           -run '^(TestManagementMutationOutboxDatabaseMatrix|TestConcurrentCodeBatchSubmitCollapsesToOneBatch|TestAuditOutboxReplayAfterLostAcknowledgement|TestAuditOutboxClickHouseDelivery|TestCodeOperationRecoveryRequiresAuthorization|TestCodeRequestDigestIsUnambiguous|TestCodeExportContractsAcrossDatabase|TestRecordManagementAuditFallsBackWithSameEventIdentity)$'
+
+      - name: Verify model rate limits across real Redis processes
+        if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success' && (needs.scope.outputs.db_full == 'true' || contains(needs.scope.outputs.db_packages, './middleware')) }}
+        env:
+          TEST_REDIS_ADDR: ${{ env.TEST_REDIS_ADDR }}
+        run: |
+          : "${TEST_REDIS_ADDR:?Required real Redis model rate-limit fixture address is missing}"
+          go test -p 1 -count=1 -v ./middleware -run '^TestModelRateLimitRealRedisProcessesShareBuckets$'
 
       - name: Verify invitation registration and code replay on SQLite, MySQL and PostgreSQL
         if: ${{ !cancelled() && steps.integration_checkout.outcome == 'success' && steps.integration_setup_go.outcome == 'success'  && (needs.scope.outputs.db_full == 'true' || (contains(needs.scope.outputs.db_packages, './controller'))) }}
