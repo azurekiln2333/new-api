@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -255,10 +259,12 @@ func TestModelRateLimitUserOverrideClearedFallsBackToGroup(t *testing.T) {
 	previousEnabled, previousMinutes := setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes
 	previousTotal, previousSuccess := setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount
 	previousGroups, previousUserGroups := setting.ModelRequestRateLimitGroup, setting.ModelRequestRateLimitUser
+	previousRedisEnabled := common.RedisEnabled
 	t.Cleanup(func() {
 		setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes = previousEnabled, previousMinutes
 		setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = previousTotal, previousSuccess
 		setting.ModelRequestRateLimitGroup, setting.ModelRequestRateLimitUser = previousGroups, previousUserGroups
+		common.RedisEnabled = previousRedisEnabled
 	})
 	setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes = true, 1
 	setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = 0, 1000
@@ -284,4 +290,117 @@ func TestModelRateLimitUserOverrideClearedFallsBackToGroup(t *testing.T) {
 	assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/", "127.0.0.1:1000").Code,
 		"after clearing the override the fresh group bucket allows one request")
 	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/", "127.0.0.1:1000").Code)
+}
+
+const realRedisRateLimitChildEnv = "NEW_API_REAL_REDIS_RATE_LIMIT_CHILD"
+
+// TestModelRateLimitRealRedisProcessesShareBuckets runs each request in a fresh
+// test process. That avoids the package-level Redis limiter singleton masking a
+// client switch and models two gateway processes sharing one Redis instance.
+func TestModelRateLimitRealRedisProcessesShareBuckets(t *testing.T) {
+	address := os.Getenv("TEST_REDIS_ADDR")
+	if address == "" {
+		t.Skip("TEST_REDIS_ADDR is required for the real Redis process fixture")
+	}
+
+	randomID, err := strconv.ParseInt(common.GetUUID()[:7], 16, 64)
+	require.NoError(t, err)
+	baseUserID := 700000000 + int(randomID)
+	overrideUserID := baseUserID
+	groupUserID := baseUserID + 1
+	client := redis.NewClient(&redis.Options{Addr: address})
+	require.NoError(t, client.Ping(context.Background()).Err())
+	t.Cleanup(func() {
+		keys := []string{
+			fmt.Sprintf("rateLimit:%s:%d:user", ModelRequestRateLimitSuccessCountMark, overrideUserID),
+			fmt.Sprintf("rateLimit:%s:%d:shared", ModelRequestRateLimitSuccessCountMark, overrideUserID),
+			fmt.Sprintf("rateLimit:%d:shared", overrideUserID),
+			fmt.Sprintf("rateLimit:%s:%d:shared", ModelRequestRateLimitSuccessCountMark, groupUserID),
+			fmt.Sprintf("rateLimit:%d:shared", groupUserID),
+			fmt.Sprintf("rateLimit:%s:%d:other", ModelRequestRateLimitSuccessCountMark, overrideUserID),
+			fmt.Sprintf("rateLimit:%d:other", overrideUserID),
+		}
+		assert.NoError(t, client.Del(context.Background(), keys...).Err())
+		assert.NoError(t, client.Close())
+	})
+
+	runChild := func(mode string, userID int, group string) int {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestModelRateLimitRealRedisChild$", "-test.count=1")
+		command.Env = append(os.Environ(),
+			realRedisRateLimitChildEnv+"=1",
+			"NEW_API_REAL_REDIS_RATE_LIMIT_MODE="+mode,
+			"NEW_API_REAL_REDIS_RATE_LIMIT_USER="+strconv.Itoa(userID),
+			"NEW_API_REAL_REDIS_RATE_LIMIT_GROUP="+group,
+		)
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, "real Redis child output: %s", output)
+		for _, line := range strings.Split(string(output), "\n") {
+			if strings.HasPrefix(line, "REAL_REDIS_RATE_LIMIT_STATUS=") {
+				status, parseErr := strconv.Atoi(strings.TrimPrefix(line, "REAL_REDIS_RATE_LIMIT_STATUS="))
+				require.NoError(t, parseErr, "real Redis child output: %s", output)
+				return status
+			}
+		}
+		require.Fail(t, "real Redis child did not report a status", "output: %s", output)
+		return 0
+	}
+
+	assert.Equal(t, http.StatusOK, runChild("override-success", overrideUserID, "shared"))
+	assert.Equal(t, http.StatusTooManyRequests, runChild("override-success", overrideUserID, "shared"),
+		"the override success bucket must be shared by separate gateway processes")
+	assert.Equal(t, http.StatusOK, runChild("group-success", overrideUserID, "shared"),
+		"the group bucket must remain distinct from the user's override bucket")
+
+	assert.Equal(t, http.StatusOK, runChild("group-success", groupUserID, "shared"))
+	assert.Equal(t, http.StatusTooManyRequests, runChild("group-success", groupUserID, "shared"),
+		"the group success bucket must be shared by separate gateway processes")
+	assert.Equal(t, http.StatusOK, runChild("group-success", overrideUserID, "other"),
+		"a different configured group must use a different bucket for the same user")
+	assert.Equal(t, http.StatusTooManyRequests, runChild("group-success", overrideUserID, "other"))
+}
+
+func TestModelRateLimitRealRedisChild(t *testing.T) {
+	if os.Getenv(realRedisRateLimitChildEnv) != "1" {
+		return
+	}
+	address := os.Getenv("TEST_REDIS_ADDR")
+	userID, err := strconv.Atoi(os.Getenv("NEW_API_REAL_REDIS_RATE_LIMIT_USER"))
+	require.NoError(t, err)
+	group := os.Getenv("NEW_API_REAL_REDIS_RATE_LIMIT_GROUP")
+	client := redis.NewClient(&redis.Options{Addr: address})
+	require.NoError(t, client.Ping(context.Background()).Err())
+	defer client.Close()
+	require.NoError(t, i18n.Init())
+	common.RDB, common.RedisEnabled = client, true
+	setting.ModelRequestRateLimitEnabled = true
+	setting.ModelRequestRateLimitDurationMinutes = 1
+	setting.ModelRequestRateLimitUser = map[string][2]int{}
+	switch os.Getenv("NEW_API_REAL_REDIS_RATE_LIMIT_MODE") {
+	case "override-success":
+		setting.ModelRequestRateLimitCount = 0
+		setting.ModelRequestRateLimitSuccessCount = 1000
+		setting.ModelRequestRateLimitGroup = map[string][2]int{"shared": {0, 3}}
+		setting.ModelRequestRateLimitUser = map[string][2]int{strconv.Itoa(userID): {0, 1}}
+	case "group-success":
+		setting.ModelRequestRateLimitCount = 0
+		setting.ModelRequestRateLimitSuccessCount = 1000
+		setting.ModelRequestRateLimitGroup = map[string][2]int{
+			"shared": {0, 1},
+			"other":  {0, 1},
+		}
+	default:
+		t.Fatalf("unknown real Redis test mode %q", os.Getenv("NEW_API_REAL_REDIS_RATE_LIMIT_MODE"))
+	}
+
+	router := gin.New()
+	router.GET("/:id/:group", func(c *gin.Context) {
+		c.Set("id", userID)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, group)
+	}, ModelRequestRateLimit(), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	response := performRateLimitRequest(router, "/"+strconv.Itoa(userID)+"/"+group, "127.0.0.1:1000")
+	fmt.Printf("REAL_REDIS_RATE_LIMIT_STATUS=%d\n", response.Code)
 }

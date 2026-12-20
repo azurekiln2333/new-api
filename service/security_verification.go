@@ -54,10 +54,13 @@ const (
 	VerificationScopeInstanceDNSRotation = "instance_dns.rotation"
 	// Node update restarts containers on selected nodes. The proof binds the
 	// mode and the exact node set so it cannot trigger a different update.
-	VerificationScopeNodeUpdate     = "instance_update.trigger"
-	VerificationScopeAuditClear     = "audit.clear"
-	VerificationScopeAuditExport    = "audit.export"
-	VerificationScopeAuditRetention = "audit.retention"
+	VerificationScopeNodeUpdate = "instance_update.trigger"
+	// Starting a segment seals the current generation after a signing key
+	// change; the proof binds the exact generation it authorizes sealing.
+	VerificationScopeAuditSegmentStart = "audit.segment.start"
+	VerificationScopeAuditClear        = "audit.clear"
+	VerificationScopeAuditExport       = "audit.export"
+	VerificationScopeAuditRetention    = "audit.retention"
 	// Deleting retained evidence is bound to the exact request it removes.
 	VerificationScopeAuditEvidenceDelete = "audit.evidence.delete"
 	// VerificationScopeAuditUnban reverses one automatic ban. The account id is
@@ -459,6 +462,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = struct{}{}
+	case VerificationScopeAuditSegmentStart:
+		var generation int64
+		if len(fields) != 1 || common.Unmarshal(fields["generation"], &generation) != nil || generation <= 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = struct {
+			Generation int64 `json:"generation"`
+		}{generation}
 	case VerificationScopeAuditEvidenceDelete:
 		var context AuditEvidenceContext
 		if len(fields) != 1 || fields["request_id"] == nil || common.Unmarshal(operation.Context, &context) != nil {
@@ -590,6 +601,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		}
 	case VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
 		VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
+		VerificationScopeAuditSegmentStart,
 		VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
 		VerificationScopeAdminUserRole, VerificationScopeNodeUpdate:
 		if state.Role != common.RoleRootUser {
@@ -683,6 +695,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
 				VerificationScopeAuditClear, VerificationScopeAuditExport, VerificationScopeAuditRetention, VerificationScopeAuditEvidenceDelete,
 				VerificationScopeAuditUnban, VerificationScopePrehashDelete, VerificationScopePrehashClear, VerificationScopePrehashAdmit,
+				VerificationScopeAuditSegmentStart,
 				VerificationScopeInstanceDNSUpdate, VerificationScopeInstanceDNSTest, VerificationScopeInstanceDNSRotation,
 				VerificationScopeAdminUserRole:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."

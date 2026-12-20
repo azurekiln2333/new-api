@@ -797,6 +797,35 @@ func requireInactiveAllocationSchemaTx(tx *gorm.DB) error {
 	}
 	return nil
 }
+
+// AppendChannelKeyEntryTx inserts one new active allocation and returns it with
+// its generated ID. A caller that must reference that ID inside the same
+// transaction (concurrency group membership) needs the row before
+// persistKeyEntries runs, which only assigns IDs after the mutation closure
+// returns. Position is a placeholder here; persistKeyEntries rewrites it from
+// the caller's entry order before commit.
+func AppendChannelKeyEntryTx(tx *gorm.DB, channel *Channel, entry *ChannelKeyEntry, position int) error {
+	now := common.GetTimestamp()
+	entry.ChannelId = channel.Id
+	entry.Position = position
+	entry.CreatedTime = now
+	entry.UpdatedTime = now
+	if entry.ConfigRevision == 0 {
+		entry.ConfigRevision = 1
+	}
+	if entry.Status == 0 {
+		entry.Status = common.ChannelStatusEnabled
+	}
+	if entry.ScopeMode == "" {
+		entry.ScopeMode = "all"
+	}
+	if entry.Models == "" {
+		entry.Models = "[]"
+	}
+	entry.CredentialRef = credentialRefFor(entry.Key)
+	return tx.Create(entry).Error
+}
+
 func CreateChannelKeyEntries(tx *gorm.DB, channel *Channel) error {
 	if channel.ChannelInfo.KeyEntryRevision == 0 && !tx.Migrator().HasTable(&ChannelKeyEntry{}) {
 		return requireInactiveAllocationSchemaTx(tx)
@@ -970,6 +999,10 @@ type ChannelAllocation struct {
 	Remark                string
 	UserID                int
 	Revision              int64
+	ScopeMode             string
+	Models                []string
+	ModelMapping          string
+	ModelMappingMode      string
 	AuthorizationEpoch    int64
 	UpstreamProtocol      string
 	MaxConcurrentRequests *int
@@ -1056,6 +1089,10 @@ func (channel *Channel) ChannelAllocationByPosition(position int) (ChannelAlloca
 		Remark:                   channel.KeyEntryRemarks[entryID],
 		UserID:                   channel.ChannelInfo.MultiKeyUsers[position],
 		Revision:                 channel.KeyEntryRevisions[position],
+		ScopeMode:                channel.ChannelInfo.MultiKeyScopeModes[position],
+		Models:                   slices.Clone(channel.ChannelInfo.MultiKeyModels[position]),
+		ModelMapping:             channel.ChannelInfo.MultiKeyModelMappings[position],
+		ModelMappingMode:         channel.ChannelInfo.MultiKeyModelMappingModes[position],
 		AuthorizationEpoch:       channel.ChannelInfo.AuthorizationEpoch,
 		UpstreamProtocol:         channel.KeyUpstreamProtocol(position),
 		MaxConcurrentRequests:    channel.KeyEntryConcurrentRequests[entryID],

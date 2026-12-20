@@ -120,7 +120,7 @@ func usageBackfillFixturePlan(t *testing.T, source *gorm.DB) UsageEventBackfillP
 	}
 	return UsageEventBackfillPlan{
 		SourceNamespace: strings.Repeat("c", 32), SourceKind: sourceKind, CollectionEpoch: strings.Repeat("d", 32),
-		StartAt: 1000, EndAt: 1004, HighWatermark: highWatermark, FenceDigest: strings.Repeat("e", 64),
+		StartAt: 1000, EndAt: 1004, HighWatermark: highWatermark, FenceDigest: strings.Repeat("d", 64),
 	}
 }
 
@@ -203,19 +203,33 @@ func TestLogUserScopesShareListStatAndStream(t *testing.T) {
 		primary := openUsageEventTestDatabase(t, primaryKind)
 		prepareUsageBackfillFixture(t, primary)
 		const modelName = "r33-scope-fixture"
+		const upstreamRequestID = "r33-scope-upstream"
+		// Every control row differs from the matched rows in exactly one
+		// attribute (model, upstream ID or user scope) and carries its own
+		// quota, so a filter or scope that drops a condition returns it.
+		const altModelName = "qy2-alt-model"
+		const altModelRequestID = "r33-ctrl-model-r"
+		const altUpstreamRequestID = "qy2-alt-upstream"
+		const altUpstreamModelName = "qy2-alt-up-model"
+		const altUpstreamID = "r33-ctrl-upstream-r"
 		now := time.Now().Unix()
 		rows := []Log{
-			{UserId: logFilterTestUser, CreatedAt: now - 3, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-self-a", Quota: 10, PromptTokens: 100, CompletionTokens: 10, Other: `{"cache_tokens":20}`},
-			{UserId: logFilterTestUser + 1, CreatedAt: now - 2, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-other", Quota: 20, PromptTokens: 200, CompletionTokens: 20, Other: `{"cache_tokens":30}`},
-			{UserId: logFilterTestUser, CreatedAt: now - 1, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-self-b", Quota: 30, PromptTokens: 300, CompletionTokens: 30, Other: `{"cache_tokens":40}`},
+			{UserId: logFilterTestUser, CreatedAt: now - 3, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-self-a", UpstreamRequestId: upstreamRequestID, Quota: 10, PromptTokens: 100, CompletionTokens: 10, Other: `{"cache_tokens":20}`},
+			{UserId: logFilterTestUser + 1, CreatedAt: now - 2, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-other", UpstreamRequestId: upstreamRequestID, Quota: 20, PromptTokens: 200, CompletionTokens: 20, Other: `{"cache_tokens":30}`},
+			{UserId: logFilterTestUser, CreatedAt: now - 1, Type: LogTypeConsume, ModelName: modelName, RequestId: "r33-self-b", UpstreamRequestId: upstreamRequestID, Quota: 30, PromptTokens: 300, CompletionTokens: 30, Other: `{"cache_tokens":40}`},
+			{UserId: logFilterTestUser, CreatedAt: now - 4, Type: LogTypeConsume, ModelName: altModelName, RequestId: altModelRequestID + "-self", UpstreamRequestId: upstreamRequestID, Quota: 1000, PromptTokens: 10000, CompletionTokens: 1000, Other: `{"cache_tokens":200}`},
+			{UserId: logFilterTestUser + 1, CreatedAt: now - 5, Type: LogTypeConsume, ModelName: altModelName, RequestId: altModelRequestID + "-other", UpstreamRequestId: upstreamRequestID, Quota: 2000, PromptTokens: 20000, CompletionTokens: 2000, Other: `{"cache_tokens":300}`},
+			{UserId: logFilterTestUser, CreatedAt: now - 6, Type: LogTypeConsume, ModelName: altUpstreamModelName, RequestId: altUpstreamID + "-self", UpstreamRequestId: altUpstreamRequestID, Quota: 4000, PromptTokens: 40000, CompletionTokens: 4000, Other: `{"cache_tokens":500}`},
+			{UserId: logFilterTestUser + 1, CreatedAt: now - 7, Type: LogTypeConsume, ModelName: altUpstreamModelName, RequestId: altUpstreamID + "-other", UpstreamRequestId: altUpstreamRequestID, Quota: 8000, PromptTokens: 80000, CompletionTokens: 8000, Other: `{"cache_tokens":600}`},
 		}
-		t.Cleanup(func() {
+		cleanup := func() error {
 			if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-				require.NoError(t, db.Exec("ALTER TABLE logs DELETE WHERE user_id = ? AND model_name = ? SETTINGS mutations_sync = 1", logFilterTestUser+1, modelName).Error)
-			} else {
-				require.NoError(t, db.Where("user_id = ? AND model_name = ?", logFilterTestUser+1, modelName).Delete(&Log{}).Error)
+				return db.Exec("ALTER TABLE logs DELETE WHERE user_id IN ? AND request_id LIKE ? SETTINGS mutations_sync = 1", []int{logFilterTestUser, logFilterTestUser + 1}, "r33-%").Error
 			}
-		})
+			return db.Where("user_id IN ? AND request_id LIKE ?", []int{logFilterTestUser, logFilterTestUser + 1}, "r33-%").Delete(&Log{}).Error
+		}
+		require.NoError(t, cleanup())
+		t.Cleanup(func() { require.NoError(t, cleanup()) })
 		require.NoError(t, db.Create(&rows).Error)
 		// This scope-only fixture uses synthetic reader membership, not
 		// production activation or coverage proof. No source buffers are cleared.
@@ -235,48 +249,112 @@ func TestLogUserScopesShareListStatAndStream(t *testing.T) {
 			input.GroupName, input.RequestID, input.UpstreamRequestID = row.Group, row.RequestId, row.UpstreamRequestId
 			input.ChannelID, input.TokenID, input.Eligibility = int64(row.ChannelId), int64(row.TokenId), 0
 			input.QuotaMagnitude, input.PromptTokens, input.CompletionTokens = int64(row.Quota), int64(row.PromptTokens), int64(row.CompletionTokens)
-			input.CacheReadTokens, input.CacheWriteTokens = []int64{20, 30, 40}[i], 0
+			input.CacheReadTokens, input.CacheWriteTokens = []int64{20, 30, 40, 200, 300, 500, 600}[i], 0
 			_, err := PrepareUsageEvent(t.Context(), input, UsageEventSourceReady)
 			require.NoError(t, err)
 		}
+		assertLogScope := func(t *testing.T, filter LogFilter, wantIDs []string, quota, input, cache int64, rpm, tpm int) {
+			t.Helper()
+			listed, total, err := GetAllLogs(filter, 0, 50)
+			require.NoError(t, err)
+			assert.EqualValues(t, len(wantIDs), total)
+			ids := make([]string, 0, len(listed))
+			for _, row := range listed {
+				ids = append(ids, row.RequestId)
+			}
+			assert.ElementsMatch(t, wantIDs, ids)
+			_, pageTotal, err := GetAllLogs(filter, 0, 1)
+			require.NoError(t, err)
+			assert.EqualValues(t, len(wantIDs), pageTotal)
+			stat, err := SumUsedQuota(filter)
+			require.NoError(t, err)
+			assert.Equal(t, quota, int64(stat.Quota))
+			assert.Equal(t, input, stat.InputTokens)
+			assert.Equal(t, cache, stat.CacheReadTokens)
+			assert.Equal(t, rpm, stat.Rpm)
+			assert.Equal(t, tpm, stat.Tpm)
+			streamed := make([]string, 0, len(wantIDs))
+			require.NoError(t, StreamAllLogs(context.Background(), filter, common.RoleAdminUser, func(row *Log) error {
+				streamed = append(streamed, row.RequestId)
+				return nil
+			}))
+			assert.ElementsMatch(t, wantIDs, streamed)
+		}
+		upstreamIDs := []string{"r33-self-b", "r33-other", "r33-self-a", altModelRequestID + "-self", altModelRequestID + "-other"}
 		for _, tc := range []struct {
-			scope LogUserScope
-			ids   []string
-			quota int
-			input int64
-			cache int64
-			tpm   int
+			scope    LogUserScope
+			ids      []string
+			quota    int64
+			input    int64
+			cache    int64
+			tpm      int
+			upstream []string
+			upQuota  int64
+			upInput  int64
+			upCache  int64
 		}{
-			{LogUserScopeAll, []string{"r33-self-b", "r33-other", "r33-self-a"}, 60, 600, 90, 660},
-			{LogUserScopeSelf, []string{"r33-self-b", "r33-self-a"}, 40, 400, 60, 440},
-			{LogUserScopeOthers, []string{"r33-other"}, 20, 200, 30, 220},
+			{LogUserScopeAll, []string{"r33-self-b", "r33-other", "r33-self-a"}, 60, 600, 90, 660, upstreamIDs, 3060, 30600, 590},
+			{LogUserScopeSelf, []string{"r33-self-b", "r33-self-a"}, 40, 400, 60, 440, []string{"r33-self-b", "r33-self-a", altModelRequestID + "-self"}, 1040, 10400, 260},
+			{LogUserScopeOthers, []string{"r33-other"}, 20, 200, 30, 220, []string{"r33-other", altModelRequestID + "-other"}, 2020, 20200, 330},
 		} {
 			t.Run(string(tc.scope), func(t *testing.T) {
 				filter := LogFilter{UserScope: tc.scope, ScopeUserId: logFilterTestUser, ModelName: modelName, MatchMode: LogMatchExact}
-				listed, total, err := GetAllLogs(filter, 0, 50)
-				require.NoError(t, err)
-				assert.EqualValues(t, len(tc.ids), total)
-				ids := make([]string, 0, len(listed))
-				for _, row := range listed {
-					ids = append(ids, row.RequestId)
+				assertLogScope(t, filter, tc.ids, tc.quota, tc.input, tc.cache, len(tc.ids), tc.tpm)
+				fuzzyFilter := filter
+				fuzzyFilter.ModelName = "r33-scope"
+				fuzzyFilter.MatchMode = LogMatchFuzzy
+				assertLogScope(t, fuzzyFilter, tc.ids, tc.quota, tc.input, tc.cache, len(tc.ids), tc.tpm)
+				upstreamFilter := filter
+				upstreamFilter.ModelName = ""
+				upstreamFilter.UpstreamRequestId = "scope-upstream"
+				upstreamFilter.MatchMode = LogMatchFuzzy
+				assertLogScope(t, upstreamFilter, tc.upstream, tc.upQuota, tc.upInput, tc.upCache, len(tc.upstream), int(tc.upInput*11/10))
+
+				// The same model name with an unmatched upstream ID, and the
+				// same upstream ID with an unmatched model name, are excluded.
+				modelOnlyFilter := filter
+				modelOnlyFilter.UpstreamRequestId = "no-such-upstream"
+				assertLogScope(t, modelOnlyFilter, nil, 0, 0, 0, 0, 0)
+				fuzzyModelOnlyFilter := fuzzyFilter
+				fuzzyModelOnlyFilter.UpstreamRequestId = "no-such-upstream"
+				assertLogScope(t, fuzzyModelOnlyFilter, nil, 0, 0, 0, 0, 0)
+				upstreamOnlyFilter := upstreamFilter
+				upstreamOnlyFilter.ModelName = "no-such-model"
+				assertLogScope(t, upstreamOnlyFilter, nil, 0, 0, 0, 0, 0)
+
+				// Control rows are visible only through their own filter and
+				// only inside the user scope that owns them.
+				for _, control := range []struct {
+					name, model, upstream, selfID, otherID string
+					selfQuota, otherQuota                  int64
+					selfInput, otherInput                  int64
+					selfCache, otherCache                  int64
+				}{
+					// Matches the primary model filter, but carries an unmatched upstream ID.
+					{"alt model", altModelName, upstreamRequestID, altModelRequestID + "-self", altModelRequestID + "-other", 1000, 2000, 10000, 20000, 200, 300},
+					// Matches the primary upstream ID, but carries an unmatched model.
+					{"alt upstream model", altUpstreamModelName, altUpstreamRequestID, altUpstreamID + "-self", altUpstreamID + "-other", 4000, 8000, 40000, 80000, 500, 600},
+				} {
+					controlFilter := filter
+					controlFilter.ModelName = control.model
+					controlFilter.UpstreamRequestId = control.upstream
+					var wantIDs []string
+					var quota, input, cache int64
+					if tc.scope != LogUserScopeOthers {
+						wantIDs = append(wantIDs, control.selfID)
+						quota += control.selfQuota
+						input += control.selfInput
+						cache += control.selfCache
+					}
+					if tc.scope != LogUserScopeSelf {
+						wantIDs = append(wantIDs, control.otherID)
+						quota += control.otherQuota
+						input += control.otherInput
+						cache += control.otherCache
+					}
+					tpm := input + input/10
+					assertLogScope(t, controlFilter, wantIDs, quota, input, cache, len(wantIDs), int(tpm))
 				}
-				assert.Equal(t, tc.ids, ids)
-				_, pageTotal, err := GetAllLogs(filter, 0, 1)
-				require.NoError(t, err)
-				assert.Equal(t, total, pageTotal, "count uses the same scope independently of page size")
-				stat, err := SumUsedQuota(filter)
-				require.NoError(t, err)
-				assert.EqualValues(t, tc.quota, stat.Quota)
-				assert.Equal(t, tc.input, stat.InputTokens)
-				assert.Equal(t, tc.cache, stat.CacheReadTokens)
-				assert.Equal(t, len(tc.ids), stat.Rpm)
-				assert.Equal(t, tc.tpm, stat.Tpm)
-				streamed := make([]string, 0, len(tc.ids))
-				require.NoError(t, StreamAllLogs(context.Background(), filter, common.RoleAdminUser, func(row *Log) error {
-					streamed = append(streamed, row.RequestId)
-					return nil
-				}))
-				assert.Equal(t, tc.ids, streamed)
 			})
 		}
 

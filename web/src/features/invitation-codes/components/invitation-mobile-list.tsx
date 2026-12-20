@@ -29,6 +29,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { Invitation } from '../api'
+import { InvitationLinkCopyButton } from './invitation-link-copy-button'
 import { InvitationRowActions } from './invitation-row-actions'
 
 export function InvitationMobileList(props: {
@@ -70,6 +71,14 @@ export function InvitationMobileList(props: {
             fullCodeLabel={t('Full Code')}
             copyTooltip={t('Copy code')}
             copyAriaLabel={t('Copy invitation code')}
+            codeAccessory={
+              <InvitationLinkCopyButton
+                code={invitation.key}
+                tooltip={t('Copy invitation link')}
+                className='size-7'
+                iconClassName='size-3.5'
+              />
+            }
             status={<CodeStatusBadge code={invitation} expiresAtBoundary />}
             selection={
               <Checkbox

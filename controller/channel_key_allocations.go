@@ -557,7 +557,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			return next, retired, nil
 		}
 		if request.Action == "reorder_keys" {
-			if len(request.KeyEntryIDs) != len(entries) {
+			if request.KeyEntryIDs == nil || len(*request.KeyEntryIDs) != len(entries) {
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			byID := map[string]model.ChannelKeyEntry{}
@@ -565,7 +565,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				byID[strconv.FormatInt(entry.Id, 10)] = entry
 			}
 			next := make([]model.ChannelKeyEntry, 0, len(entries))
-			for _, id := range request.KeyEntryIDs {
+			for _, id := range *request.KeyEntryIDs {
 				entry, ok := byID[id]
 				if !ok {
 					return nil, nil, model.ErrChannelKeyEntryRevisionStale

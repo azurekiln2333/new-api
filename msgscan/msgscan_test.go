@@ -137,6 +137,9 @@ func TestScanMessagesCanonicalIdentity(t *testing.T) {
 func TestScanMessagesCanonicalStringObjects(t *testing.T) {
 	longRole := strings.Repeat("r", 32) + "-full-role-tail"
 	unicodeRole := strings.Repeat("用", 20)
+	longUnicodePrefix := strings.Repeat("日本語😀", 4000)
+	longUnicodeContent := longUnicodePrefix + "<>&\u2028\u2029"
+	canonicalUnicodeContent := longUnicodePrefix + `\u003c\u003e\u0026\u2028\u2029`
 	const itemPrefix = `{"role":"user","content":"`
 	const itemSuffix = `"}`
 	boundaryText := strings.Repeat("x", (64<<10)-len(itemPrefix)-len(itemSuffix))
@@ -155,6 +158,7 @@ func TestScanMessagesCanonicalStringObjects(t *testing.T) {
 		{"unpaired surrogates", `{"role":"\ud800","content":"\udc00\ud800x"}`, `{"content":"��x","role":"�"}`, "�"},
 		{"invalid UTF8 is replaced", `{"role":"user","content":"` + string([]byte{0xff, 0xc0}) + `x"}`, `{"content":"��x","role":"user"}`, "user"},
 		{"below 64KiB", itemPrefix + boundaryText[1:] + itemSuffix, `{"content":"` + boundaryText[1:] + `","role":"user"}`, "user"},
+		{"long unescaped Unicode uses JSON-compatible HTML and separator escapes", `{"role":"assistant","content":"` + longUnicodeContent + `"}`, `{"content":"` + canonicalUnicodeContent + `","role":"assistant"}`, "assistant"},
 		{"exactly 64KiB role first", itemPrefix + boundaryText + itemSuffix, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
 		{"exactly 64KiB content first", `{"content":"` + boundaryText + `","role":"user"}`, `{"content":"` + boundaryText + `","role":"user"}`, "user"},
 		{"above 64KiB", itemPrefix + boundaryText + "x" + itemSuffix, "", "user"},

@@ -58,6 +58,7 @@ import {
 } from './api'
 import { InvitationDetailsDialog } from './components/invitation-details-dialog'
 import { InvitationEditor } from './components/invitation-editor'
+import { InvitationLinkCopyButton } from './components/invitation-link-copy-button'
 import { InvitationMobileList } from './components/invitation-mobile-list'
 import { InvitationRowActions } from './components/invitation-row-actions'
 
@@ -212,12 +213,18 @@ function InvitationCodesContent() {
       accessorKey: 'key',
       header: t('Invitation code'),
       cell: ({ row }) => (
-        <CodeDisplay
-          code={row.original.key}
-          label={t('Full Code')}
-          copyTooltip={t('Copy code')}
-          copyAriaLabel={t('Copy invitation code')}
-        />
+        <div className='flex max-w-full min-w-0 items-center gap-1'>
+          <CodeDisplay
+            code={row.original.key}
+            label={t('Full Code')}
+            copyTooltip={t('Copy code')}
+            copyAriaLabel={t('Copy invitation code')}
+          />
+          <InvitationLinkCopyButton
+            code={row.original.key}
+            tooltip={t('Copy invitation link')}
+          />
+        </div>
       ),
     },
     {

@@ -26,9 +26,11 @@ import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { DEFAULT_PRICING_PAGE_SIZE, DEFAULT_TOKEN_UNIT } from '../constants'
-import type { PricingModel, TokenUnit } from '../types'
+import type { ModelFingerprintItem, PricingModel, TokenUnit } from '../types'
 import { ModelCard } from './model-card'
 import type { ModelPerfBadgeData } from './model-perf-badge'
+
+const EMPTY_FINGERPRINTS: ReadonlyMap<string, ModelFingerprintItem> = new Map()
 
 export interface ModelCardGridProps {
   models: PricingModel[]
@@ -38,6 +40,7 @@ export interface ModelCardGridProps {
   tokenUnit?: TokenUnit
   showRechargePrice?: boolean
   selectedGroup?: string
+  fingerprints?: ReadonlyMap<string, ModelFingerprintItem>
 }
 
 export const ModelCardGrid = memo(function ModelCardGrid(
@@ -47,6 +50,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
   const [page, setPage] = useState(1)
   const pageSize = DEFAULT_PRICING_PAGE_SIZE
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
+  const fingerprints = props.fingerprints ?? EMPTY_FINGERPRINTS
   const totalPages = Math.max(1, Math.ceil(props.models.length / pageSize))
   const currentPage = Math.min(page, totalPages)
 
@@ -118,6 +122,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
             usdExchangeRate={props.usdExchangeRate}
             showRechargePrice={props.showRechargePrice}
             selectedGroup={props.selectedGroup}
+            fingerprint={fingerprints.get(model.model_name)}
             perf={perfMap.get(model.model_name || '')}
             onClick={props.onModelClick}
           />

@@ -34,6 +34,7 @@ import {
 } from './components'
 import { EXCLUDED_GROUPS, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
+import { useModelFingerprints } from './hooks/use-model-fingerprints'
 import { usePricingData } from './hooks/use-pricing-data'
 
 export function Pricing() {
@@ -96,6 +97,17 @@ export function Pricing() {
         : null,
     [models, selectedModelName]
   )
+  const { fingerprints } = useModelFingerprints({
+    group: groupFilter,
+    usableGroup,
+    // Server-side selectability also requires a billing ratio; passing the same
+    // ratio map the group filter displays keeps the read from asking about a
+    // group the backend must refuse.
+    groupRatio,
+    models,
+    enabled:
+      !isLoading && (viewMode === VIEW_MODES.CARD || Boolean(selectedModel)),
+  })
 
   const availableGroups = useMemo(
     () =>
@@ -131,6 +143,7 @@ export function Pricing() {
           tokenUnit={tokenUnit}
           showRechargePrice={showRechargePrice}
           selectedGroup={groupFilter}
+          fingerprints={fingerprints}
         />
       )
     }
@@ -267,6 +280,8 @@ export function Pricing() {
                 if (!open) setSelectedModelName(null)
               }}
               model={selectedModel}
+              selectedGroup={groupFilter}
+              fingerprint={fingerprints.get(selectedModel.model_name)}
               groupRatio={groupRatio || {}}
               usableGroup={usableGroup || {}}
               endpointMap={

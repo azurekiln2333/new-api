@@ -2594,34 +2594,48 @@ type MultiKeyManageRequest struct {
 	Remark           *string            `json:"remark,omitempty"`
 	Secret           *string            `json:"secret,omitempty"` // set_key_configuration: empty preserves the saved credential.
 	// set_key_remark/set_key_configuration: omitted preserves, empty clears; nonempty requires a disabled Key.
-	Reason                     *string                  `json:"reason,omitempty"`
-	MaxConcurrentRequests      json.RawMessage          `json:"max_concurrent_requests,omitempty"`
-	Priority                   json.RawMessage          `json:"priority,omitempty"`
-	Weight                     json.RawMessage          `json:"weight,omitempty"`
-	CapacityBootID             string                   `json:"capacity_boot_id,omitempty"`
-	ExpectedCapacityGeneration *int64                   `json:"expected_capacity_generation,omitempty"`
-	ConfirmBootStopped         bool                     `json:"confirm_boot_stopped,omitempty"`
-	UserId                     *int                     `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
-	Apply                      bool                     `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
-	Page                       int                      `json:"page,omitempty"`      // for get_key_status pagination
-	PageSize                   int                      `json:"page_size,omitempty"` // for get_key_status pagination
-	Status                     *int                     `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
-	KeyEntryID                 string                   `json:"key_entry_id,omitempty"`
-	ExpectedRev                *int64                   `json:"expected_rev,omitempty"`
-	ExpectedRevision           *int64                   `json:"expected_revision,omitempty"`
-	KeyEntryIDs                []string                 `json:"key_entry_ids,omitempty"`
-	GroupID                    string                   `json:"group_id,omitempty"`
-	ConcurrencyGroupID         *string                  `json:"concurrency_group_id,omitempty"`
-	ConfirmAssigned            bool                     `json:"confirm_assigned,omitempty"`
-	ScopeMode                  *string                  `json:"scope_mode,omitempty"`
-	UpstreamProtocol           *string                  `json:"upstream_protocol,omitempty"`
-	ExpectedConfigVersion      *int64                   `json:"expected_config_version,omitempty"`
-	Enabled                    *bool                    `json:"enabled,omitempty"`
-	LimitQuota                 *int64                   `json:"limit_quota,omitempty"`
-	OperationID                string                   `json:"operation_id,omitempty"`
-	PreviewToken               string                   `json:"preview_token,omitempty"`
-	AddModels                  bool                     `json:"add_models,omitempty"`
-	ModelSelections            []MultiKeyModelSelection `json:"model_selections,omitempty"`
+	Reason                     *string         `json:"reason,omitempty"`
+	MaxConcurrentRequests      json.RawMessage `json:"max_concurrent_requests,omitempty"`
+	Priority                   json.RawMessage `json:"priority,omitempty"`
+	Weight                     json.RawMessage `json:"weight,omitempty"`
+	CapacityBootID             string          `json:"capacity_boot_id,omitempty"`
+	ExpectedCapacityGeneration *int64          `json:"expected_capacity_generation,omitempty"`
+	ConfirmBootStopped         bool            `json:"confirm_boot_stopped,omitempty"`
+	UserId                     *int            `json:"user_id,omitempty"`   // for set_key_user: the user this key is bound to, 0 unbinds
+	Apply                      bool            `json:"apply,omitempty"`     // for sync_key_models: persist the discovered models and key scopes instead of previewing them
+	Page                       int             `json:"page,omitempty"`      // for get_key_status pagination
+	PageSize                   int             `json:"page_size,omitempty"` // for get_key_status pagination
+	Status                     *int            `json:"status,omitempty"`    // for get_key_status filtering: 1=enabled, 2=manual_disabled, 3=auto_disabled, nil=all
+	KeyEntryID                 string          `json:"key_entry_id,omitempty"`
+	ExpectedRev                *int64          `json:"expected_rev,omitempty"`
+	ExpectedRevision           *int64          `json:"expected_revision,omitempty"`
+	// KeyEntryIDs is an explicit set. On create/update_concurrency_group and each
+	// batch item a nil value leaves membership untouched while an explicit empty
+	// list clears the group, so omitting the field never silently drops members.
+	KeyEntryIDs           *[]string                         `json:"key_entry_ids,omitempty"`
+	ConcurrencyGroups     []BatchCreateConcurrencyGroupItem `json:"concurrency_groups,omitempty"`
+	GroupID               string                            `json:"group_id,omitempty"`
+	ConcurrencyGroupID    *string                           `json:"concurrency_group_id,omitempty"`
+	ConfirmAssigned       bool                              `json:"confirm_assigned,omitempty"`
+	ScopeMode             *string                           `json:"scope_mode,omitempty"`
+	UpstreamProtocol      *string                           `json:"upstream_protocol,omitempty"`
+	ExpectedConfigVersion *int64                            `json:"expected_config_version,omitempty"`
+	Enabled               *bool                             `json:"enabled,omitempty"`
+	LimitQuota            *int64                            `json:"limit_quota,omitempty"`
+	OperationID           string                            `json:"operation_id,omitempty"`
+	PreviewToken          string                            `json:"preview_token,omitempty"`
+	AddModels             bool                              `json:"add_models,omitempty"`
+	ModelSelections       []MultiKeyModelSelection          `json:"model_selections,omitempty"`
+}
+
+// BatchCreateConcurrencyGroupItem is one named pool in a batch create. Its
+// membership list and appended credentials are optional; an explicit empty
+// membership list is the same empty set.
+type BatchCreateConcurrencyGroupItem struct {
+	Name                  string             `json:"name"`
+	MaxConcurrentRequests int                `json:"max_concurrent_requests"`
+	KeyEntryIDs           *[]string          `json:"key_entry_ids,omitempty"`
+	AppendKeys            []ChannelKeyAppend `json:"append_keys,omitempty"`
 }
 
 // MultiKeyModelsResult reports the upstream models discovered with one key of a
@@ -3534,7 +3548,7 @@ func multiKeyActionRequiresSensitiveWrite(action string) bool {
 		return true
 	case "set_key_configuration", "set_key_routing":
 		return true
-	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys", "create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group":
+	case "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "retire_capacity_boot", "set_key_user", "sync_key_models", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys", "create_concurrency_group", "update_concurrency_group", "delete_concurrency_group", "set_key_concurrency_group", "batch_create_concurrency_groups":
 		return true
 	default:
 		return false

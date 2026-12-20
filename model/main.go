@@ -521,6 +521,7 @@ func migrateDB() error {
 		&ManagementOperationBatch{},
 		&AuditEventOutbox{},
 		&AsyncReviewFinding{},
+		&ChannelModelFingerprint{},
 	)
 	if err != nil {
 		return err

@@ -437,9 +437,19 @@ export interface KeyConcurrencyGroup {
   name: string
   max_concurrent_requests: number
   assigned_keys: number
+  /** Stable decimal IDs of every assigned allocation, sorted for echo. */
+  member_key_ids?: string[]
   current: number | null
   scope: 'instance' | 'cluster'
   sample_time: number
+}
+
+/** One named pool submitted by a batch create. */
+export interface BatchCreateConcurrencyGroupItem {
+  name: string
+  max_concurrent_requests: number
+  key_entry_ids?: string[]
+  append_keys?: { key: string; name?: string; remark?: string }[]
 }
 
 export interface KeyStatus {
@@ -665,6 +675,7 @@ export type MultiKeyManageAction =
   | 'create_concurrency_group'
   | 'update_concurrency_group'
   | 'delete_concurrency_group'
+  | 'batch_create_concurrency_groups'
   | 'set_key_concurrency_group'
   | 'disable_key'
   | 'enable_key'
@@ -720,6 +731,7 @@ export interface MultiKeyManageParams {
   group_id?: string
   concurrency_group_id?: string
   confirm_assigned?: boolean
+  concurrency_groups?: BatchCreateConcurrencyGroupItem[]
   // set_key_routing: both fields are always present; null restores the default.
   priority?: number | null
   weight?: number | null
@@ -860,6 +872,38 @@ export interface ChannelModelUsage {
 
 export interface ChannelUsageDetail extends ChannelUsageSummary {
   models: ChannelModelUsage[]
+}
+
+/**
+ * One persisted fingerprint measurement of an exact channel/model pair. A
+ * measurement only describes the configuration it was sampled under, so
+ * `fresh` and `revision` decide whether an action may still use it.
+ */
+export interface ChannelModelFingerprintSnapshot {
+  model_name: string
+  effective_upstream_model: string
+  requested_match_percent: number | null
+  top_matched_model: string
+  top_match_percent: number | null
+  is_routed_mismatch: boolean
+  sampled_at: number
+  status: string
+  error_code: string
+  fresh: boolean
+  revision: string
+}
+
+/** The exact correction the server would save; it never mutates the channel. */
+export interface ChannelFingerprintMappingPreview {
+  revision: string
+  model_name: string
+  detected_model: string
+  effective_upstream_model: string
+  previous_target: string | null
+  overwrite_required: boolean
+  remove_requested: boolean
+  models: string[]
+  model_mapping: Record<string, string>
 }
 
 /** Which coordinator produced a live concurrency sample. */

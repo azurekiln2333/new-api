@@ -66,6 +66,9 @@ func SetApiRouter(router *gin.Engine) {
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
 		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		// The per-group fingerprint indicator is part of the public model plaza, so
+		// it shares the pricing module policy and optional viewer resolution.
+		apiRouter.GET("/model-fingerprints", middleware.HeaderNavModuleAuth("pricing"), controller.GetPublicModelFingerprints)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
@@ -112,6 +115,9 @@ func SetApiRouter(router *gin.Engine) {
 			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeRefresh), middleware.DisableCache(), controller.RefreshAuth)
 			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimitFor(middleware.CriticalScopeLogout), middleware.DisableCache(), controller.AuthLogout)
 			userRoute.POST("/register", middleware.CriticalRateLimitFor(middleware.CriticalScopeRegistration), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+			// Read-only invitation probe for the sign-up hint. Its own IP bucket
+			// keeps form validation from spending the registration allowance.
+			userRoute.POST("/invitation/validate", middleware.InvitationValidationRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.ValidateInvitation)
 			userRoute.GET("/login/encryption-key", middleware.DisableCache(), controller.GetPasswordEncryptionKey)
 			userRoute.POST("/login", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimitFor(middleware.CriticalScopeLogin), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
@@ -271,6 +277,9 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/save", authz.SystemSettingWrite, controller.SaveWaffoPancake)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/subscription-product", authz.SystemSettingWrite, controller.CreateWaffoPancakeSubscriptionProduct)
 			handlePermissionRoute(optionRoute, http.MethodGet, "/waffo-pancake/subscription-product-options", authz.SystemSettingRead, controller.ListWaffoPancakeSubscriptionProductOptions)
+			// Scheduled channel fingerprints are root-only and off by default.
+			handlePermissionRoute(optionRoute, http.MethodGet, "/channel_fingerprints", authz.SystemSettingRead, middleware.DisableCache(), controller.GetChannelFingerprintSettings)
+			handlePermissionRoute(optionRoute, http.MethodPut, "/channel_fingerprints", authz.SystemSettingWrite, controller.UpdateChannelFingerprintSettings)
 		}
 
 		apiRouter.POST("/account/cnb/register", middleware.DisableCache(), controller.RegisterCNBOrganization)
@@ -459,6 +468,9 @@ func SetApiRouter(router *gin.Engine) {
 		// audit.read (least privilege), so the route checks export itself.
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/export", authz.AuditExport, controller.ExportSecurityAuditLogs)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/clear", authz.AuditClear, controller.ClearSecurityAuditLogsHandler)
+		// Sealing a segment only recovers a chain whose signing key changed, so
+		// it shares the clear grant and binds its own one-use root proof.
+		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPost, "/chain/segment", authz.AuditClear, controller.StartSecurityAuditSegment)
 		handleSessionPermissionRoute(securityAuditReadRoute, http.MethodPut, "/settings/retention", authz.AuditClear, controller.UpdateSecurityAuditRetention)
 		// C3/C4 risk control. Reads share the audit-read permission; every write
 		// is a session-only root action with its own one-time step-up proof, so

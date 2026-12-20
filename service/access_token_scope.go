@@ -279,6 +279,7 @@ var accessTokenVerificationScopes = map[string]string{
 	// Node updates restart production containers: browser-only, root-only.
 	VerificationScopeNodeUpdate:          "",
 	VerificationScopeAuditClear:          "",
+	VerificationScopeAuditSegmentStart:   "",
 	VerificationScopeAuditExport:         "",
 	VerificationScopeAuditRetention:      "",
 	VerificationScopeAuditEvidenceDelete: "",

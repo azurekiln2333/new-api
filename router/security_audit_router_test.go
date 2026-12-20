@@ -41,6 +41,7 @@ var securityAuditRoutes = []struct {
 	{http.MethodGet, "/api/security-audit/summary", "scope"},
 	{http.MethodPost, "/api/security-audit/export", "session"},
 	{http.MethodPost, "/api/security-audit/clear", "session"},
+	{http.MethodPost, "/api/security-audit/chain/segment", "session"},
 	{http.MethodPut, "/api/security-audit/settings/retention", "session"},
 	{http.MethodGet, "/api/security-audit/evidence/:request_id", "session"},
 	{http.MethodDelete, "/api/security-audit/evidence/:request_id", "session"},

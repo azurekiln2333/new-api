@@ -32,7 +32,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getAuditSummary } from './api'
+import { getAuditOverview, getAuditSummary } from './api'
 import { AuditAnomaliesTab } from './components/audit-anomalies-tab'
 import { AuditAuthenticationTab } from './components/audit-authentication-tab'
 import { AuditDetailDialog } from './components/audit-detail-dialog'
@@ -111,6 +111,25 @@ export function SecurityAuditPage(
     enabled: canRead,
     retry: false,
   })
+  const overview = useQuery({
+    queryKey: ['security-audit-overview'],
+    queryFn: ({ signal }) => getAuditOverview('24h', signal),
+    enabled: canRead && tab === 'overview',
+    retry: false,
+  })
+  const overviewChain = overview.data
+    ? {
+        supported: true,
+        verifiable:
+          overview.data.chain_ok && overview.data.chain_status === 'verified',
+        partial: overview.data.chain_status === 'partial',
+        reason: overview.data.chain_ok ? undefined : overview.data.chain_status,
+        previous_key_rows: overview.data.previous_key_rows,
+        verified_rows: 0,
+        total_rows: 0,
+        generation: 0,
+      }
+    : undefined
 
   if (!canRead) {
     return (
@@ -141,8 +160,12 @@ export function SecurityAuditPage(
         <SectionPageLayout.Title>{t('Security audit')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <ChainStatusBadge
-            chain={summary.data?.chain}
-            loading={summary.isPending && !summary.isError}
+            chain={tab === 'overview' ? overviewChain : summary.data?.chain}
+            loading={
+              tab === 'overview'
+                ? overview.isPending && !overview.isError
+                : summary.isPending && !summary.isError
+            }
           />
           {summary.data && (
             <StatusBadge
@@ -182,7 +205,13 @@ export function SecurityAuditPage(
             </div>
             <div className='min-h-0 flex-1 overflow-y-auto'>
               <TabsContent value='overview' className='min-h-0'>
-                <AuditOverviewTab onOpenDetail={openDetail} />
+                <AuditOverviewTab
+                  data={overview.data}
+                  error={overview.isError}
+                  isPending={overview.isPending}
+                  onOpenDetail={openDetail}
+                  onRetry={() => void overview.refetch()}
+                />
               </TabsContent>
               <TabsContent value='logs' className='flex min-h-0 flex-col'>
                 <AuditLogTab onOpenDetail={openDetail} />
