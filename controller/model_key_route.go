@@ -45,7 +45,30 @@ type modelKeyRouteResponseItem struct {
 }
 
 func GetModelKeyRouteOrder(c *gin.Context) {
-	order, err := model.GetModelKeyRouteOrder(c.Query("model"), c.Query("group"))
+	read := model.GetModelKeyRouteOrder
+	if c.Query("global_preview") == "true" {
+		read = model.PreviewGlobalModelKeyRoute
+	}
+	order, err := read(c.Query("model"), c.Query("group"))
+	if err != nil {
+		writeModelKeyRouteError(c, err)
+		return
+	}
+	writeModelKeyRouteOrder(c, order)
+}
+
+func ApplyGlobalModelKeyRoute(c *gin.Context) {
+	var request struct {
+		Model          string  `json:"model"`
+		Group          *string `json:"group"`
+		Revision       string  `json:"revision"`
+		GlobalRevision string  `json:"global_revision"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.Group == nil || request.Revision == "" || request.GlobalRevision == "" {
+		common.ApiErrorT(c, model.ErrModelKeyRouteInvalid.Error())
+		return
+	}
+	order, err := model.ApplyGlobalModelKeyRoute(request.Model, *request.Group, request.Revision, request.GlobalRevision)
 	if err != nil {
 		writeModelKeyRouteError(c, err)
 		return

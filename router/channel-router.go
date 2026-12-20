@@ -86,6 +86,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/model_key_route/settings", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteSettings},
 	{method: http.MethodPost, path: "/model_key_route/settings/batch", permission: authz.ChannelWrite, handler: controller.SaveModelKeyRouteSettingsBatch},
 	{method: http.MethodPost, path: "/model_key_route/reset", permission: authz.ChannelWrite, handler: controller.ResetModelKeyRouteOrder},
+	{method: http.MethodPost, path: "/model_key_route/apply_global", permission: authz.ChannelWrite, handler: controller.ApplyGlobalModelKeyRoute},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},
 	{method: http.MethodGet, path: "/models", permission: authz.ChannelRead, handler: controller.ChannelListModels},

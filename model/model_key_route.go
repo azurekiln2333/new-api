@@ -95,12 +95,13 @@ type ModelKeyRouteItem struct {
 }
 
 type ModelKeyRouteOrder struct {
-	Model       string              `json:"model"`
-	Group       string              `json:"group"`
-	Custom      bool                `json:"custom"`
-	CustomScope string              `json:"custom_scope"`
-	Revision    string              `json:"revision"`
-	Items       []ModelKeyRouteItem `json:"items"`
+	GlobalRevision string              `json:"global_revision,omitempty"`
+	Model          string              `json:"model"`
+	Group          string              `json:"group"`
+	Custom         bool                `json:"custom"`
+	CustomScope    string              `json:"custom_scope"`
+	Revision       string              `json:"revision"`
+	Items          []ModelKeyRouteItem `json:"items"`
 }
 
 type modelKeyRouteCandidate struct {
@@ -806,6 +807,216 @@ func ResetModelKeyRouteOrder(modelName, group, revision string) (ModelKeyRouteOr
 	return mutateModelKeyRouteOrder(modelName, group, revision, nil, nil, true, nil)
 }
 
+// The preview is requested only when the administrator opens the confirmation.
+// The ordinary polling read never loads unrelated group overrides.
+type globalKeyRoutePlan struct {
+	source    ModelKeyRouteOrder
+	shared    ModelKeyRouteOrder
+	snapshot  modelKeyRouteSnapshot
+	overrides []ModelKeyRoute
+}
+
+func readGlobalKeyRoutePlan(tx *gorm.DB, modelName, group string, locking bool) (globalKeyRoutePlan, error) {
+	// Lock the union of all candidate channels in ascending order before the
+	// narrower group read. Group saves follow the same channel-first lock order.
+	snapshot, err := readModelKeyRouteSnapshot(tx, modelName, "", locking, false)
+	if err != nil {
+		return globalKeyRoutePlan{}, err
+	}
+	shared, err := buildModelKeyRouteOrder(snapshot)
+	if err != nil {
+		return globalKeyRoutePlan{}, err
+	}
+	source := shared
+	if group != "" {
+		scoped, err := readModelKeyRouteSnapshot(tx, modelName, group, locking, false)
+		if err != nil {
+			return globalKeyRoutePlan{}, err
+		}
+		if scoped.Model != shared.Model {
+			return globalKeyRoutePlan{}, ErrModelKeyRouteInvalid
+		}
+		source, err = buildModelKeyRouteOrder(scoped)
+		if err != nil {
+			return globalKeyRoutePlan{}, err
+		}
+	}
+	if len(source.Items) == 0 {
+		return globalKeyRoutePlan{}, ErrModelKeyRouteInvalid
+	}
+	query := tx.Where("model = ? AND scope_key <> ?", shared.Model, modelChannelPriorityScopeKey(shared.Model, "")).Order("scope_key, position, key_entry_id")
+	if locking {
+		query = lockForUpdate(query)
+	}
+	var overrides []ModelKeyRoute
+	if err := query.Find(&overrides).Error; err != nil {
+		return globalKeyRoutePlan{}, err
+	}
+	// On case-insensitive databases a similarly named model can also match.
+	overrides = slices.DeleteFunc(overrides, func(row ModelKeyRoute) bool {
+		return row.Model != shared.Model || row.GroupName == "" || row.ScopeKey != modelChannelPriorityScopeKey(shared.Model, row.GroupName)
+	})
+	encoded, err := common.Marshal(struct {
+		Source, Shared string
+		Overrides      []ModelKeyRoute
+	}{source.Revision, shared.Revision, overrides})
+	if err != nil {
+		return globalKeyRoutePlan{}, err
+	}
+	source.GlobalRevision = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	return globalKeyRoutePlan{source: source, shared: shared, snapshot: snapshot, overrides: overrides}, nil
+}
+
+func PreviewGlobalModelKeyRoute(modelName, group string) (ModelKeyRouteOrder, error) {
+	var plan globalKeyRoutePlan
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		plan, err = readGlobalKeyRoutePlan(tx, modelName, group, false)
+		return err
+	})
+	return plan.source, err
+}
+
+// A concrete group can see a subset of the shared plan. Replace only its
+// slots, keeping the other allocations and their global policy intact.
+func (plan globalKeyRoutePlan) mergedItems() ([]ModelKeyRouteItem, error) {
+	members := make(map[int64]struct{}, len(plan.source.Items))
+	for _, item := range plan.source.Items {
+		members[item.EntryID] = struct{}{}
+	}
+	items := slices.Clone(plan.shared.Items)
+	next := 0
+	for i, item := range items {
+		if _, ok := members[item.EntryID]; ok {
+			items[i] = plan.source.Items[next]
+			next++
+		}
+	}
+	if next != len(plan.source.Items) {
+		return nil, ErrModelKeyRouteConflict
+	}
+	return items, nil
+}
+
+func ApplyGlobalModelKeyRoute(modelName, group, revision, globalRevision string) (ModelKeyRouteOrder, error) {
+	channelPublicationLock.Lock()
+	defer channelPublicationLock.Unlock()
+	var result ModelKeyRouteOrder
+	var index map[string][]KeyRouteRef
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := acquireKeyRouteWriter(tx); err != nil {
+			return err
+		}
+		plan, err := readGlobalKeyRoutePlan(tx, modelName, group, true)
+		if err != nil {
+			return err
+		}
+		if revision != plan.source.Revision || globalRevision != plan.source.GlobalRevision {
+			return ErrModelKeyRouteConflict
+		}
+		items, err := plan.mergedItems()
+		if err != nil {
+			return err
+		}
+		hidden := make(map[int]bool, len(plan.snapshot.Visibility))
+		for _, channel := range plan.snapshot.Visibility {
+			hidden[channel.ID] = channel.Hidden
+		}
+		// Preserve hidden rows in place. A group containing such rows still
+		// needs visible slots populated, since it shadows the shared scope.
+		scopes := map[string][]ModelKeyRoute{"": plan.snapshot.AllGroups}
+		for _, row := range plan.overrides {
+			scopes[row.GroupName] = append(scopes[row.GroupName], row)
+		}
+		index = make(map[string][]KeyRouteRef, len(scopes))
+		for name, rows := range scopes {
+			key := modelChannelPriorityScopeKey(plan.shared.Model, name)
+			var visibleIDs []int64
+			var kept []ModelKeyRoute
+			for _, row := range rows {
+				if isHidden, known := hidden[row.ChannelId]; !known || isHidden {
+					kept = append(kept, row)
+				} else {
+					visibleIDs = append(visibleIDs, row.KeyEntryId)
+				}
+			}
+			for chunk := range slices.Chunk(visibleIDs, channelKeyEntryProjectionChunk) {
+				if err := tx.Where("scope_key = ? AND key_entry_id IN ?", key, chunk).Delete(&ModelKeyRoute{}).Error; err != nil {
+					return err
+				}
+			}
+			if name != "" && len(kept) == 0 {
+				continue
+			}
+			inserts := make([]ModelKeyRoute, 0, len(items))
+			position, reserved := 0, 0
+			for _, item := range items {
+				for reserved < len(kept) && kept[reserved].Position <= position {
+					if kept[reserved].Position == position {
+						position++
+					}
+					reserved++
+				}
+				inserts = append(inserts, ModelKeyRoute{
+					ScopeKey: key, Model: plan.shared.Model, GroupName: name,
+					KeyEntryId: item.EntryID, ChannelId: item.ChannelID, Position: position,
+					Priority: item.PriorityOverride, Weight: item.WeightOverride, UpdatedAt: common.GetTimestamp(),
+				})
+				position++
+			}
+			for chunk := range slices.Chunk(inserts, 50) {
+				if err := tx.Create(&chunk).Error; err != nil {
+					return err
+				}
+			}
+			index[name] = modelKeyRouteRefs(append(inserts, kept...))
+		}
+		updated, err := readModelKeyRouteSnapshot(tx, modelName, group, true, false)
+		if err != nil {
+			return err
+		}
+		result, err = buildModelKeyRouteOrder(updated)
+		return err
+	})
+	if err != nil {
+		return ModelKeyRouteOrder{}, err
+	}
+	channelSyncLock.Lock()
+	if modelKeyRouteIndex == nil {
+		modelKeyRouteIndex = make(map[string]map[string][]KeyRouteRef)
+	}
+	modelKeyRouteIndex[result.Model] = index
+	BumpChannelCacheGeneration()
+	channelSyncLock.Unlock()
+	BumpSyncTopic(SyncTopicChannels)
+	return result, nil
+}
+
+func acquireKeyRouteWriter(tx *gorm.DB) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// Acquire the writer lock before reading a revision, including for
+		// caller-supplied SQLite DSNs using deferred transactions.
+		if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func modelKeyRouteRefs(rows []ModelKeyRoute) []KeyRouteRef {
+	var published []KeyRouteRef
+	slices.SortFunc(rows, func(left, right ModelKeyRoute) int {
+		if position := cmp.Compare(left.Position, right.Position); position != 0 {
+			return position
+		}
+		return cmp.Compare(left.KeyEntryId, right.KeyEntryId)
+	})
+	for _, row := range rows {
+		published = append(published, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId, Priority: cloneInt64Pointer(row.Priority), Weight: cloneUintPointer(row.Weight)})
+	}
+	return published
+}
+
 func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64, priorities map[int64]int64, reset bool, settings map[int64]modelKeyRouteSettingsChange) (ModelKeyRouteOrder, error) {
 	channelPublicationLock.Lock()
 	defer channelPublicationLock.Unlock()
@@ -813,12 +1024,8 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 	var result ModelKeyRouteOrder
 	var published []KeyRouteRef
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			// Acquire the writer lock before reading a revision, including for
-			// caller-supplied SQLite DSNs using deferred transactions.
-			if err := tx.Model(&Channel{}).Where("1 = 0").UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
-				return err
-			}
+		if err := acquireKeyRouteWriter(tx); err != nil {
+			return err
 		}
 		snapshot, err := readModelKeyRouteSnapshot(tx, modelName, group, true, false)
 		if err != nil {
@@ -875,6 +1082,8 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 					row = ModelKeyRoute{ScopeKey: scopeKey, Model: snapshot.Model, GroupName: group, KeyEntryId: item.EntryID, Position: nextPosition, UpdatedAt: common.GetTimestamp()}
 					nextPosition++
 				}
+				// Inherited slots belong to the shared scope until this first group edit.
+				row.ScopeKey, row.GroupName = scopeKey, group
 				row.ChannelId = candidates[item.EntryID]
 				row.Priority, row.Weight = cloneInt64Pointer(item.PriorityOverride), cloneUintPointer(item.WeightOverride)
 				if change, changed := settings[item.EntryID]; changed {
@@ -996,15 +1205,7 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 				return err
 			}
 		}
-		slices.SortFunc(rows, func(left, right ModelKeyRoute) int {
-			if position := cmp.Compare(left.Position, right.Position); position != 0 {
-				return position
-			}
-			return cmp.Compare(left.KeyEntryId, right.KeyEntryId)
-		})
-		for _, row := range rows {
-			published = append(published, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId, Priority: cloneInt64Pointer(row.Priority), Weight: cloneUintPointer(row.Weight)})
-		}
+		published = modelKeyRouteRefs(rows)
 		// Clearing the last persisted-only scope is valid even after its last
 		// ability disappeared. Only this post-mutation read accepts no scope.
 		snapshot, err = readModelKeyRouteSnapshot(tx, modelName, group, true, true)
