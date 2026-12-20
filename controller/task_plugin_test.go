@@ -2042,7 +2042,7 @@ func TestSiteReviewPromptAssemblyKeepsEvaluationTextUntrusted(t *testing.T) {
 		assert.NotContains(t, request.Messages[0].StringContent(), "</request_data>")
 		assert.EqualValues(t, 32, *request.MaxTokens)
 		assert.Zero(t, *request.Temperature)
-		assert.False(t, *request.Stream)
+		assert.True(t, *request.Stream)
 	}
 }
 
