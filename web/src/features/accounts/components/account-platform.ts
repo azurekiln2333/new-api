@@ -29,8 +29,14 @@ const PLATFORM_ICON_KEYS: Record<string, string> = {
   sglang: 'SGLang',
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  anthropic: 'Claude',
+  openai: 'Codex',
+  cnb: 'CNB',
+}
+
 export function canonicalPlatform(raw: string): string {
-  const lower = raw.toLowerCase()
+  const lower = (raw || '').toLowerCase()
   if (lower === 'claude' || lower === 'anthropic') return 'anthropic'
   if (lower === 'codex' || lower === 'openai') return 'openai'
   return lower
@@ -38,9 +44,7 @@ export function canonicalPlatform(raw: string): string {
 
 export function formatPlatformLabel(platform: string): string {
   const canonical = canonicalPlatform(platform)
-  if (canonical === 'anthropic') return 'Claude'
-  if (canonical === 'openai') return 'Codex'
-  return platform
+  return PLATFORM_LABELS[canonical] ?? platform
 }
 
 /** Shared `ProviderBadge` icon key: `.Color` for dedicated logos, null for the first-letter fallback. */
@@ -48,3 +52,10 @@ export function platformIconKey(platform: string): string | null {
   const key = PLATFORM_ICON_KEYS[canonicalPlatform(platform)]
   return key ? `${key}.Color` : null
 }
+
+/** Platforms always offered in the toolbar filter, even before data loads. */
+export const KNOWN_PLATFORM_FILTERS: readonly string[] = [
+  'anthropic',
+  'openai',
+  'cnb',
+]

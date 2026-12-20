@@ -1,11 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -13,9 +7,10 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { registerCNBWorkspace } from '../../cnb-api'
+import { cnbStatusPresentation } from '../../cnb-presentation'
 import type { CNBOrganization } from '../../cnb-types'
 import { AccountsContext, type AccountContext } from '../../hooks/use-accounts'
-import { CNBOrganizations } from '../cnb-organizations'
+import { CNBOrganizationDetails } from '../cnb-organization-details'
 
 const secret = 'one-time-cnb-registration-secret'
 const org: CNBOrganization = {
@@ -69,7 +64,7 @@ const context: AccountContext = {
   verificationActive: false,
 }
 
-function renderOrganizations() {
+function renderDetails(organization: CNBOrganization = org) {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: Infinity },
@@ -79,17 +74,18 @@ function renderOrganizations() {
   const view = render(
     <QueryClientProvider client={client}>
       <AccountsContext.Provider value={context}>
-        <CNBOrganizations enabled />
+        <section aria-label='CNB organization'>
+          <CNBOrganizationDetails
+            organization={organization}
+            callbackURL='http://localhost/api/account/cnb/register'
+            onEdit={vi.fn()}
+            onDelete={vi.fn()}
+          />
+        </section>
       </AccountsContext.Provider>
     </QueryClientProvider>
   )
   return { ...view, client }
-}
-
-function successfulOrganizations(items: CNBOrganization[]) {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items } },
-  })
 }
 
 beforeEach(() => {
@@ -106,56 +102,44 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-test('CNB organization list announces loading before showing its empty state', async () => {
-  let finish!: (value: {
-    data: { success: boolean; data: { items: CNBOrganization[] } }
-  }) => void
-  vi.spyOn(api, 'get').mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
-  )
-  renderOrganizations()
-  expect(screen.getByText('Loading CNB organizations...')).toBeVisible()
-  finish({ data: { success: true, data: { items: [] } } })
-  expect(await screen.findByText('No CNB organizations found')).toBeVisible()
-})
-
-test('CNB organization list reports request failures with an accessible retry action', async () => {
-  const get = vi.spyOn(api, 'get').mockRejectedValue(new Error('offline'))
-  renderOrganizations()
-  expect(
-    await screen.findByText('Failed to load CNB organizations')
-  ).toBeVisible()
-  const retry = screen.getByRole('button', { name: 'Retry' })
-  expect(retry).toBeEnabled()
-  get.mockResolvedValue({ data: { success: true, data: { items: [] } } })
-  await userEvent.setup().click(retry)
-  expect(await screen.findByText('No CNB organizations found')).toBeVisible()
-})
-
-test('CNB quota renders a known zero separately from an unknown bucket', async () => {
-  successfulOrganizations([org])
-  renderOrganizations()
-  const card = await screen.findByRole('article', {
-    name: 'synthetic-org CNB organization',
+test('CNB status presentation maps online, cooldown, offline, unknown and conflict consistently', () => {
+  expect(cnbStatusPresentation('online', true)).toEqual({
+    label: 'Online',
+    variant: 'success',
   })
-  expect(within(card).getByText('0 credits')).toBeVisible()
-  const unknownBucket = within(card).getByRole('group', {
+  expect(cnbStatusPresentation('cooldown', true)).toEqual({
+    label: 'Cooldown',
+    variant: 'warning',
+  })
+  expect(cnbStatusPresentation('online', false)).toEqual({
+    label: 'Offline',
+    variant: 'danger',
+  })
+  expect(cnbStatusPresentation('unknown', true)).toEqual({
+    label: 'Unknown',
+    variant: 'neutral',
+  })
+  expect(cnbStatusPresentation('online', true, true)).toEqual({
+    label: 'Conflict',
+    variant: 'warning',
+  })
+})
+
+test('CNB quota renders a known zero separately from an unknown bucket', () => {
+  renderDetails()
+  const scope = screen.getByRole('region', { name: 'CNB organization' })
+  expect(scope).toHaveTextContent('0 credits')
+  const unknownBucket = screen.getByRole('group', {
     name: 'Development core hours',
   })
-  expect(within(unknownBucket).getByText('Quota is unknown')).toBeVisible()
+  expect(unknownBucket).toHaveTextContent('Quota is unknown')
+  expect(unknownBucket).not.toHaveTextContent('0 core hours')
   expect(
-    within(unknownBucket).queryByText('0 core hours')
-  ).not.toBeInTheDocument()
-  expect(
-    within(card).getByRole('progressbar', { name: 'CNB credits' })
+    screen.getByRole('progressbar', { name: 'CNB credits' })
   ).toHaveAttribute('aria-valuenow', '0')
 })
 
 test('CNB organization actions have accessible names and registration secrets stay masked until acknowledged rotation', async () => {
-  successfulOrganizations([org])
   const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
     if (url === '/api/account/cnb/orgs/42/rotate') {
       return {
@@ -168,33 +152,29 @@ test('CNB organization actions have accessible names and registration secrets st
     return { data: { success: true, data: org } }
   })
   const user = userEvent.setup()
-  renderOrganizations()
-  const card = await screen.findByRole('article', {
-    name: 'synthetic-org CNB organization',
-  })
-  expect(within(card).getByRole('status')).toHaveTextContent('Online')
+  renderDetails()
   expect(
-    within(card).getByRole('button', { name: 'Copy callback URL' })
+    screen.getByRole('button', { name: 'Copy callback URL' })
   ).toBeEnabled()
   expect(
-    within(card).getByRole('button', { name: 'Copy environment snippet' })
+    screen.getByRole('button', { name: 'Copy environment snippet' })
+  ).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Probe workspace' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Refresh quota' })).toBeEnabled()
+  expect(
+    screen.getByRole('button', { name: 'Disable organization' })
   ).toBeEnabled()
   expect(
-    within(card).getByRole('button', { name: 'Probe workspace' })
+    screen.getByRole('button', { name: 'Rotate registration token' })
   ).toBeEnabled()
-  expect(
-    within(card).getByRole('button', { name: 'Refresh quota' })
-  ).toBeEnabled()
-  expect(
-    within(card).getByRole('button', { name: 'Disable organization' })
-  ).toBeEnabled()
-  expect(within(card).getByTestId('registration-token-mask')).toHaveTextContent(
+  expect(screen.getByTestId('registration-token-mask')).toHaveTextContent(
     '••••••••'
   )
-  expect(card).not.toHaveTextContent(secret)
+  expect(document.body).not.toHaveTextContent(secret)
+  expect(document.body).not.toHaveTextContent('synthetic-workspace-api-key')
 
   await user.click(
-    within(card).getByRole('button', { name: 'Rotate registration token' })
+    screen.getByRole('button', { name: 'Rotate registration token' })
   )
   const confirmation = screen.getByRole('alertdialog', {
     name: 'Rotate registration token',
@@ -205,7 +185,7 @@ test('CNB organization actions have accessible names and registration secrets st
   const acknowledgement = await screen.findByRole('dialog', {
     name: 'Registration token rotated',
   })
-  expect(within(acknowledgement).getByText(secret)).toBeVisible()
+  expect(acknowledgement).toHaveTextContent(secret)
   expect(
     within(acknowledgement).getByRole('button', {
       name: 'Copy registration token',
@@ -222,9 +202,30 @@ test('CNB organization actions have accessible names and registration secrets st
   await user.click(
     within(acknowledgement).getByRole('button', { name: 'Close' })
   )
-  await waitFor(() =>
-    expect(screen.queryByText(secret)).not.toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent(secret)
+})
+
+test('conflicting CNB organizations expose the conflict marker and disable mutating actions', () => {
+  renderDetails({ ...org, conflict: true, account_ids: [42, 43] })
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Cannot rotate this token for a conflicting organization.'
   )
+  expect(
+    screen.getByText('Accounts in this organization: 42, 43')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Probe workspace' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Refresh quota' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Rotate registration token' })
+  ).toBeDisabled()
+})
+
+test('CNB quota state error and unfetched render their own messages', () => {
+  const { unmount } = renderDetails({ ...org, quota_state: 'error' })
+  expect(screen.getByRole('alert')).toHaveTextContent('Failed to fetch quota')
+  unmount()
+  renderDetails({ ...org, quota_state: 'unfetched', quota_snapshot: null })
+  expect(screen.getByText('Quota has not been fetched')).toBeVisible()
 })
 
 test('canonical CNB callback keeps its raw acknowledgement and X-Reg-Token request header', async () => {
