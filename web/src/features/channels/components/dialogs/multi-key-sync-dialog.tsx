@@ -17,19 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Loader2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 import type {
   MultiKeyModelSelection,
   MultiKeyModelSyncResult,
 } from '../../types'
 import { UpstreamModelSelection } from '../upstream-model-selection'
+
+type SelectionMode = NonNullable<MultiKeyModelSelection['mode']>
 
 type MultiKeySyncDialogProps = {
   open: boolean
@@ -44,6 +47,7 @@ type MultiKeySyncDialogProps = {
 /** Reviews the models an upstream sync would add before writing them. */
 export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
   const { t } = useTranslation()
+  const modeLabelId = useId()
 
   const results = props.preview?.results ?? []
   const failed = results.filter((result) => Boolean(result.error))
@@ -56,6 +60,16 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
   const [visibleModelsByKey, setVisibleModelsByKey] = useState<
     Record<string, string[]>
   >({})
+  // Apply defaults to replace, and every dialog opening resets it so a mode
+  // chosen for an earlier preview never silently governs a later write.
+  const [mode, setMode] = useState<SelectionMode>('replace')
+  const wasOpen = useRef(props.open)
+  useEffect(() => {
+    if (props.open && !wasOpen.current) {
+      setMode('replace')
+    }
+    wasOpen.current = props.open
+  }, [props.open])
   // A Key's visible set is derived from its row list, search text and active
   // tab, and the child reports whenever that set changes. Keeping the map
   // across a preview swap is safe because the actions below intersect it with
@@ -66,7 +80,7 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
   }
   const selectionLocked =
     props.isApplying || props.isFetching || !!props.preview?.applied
-  const applyToAllVisible = (mode: 'select' | 'clear') => {
+  const applyToAllVisible = (action: 'select' | 'clear') => {
     if (selectionLocked) return
     setSelectionState((previous) => {
       const models = { ...previous.models }
@@ -82,7 +96,7 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
           continue
         }
         const current = models[key] ?? []
-        if (mode === 'select') {
+        if (action === 'select') {
           models[key] = [...new Set([...current, ...visible])]
         } else {
           const hidden = new Set(visible)
@@ -98,13 +112,17 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
       inventory.has(model)
     )
   })
+  // Every selection carries the mode chosen at Apply time, so one Submit
+  // writes the same semantic for each submitted Key.
   const selections = fetched.flatMap((result): MultiKeyModelSelection[] => {
     const models =
       selectionState.preview === props.preview
         ? (selectionState.models[result.key_entry_id ?? ''] ?? [])
         : []
     if (!result.key_entry_id || !result.rev || !models.length) return []
-    return [{ key_entry_id: result.key_entry_id, rev: result.rev, models }]
+    return [
+      { key_entry_id: result.key_entry_id, rev: result.rev, models, mode },
+    ]
   })
   const addedModels = props.preview?.applied
     ? props.preview.added_models
@@ -154,7 +172,7 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
       onOpenChange={props.onOpenChange}
       title={t('Sync models from upstream')}
       description={t(
-        'Select models separately for each Key. Fetching does not save. Apply adds only your selections to that Key and the channel catalog, preserving existing models.'
+        'Select models separately for each Key. Fetching does not save. Apply writes only your selections to that Key and the channel catalog.'
       )}
       contentHeight='min(70dvh, 640px)'
       footer={footer}
@@ -172,6 +190,50 @@ export function MultiKeySyncDialog(props: MultiKeySyncDialogProps) {
             {props.preview.applied && (
               <p className='text-sm font-medium'>{t('Models synced')}</p>
             )}
+            <div className='flex flex-wrap items-center gap-2'>
+              <span id={modeLabelId} className='text-sm'>
+                {t('Apply fetched models')}
+              </span>
+              <ToggleGroup
+                aria-labelledby={modeLabelId}
+                size='sm'
+                variant='outline'
+                value={[mode]}
+                onValueChange={(value) => {
+                  const next = value[0]
+                  if (
+                    (next === 'replace' || next === 'append') &&
+                    !selectionLocked
+                  ) {
+                    setMode(next)
+                  }
+                }}
+              >
+                <ToggleGroupItem
+                  className='min-w-0 text-xs'
+                  value='replace'
+                  disabled={selectionLocked}
+                >
+                  {t('Replace all')}
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  className='min-w-0 text-xs'
+                  value='append'
+                  disabled={selectionLocked}
+                >
+                  {t('Append to list')}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+            <p className='text-muted-foreground text-xs'>
+              {mode === 'replace'
+                ? t(
+                    'Each selected Key will use only the models you select for it.'
+                  )
+                : t(
+                    'Each selected Key keeps its current models and adds your selections.'
+                  )}
+            </p>
             <div className='grid grid-cols-3 gap-2 text-sm'>
               <p>
                 {t('Keys fetched')}: {fetched.length}
