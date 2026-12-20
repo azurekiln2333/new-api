@@ -337,16 +337,17 @@ export function ModelKeyRouteCard(props: {
             </Button>
           )}
           {expanded && snapshot && snapshot.items.length > 0 && (
-            <Button
-              type='button'
-              size='sm'
-              variant='outline'
-              className='mr-4'
-              disabled={!canEdit || order.dragging || globalApply.open}
-              onClick={globalApply.requestPreview}
-            >
-              {t('Apply to global')}
-            </Button>
+            <div className='flex justify-end pr-4 max-sm:basis-full max-sm:pb-3'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!canEdit || order.dragging || globalApply.open}
+                onClick={globalApply.requestPreview}
+              >
+                {t('Apply to global')}
+              </Button>
+            </div>
           )}
         </div>
         <CollapsibleContent>
