@@ -131,3 +131,10 @@ func InitializeChannelBudgets() error {
 	activatedChannelBudgetDatabases.Store(DB, true)
 	return nil
 }
+
+// ResetChannelBudgetActivationForTest clears the process-local activation
+// memory for one database handle. Budget tests that reuse a fixture database
+// need the activation decision to follow the durable marker again.
+func ResetChannelBudgetActivationForTest(db *gorm.DB) {
+	activatedChannelBudgetDatabases.Delete(db)
+}

@@ -247,7 +247,7 @@ export function RequestContentPanel(
               {t('Session')}
             </Button>
           )}
-          {capturedBytes > 0 && (
+          {capturedBytes > 0 && status !== 'storage_failed' && (
             <span className='text-muted-foreground text-xs tabular-nums'>
               {t('{{size}} stored', {
                 size: formatBytes(capturedBytes, locale),

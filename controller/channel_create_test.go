@@ -103,6 +103,193 @@ func setupChannelCreateTest(t *testing.T) int {
 	return root.Id
 }
 
+func setupChannelPoolRootSession(t *testing.T, rootID int) string {
+	t.Helper()
+	previousSecret := common.SessionSecret
+	common.SessionSecret = "channel-pool-session-test-secret"
+	t.Setenv("SESSION_SECRET", common.SessionSecret)
+	t.Setenv("CRYPTO_SECRET", "channel-pool-crypto-test-secret")
+	t.Cleanup(func() { common.SessionSecret = previousSecret })
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.UserSession{}, &model.SessionSigningKeyEpoch{}, &model.SystemInstance{}, &model.UserAccessToken{}))
+	testutil.PrepareSessionSigningKey(t, model.DB)
+	bundle, err := service.CreateLoginSession(rootID, "password", "192.0.2.10", "channel-account-pool-test")
+	require.NoError(t, err)
+	return bundle.AccessToken
+}
+
+const channelPoolTestPath = "/api/channel/account-pool-test/"
+
+func channelWriteRequestWithSession(t *testing.T, method, body, accessToken string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	path := channelPoolTestPath
+	permission := authz.ChannelSensitiveWrite
+	if method == http.MethodPut {
+		permission = authz.ChannelWrite
+	}
+	router := gin.New()
+	if method == http.MethodPost {
+		router.POST(path, middleware.AdminAuth(), middleware.RequirePermission(permission), AddChannel)
+	} else {
+		router.PUT(path, middleware.AdminAuth(), middleware.RequirePermission(permission), UpdateChannel)
+	}
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	if accessToken != "" {
+		request.Header.Set("Authorization", "Bearer "+accessToken)
+	}
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestChannelAccountPoolWritesRequireRootSessionAndPreserveLockedSetting(t *testing.T) {
+	rootID := setupChannelCreateTest(t)
+	middleware.DeclareAccessTokenPermissionRoute(http.MethodPost, channelPoolTestPath, authz.ChannelSensitiveWrite)
+	middleware.DeclareAccessTokenPermissionRoute(http.MethodPut, channelPoolTestPath, authz.ChannelWrite)
+	rootToken := setupChannelPoolRootSession(t, rootID)
+	rootPAT, _ := createScopedAccessToken(t, rootID, 0,
+		service.AccessTokenScopeOf(authz.ChannelWrite), service.AccessTokenScopeOf(authz.ChannelSensitiveWrite))
+	credentials := map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-pool-access-token"`)}
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("pool-session-account"), Platform: common.GetPointer("anthropic"),
+		Type: common.GetPointer("oauth"), Credentials: credentials,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, model.DB.Delete(account).Error) })
+	makeSetting := func(pool string) string { return `{"account_pool":` + pool + `}` }
+	initialPool := fmt.Sprintf(`{"platform":"anthropic","account_ids":[%d]}`, account.Id)
+	initialSetting := makeSetting(initialPool)
+	createRequest, err := common.Marshal(AddChannelRequest{Mode: "single", Channel: &model.Channel{
+		Name: "account-pool-root-session-create", Type: constant.ChannelTypeOpenAI, Key: "sk-account-pool-create",
+		Models: "pool-model", Group: "default", Setting: common.GetPointer(initialSetting),
+	}})
+	require.NoError(t, err)
+	deniedCreate := channelWriteRequestWithSession(t, http.MethodPost, string(createRequest), rootPAT)
+	assert.Equal(t, http.StatusForbidden, deniedCreate.Code, deniedCreate.Body.String())
+
+	created := channelWriteRequestWithSession(t, http.MethodPost, string(createRequest), rootToken)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	var createResult struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &createResult))
+	require.True(t, createResult.Success, created.Body.String())
+	channelID := createResult.Data.ID
+	require.Positive(t, channelID)
+	t.Cleanup(func() {
+		_, err := model.BatchDeleteChannels([]int{channelID})
+		require.NoError(t, err)
+	})
+
+	// A Root role without a browser session, and a Root PAT with channel scopes,
+	// cannot change the pool.
+	changedPool := makeSetting(fmt.Sprintf(`{"platform":"anthropic","bindings":[{"account_id":%d,"priority":5}]}`, account.Id))
+	patch, err := common.Marshal(map[string]any{"id": channelID, "setting": changedPool})
+	require.NoError(t, err)
+	deniedUpdate := channelWriteRequestWithSession(t, http.MethodPut, string(patch), rootPAT)
+	assert.Equal(t, http.StatusForbidden, deniedUpdate.Code, deniedUpdate.Body.String())
+	stored, err := model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	require.Equal(t, common.GetPointer(initialSetting), stored.Setting)
+
+	// The root session can change the binding, and invalid account references
+	// are rejected inside the write transaction without replacing it.
+	validUpdate := channelWriteRequestWithSession(t, http.MethodPut, string(patch), rootToken)
+	require.Equal(t, http.StatusOK, validUpdate.Code, validUpdate.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	require.Equal(t, common.GetPointer(changedPool), stored.Setting)
+	invalidSetting := makeSetting(`{"platform":"anthropic","account_ids":[999999]}`)
+	invalidPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": invalidSetting})
+	require.NoError(t, err)
+	invalidUpdate := channelWriteRequestWithSession(t, http.MethodPut, string(invalidPatch), rootToken)
+	assert.Equal(t, http.StatusBadRequest, invalidUpdate.Code, invalidUpdate.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(changedPool), stored.Setting)
+
+	// A settings replacement that omits account_pool inherits the locked value,
+	// without requiring root-session pool authorization for an unchanged pool.
+	proxyOnlyPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": `{"proxy":""}`})
+	require.NoError(t, err)
+	proxyOnlyEdit := channelWriteRequestWithSession(t, http.MethodPut, string(proxyOnlyPatch), rootToken)
+	require.Equal(t, http.StatusOK, proxyOnlyEdit.Code, proxyOnlyEdit.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	poolAfterProxyEdit, err := accountPoolSettings(stored.Setting)
+	require.NoError(t, err)
+	require.True(t, poolAfterProxyEdit.Configured)
+	require.Len(t, poolAfterProxyEdit.Bindings, 1)
+	assert.Equal(t, account.Id, poolAfterProxyEdit.Bindings[0].AccountID)
+
+	// A concurrent pool save after the handler's pre-read must survive an older
+	// note-only edit that omits setting entirely.
+	latestSetting := makeSetting(fmt.Sprintf(`{"platform":"anthropic","bindings":[{"account_id":%d,"priority":9}]}`, account.Id))
+	injected := false
+	const callback = "test:channel-account-pool-concurrent-setting"
+	require.NoError(t, model.DB.Callback().Query().After("gorm:after_query").Register(callback, func(tx *gorm.DB) {
+		channel, ok := tx.Statement.Dest.(*model.Channel)
+		if tx.Error != nil || !ok || channel.Id != channelID || injected {
+			return
+		}
+		injected = true
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channelID).Update("setting", latestSetting).Error)
+	}))
+	concurrentPatch, err := common.Marshal(map[string]any{"id": channelID, "name": "note-only edit"})
+	require.NoError(t, err)
+	concurrentEdit := channelWriteRequestWithSession(t, http.MethodPut, string(concurrentPatch), rootToken)
+	require.NoError(t, model.DB.Callback().Query().Remove(callback))
+	require.True(t, injected, "the concurrent pool save must land after the pre-read")
+	require.Equal(t, http.StatusOK, concurrentEdit.Code, concurrentEdit.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(latestSetting), stored.Setting)
+
+	// bindings:null inherits legacy IDs. An explicit empty bindings array clears
+	// those IDs and is a Root-only pool change.
+	legacySetting := makeSetting(fmt.Sprintf(`{"platform":"anthropic","account_ids":[%d]}`, account.Id))
+	legacyPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": legacySetting})
+	require.NoError(t, err)
+	legacyUpdate := channelWriteRequestWithSession(t, http.MethodPut, string(legacyPatch), rootToken)
+	require.Equal(t, http.StatusOK, legacyUpdate.Code, legacyUpdate.Body.String())
+	nullBindingsSetting := makeSetting(fmt.Sprintf(`{"platform":"anthropic","account_ids":[%d],"bindings":null}`, account.Id))
+	nullBindingsPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": nullBindingsSetting})
+	require.NoError(t, err)
+	nullBindingsUpdate := channelWriteRequestWithSession(t, http.MethodPut, string(nullBindingsPatch), rootPAT)
+	require.Equal(t, http.StatusForbidden, nullBindingsUpdate.Code, nullBindingsUpdate.Body.String())
+	nullBindingsUpdate = channelWriteRequestWithSession(t, http.MethodPut, string(nullBindingsPatch), rootToken)
+	require.Equal(t, http.StatusOK, nullBindingsUpdate.Code, nullBindingsUpdate.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(nullBindingsSetting), stored.Setting)
+	clearedSetting := makeSetting(fmt.Sprintf(`{"platform":"anthropic","account_ids":[%d],"bindings":[]}`, account.Id))
+	clearPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": clearedSetting})
+	require.NoError(t, err)
+	deniedClear := channelWriteRequestWithSession(t, http.MethodPut, string(clearPatch), rootPAT)
+	assert.Equal(t, http.StatusForbidden, deniedClear.Code, deniedClear.Body.String())
+	cleared := channelWriteRequestWithSession(t, http.MethodPut, string(clearPatch), rootToken)
+	require.Equal(t, http.StatusOK, cleared.Code, cleared.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(clearedSetting), stored.Setting)
+
+	// account_pool:null is an explicit clear, unlike omission, and is Root-only.
+	nullPoolSetting := makeSetting("null")
+	nullPoolPatch, err := common.Marshal(map[string]any{"id": channelID, "setting": nullPoolSetting})
+	require.NoError(t, err)
+	deniedNull := channelWriteRequestWithSession(t, http.MethodPut, string(nullPoolPatch), rootPAT)
+	assert.Equal(t, http.StatusForbidden, deniedNull.Code, deniedNull.Body.String())
+	nullClear := channelWriteRequestWithSession(t, http.MethodPut, string(nullPoolPatch), rootToken)
+	require.Equal(t, http.StatusOK, nullClear.Code, nullClear.Body.String())
+	stored, err = model.GetChannelById(channelID, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.GetPointer(nullPoolSetting), stored.Setting)
+}
+
 func newChannelBrowserIdentity(t *testing.T, userID int) service.AuthIdentity {
 	t.Helper()
 	var user model.User

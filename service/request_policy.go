@@ -65,11 +65,15 @@ type RequestPolicyState struct {
 	UpstreamBusyChannelIDs     []int
 	BudgetRejectedChannelIDs   []int
 	EncryptedContextChannelIDs []int
-	AffinityReleased           bool
-	selectedAutoGroupRetry     *autoGroupAdmissionRetry
-	channel429Recorded         bool
-	mu                         sync.Mutex
-	events                     []PolicyEvent
+	// RoutedGroup is the concrete group a constraint hit (pin, strict binding,
+	// auto traversal) actually selected, kept so waiting and budget admission
+	// use the real group instead of a literal "auto" token group.
+	RoutedGroup            string
+	AffinityReleased       bool
+	selectedAutoGroupRetry *autoGroupAdmissionRetry
+	channel429Recorded     bool
+	mu                     sync.Mutex
+	events                 []PolicyEvent
 }
 
 // KeyRouteChannelExclusions keeps channel-wide admission refusals separate

@@ -105,6 +105,8 @@ const CONFIGURATION_BLOCKS = {
       'upstream_first_byte_timeout_mode',
       'upstream_first_byte_timeout_seconds',
       'proxy',
+      'egress_node_mode',
+      'egress_node_refs',
       'http_protocol',
       'http2_connection_shards',
       'tls_insecure_skip_verify',
@@ -219,6 +221,9 @@ export function getChannelConfigurationState(
       values.max_concurrent_requests ||
       values.upstream_first_byte_timeout_mode === 'custom' ||
       values.proxy?.trim() ||
+      values.egress_node_mode === 'include' ||
+      values.egress_node_mode === 'exclude' ||
+      (values.egress_node_refs?.length ?? 0) > 0 ||
       (values.http_protocol && values.http_protocol !== 'auto') ||
       (values.http2_connection_shards ?? 1) > 1 ||
       values.tls_insecure_skip_verify ||
