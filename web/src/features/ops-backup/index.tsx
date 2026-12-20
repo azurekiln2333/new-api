@@ -131,7 +131,9 @@ const BACKUP_STATE_LABELS: Record<string, string> = {
 }
 
 function backupErrorLabel(code: string, translate: (key: string) => string) {
-  const key = BACKUP_STATE_LABELS[code] || BACKUP_STATE_LABELS[code.split('_').slice(0, 4).join('_')]
+  const key =
+    BACKUP_STATE_LABELS[code] ||
+    BACKUP_STATE_LABELS[code.split('_').slice(0, 4).join('_')]
   return key ? translate(key) : translate('Operation failed')
 }
 
@@ -177,7 +179,9 @@ export function OpsBackupPage() {
   if (!isRoot) {
     return (
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>{t('Backup & Restore')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t('Backup & Restore')}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Content>
           <EmptyState
             icon={Archive}
@@ -222,9 +226,7 @@ export function OpsBackupPage() {
       toast.success(t('Backup created'))
       await refresh()
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : t('Backup failed')
-      )
+      toast.error(error instanceof Error ? error.message : t('Backup failed'))
     } finally {
       setCreating(false)
     }
@@ -277,9 +279,7 @@ export function OpsBackupPage() {
       setRestoreConfirmText('')
       await refresh()
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : t('Restore failed')
-      )
+      toast.error(error instanceof Error ? error.message : t('Restore failed'))
     } finally {
       setBusyId(null)
     }
@@ -400,7 +400,9 @@ export function OpsBackupPage() {
   return (
     <>
       <SectionPageLayout>
-        <SectionPageLayout.Title>{t('Backup & Restore')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t('Backup & Restore')}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <Button
             type='button'
@@ -448,18 +450,13 @@ export function OpsBackupPage() {
             )}
 
             {query.isError && (
-              <ErrorState
-                title={t('Failed to load backups')}
-                onRetry={retry}
-              />
+              <ErrorState title={t('Failed to load backups')} onRetry={retry} />
             )}
 
             {query.data && (
               <>
                 <section className='bg-card rounded-xl border p-3 sm:p-4'>
-                  <h3 className='text-sm font-semibold'>
-                    {t('Retention')}
-                  </h3>
+                  <h3 className='text-sm font-semibold'>{t('Retention')}</h3>
                   <p className='text-muted-foreground mt-1 text-xs'>
                     {t(
                       'Completed backups older than this window are removed by the expired-backup cleanup. 0 keeps backups until you delete them.'
@@ -479,9 +476,7 @@ export function OpsBackupPage() {
                         className='h-8 w-32 text-sm'
                         value={retention}
                         disabled={savingRetention}
-                        onChange={(event) =>
-                          setRetention(event.target.value)
-                        }
+                        onChange={(event) => setRetention(event.target.value)}
                       />
                     </label>
                     <Button
@@ -515,12 +510,15 @@ export function OpsBackupPage() {
                       {t('Clean up expired backups')}
                     </Button>
                     <span className='text-muted-foreground text-xs'>
-                      {t('0 keeps backups until deleted. Maximum {{max}} days.', {
-                        max: formatNumber(
-                          query.data.retention_max_days,
-                          locale
-                        ),
-                      })}
+                      {t(
+                        '0 keeps backups until deleted. Maximum {{max}} days.',
+                        {
+                          max: formatNumber(
+                            query.data.retention_max_days,
+                            locale
+                          ),
+                        }
+                      )}
                     </span>
                   </div>
                   {query.data.active_operation && (
@@ -551,9 +549,7 @@ export function OpsBackupPage() {
                           <th className='px-3 py-2 font-medium'>
                             {t('Status')}
                           </th>
-                          <th className='px-3 py-2 font-medium'>
-                            {t('Size')}
-                          </th>
+                          <th className='px-3 py-2 font-medium'>{t('Size')}</th>
                           <th className='px-3 py-2 font-medium'>
                             {t('Created')}
                           </th>
@@ -567,14 +563,18 @@ export function OpsBackupPage() {
                       </thead>
                       <tbody>
                         {query.data.items.map((record) => (
-                          <tr key={record.id} className='border-b last:border-b-0'>
+                          <tr
+                            key={record.id}
+                            className='border-b last:border-b-0'
+                          >
                             <td className='px-3 py-2 align-top'>
                               <div className='font-mono break-all'>
                                 {record.id}
                               </div>
-        {(record.triggered_by === 'safety' ||
-          record.triggered_by === 'pre_restore' ||
-          record.triggered_by === 'pre_restore_snapshot') && (
+                              {(record.triggered_by === 'safety' ||
+                                record.triggered_by === 'pre_restore' ||
+                                record.triggered_by ===
+                                  'pre_restore_snapshot') && (
                                 <StatusBadge
                                   label={t('Pre-restore safety snapshot')}
                                   variant='info'
@@ -737,9 +737,7 @@ export function OpsBackupPage() {
       >
         {restoreTarget && (
           <div className='space-y-2'>
-            <p className='font-mono text-xs break-all'>
-              {restoreTarget.id}
-            </p>
+            <p className='font-mono text-xs break-all'>{restoreTarget.id}</p>
             <Input
               aria-label={t('Type the backup ID to confirm')}
               placeholder={t('Type the backup ID to confirm')}
