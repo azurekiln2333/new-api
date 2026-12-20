@@ -42,19 +42,21 @@ import { cn } from '@/lib/utils'
 
 import { useModelKeyRouteDrag } from '../hooks/use-model-key-route-drag'
 import { groupKeyRouteTiers } from '../lib/key-route-priority'
-import type { ModelKeyRouteItem, ModelKeyRouteOrder } from '../types'
+import type {
+  ModelKeyRouteItem,
+  ModelKeyRouteOrder,
+  ModelKeyRoutePriorityChange,
+} from '../types'
 
 export function ModelKeyRouteList(props: {
   model: string
   order: ModelKeyRouteOrder
   showDisabledKeys: boolean
   enabled: boolean
-  save: (entryIds: string[], revision: string) => Promise<boolean>
-  /** Saves the priority a drop implies for one Key. */
-  setPriority?: (
-    entryId: string,
-    priority: number,
-    revision: string
+  save: (
+    entryIds: string[],
+    revision: string,
+    priorityChanges?: ModelKeyRoutePriorityChange[]
   ) => Promise<boolean>
 
   /** Saves one shared priority for every selected Key. */
@@ -84,17 +86,12 @@ export function ModelKeyRouteList(props: {
     [visibleItems]
   )
   const selected = visibleIds.filter((id) => selectedIds.includes(id))
-  const setPriority = props.setPriority
   const drag = useModelKeyRouteDrag({
     items: props.order.items,
     visibleItems,
     revision: props.order.revision,
     enabled: props.enabled,
     save: props.save,
-    applyPriority: setPriority
-      ? (entryId, priority) =>
-          setPriority(entryId, priority, props.order.revision)
-      : undefined,
     onDraggingChange: props.onDraggingChange,
   })
   useEffect(() => {
@@ -242,13 +239,17 @@ export function ModelKeyRouteList(props: {
             })
           const current =
             item.concurrency_current === null
-              ? '-'
+              ? t('Unknown')
               : formatNumber(item.concurrency_current, locale)
-          const limit =
-            !item.concurrency_limit || item.concurrency_limit <= 0
-              ? '∞'
-              : formatNumber(item.concurrency_limit, locale)
-          let scope = t('Unavailable')
+          const limitKnown = item.concurrency_limit_known !== false
+          let limit = t('Unknown')
+          if (limitKnown) {
+            limit =
+              !item.concurrency_limit || item.concurrency_limit <= 0
+                ? '∞'
+                : formatNumber(item.concurrency_limit, locale)
+          }
+          let scope = t('Unknown')
           if (item.concurrency_scope === 'cluster') scope = t('Cluster')
           else if (item.concurrency_scope === 'instance') {
             scope = t('Instance')
@@ -499,6 +500,16 @@ export function ModelKeyRouteList(props: {
                 >
                   {current}/{limit}
                 </span>
+                {item.concurrency_pool === 'shared' && (
+                  <StatusBadge
+                    label={t('Shared pool')}
+                    variant='neutral'
+                    size='sm'
+                    copyable={false}
+                    showDot={false}
+                    title={t('Shares the channel shared pool')}
+                  />
+                )}
                 <Tooltip>
                   <TooltipTrigger
                     render={

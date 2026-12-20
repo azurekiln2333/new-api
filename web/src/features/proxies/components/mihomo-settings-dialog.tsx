@@ -19,6 +19,7 @@ import {
   synchronizeMihomo,
 } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
+import { engineHostLabel } from '../lib/proxy-display'
 import type { MihomoSettings } from '../types'
 
 export function MihomoSettingsDialog(props: {
@@ -50,16 +51,16 @@ export function MihomoSettingsDialog(props: {
       onOpenChange={(open) => {
         if (!busy) props.onOpenChange(open)
       }}
-      title={t('mihomo settings')}
+      title={t('Proxy engine settings')}
       description={t(
-        'Keep mihomo unconfigured to manage ordinary proxies without a sidecar.'
+        'Leave empty to manage ordinary proxies and cluster egress without an external engine.'
       )}
       contentClassName='sm:max-w-lg'
     >
       {settings.isPending && <LoadingState />}
       {settings.isError && (
         <ErrorState
-          title={t('Failed to load mihomo settings')}
+          title={t('Failed to load engine settings')}
           onRetry={() => void settings.refetch()}
         />
       )}
@@ -89,15 +90,17 @@ function MihomoSettingsForm(props: {
     props.settings.controller_url
   )
   const [secret, setSecret] = useState('')
-  const [listenHost, setListenHost] = useState(props.settings.listen_host)
+  const storedHostLabel = engineHostLabel(props.settings.listen_host)
+  const [listenHost, setListenHost] = useState(storedHostLabel)
   const [portBase, setPortBase] = useState(String(props.settings.port_base))
   const [clearSecret, setClearSecret] = useState(false)
   const busy = props.busy
   const [error, setError] = useState('')
   const [syncApplied, setSyncApplied] = useState<number | null>(null)
+  // Unchanged fields (including the neutral default host) keep save disabled.
   const changed =
     controllerURL !== props.settings.controller_url ||
-    listenHost !== props.settings.listen_host ||
+    listenHost.trim() !== storedHostLabel.trim() ||
     Number(portBase) !== props.settings.port_base ||
     !!secret ||
     clearSecret
@@ -159,8 +162,8 @@ function MihomoSettingsForm(props: {
             failure,
             t(
               sync
-                ? 'Failed to synchronize mihomo'
-                : 'Failed to save mihomo settings'
+                ? 'Failed to synchronize nodes'
+                : 'Failed to save engine settings'
             )
           )
         )
@@ -185,7 +188,7 @@ function MihomoSettingsForm(props: {
             type='url'
             value={controllerURL}
             onChange={(event) => setControllerURL(event.target.value)}
-            placeholder='http://mihomo:9090'
+            placeholder='http://127.0.0.1:9090'
             maxLength={2048}
           />
         </div>
@@ -210,6 +213,7 @@ function MihomoSettingsForm(props: {
               id='mihomo-host'
               value={listenHost}
               onChange={(event) => setListenHost(event.target.value)}
+              placeholder='127.0.0.1'
               required
               maxLength={255}
             />
@@ -263,7 +267,7 @@ function MihomoSettingsForm(props: {
           disabled={busy || changed || !props.settings.controller_url}
           onClick={() => void perform(true)}
         >
-          {t('Synchronize mihomo')}
+          {t('Sync nodes')}
         </Button>
         <Button
           type='button'

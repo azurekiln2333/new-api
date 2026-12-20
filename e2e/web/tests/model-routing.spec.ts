@@ -35,7 +35,7 @@ for (const width of [1440, 375]) {
       group: string
       custom: boolean
       revision: string
-      items: Array<{ entry_id: string; key_name: string; key_status: number; channel_status: number }>
+      items: Array<{ entry_id: string; key_name: string; key_status: number; channel_status: number; effective_priority: number }>
     }
     try {
       const primary = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
@@ -135,6 +135,9 @@ for (const width of [1440, 375]) {
       expect(response.ok()).toBe(true)
       // [H0,A,H1,B,C,H2] -> [H0,H1,B,C,A,H2], not visible-slot swapping.
       const expected = [h0, h1, b, c, a, h2]
+      // Every Key still shares the default tier, and the drop lands between two
+      // of them, so the saved order alone decides the slot: the legacy body
+      // shape carries no priority and no second settings write follows.
       expect(response.request().postDataJSON()).toEqual({ model, group: 'default', revision: saved.data.revision, entry_ids: expected })
       const result = await response.json() as { success: boolean; data: RouteOrder }
       expect(result.success).toBe(true)
@@ -171,6 +174,8 @@ for (const width of [1440, 375]) {
       const headExpected = [h0, h1, c, b, a, h2]
       // The first drag's save advanced the route revision; the third POST must
       // carry that returned revision, not the pre-UI saved.data.revision.
+      // C stays inside the shared default tier, so the body keeps its legacy
+      // shape: order only, no priority changes.
       expect(headResponse.request().postDataJSON()).toEqual({ model, group: 'default', revision: result.data.revision, entry_ids: headExpected })
       expect((await headResponse.json() as { data: RouteOrder }).data.items.map((item) => item.entry_id)).toEqual(headExpected)
       expect(headExpected.filter((id) => id !== c)).toEqual(expected.filter((id) => id !== c))
@@ -185,6 +190,27 @@ for (const width of [1440, 375]) {
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await page.screenshot({ path: testInfo.outputPath(`disabled-keys-route-${width}.png`), fullPage: true })
       expect(routeWrites).toBe(2)
+      // With every Key visible, the second Key can move above the entire zero tier.
+      expect(retained.data?.items.map((item) => item.effective_priority)).toEqual([0, 0, 0, 0, 0, 0])
+      const promoted = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' && candidate.request().method() === 'POST')
+      await card.getByRole('button', { name: 'Reorder Key H1', exact: true }).press('ArrowUp')
+      const promotion = await promoted
+      expect(promotion.request().postDataJSON()).toMatchObject({ priority_changes: [{ entry_id: h1, priority: 10 }] })
+      const reloaded = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      expect(reloaded.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
+      expect(reloaded.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      expect(routeWrites).toBe(3)
+      await card.getByRole('button', { name: 'Apply to global', exact: true }).click()
+      const dialog = page.getByRole('alertdialog', { name: 'Apply to global?' })
+      const applied = page.waitForResponse((candidate) =>
+        new URL(candidate.url()).pathname === '/api/channel/model_key_route/apply_global' && candidate.request().method() === 'POST')
+      await dialog.getByRole('button', { name: 'Apply to global', exact: true }).click()
+      expect(await (await applied).json()).toMatchObject({ success: true, data: { custom_scope: 'all' } })
+      await expect(dialog).toBeHidden()
+      const shared = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: '' } })
+      expect(shared.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
+      expect(shared.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      await expect(card.getByText('Custom order', { exact: true })).toBeVisible()
     } finally {
       for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
     }

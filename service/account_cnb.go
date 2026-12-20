@@ -189,7 +189,7 @@ func ParseCNBChargeQuota(quotaBody, volumeBody []byte, fetchedAt int64) (*Accoun
 		{"dev_in_sec", "Development core hours", "core_hours", "core_hours", 3600},
 		{"ci_in_sec", "CI core hours", "core_hours", "core_hours", 3600},
 	} {
-		bucket := AccountQuotaBucket{ID: source.field, Label: source.label, Kind: source.kind, Unit: source.unit, State: "unknown"}
+		bucket := model.AccountQuotaBucket{ID: source.field, Label: source.label, Kind: source.kind, Unit: source.unit, State: "unknown"}
 		var allowance map[string]common.RawMessage
 		if quota[source.field] != nil && common.Unmarshal(quota[source.field], &allowance) != nil {
 			return nil, ErrAccountUsageResponse
@@ -276,7 +276,8 @@ func ParseCNBQuotaSnapshot(body []byte, fetchedAt int64) (*AccountUsageSnapshot,
 		if bucket.State == "unknown" {
 			bucket.Total, bucket.Used, bucket.Remaining, bucket.Frozen = nil, nil, nil, nil
 		}
-		bucket.Utilization, bucket.ResetAt, bucket.ExpiresAt = nil, nil, nil
+		bucket.Utilization = nil
+		bucket.ResetAt, bucket.ExpiresAt = 0, 0
 	}
 	return &AccountUsageSnapshot{FetchedAt: fetchedAt, QuotaBuckets: snapshot.QuotaBuckets}, nil
 }
@@ -344,7 +345,10 @@ func RefreshCNBAccountQuota(ctx context.Context, account *model.Account) (*Accou
 	if err != nil {
 		return nil, model.ErrAccountStorage
 	}
-	if err := model.StoreAccountUsage(ctx, account, string(encoded), snapshot.FetchedAt); err != nil {
+	quotaSample := snapshot.QuotaSample(account)
+	quotaSample.PreviousFetchedAt = account.UsageFetchedAt
+	quotaSample.PreviousBuckets = accountQuotaBucketsFromSnapshot(account, account.UsageSnapshot)
+	if err := model.StoreAccountUsage(ctx, account, string(encoded), snapshot.FetchedAt, quotaSample); err != nil {
 		return nil, err
 	}
 	return snapshot, nil

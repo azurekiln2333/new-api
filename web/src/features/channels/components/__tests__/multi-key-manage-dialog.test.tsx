@@ -6044,7 +6044,7 @@ test('concurrency groups: the toolbar keeps the total and create actions outside
   expect(within(list).getAllByText('3 / 20')).toHaveLength(2)
 })
 
-test('concurrency groups: editing a group selects existing Keys and appends new Keys in one save', async () => {
+test('concurrency groups: editing a group adds existing Keys explicitly and appends new Keys in one save', async () => {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
@@ -6124,11 +6124,34 @@ test('concurrency groups: editing a group selects existing Keys and appends new 
   const editDialog = await screen.findByRole('dialog', {
     name: 'Edit concurrency group',
   })
-  // Every channel Key is listed, with the group each Key already belongs to.
+  // Only this group's members are listed; another channel Key is not a
+  // checkbox until the operator explicitly opens the picker.
+  expect(await within(editDialog).findByText('first-key')).toBeVisible()
+  expect(within(editDialog).getByText('Keys in this group')).toBeVisible()
+  expect(within(editDialog).queryByText('second-key')).not.toBeInTheDocument()
+  expect(within(editDialog).queryByRole('checkbox')).not.toBeInTheDocument()
+
+  await user.click(
+    within(editDialog).getByRole('button', { name: 'Add existing Keys' })
+  )
+  // The picker offers the channel's other Keys only, never an existing member.
+  const picker = await within(editDialog).findByText('Select existing Keys')
+  expect(picker).toBeVisible()
   expect(await within(editDialog).findByText('second-key')).toBeVisible()
-  expect(within(editDialog).getByText('first-key')).toBeVisible()
-  const secondCheckbox = within(editDialog).getAllByRole('checkbox')[1]
-  await user.click(secondCheckbox)
+  expect(
+    within(editDialog).queryByRole('checkbox', { name: /first-key/ })
+  ).not.toBeInTheDocument()
+  await user.click(
+    within(editDialog).getByRole('checkbox', { name: /second-key/ })
+  )
+  await user.click(
+    within(editDialog).getByRole('button', { name: 'Add 1 Keys' })
+  )
+  expect(within(editDialog).getByText('second-key')).toBeVisible()
+  expect(
+    within(editDialog).getByRole('button', { name: 'Add existing Keys' })
+  ).toBeVisible()
+
   const appendInput = within(editDialog).getByLabelText('Append new Keys')
   await user.click(appendInput)
   await user.paste('sk-new-1\nsk-new-2\n')
@@ -6316,4 +6339,312 @@ test('concurrency groups: the zh locale translates the assigned-Keys count', asy
   expect(zhLocale.translation['{{count}} assigned Keys']).toBe(
     '{{count}} 个密钥'
   )
+})
+
+test('concurrency groups: created and batch rows keep the direct existing-Key picker', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups: KeyConcurrencyGroup[] = []
+  const allocations: KeyStatus[] = [
+    { ...editableAllocation, id: '9007199254740995', index: 0, name: 'alpha' },
+    { ...editableAllocation, id: '9007199254740996', index: 1, name: 'beta' },
+  ]
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse(allocations)
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+
+  // Create: every channel Key is a checkbox right away, with no member list.
+  await user.click(
+    within(manager).getByRole('button', { name: 'Create concurrency group' })
+  )
+  const createDialog = await screen.findByRole('dialog', {
+    name: 'Create concurrency group',
+  })
+  expect(within(createDialog).getByText('Select existing Keys')).toBeVisible()
+  expect(await within(createDialog).findByText('alpha')).toBeVisible()
+  expect(within(createDialog).getByText('beta')).toBeVisible()
+  expect(
+    within(createDialog).queryByTestId('concurrency-group-members')
+  ).not.toBeInTheDocument()
+  await user.click(within(createDialog).getByRole('button', { name: 'Cancel' }))
+
+  // Batch create keeps the same direct picker for every row.
+  await user.click(
+    within(manager).getByRole('button', {
+      name: 'Batch create concurrency groups',
+    })
+  )
+  const batchDialog = await screen.findByRole('dialog', {
+    name: 'Batch create concurrency groups',
+  })
+  expect(within(batchDialog).getAllByText('Select existing Keys')).toHaveLength(
+    2
+  )
+  expect(within(batchDialog).getAllByRole('checkbox')).toHaveLength(4)
+  expect(
+    within(batchDialog).queryByTestId('concurrency-group-members')
+  ).not.toBeInTheDocument()
+})
+
+test('concurrency groups: cancelling the add step keeps the saved members and removes only what was asked', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups: KeyConcurrencyGroup[] = [
+    concurrencyGroup({
+      id: '1',
+      name: 'Shared pool',
+      assigned_keys: 2,
+      member_key_ids: ['9007199254740995', '9007199254740996'],
+    }),
+    concurrencyGroup({
+      id: '2',
+      name: 'Other pool',
+      assigned_keys: 1,
+      member_key_ids: ['9007199254740997'],
+    }),
+  ]
+  const allocations: KeyStatus[] = [
+    {
+      ...editableAllocation,
+      id: '9007199254740995',
+      index: 0,
+      name: 'member-one',
+      concurrency_group_id: '1',
+    },
+    {
+      ...editableAllocation,
+      id: '9007199254740996',
+      index: 1,
+      name: 'member-two',
+      concurrency_group_id: '1',
+    },
+    {
+      ...editableAllocation,
+      id: '9007199254740997',
+      index: 2,
+      name: 'other-group-key',
+      concurrency_group_id: '2',
+    },
+  ]
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse(allocations)
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  const pool = within(manager).getByText('Shared pool').closest('li')
+  if (!pool) throw new Error('Missing group row')
+  await user.click(within(pool).getByRole('button', { name: 'Edit' }))
+  const editDialog = await screen.findByRole('dialog', {
+    name: 'Edit concurrency group',
+  })
+  expect(await within(editDialog).findByText('member-one')).toBeVisible()
+  expect(within(editDialog).getByText('member-two')).toBeVisible()
+  // A Key of another group is not listed until the operator asks for it.
+  expect(
+    within(editDialog).queryByText('other-group-key')
+  ).not.toBeInTheDocument()
+
+  await user.click(
+    within(editDialog).getByRole('button', { name: 'Add existing Keys' })
+  )
+  // The picker shows only the non-member Key, and its ownership hint stays.
+  expect(await within(editDialog).findByText('other-group-key')).toBeVisible()
+  expect(within(editDialog).getByText('Other pool')).toBeVisible()
+  expect(
+    within(editDialog).queryByRole('checkbox', { name: /member-one/ })
+  ).not.toBeInTheDocument()
+  await user.click(
+    within(editDialog).getByRole('checkbox', { name: /other-group-key/ })
+  )
+  // Cancelling drops the unconfirmed selection and leaves the members intact.
+  await user.click(
+    within(
+      within(editDialog).getByTestId('concurrency-group-members')
+    ).getByRole('button', { name: 'Cancel' })
+  )
+  expect(within(editDialog).getByText('member-one')).toBeVisible()
+  expect(within(editDialog).getByText('member-two')).toBeVisible()
+  expect(
+    within(editDialog).queryByText('other-group-key')
+  ).not.toBeInTheDocument()
+  expect(
+    within(editDialog).getByRole('button', { name: 'Add existing Keys' })
+  ).toBeVisible()
+})
+
+test('concurrency groups: a failed Key load keeps the saved members and still saves the group', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  const groups: KeyConcurrencyGroup[] = [
+    concurrencyGroup({
+      id: '1',
+      name: 'Shared pool',
+      assigned_keys: 1,
+      member_key_ids: ['9007199254740995'],
+    }),
+  ]
+  let failStatus = false
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      if (failStatus) throw new Error('network down')
+      return keyStatusResponse([
+        {
+          ...editableAllocation,
+          id: '9007199254740995',
+          index: 0,
+          name: 'saved-member',
+          concurrency_group_id: '1',
+        },
+      ])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    if (request.action === 'update_concurrency_group') {
+      return { data: { success: true, data: { revision: 11, group_id: '1' } } }
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+  const editDialog = await screen.findByRole('dialog', {
+    name: 'Edit concurrency group',
+  })
+  expect(await within(editDialog).findByText('saved-member')).toBeVisible()
+
+  // A failed Key reload leaves the saved membership in place: the member row
+  // keeps its label, the add step cannot fold it away, and a save still sends
+  // exactly that membership.
+  failStatus = true
+  await user.click(
+    within(editDialog).getByRole('button', { name: 'Add existing Keys' })
+  )
+  expect(
+    within(editDialog).getByTestId('concurrency-group-member-list')
+  ).toHaveTextContent('saved-member')
+  await user.click(within(editDialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/multi_key/manage',
+      expect.objectContaining({
+        action: 'update_concurrency_group',
+        group_id: '1',
+        key_entry_ids: ['9007199254740995'],
+      }),
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+  )
+})
+
+test('concurrency groups: a group without a member echo keeps an empty draft and sends no stale membership', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  // An older server omits member_key_ids. The editor starts empty because there
+  // is nothing to echo, and the list is the source of truth the operator sees.
+  const groups = [
+    concurrencyGroup({
+      id: '1',
+      name: 'Shared pool',
+      assigned_keys: 2,
+      member_key_ids: undefined,
+    }),
+  ]
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const request = body as { action: string }
+    if (request.action === 'get_key_status') {
+      return keyStatusResponse([
+        { ...editableAllocation, id: '9007199254740995', index: 0 },
+      ])
+    }
+    if (request.action === 'get_concurrency_groups') {
+      return groupsResponse(10, groups)
+    }
+    throw new Error(`Unexpected action: ${request.action}`)
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog
+          channel={channelSchema.parse({ ...multiKeyChannel, type: 1 })}
+        />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Concurrency groups' })
+  )
+  const manager = await screen.findByRole('dialog', {
+    name: 'Concurrency groups',
+  })
+  await user.click(within(manager).getByRole('button', { name: 'Edit' }))
+  const editDialog = await screen.findByRole('dialog', {
+    name: 'Edit concurrency group',
+  })
+  expect(within(editDialog).getByText('No Keys in this group')).toBeVisible()
+  expect(within(editDialog).getByRole('button', { name: 'Save' })).toBeEnabled()
 })

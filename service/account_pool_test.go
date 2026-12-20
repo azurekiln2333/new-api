@@ -20,6 +20,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -37,7 +38,7 @@ func accountPoolFixture(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { httpClient = previousClient })
 	db := useProviderPluginDatabase(t)
 	t.Setenv("CRYPTO_SECRET", "synthetic-account-pool-encryption-key")
-	require.NoError(t, db.AutoMigrate(&model.Account{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.SystemTask{}, &model.SystemTaskLock{}))
 	return db
 }
 
@@ -1299,7 +1300,9 @@ func TestAccountPoolSelectionFiltersAndSortsWithoutSideEffects(t *testing.T) {
 		{name: "hidden remains a routing candidate", modify: func(account *model.Account) { account.Hidden = true }, want: true},
 		{name: "pinned does not affect route ordering eligibility", modify: func(account *model.Account) { account.Pinned = true }, want: true},
 		{name: "not schedulable", modify: func(account *model.Account) { account.Schedulable = false }},
+		{name: "quota paused", modify: func(account *model.Account) { account.QuotaPaused = true }},
 		{name: "account expired", modify: func(account *model.Account) { account.ExpiresAt = now.Unix() }},
+
 		{name: "expired without auto pause stays ineligible", modify: func(account *model.Account) { account.ExpiresAt = now.Unix(); account.AutoPauseOnExpired = false }},
 		{name: "future expiry", modify: func(account *model.Account) { account.ExpiresAt = now.Unix() + 1 }, want: true},
 		{name: "rate limited", modify: func(account *model.Account) { account.RateLimitResetAt = now.Unix() + 1 }},
@@ -1335,7 +1338,7 @@ func TestAccountPoolSelectionFiltersAndSortsWithoutSideEffects(t *testing.T) {
 				require.Len(t, selected, 1)
 				assert.Equal(t, candidate, selected[0])
 			} else {
-				assert.Empty(t, selected)
+				assert.Nil(t, selected, "legacy selection keeps its nil-on-empty contract")
 			}
 		})
 	}
@@ -1348,14 +1351,428 @@ func TestAccountPoolSelectionFiltersAndSortsWithoutSideEffects(t *testing.T) {
 	input[2].Priority, input[2].LastUsedAt = 1, 0
 	input[3].Priority, input[3].LastUsedAt = 1, 20
 	before := slices.Clone(input)
-	selected := AccountPoolCandidates(input, []int{4, 3, 2, 1, 1}, "openai", now)
+	boundIDs := []int{4, 3, 2, 1, 1}
+	selected := AccountPoolCandidates(input, boundIDs, "openai", now)
+	boundCandidates := AccountPoolCandidatesWithBindings(input, []dto.AccountPoolBinding{
+		{AccountID: 4}, {AccountID: 3}, {AccountID: 2}, {AccountID: 1},
+	}, "openai", now)
 	require.Len(t, selected, 4)
+	require.Len(t, boundCandidates, len(selected))
 	ids := make([]int, len(selected))
 	for index := range selected {
 		ids[index] = selected[index].Id
 	}
-	assert.Equal(t, []int{3, 2, 4, 1}, ids, "priority, oldest/never-used, then stable ID; duplicate bindings cannot duplicate candidates")
+	assert.Equal(t, []int{3, 2, 4, 1}, ids, "priority, oldest/never-used, then stable ID; duplicate IDs are de-duplicated")
+	assert.Equal(t, ids, []int{boundCandidates[0].Account.Id, boundCandidates[1].Account.Id, boundCandidates[2].Account.Id, boundCandidates[3].Account.Id}, "both selection entry points share eligibility and ordering")
 	assert.Equal(t, before, input)
 	selected[0].Status = "disabled"
 	assert.Equal(t, before, input, "result owns its value slice")
+	assert.Nil(t, AccountPoolCandidates(input, nil, "openai", now))
+	assert.Nil(t, AccountPoolCandidates(input, []int{0, -1}, "openai", now))
+}
+
+func TestAccountPoolBindingsIsolationAndEffectiveBindings(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	base := model.Account{Id: 1, Platform: "openai", Type: "oauth", Status: "active", Schedulable: true, Priority: 50, Weight: 0, Concurrency: 3, Credentials: "sealed-binding-source"}
+	account := func(id, priority int, weight uint) model.Account {
+		value := base
+		value.Id, value.Priority, value.Weight = id, priority, weight
+		return value
+	}
+	accounts := []model.Account{account(1, 50, 0), account(2, 20, 0), account(3, 10, 0), account(4, 30, 5)}
+	priorityZero, weightZero, enabledFalse, enabledTrue := 0, uint(0), false, true
+	for _, tc := range []struct {
+		name     string
+		bindings []dto.AccountPoolBinding
+		want     []AccountPoolCandidate
+	}{
+		{name: "override priority and weight apply only to the candidate", bindings: []dto.AccountPoolBinding{{AccountID: 1, Priority: &priorityZero, Weight: &weightZero}}, want: []AccountPoolCandidate{{Account: accounts[0], Priority: 0, Weight: 0}}},
+		{name: "nil overrides inherit account defaults", bindings: []dto.AccountPoolBinding{{AccountID: 1}}, want: []AccountPoolCandidate{{Account: accounts[0], Priority: 50, Weight: 0}}},
+		{name: "unset weight inherits nonzero account default", bindings: []dto.AccountPoolBinding{{AccountID: 4}}, want: []AccountPoolCandidate{{Account: accounts[3], Priority: 30, Weight: 5}}},
+		{name: "enabled false is an explicit disable, not a nil fallback", bindings: []dto.AccountPoolBinding{{AccountID: 1, Enabled: &enabledFalse}, {AccountID: 2, Enabled: &enabledTrue}}, want: []AccountPoolCandidate{{Account: accounts[1], Priority: 20, Weight: 0}}},
+		{name: "bindings never pull in unbound accounts", bindings: []dto.AccountPoolBinding{{AccountID: 2}}, want: []AccountPoolCandidate{{Account: accounts[1], Priority: 20, Weight: 0}}},
+		{name: "empty explicit bindings selects nothing", bindings: []dto.AccountPoolBinding{}, want: nil},
+		{name: "lower numeric priority wins", bindings: []dto.AccountPoolBinding{{AccountID: 1}, {AccountID: 2}}, want: []AccountPoolCandidate{{Account: accounts[1], Priority: 20, Weight: 0}, {Account: accounts[0], Priority: 50, Weight: 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := slices.Clone(accounts)
+			got := AccountPoolCandidatesWithBindings(accounts, tc.bindings, "openai", now, "")
+			require.Len(t, got, len(tc.want))
+			for i := range tc.want {
+				assert.Equal(t, tc.want[i].Account.Id, got[i].Account.Id)
+				assert.Equal(t, tc.want[i].Priority, got[i].Priority)
+				assert.Equal(t, tc.want[i].Weight, got[i].Weight)
+				assert.Equal(t, "sealed-binding-source", got[i].Account.Credentials, "selection never exposes or rewrites the credential envelope")
+			}
+			assert.Equal(t, before, accounts, "channel-local overrides never mutate the account rows or sibling channels")
+		})
+	}
+	// The same account bound to two channels keeps independent overrides and
+	// the global account defaults stay untouched.
+	gotA := AccountPoolCandidatesWithBindings(accounts, []dto.AccountPoolBinding{{AccountID: 1, Priority: &priorityZero}}, "openai", now, "")
+	gotB := AccountPoolCandidatesWithBindings(accounts, []dto.AccountPoolBinding{{AccountID: 4, Weight: &weightZero}}, "openai", now, "")
+	require.Len(t, gotA, 1)
+	require.Len(t, gotB, 1)
+	assert.Equal(t, 0, gotA[0].Priority)
+	assert.Equal(t, 50, gotA[0].Account.Priority, "channel A override is a candidate field, not an account mutation")
+	assert.Equal(t, 30, gotB[0].Priority, "channel B inherits the untouched account priority")
+	require.Equal(t, uint(0), gotB[0].Weight)
+	assert.Equal(t, uint(5), gotB[0].Account.Weight, "binding weight zero overrides only its channel candidate")
+	assert.Equal(t, uint(5), accounts[3].Weight, "explicit channel weight never mutates account defaults")
+	// Explicit zero survives JSON round-trip and stays distinct from absent.
+	raw := []byte(`{"platform":"openai","account_ids":[9],"bindings":[{"account_id":1,"priority":0,"weight":0,"enabled":false}]}`)
+	var config dto.AccountPoolConfig
+	require.NoError(t, common.Unmarshal(raw, &config))
+	require.NoError(t, config.Validate())
+	bindings := config.EffectiveBindings()
+	require.Len(t, bindings, 1)
+	require.NotNil(t, bindings[0].Priority)
+	require.NotNil(t, bindings[0].Weight)
+	require.NotNil(t, bindings[0].Enabled)
+	assert.Equal(t, 0, *bindings[0].Priority)
+	assert.Equal(t, uint(0), *bindings[0].Weight)
+	assert.False(t, *bindings[0].Enabled)
+	assert.Nil(t, config.EffectiveBindings()[0].Models)
+	*bindings[0].Priority = 99
+	*bindings[0].Weight = 99
+	*bindings[0].Enabled = true
+	assert.Equal(t, 0, *config.EffectiveBindings()[0].Priority, "EffectiveBindings deep-copies priority override pointers")
+	assert.Equal(t, uint(0), *config.EffectiveBindings()[0].Weight, "EffectiveBindings deep-copies weight override pointers")
+	assert.False(t, *config.EffectiveBindings()[0].Enabled, "EffectiveBindings deep-copies enabled override pointers")
+	models := []string{"gpt-5"}
+	bindings[0].Models = &models
+	assert.Nil(t, config.EffectiveBindings()[0].Models, "EffectiveBindings returns a detached copy")
+	modelBinding := dto.AccountPoolBinding{AccountID: 1, Models: &models}
+	modelConfig := dto.AccountPoolConfig{Platform: "openai", Bindings: &[]dto.AccountPoolBinding{modelBinding}}
+	modelCopy := modelConfig.EffectiveBindings()
+	(*modelCopy[0].Models)[0] = "gpt-4o"
+	require.Equal(t, []string{"gpt-5"}, *modelConfig.EffectiveBindings()[0].Models, "EffectiveBindings deep-copies explicit model scopes")
+	for _, invalid := range []string{
+		`{"platform":"gemini"}`,
+		`{"platform":"openai","account_ids":[1,1]}`,
+		`{"platform":"openai","account_ids":[0]}`,
+		`{"platform":"openai","bindings":[{"account_id":1},{"account_id":1}]}`,
+		`{"platform":"openai","bindings":[{"account_id":1,"priority":-1}]}`,
+		`{"platform":"openai","bindings":[{"account_id":1,"weight":1000001}]}`,
+		`{"platform":"openai","bindings":[{"account_id":1,"models":["gpt-5","gpt-5"]}]}`,
+		`{"platform":"openai","group_names":[" team "]}`,
+		`{"platform":"openai","sticky_seconds":86401}`,
+	} {
+		var invalidConfig dto.AccountPoolConfig
+		require.NoError(t, common.Unmarshal([]byte(invalid), &invalidConfig), invalid)
+		assert.Error(t, invalidConfig.Validate(), invalid)
+	}
+	legacy := dto.AccountPoolConfig{Platform: "openai", AccountIDs: []int{2, 3}}
+	legacyBindings := legacy.EffectiveBindings()
+	require.Len(t, legacyBindings, 2)
+	assert.Equal(t, []int{2, 3}, []int{legacyBindings[0].AccountID, legacyBindings[1].AccountID})
+	explicitEmpty := []dto.AccountPoolBinding{}
+	superseded := dto.AccountPoolConfig{Platform: "openai", AccountIDs: []int{2, 3}, Bindings: &explicitEmpty}
+	assert.Empty(t, superseded.EffectiveBindings(), "present empty bindings never resurrect legacy account_ids")
+	// Model scopes require an explicit request model. Group filtering is owned
+	// by the separate account model integration and is not asserted here.
+	oversizedBindings := make([]dto.AccountPoolBinding, dto.MaxAccountPoolBindings+1)
+	for i := range oversizedBindings {
+		oversizedBindings[i].AccountID = i + 1
+	}
+	assert.Nil(t, AccountPoolCandidatesWithBindings(accounts, oversizedBindings, "openai", now), "binding count is bounded before selection")
+	assert.Nil(t, AccountPoolCandidatesWithBindings(accounts, []dto.AccountPoolBinding{{AccountID: 2}, {AccountID: 2, Priority: &priorityZero}}, "openai", now), "explicit duplicate bindings remain invalid")
+	for _, tc := range []struct {
+		name      string
+		modify    func(*model.Account)
+		bind      dto.AccountPoolBinding
+		requested string
+		noModel   bool
+		want      bool
+	}{
+		{name: "healthy bound account is eligible", modify: func(*model.Account) {}, want: true},
+		{name: "model scope matches explicit request", bind: dto.AccountPoolBinding{AccountID: 1, Models: &[]string{"gpt-5"}}, requested: "gpt-5", want: true},
+		{name: "model scope rejects different explicit request", bind: dto.AccountPoolBinding{AccountID: 1, Models: &[]string{"gpt-5"}}, requested: "gpt-4o"},
+		{name: "model scope fails closed without request model", bind: dto.AccountPoolBinding{AccountID: 1, Models: &[]string{"gpt-5"}}, noModel: true},
+		{name: "explicit empty model scope is deny-all", bind: dto.AccountPoolBinding{AccountID: 1, Models: &[]string{}}},
+		{name: "quota paused is excluded", modify: func(a *model.Account) { a.QuotaPaused = true }},
+		{name: "manual disabled is excluded despite binding enabled true", modify: func(a *model.Account) { a.Status = "disabled" }, bind: dto.AccountPoolBinding{AccountID: 1, Enabled: &enabledTrue}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := base
+			candidate.Id = 1
+			if tc.modify != nil {
+				tc.modify(&candidate)
+			}
+			binding := tc.bind
+			binding.AccountID = 1
+			var got []AccountPoolCandidate
+			if tc.noModel {
+				got = AccountPoolCandidatesWithBindings([]model.Account{candidate}, []dto.AccountPoolBinding{binding}, "openai", now)
+			} else {
+				got = AccountPoolCandidatesWithBindings([]model.Account{candidate}, []dto.AccountPoolBinding{binding}, "openai", now, tc.requested)
+			}
+			assert.Equal(t, tc.want, len(got) == 1)
+		})
+	}
+}
+
+func TestAccountPoolWeightedSelectionBoundaries(t *testing.T) {
+	candidate := func(id, priority int, weight uint) AccountPoolCandidate {
+		return AccountPoolCandidate{Account: model.Account{Id: id}, Priority: priority, Weight: weight}
+	}
+	// Deterministic weights: account 1 has effective weight 10, account 2 has 30.
+	fair := []AccountPoolCandidate{candidate(1, 1, 0), candidate(2, 1, 20)}
+	for _, tc := range []struct {
+		name  string
+		roll  int
+		want  int
+		found bool
+	}{
+		{name: "first unit belongs to first tier member", roll: 0, want: 1, found: true},
+		{name: "boundary just below first weight", roll: 9, want: 1, found: true},
+		{name: "boundary hits second member", roll: 10, want: 2, found: true},
+		{name: "last unit belongs to second member", roll: 39, want: 2, found: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := SelectWeightedAccountPoolCandidate(fair, func(total int) int {
+				assert.Equal(t, 40, total, "effective same-tier weight is weight+10 per candidate")
+				return tc.roll
+			})
+			require.Equal(t, tc.found, ok)
+			assert.Equal(t, tc.want, got.Account.Id)
+		})
+	}
+	// The lowest numeric priority tier wins even when input order is mixed;
+	// lower tiers never participate while a better eligible candidate exists.
+	mixed := []AccountPoolCandidate{candidate(1, 2, 0), candidate(3, 1, 999_990), candidate(2, 2, 100)}
+	for _, roll := range []int{0, 999_999} {
+		got, ok := SelectWeightedAccountPoolCandidate(mixed, func(total int) int {
+			assert.Equal(t, 1_000_000, total, "weight is bounded to MaxAccountWeight so the sum fits int32")
+			return roll
+		})
+		require.True(t, ok)
+		assert.Equal(t, 3, got.Account.Id)
+	}
+	// Only members of the lowest eligible priority tier participate in weighting.
+	fallback := []AccountPoolCandidate{candidate(2, 2, 20), candidate(1, 3, 0)}
+	got, ok := SelectWeightedAccountPoolCandidate(fallback, func(total int) int {
+		assert.Equal(t, 30, total)
+		return 29
+	})
+	require.True(t, ok)
+	assert.Equal(t, 2, got.Account.Id)
+	single, ok := SelectWeightedAccountPoolCandidate([]AccountPoolCandidate{candidate(7, 5, 0)}, func(total int) int {
+		assert.Equal(t, 10, total)
+		return 9
+	})
+	require.True(t, ok)
+	assert.Equal(t, 7, single.Account.Id)
+	assert.Equal(t, uint(0), single.Weight, "zero account weight remains neutral through selection")
+	_, ok = SelectWeightedAccountPoolCandidate(nil, func(int) int { t.Fatal("empty candidate list must not draw a random number"); return 0 })
+	assert.False(t, ok)
+	before := slices.Clone(mixed)
+	_, ok = SelectWeightedAccountPoolCandidate(mixed, func(total int) int { return total })
+	assert.False(t, ok, "an injected random value outside [0,total) fails closed")
+	assert.Equal(t, before, mixed, "selection never compacts or mutates caller candidates")
+	_, ok = SelectWeightedAccountPoolCandidate([]AccountPoolCandidate{candidate(1, 1, dto.MaxAccountPoolWeight+1)}, func(int) int { return 0 })
+	assert.False(t, ok, "a caller candidate outside the configured weight bound fails closed")
+	tooMany := make([]AccountPoolCandidate, dto.MaxAccountPoolBindings+1)
+	for i := range tooMany {
+		tooMany[i] = candidate(i+1, 1, 0)
+	}
+	_, ok = SelectWeightedAccountPoolCandidate(tooMany, func(int) int { return 0 })
+	assert.False(t, ok, "candidate count is bounded before weighting")
+	maxTier := make([]AccountPoolCandidate, dto.MaxAccountPoolBindings)
+	for i := range maxTier {
+		maxTier[i] = candidate(i+1, 1, dto.MaxAccountPoolWeight)
+	}
+	_, ok = SelectWeightedAccountPoolCandidate(maxTier, func(total int) int {
+		assert.Equal(t, dto.MaxAccountPoolBindings*(dto.MaxAccountPoolWeight+10), total)
+		return total - 1
+	})
+	assert.True(t, ok, "the largest valid tier weight sum stays within the bounded random integer range")
+}
+
+func TestPausedAccountQuotaRefreshTaskAutoResumesAfterWindowReset(t *testing.T) {
+	accountPoolFixture(t)
+	withSystemTaskRegistry(t, accountQuotaRefreshHandler{})
+	pauseThreshold, resumeThreshold := 20.0, 30.0
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("synthetic quota refresh"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-quota-refresh-access"`)},
+		Extra: map[string]common.RawMessage{"quota_protection": common.RawMessage(fmt.Sprintf(
+			`{"bucket_id":"five-hour","unit":"percent","pause_below":%.0f,"resume_above":%.0f}`, pauseThreshold, resumeThreshold,
+		))},
+	})
+	require.NoError(t, err)
+	now := time.Now()
+	previousFetchedAt := now.Add(-time.Minute).Unix()
+	oldResetAt := now.Add(-time.Second).Unix()
+	initialSnapshot := fmt.Sprintf(`{"five_hour":{"utilization":90,"resets_at":%q},"fetched_at":%d}`, time.Unix(oldResetAt, 0).Format(time.RFC3339), previousFetchedAt)
+	used := 90.0
+	initialSample := model.AccountQuotaSample{
+		FetchedAt: previousFetchedAt, PolicyFingerprint: model.AccountQuotaPolicyFingerprint(account),
+		Buckets: []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &used, ResetAt: oldResetAt}},
+	}
+	require.NoError(t, model.StoreAccountUsage(t.Context(), account, initialSnapshot, previousFetchedAt, initialSample))
+	account, err = model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	require.True(t, account.QuotaPaused)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		assert.Equal(t, "Bearer synthetic-quota-refresh-access", request.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"five_hour":{"utilization":10,"resets_at":%q}}`, now.Add(5*time.Hour).Format(time.RFC3339)))
+	}))
+	defer upstream.Close()
+	runSystemTaskScheduler()
+	task, err := model.GetLatestSystemTask(accountQuotaRefreshTaskType)
+	require.NoError(t, err)
+	require.NotNil(t, task, "the system scheduler creates a periodic paused-account refresh")
+	assert.Equal(t, model.SystemTaskStatusPending, task.Status)
+	claimed, ok, err := model.ClaimSystemTask(task.ID, accountQuotaRefreshTaskType, "quota-refresh-test", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, ok)
+	handler := accountQuotaRefreshHandler{fetcher: AccountUsageFetcher{Client: upstream.Client(), ClaudeBaseURL: upstream.URL}}
+	handler.Run(t.Context(), claimed, "quota-refresh-test")
+	stored, err := model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.False(t, stored.QuotaPaused, "the scheduled refresh observes a new window and clears only quota pause")
+	assert.Equal(t, "active", stored.Status)
+	assert.Greater(t, stored.UsageFetchedAt, previousFetchedAt)
+	finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, finished)
+	assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+}
+
+func TestAccountPoolUsageQuotaSampleAdapters(t *testing.T) {
+	policyAccount := &model.Account{Extra: `{"quota_protection":[{"bucket_id":"five-hour","unit":"percent","pause_below":20},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]}`}
+	claudeUsage := 55.0
+	opus := 100.0
+	reset := time.Date(2026, 12, 17, 17, 0, 0, 0, time.UTC)
+	resetText := reset.Format(time.RFC3339)
+	claude := &AccountUsageSnapshot{
+		FiveHour:     &AccountUsageWindow{Utilization: &claudeUsage, ResetsAt: resetText},
+		SevenDayOpus: &AccountUsageWindow{Utilization: &opus},
+		FetchedAt:    1000,
+	}
+	sample := claude.QuotaSample(policyAccount)
+	require.Equal(t, model.AccountQuotaPolicyFingerprint(policyAccount), sample.PolicyFingerprint)
+	assert.EqualValues(t, 1000, sample.FetchedAt)
+	assert.Empty(t, sample.ErrorClass)
+	require.Len(t, sample.Buckets, 2, "absent seven_day is omitted rather than reported as zero")
+	assert.Equal(t, "five-hour", sample.Buckets[0].ID)
+	assert.Equal(t, "rolling_percent", sample.Buckets[0].Kind)
+	assert.Equal(t, "percent", sample.Buckets[0].Unit)
+	assert.Equal(t, "known", sample.Buckets[0].State)
+	assert.Equal(t, reset.Unix(), sample.Buckets[0].ResetAt)
+	assert.Equal(t, 55.0, *sample.Buckets[0].Utilization)
+	assert.Equal(t, "seven-day-opus", sample.Buckets[1].ID)
+	assert.Zero(t, sample.Buckets[1].ResetAt)
+	// A failed fetch carries its class and no buckets, so it can never imply zero.
+	failed := (&AccountUsageSnapshot{ErrorClass: "timeout", FetchedAt: 1001, FiveHour: claude.FiveHour}).QuotaSample(policyAccount)
+	assert.Equal(t, "timeout", failed.ErrorClass)
+	assert.Empty(t, failed.Buckets)
+	codexUsage := 99.0
+	codex := &AccountUsageSnapshot{RateLimit: &AccountCodexRateLimit{PrimaryWindow: &AccountCodexWindow{UsedPercent: &codexUsage, ResetAt: 1900000000}}, FetchedAt: 1002}
+	codexSample := codex.QuotaSample(policyAccount)
+	require.Len(t, codexSample.Buckets, 1)
+	assert.Equal(t, "primary", codexSample.Buckets[0].ID)
+	assert.Equal(t, "percent", codexSample.Buckets[0].Unit)
+	assert.Equal(t, 99.0, *codexSample.Buckets[0].Utilization)
+	assert.EqualValues(t, 1900000000, codexSample.Buckets[0].ResetAt)
+	// Generic native buckets keep their own ID, unit, state and quantities.
+	total, remaining := 500.0, 0.0
+	native := &AccountUsageSnapshot{QuotaBuckets: []model.AccountQuotaBucket{{ID: "credits", Unit: "points", State: "known", Total: &total, Remaining: &remaining}}, FetchedAt: 1003}
+	nativeSample := native.QuotaSample(policyAccount)
+	require.Len(t, nativeSample.Buckets, 1)
+	assert.Equal(t, "points", nativeSample.Buckets[0].Unit)
+	assert.Equal(t, "known", nativeSample.Buckets[0].State)
+	assert.NotNil(t, nativeSample.Buckets[0].Remaining)
+	assert.Zero(t, *nativeSample.Buckets[0].Remaining, "known zero is preserved, never collapsed into missing")
+	profile := &model.Account{Extra: `{"quota_protection":{"bucket_id":"five-hour","unit":"percent","pause_below":20}}`}
+	adapted := claude.QuotaSample(profile)
+	evaluationTime := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	adapted.FetchedAt = evaluationTime.Unix()
+	action, err := model.EvaluateAccountQuotaProtection(profile, adapted, evaluationTime)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "55 percent used leaves 45 above a 20 threshold")
+	// The same sample pauses once the threshold rises above the remaining 45 percent.
+	strict := &model.Account{Extra: `{"quota_protection":{"bucket_id":"five-hour","unit":"percent","pause_below":50}}`}
+	strictAdapted := claude.QuotaSample(strict)
+	strictAdapted.FetchedAt = evaluationTime.Unix()
+	action, err = model.EvaluateAccountQuotaProtection(strict, strictAdapted, evaluationTime)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaPause, action)
+	// A failed sample adapted from the same snapshot never pauses or resumes.
+	failedAdapted := failed
+	failedAdapted.PolicyFingerprint = model.AccountQuotaPolicyFingerprint(strict)
+	failedAdapted.FetchedAt = evaluationTime.Unix()
+	action, err = model.EvaluateAccountQuotaProtection(strict, failedAdapted, evaluationTime)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action)
+	// Reset crossing alone is not balance recovery. Only an earlier stored
+	// sample that observed the future reset can prove that the window elapsed.
+	resetAt := time.Date(2026, 12, 17, 17, 0, 0, 0, time.UTC)
+	beforeResetAt, afterResetAt := resetAt.Add(-time.Minute), resetAt.Add(time.Minute)
+	paused := &model.Account{QuotaPaused: true, UsageFetchedAt: beforeResetAt.Unix(), Extra: strict.Extra}
+	previousWindow := []model.AccountQuotaBucket{{
+		ID: "five-hour", Unit: "percent", State: "known", Utilization: &claudeUsage, ResetAt: resetAt.Unix(),
+	}}
+	currentResetAt := afterResetAt.Add(5 * time.Hour).Unix()
+	currentUsed := 90.0
+	currentSample := model.AccountQuotaSample{
+		PolicyFingerprint: model.AccountQuotaPolicyFingerprint(paused),
+		PreviousFetchedAt: beforeResetAt.Unix(),
+		PreviousBuckets:   previousWindow,
+		Buckets:           []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &currentUsed, ResetAt: currentResetAt}},
+	}
+	withoutEvidence := currentSample
+	withoutEvidence.FetchedAt = afterResetAt.Unix()
+	withoutEvidence.PreviousFetchedAt = 0
+	action, err = model.EvaluateAccountQuotaProtection(paused, withoutEvidence, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "crossing reset time without stored prior-window evidence cannot resume")
+	pausedWithPriorSample := *paused
+	pausedWithPriorSample.UsageFetchedAt = beforeResetAt.Unix()
+	beforeReset := currentSample
+	beforeReset.FetchedAt = beforeResetAt.Unix()
+	beforeReset.PreviousFetchedAt = beforeResetAt.Unix()
+	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, beforeReset, beforeResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "a stored sample's future reset cannot resume before it elapses")
+	recoveredUsed := 10.0
+	afterReset := currentSample
+	afterReset.FetchedAt = afterResetAt.Unix()
+	afterReset.PreviousFetchedAt = beforeResetAt.Unix()
+	afterReset.Buckets = []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &recoveredUsed, ResetAt: currentResetAt}}
+	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, afterReset, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaResume, action, "a prior stored window proves the observed reset elapsed even when the provider omits expires_at")
+	// Resetting a five-hour window does not clear an unrelated depleted seven-day window.
+	sevenDay := model.AccountQuotaBucket{ID: "seven-day", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &opus, ResetAt: afterResetAt.Add(24 * time.Hour).Unix()}
+	multiWindow := &model.Account{QuotaPaused: true, UsageFetchedAt: beforeResetAt.Unix(), Extra: `{"quota_protection":[{"bucket_id":"five-hour","unit":"percent","pause_below":20},{"bucket_id":"seven-day","unit":"percent","pause_below":20}]}`}
+	multiSample := afterReset
+	multiSample.PolicyFingerprint = model.AccountQuotaPolicyFingerprint(multiWindow)
+	multiSample.Buckets = append(slices.Clone(afterReset.Buckets), sevenDay)
+	multiSample.PreviousBuckets = append(slices.Clone(previousWindow), model.AccountQuotaBucket{ID: "seven-day", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &opus, ResetAt: afterResetAt.Add(24 * time.Hour).Unix()})
+	multiSample.PreviousFetchedAt = beforeResetAt.Unix()
+	action, err = model.EvaluateAccountQuotaProtection(multiWindow, multiSample, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "the reset five-hour bucket cannot erase the still-depleted seven-day bucket")
+	// A known depleted sample in a newly observed window blocks reset recovery.
+	depleted := afterReset
+	depleted.Buckets = []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &opus, ResetAt: currentResetAt}}
+	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, depleted, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "a crossed reset with zero remaining cannot resume")
+	stalePrior := afterReset
+	stalePrior.PreviousFetchedAt = beforeResetAt.Unix() - 1
+	stalePrior.Buckets = []model.AccountQuotaBucket{{ID: "five-hour", Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: &currentUsed, ResetAt: currentResetAt}}
+	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, stalePrior, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "previous quota buckets must match the cached usage timestamp")
+	// Expiry is distinct from absent expiry: an already-expired prior/current bucket cannot prove a reset.
+	expiredEvidence := afterReset
+	expiredEvidence.PreviousBuckets = []model.AccountQuotaBucket{{ID: "five-hour", Unit: "percent", State: "known", Utilization: &claudeUsage, ResetAt: resetAt.Unix(), ExpiresAt: resetAt.Unix() - 1}}
+	action, err = model.EvaluateAccountQuotaProtection(&pausedWithPriorSample, expiredEvidence, afterResetAt)
+	require.NoError(t, err)
+	assert.Equal(t, model.AccountQuotaNoChange, action, "expired prior samples do not authorize recovery")
+	assert.EqualValues(t, 1000, claude.QuotaSample(policyAccount).FetchedAt)
 }

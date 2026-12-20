@@ -108,6 +108,11 @@
       {
         "allowConstantExport": true,
         "allowExportNames": [
+          "buildEgressRefOptions",
+          "egressEndpointHint",
+          "egressNodeDirectoryOption",
+          "egressRefsToOptions",
+          "egressUnavailableReasonLabel",
           "getAuthSectionNavItems",
           "getAuthSectionContent",
           "getAuthSectionMeta",
@@ -135,6 +140,9 @@
           "getSiteSectionMeta",
           "getUsageLogsSectionNavItems",
           "isUsageLogsSectionId",
+          "refetchCatalog",
+          "useEgressCatalog",
+          "useEgressCatalogKey",
           "useSuppressSettingsSectionHeader"
         ]
       }

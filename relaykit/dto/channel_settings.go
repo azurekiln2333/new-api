@@ -15,6 +15,8 @@ import (
 )
 
 type ChannelSettings struct {
+	// AccountPool selects root-managed OAuth accounts for an account-pool channel.
+	AccountPool *AccountPoolConfig `json:"account_pool,omitempty"`
 	// BaseURLs is an ordered upstream pool, independent of the channel's keys.
 	// Empty preserves the legacy scalar base_url and provider default.
 	BaseURLs []string `json:"base_urls,omitempty"`
@@ -343,6 +345,9 @@ func (s ChannelSettings) GeminiUpstreamUsesBearer() bool {
 func (s *ChannelSettings) ValidateRequestLimits() error {
 	if s == nil {
 		return nil
+	}
+	if err := s.AccountPool.Validate(); err != nil {
+		return err
 	}
 	if s.AvoidAfter429Threshold != nil && (*s.AvoidAfter429Threshold < channel429AvoidLimits.ThresholdMin || *s.AvoidAfter429Threshold > channel429AvoidLimits.ThresholdMax) {
 		return fmt.Errorf("avoid_after_429_threshold must be 1 or 2")
