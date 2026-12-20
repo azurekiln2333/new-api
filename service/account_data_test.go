@@ -908,6 +908,67 @@ func TestAccountUsageFetchAndStoredFailures(t *testing.T) {
 	}
 }
 
+// A transient refresh failure must keep the last successful windows so the
+// page still shows the previous quota next to the short warning.
+func TestAccountUsageTransientFailureKeepsLastWindows(t *testing.T) {
+	accountStoreFixture(t)
+	for _, tc := range []struct {
+		name, platform, stored string
+		status                 int
+		body                   string
+		wantClass              string
+	}{
+		{"claude 429", "anthropic", `{"five_hour":{"utilization":42},"seven_day":{"utilization":10},"fetched_at":100}`, http.StatusTooManyRequests, `{"error":{"type":"rate_limit_error","message":"Account usage is rate limited"}}`, "rate_limit"},
+		{"claude 502", "anthropic", `{"five_hour":{"utilization":42},"fetched_at":100}`, http.StatusBadGateway, `upstream down`, "upstream"},
+		{"codex 429", "openai", `{"rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_at":1900000000}},"fetched_at":100}`, http.StatusTooManyRequests, `{"error":{"code":429}}`, "rate_limit"},
+		{"codex malformed", "openai", `{"rate_limit":{"primary_window":{"used_percent":12}},"fetched_at":100}`, 200, `{"rate_limit":`, "response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer upstream.Close()
+			credentials := map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-usage-access"`)}
+			if tc.platform == "openai" {
+				credentials["chatgpt_account_id"] = common.RawMessage(`"synthetic-account-id"`)
+			}
+			account, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer(tc.name), Platform: &tc.platform, Type: common.GetPointer("oauth"), Credentials: credentials,
+			})
+			require.NoError(t, err)
+			require.NoError(t, model.StoreAccountUsage(t.Context(), account, tc.stored, 100))
+			account, err = model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			fetcher := AccountUsageFetcher{Client: upstream.Client(), ClaudeBaseURL: upstream.URL, CodexBaseURL: upstream.URL}
+			snapshot, err := fetcher.Refresh(t.Context(), account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantClass, snapshot.ErrorClass)
+			assert.NotEmpty(t, snapshot.Message)
+			assert.EqualValues(t, 100, snapshot.FetchedAt, "the last successful time is preserved")
+			if tc.platform == "anthropic" {
+				require.NotNil(t, snapshot.FiveHour)
+				assert.Equal(t, 42.0, *snapshot.FiveHour.Utilization)
+			} else {
+				require.NotNil(t, snapshot.RateLimit)
+				assert.Equal(t, 12.0, *snapshot.RateLimit.PrimaryWindow.UsedPercent)
+			}
+			stored, err := model.GetAccount(t.Context(), account.Id)
+			require.NoError(t, err)
+			view, err := AccountManagementView(stored)
+			require.NoError(t, err)
+			require.NotNil(t, view.UsageSnapshot)
+			assert.Equal(t, tc.wantClass, view.UsageSnapshot.ErrorClass)
+			assert.NotEmpty(t, view.UsageSnapshot.Message)
+			assert.EqualValues(t, 100, view.UsageSnapshot.FetchedAt)
+			if tc.platform == "anthropic" {
+				require.NotNil(t, view.UsageSnapshot.FiveHour)
+				assert.Equal(t, 42.0, *view.UsageSnapshot.FiveHour.Utilization)
+			}
+		})
+	}
+}
+
 func TestAccountUsageTimeoutAndRedirectDoNotLeakCredentials(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		accountStoreFixture(t)

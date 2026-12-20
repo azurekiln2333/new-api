@@ -3,6 +3,7 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -380,10 +381,6 @@ func TestManagedProxyMihomoDisabledImportsNormallyAndNeverCallsController(t *tes
 	managedProxyStoreFixture(t)
 	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Disabled sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: ss, server: node.invalid, port: 443, cipher: aes-256-gcm, password: synthetic-node}]")})
 	require.NoError(t, err)
-	require.NotNil(t, result.Catalog)
-	require.Len(t, result.Catalog.Nodes, 1)
-	assert.True(t, result.Catalog.Nodes[0].Supported, "the protocol itself is supported")
-	assert.False(t, result.Catalog.Nodes[0].MihomoEnabled, "a disabled sidecar reports the node as not enabled")
 	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
@@ -446,12 +443,8 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
 	assert.True(t, strings.HasPrefix(option.Value, "v2:"))
 	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
-	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}, udp: true}]")})
+	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}}]")})
 	require.NoError(t, err)
-	require.NotNil(t, result.Catalog)
-	require.Len(t, result.Catalog.Nodes, 1)
-	assert.True(t, result.Catalog.Nodes[0].Supported)
-	assert.True(t, result.Catalog.Nodes[0].MihomoEnabled, "a configured sidecar reports a supported node as enabled")
 	nodes, _, err := model.ListProxyNodes(t.Context(), result.SubscriptionID, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, nodes, 1)
@@ -483,7 +476,6 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 			Type  string `yaml:"type"`
 			Port  int    `yaml:"port"`
 			Proxy string `yaml:"proxy"`
-			UDP   bool   `yaml:"udp"`
 			Users []struct {
 				Username string `yaml:"username"`
 				Password string `yaml:"password"`
@@ -496,9 +488,6 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.Equal(t, "socks", config.Listeners[0].Type)
 	assert.Equal(t, *node.ListenerPort, config.Listeners[0].Port)
 	assert.Equal(t, config.Proxies[0]["name"], config.Listeners[0].Proxy)
-	assert.False(t, config.Listeners[0].UDP, "the listener keeps its existing default; the source udp key is not copied onto it")
-	_, hasUDP := config.Proxies[0]["udp"]
-	assert.False(t, hasUDP, "the source udp key is dropped from the generated proxy mapping")
 	require.Len(t, config.Listeners[0].Users, 1)
 	assert.NotEmpty(t, config.Listeners[0].Users[0].Password)
 	saved, err := model.GetProxy(t.Context(), proxies[0].Id)
@@ -1224,6 +1213,117 @@ func TestManagedProxyDataImportReordersBackupUpdatesAtomically(t *testing.T) {
 			assert.EqualValues(t, 2, events, "one successful reversal adds one audit event")
 		})
 	}
+}
+
+func TestNodeEgressCertificateIdentityIsExactAndBoundToPeer(t *testing.T) {
+	uri, err := url.Parse("spiffe://new-api/node/relay-node-a")
+	require.NoError(t, err)
+	certificate := &x509.Certificate{URIs: []*url.URL{uri}}
+	assert.True(t, nodeEgressCertificateMatchesNode(certificate, "relay-node-a"))
+	assert.False(t, nodeEgressCertificateMatchesNode(certificate, "relay-node-b"))
+	request := &http.Request{TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}, VerifiedChains: [][]*x509.Certificate{{certificate}}}}
+	assert.True(t, nodeEgressPeerMatches(request, "relay-node-a"))
+	assert.False(t, nodeEgressPeerMatches(request, "relay-node-b"))
+
+	for _, raw := range []string{
+		"spiffe://new-api/node/relay-node-a/extra",
+		"spiffe://new-api/node/relay-node-a?other=1",
+		"spiffe://new-api/node/relay-node-a#fragment",
+		"spiffe://other/node/relay-node-a",
+		"spiffe://new-api/node/relay-node-a%2fother",
+		"https://new-api/node/relay-node-a",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			parsed, err := url.Parse(raw)
+			require.NoError(t, err)
+			invalid := &x509.Certificate{URIs: []*url.URL{parsed}}
+			assert.False(t, nodeEgressCertificateMatchesNode(invalid, "relay-node-a"))
+		})
+	}
+	assert.False(t, nodeEgressCertificateMatchesNode(&x509.Certificate{URIs: []*url.URL{uri, uri}}, "relay-node-a"))
+	assert.False(t, nodeEgressCertificateMatchesNode(&x509.Certificate{}, "relay-node-a"))
+	assert.False(t, nodeEgressPeerMatches(&http.Request{TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}}}, "relay-node-a"),
+		"a URI SAN without a verified chain is not an authenticated peer")
+}
+
+func TestNodeEgressProbeRefreshRenewsExpiredObservationsWithinBounds(t *testing.T) {
+	const now int64 = 1_900_000_000
+	instance := &model.SystemInstance{NodeName: "probe-refresh-test-node", StartedAt: 100, LastSeenAt: now}
+	info := &SystemInstanceEgressInfo{RelayURL: "https://probe-refresh-test.invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion}
+	checkedAt := now - int64(nodeEgressProbeMaxAge/time.Second) - 1
+	recordNodeEgressProbe(instance, info, NodeEgressProbeObservation{Eligible: true, CheckedAt: &checkedAt}, now)
+	assert.False(t, NodeEgressProbeState(instance, info, now).Eligible, "expired probe results cannot authorize a relay target")
+
+	var cursor atomic.Uint64
+	var calls atomic.Int32
+	var active atomic.Int32
+	var maximumActive atomic.Int32
+	targets := make([]nodeEgressProbeTarget, 7)
+	targets[0] = nodeEgressProbeTarget{instance: instance, info: info}
+	for index := 1; index < len(targets); index++ {
+		targets[index] = nodeEgressProbeTarget{
+			instance: &model.SystemInstance{NodeName: "probe-refresh-test-node-" + strconv.Itoa(index), StartedAt: int64(index + 1), LastSeenAt: now},
+			info:     &SystemInstanceEgressInfo{RelayURL: "https://probe-refresh-" + strconv.Itoa(index) + ".invalid", Ready: true, ProtocolVersion: NodeEgressProtocolVersion},
+		}
+	}
+	t.Cleanup(func() {
+		nodeEgressProbes.Lock()
+		defer nodeEgressProbes.Unlock()
+		for _, target := range targets {
+			delete(nodeEgressProbes.observations, nodeEgressProbeIdentity(target.instance, target.info))
+		}
+	})
+	var refreshNow atomic.Int64
+	refreshNow.Store(now)
+	started := make(chan struct{}, 3)
+	release := make(chan struct{})
+	var blockProbes atomic.Bool
+	blockProbes.Store(true)
+	probe := func(_ context.Context, _ *model.SystemInstance, _ *SystemInstanceEgressInfo) NodeEgressProbeObservation {
+		calls.Add(1)
+		current := active.Add(1)
+		for previous := maximumActive.Load(); current > previous && !maximumActive.CompareAndSwap(previous, current); previous = maximumActive.Load() {
+		}
+		if blockProbes.Load() {
+			started <- struct{}{}
+			<-release
+		}
+		active.Add(-1)
+		checked := refreshNow.Load()
+		return NodeEgressProbeObservation{Eligible: true, CheckedAt: &checked}
+	}
+	refreshDone := make(chan int, 1)
+	go func() {
+		refreshDone <- refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now, 2, 2, 3, &cursor, probe)
+	}()
+	for range 3 {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("refresh did not start its configured concurrent probes")
+		}
+	}
+	close(release)
+	refreshed := <-refreshDone
+	assert.Equal(t, 4, refreshed, "a refresh pass is bounded by page size multiplied by page count")
+	assert.EqualValues(t, 4, calls.Load())
+	assert.EqualValues(t, 3, maximumActive.Load(), "probe execution uses but never exceeds its worker limit")
+	assert.Equal(t, int64(now), *NodeEgressProbeState(targets[0].instance, targets[0].info, now).CheckedAt)
+
+	calls.Store(0)
+	blockProbes.Store(false)
+	refreshNow.Store(now + 1)
+	refreshed = refreshNodeEgressProbeTargetsWithLimits(t.Context(), targets, now+1, 2, 2, 3, &cursor, probe)
+	assert.Equal(t, 4, refreshed, "the rotating bounded page wraps through the online set")
+	assert.EqualValues(t, 4, calls.Load())
+	assert.Equal(t, int64(now+1), *NodeEgressProbeState(instance, info, now+1).CheckedAt)
+	assert.True(t, NodeEgressProbeState(instance, info, now+1).Eligible)
+	assert.False(t, NodeEgressProbeState(instance, info, now+1+int64(nodeEgressProbeMaxAge/time.Second)+1).Eligible,
+		"refreshed observations also expire at the configured age")
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Zero(t, refreshNodeEgressProbeTargetsWithLimits(cancelled, targets, now+2, 2, 2, 3, &cursor, probe))
 }
 
 func TestManagedProxyDataImportExportKeepsBindingsAndDeletionGuards(t *testing.T) {

@@ -99,13 +99,17 @@ const MemoizedDataTableRow = React.memo(DataTableRowInner, (prev, next) => {
   // Column cell renderers (and getColumnClassName) can close over external
   // state while the row stays stable, so column definitions and the class
   // resolver are part of the render identity and must be compared too.
+  // Passed-through row props (for example callers' aria-label, tabIndex or
+  // data attributes) are compared by value so a row that switches identity
+  // still re-renders.
   return (
     prev.row === next.row &&
     prev.className === next.className &&
     prev.isSelected === next.isSelected &&
     prev.visibleColumnIds === next.visibleColumnIds &&
     prev.getColumnClassName === next.getColumnClassName &&
-    prev.cellRenderColumns === next.cellRenderColumns
+    prev.cellRenderColumns === next.cellRenderColumns &&
+    rowPropsEqual(prev, next)
   )
 }) as typeof DataTableRowInner
 
@@ -122,6 +126,35 @@ export function DataTableRow<TData>(props: DataTableRowProps<TData>) {
       visibleColumnIds={visibleColumnIds}
     />
   )
+}
+
+const ROW_INTERNAL_KEYS = new Set([
+  'row',
+  'className',
+  'isSelected',
+  'visibleColumnIds',
+  'getColumnClassName',
+  'cellRenderColumns',
+])
+
+function rowPropsEqual<TData>(
+  prev: DataTableRowInnerProps<TData>,
+  next: DataTableRowInnerProps<TData>
+) {
+  const prevRecord = prev as Record<string, unknown>
+  const nextRecord = next as Record<string, unknown>
+  const prevKeys = Object.keys(prevRecord).filter(
+    (key) => !ROW_INTERNAL_KEYS.has(key)
+  )
+  const nextKeys = Object.keys(nextRecord).filter(
+    (key) => !ROW_INTERNAL_KEYS.has(key)
+  )
+  if (prevKeys.length !== nextKeys.length) return false
+  for (const key of prevKeys) {
+    if (!Object.hasOwn(nextRecord, key)) return false
+    if (prevRecord[key] !== nextRecord[key]) return false
+  }
+  return true
 }
 
 function renderCellContent<TData>(cell: Cell<TData, unknown>) {

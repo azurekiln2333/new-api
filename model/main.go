@@ -506,10 +506,14 @@ func migrateDB() error {
 		&Proxy{},
 		&ProxyNode{},
 		&ProxySubscription{},
+		&EgressEndpoint{},
+		&EgressGroup{},
+		&EgressGroupMember{},
 		&ChannelAffinityBinding{},
 		&Account{},
 		&AccountCNB{},
 		&AccountProxyEscrow{},
+		&CPAAccountMetadata{},
 		&CPASource{},
 		&ChannelCapacityPolicy{},
 		&ChannelCapacityParticipant{},
@@ -523,6 +527,7 @@ func migrateDB() error {
 		&OpsBackup{},
 		&OpsBackupSafetySnapshot{},
 		&AsyncReviewFinding{},
+		&ChannelModelFingerprint{},
 	)
 	if err != nil {
 		return err

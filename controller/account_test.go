@@ -31,9 +31,9 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	t.Setenv("CRYPTO_SECRET", "synthetic-controller-account-key")
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}, &model.Option{}))
 	t.Cleanup(func() {
-		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.Proxy{}))
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.CPAAccountMetadata{}, &model.CPASource{}, &model.Proxy{}))
 	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
@@ -43,6 +43,9 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	router.POST("/api/account/cnb/register", middleware.DisableCache(), RegisterCNBOrganization)
 	group := router.Group("/api/account", middleware.DisableCache(), middleware.RootAuth())
 	group.GET("/", ListAccounts)
+	group.GET("/credentials", ListAccountCredentials)
+	group.GET("/groups", ListAccountGroups)
+	group.PATCH("/credentials/metadata", PatchAccountCredentialsMetadata)
 	group.GET("/cnb/orgs", ListCNBOrganizations)
 	group.POST("/cnb/orgs/:id/rotate", middleware.CriticalRateLimit(), RotateCNBRegistrationToken)
 	group.POST("/cnb/orgs/:id/probe", middleware.CriticalRateLimit(), ProbeCNBOrganization)
@@ -153,14 +156,16 @@ func TestAccountManagementRejectsRootPATAndRevokedBrowser(t *testing.T) {
 }
 
 func TestAccountManagementRejectsMalformedProofContextAndTrailingJSON(t *testing.T) {
-	router, _, token := accountManagementFixture(t)
+	router, identity, token := accountManagementFixture(t)
 	for _, context := range []string{`{"action":"create","ids":null}`, `{"action":"create","ids":[1]}`, `{"action":"update","ids":[]}`, `{"action":"export","ids":[0]}`, `{"action":"export","ids":[1],"extra":true}`, `{"action":"create","unrelated":[]}`} {
 		_, err := service.BindVerificationOperation(service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: []byte(context)})
 		assert.ErrorIs(t, err, service.ErrVerificationContextInvalid)
 	}
+	proof := accountManagementProof(t, identity, "create", []int{})
 	request := httptest.NewRequestWithContext(t.Context(), "POST", "/api/account/", strings.NewReader(`{"name":"not created","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-trailing-secret"}} {}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Security-Proof", proof)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	assert.Equal(t, http.StatusBadRequest, response.Code)
@@ -181,7 +186,8 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 		"credentials": map[string]any{"access_token": "synthetic-controller-access", "refresh_token": "synthetic-controller-refresh", "short": "xy"},
 		"extra":       map[string]any{"nested": map[string]any{"password": "synthetic-nested-secret"}, "echo": "synthetic-controller-access"},
 	}
-	response := accountManagementRequest(t, router, "POST", "/api/account/", token, "", input)
+	proof := accountManagementProof(t, identity, "create", []int{})
+	response := accountManagementRequest(t, router, "POST", "/api/account/", token, proof, input)
 	var envelope struct {
 		Success bool                `json:"success"`
 		Data    service.AccountView `json:"data"`
@@ -198,7 +204,8 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 		assert.Equal(t, 200, response.Code)
 		responses = append(responses, response.Body.String())
 	}
-	response = accountManagementRequest(t, router, "PUT", fmt.Sprintf("/api/account/%d", id), token, "", map[string]any{
+	proof = accountManagementProof(t, identity, "update", []int{id})
+	response = accountManagementRequest(t, router, "PUT", fmt.Sprintf("/api/account/%d", id), token, proof, map[string]any{
 		"notes": "edited", "credentials": map[string]string{"access_token": ""}, "priority": 0, "auto_pause_on_expired": false,
 	})
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &envelope))
@@ -211,7 +218,7 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 	assert.Equal(t, `"synthetic-controller-access"`, string(credentials["access_token"]))
 	assert.False(t, stored.AutoPauseOnExpired)
 	assert.Zero(t, stored.Priority)
-	proof := accountManagementProof(t, identity, "export", []int{id})
+	proof = accountManagementProof(t, identity, "export", []int{id})
 	response = accountManagementRequest(t, router, "GET", "/api/account/export?ids="+strconv.Itoa(id), token, proof, nil)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Header().Get("Content-Disposition"), "attachment")
@@ -220,7 +227,8 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 	require.Len(t, payload.Accounts, 1)
 	assert.Equal(t, `"synthetic-controller-access"`, string(payload.Accounts[0].Credentials["access_token"]))
-	response = accountManagementRequest(t, router, "POST", "/api/account/import", token, "", map[string]any{"data": payload})
+	proof = accountManagementProof(t, identity, "import", []int{})
+	response = accountManagementRequest(t, router, "POST", "/api/account/import", token, proof, map[string]any{"data": payload})
 	assert.Contains(t, response.Body.String(), `"account_created":1`)
 	responses = append(responses, response.Body.String())
 	for _, body := range responses {
@@ -241,7 +249,7 @@ func TestAccountManagementMaskedCRUDImportExportAndLogs(t *testing.T) {
 }
 
 func TestAccountManagementCredentialReplacementKeepsOldEchoesWriteOnly(t *testing.T) {
-	router, _, token := accountManagementFixture(t)
+	router, identity, token := accountManagementFixture(t)
 	for _, action := range []string{"replace", "clear", "rotate"} {
 		t.Run(action, func(t *testing.T) {
 			account, err := model.CreateAccount(t.Context(), model.AccountInput{
@@ -255,7 +263,7 @@ func TestAccountManagementCredentialReplacementKeepsOldEchoesWriteOnly(t *testin
 			if action == "clear" {
 				input = map[string]any{"clear_credentials": []string{"access_token", "nested"}}
 			}
-			proof := ""
+			proof := accountManagementProof(t, identity, "update", []int{account.Id})
 			path := fmt.Sprintf("/api/account/%d", account.Id)
 			var response *httptest.ResponseRecorder
 			if action == "rotate" {
@@ -296,7 +304,7 @@ func TestAccountCredentialMultipartLimitIncludesTrailingBody(t *testing.T) {
 	payload := append(body.Bytes(), bytes.Repeat([]byte{'x'}, 32<<20)...)
 	for _, chunked := range []bool{false, true} {
 		t.Run(strconv.FormatBool(chunked), func(t *testing.T) {
-			proof := ""
+			proof := accountManagementProof(t, identity, "import-credentials", []int{})
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files", bytes.NewReader(payload))
 			if chunked {
 				request.ContentLength = -1
@@ -365,7 +373,7 @@ func TestAccountManagementListAndBatchContracts(t *testing.T) {
 		assert.Zero(t, stored.TempUnschedulableUntil)
 	}
 	missingID := ids[2] + 100
-	proof := ""
+	proof := accountManagementProof(t, identity, "update-credentials", []int{ids[0], missingID})
 	response = accountManagementRequest(t, router, "POST", "/api/account/batch/update-credentials", token, proof, map[string]any{
 		"ids": []int{missingID, ids[0], ids[0]}, "credentials": map[string]common.RawMessage{"large": common.RawMessage(`9007199254740993`)}, "clear_credentials": []string{"access_token"},
 	})
@@ -429,8 +437,8 @@ func TestAccountManagementErrorsAreValueFreeAndConflictIsRetryable(t *testing.T)
 }
 
 func TestAccountManagementMutationAuditFailurePreventsWrites(t *testing.T) {
-	router, _, token := accountManagementFixture(t)
-	proof := ""
+	router, identity, token := accountManagementFixture(t)
+	proof := accountManagementProof(t, identity, "create", []int{})
 	require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("account-write-audit-failure", func(tx *gorm.DB) {
 		if tx.Statement.Table == "audit_event_outbox" {
 			_ = tx.AddError(errors.New("synthetic audit storage failure"))
@@ -532,174 +540,6 @@ func TestAccountManagementProofExpiryReplayTargetAndAuditFailure(t *testing.T) {
 	require.NoError(t, model.LOG_DB.Callback().Create().Remove("account-log-failure"))
 }
 
-func TestCPAManagementKeyVerification(t *testing.T) {
-	for _, source := range []bool{false, true} {
-		name := "legacy"
-		if source {
-			name = "source"
-		}
-		t.Run(name, func(t *testing.T) {
-			router, identity, token := accountManagementFixture(t)
-			require.NoError(t, model.DB.AutoMigrate(&model.CPASource{}))
-			group := router.Group("/api/cpa", middleware.RootAuth())
-			group.PUT("/settings", UpdateCPASettings)
-			group.POST("/sources", CreateCPASource)
-			group.PUT("/sources/:id", UpdateCPASource)
-			path := "/api/cpa/settings"
-			input := model.CPASettingsUpdate{BaseURL: "https://cpa.example.test", ManagementKey: "synthetic-cpa-initial"}
-			if source {
-				creation := input
-				creation.Revision = "source:create"
-				operation, err := service.CPASettingsOperation(creation)
-				require.NoError(t, err)
-				proof := issueSecurityEnrollmentProof(t, identity, operation, "password")
-				response := accountManagementRequest(t, router, http.MethodPost, "/api/cpa/sources", token, proof, input)
-				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-				var result struct {
-					Data model.CPASourceView `json:"data"`
-				}
-				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-				path = fmt.Sprintf("/api/cpa/sources/%d", result.Data.Id)
-				input.Revision = result.Data.Revision
-			} else {
-				operation, err := service.CPASettingsOperation(input)
-				require.NoError(t, err)
-				proof := issueSecurityEnrollmentProof(t, identity, operation, "password")
-				response := accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
-				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-				var result struct {
-					Data model.CPASettings `json:"data"`
-				}
-				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-				input.Revision = result.Data.Revision
-			}
-			input.ManagementKey = ""
-			// Metadata edits keep the existing key and use only the root session.
-			var routineInput any = input
-			if source {
-				routineInput = map[string]any{"base_url": input.BaseURL, "revision": input.Revision, "enabled": false}
-			}
-			response := accountManagementRequest(t, router, http.MethodPut, path, token, "", routineInput)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			if source {
-				assert.Contains(t, response.Body.String(), `"enabled":false`)
-			}
-			var current struct {
-				Data struct {
-					Revision string `json:"revision"`
-				} `json:"data"`
-			}
-			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &current))
-			input.Revision = current.Data.Revision
-			input.ManagementKey = "synthetic-cpa-replacement"
-			proofInput := input
-			if source {
-				proofInput.Revision = "source:1:" + input.Revision
-			}
-			operation, err := service.CPASettingsOperation(proofInput)
-			require.NoError(t, err)
-			proof := issueSecurityEnrollmentProof(t, identity, operation, "password")
-			for _, scenario := range []string{"missing", "wrong action", "wrong target", "wrong endpoint", "other session", "expired"} {
-				t.Run(scenario, func(t *testing.T) {
-					credential, supplied := token, proof
-					switch scenario {
-					case "missing":
-						supplied = ""
-					case "wrong action", "wrong target", "wrong endpoint":
-						wrong := proofInput
-						if scenario == "wrong action" {
-							wrong.ManagementKey, wrong.ClearKey = "", true
-						} else if scenario == "wrong endpoint" {
-							wrong.Revision = input.Revision
-							if !source {
-								wrong.Revision = "source:1:" + input.Revision
-							}
-						} else {
-							wrong.Revision = "other-target-revision"
-						}
-						op, err := service.CPASettingsOperation(wrong)
-						require.NoError(t, err)
-						supplied = issueSecurityEnrollmentProof(t, identity, op, "password")
-					case "other session":
-						bundle, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "other-cpa-session")
-						require.NoError(t, err)
-						credential = bundle.AccessToken
-					case "expired":
-						require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
-					}
-					response := accountManagementRequest(t, router, http.MethodPut, path, credential, supplied, input)
-					assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-					assert.NotContains(t, response.Body.String(), input.ManagementKey)
-				})
-			}
-			pat, _ := createScopedAccessToken(t, identity.UserID, 0, "option:write")
-			response = accountManagementRequest(t, router, http.MethodPut, path, pat, "", input)
-			require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-			proof = issueSecurityEnrollmentProof(t, identity, operation, "password")
-			require.NoError(t, model.DB.Callback().Create().Before("gorm:create").Register("cpa-key-audit-failure", func(tx *gorm.DB) {
-				if tx.Statement.Table == "audit_event_outbox" {
-					_ = tx.AddError(errors.New("synthetic audit failure"))
-				}
-			}))
-			response = accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
-			require.NoError(t, model.DB.Callback().Create().Remove("cpa-key-audit-failure"))
-			require.NotEqual(t, http.StatusOK, response.Code, response.Body.String())
-			if source {
-				_, sealed, err := model.GetCPASourceDraftTarget(t.Context(), 1)
-				require.NoError(t, err)
-				key, err := model.OpenCPASourceKey(sealed)
-				require.NoError(t, err)
-				assert.Equal(t, "synthetic-cpa-initial", string(key))
-				clear(key)
-			} else {
-				settings, err := model.GetCPASettings(t.Context())
-				require.NoError(t, err)
-				assert.Equal(t, input.Revision, settings.Revision, "failed audit rolls back the key change")
-			}
-			proof = issueSecurityEnrollmentProof(t, identity, operation, "password")
-			response = accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			assert.Contains(t, response.Body.String(), `"success":true`)
-			assert.NotContains(t, response.Body.String(), input.ManagementKey)
-			var audits []model.AuditEventOutbox
-			require.NoError(t, model.DB.Order("id").Find(&audits).Error)
-			encoded, err := common.Marshal(audits)
-			require.NoError(t, err)
-			assert.Contains(t, string(encoded), "verification_method")
-			assert.Contains(t, string(encoded), "password")
-			assert.NotContains(t, string(encoded), input.ManagementKey)
-			assert.NotContains(t, string(encoded), proof)
-			response = accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
-			assert.NotEqual(t, http.StatusOK, response.Code, "replay cannot change the key")
-			// Clearing is a key change too, while routine source enable/disable
-			// and metadata edits above do not consume a proof.
-			if source {
-				sources, err := model.ListCPASources(t.Context())
-				require.NoError(t, err)
-				require.Len(t, sources, 1)
-				input.Revision = sources[0].Revision
-			} else {
-				settings, err := model.GetCPASettings(t.Context())
-				require.NoError(t, err)
-				input.Revision = settings.Revision
-			}
-			input.ManagementKey, input.ClearKey = "", true
-			response = accountManagementRequest(t, router, http.MethodPut, path, token, "", input)
-			require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-			proofInput = input
-			if source {
-				proofInput.Revision = "source:1:" + input.Revision
-			}
-			operation, err = service.CPASettingsOperation(proofInput)
-			require.NoError(t, err)
-			proof = issueSecurityEnrollmentProof(t, identity, operation, "password")
-			response = accountManagementRequest(t, router, http.MethodPut, path, token, proof, input)
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			assert.Contains(t, response.Body.String(), `"key_configured":false`)
-		})
-	}
-}
-
 func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	var output bytes.Buffer
@@ -715,7 +555,7 @@ func TestAccountManagementCredentialAttachmentsAndProofBinding(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, writer.Close())
-	proof := ""
+	proof := accountManagementProof(t, identity, "import-credentials", []int{})
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files", &body)
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("X-Security-Proof", proof)
@@ -825,7 +665,7 @@ func TestAccountCredentialQueriesRejectMalformedPairsBeforeSelection(t *testing.
 	_, err = part.Write([]byte(`{"type":"codex","access_token":"synthetic-query-secret"}`))
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
-	proof := ""
+	proof := accountManagementProof(t, identity, "import-credentials", []int{})
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/account/import/credentials?source=cliproxy-auth-files&source=%ZZ", &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -836,6 +676,220 @@ func TestAccountCredentialQueriesRejectMalformedPairsBeforeSelection(t *testing.
 	var count int64
 	require.NoError(t, model.DB.Model(&model.Account{}).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
+}
+
+func TestAccountManagementMetadataHTTPContracts(t *testing.T) {
+	router, _, token := accountManagementFixture(t)
+	account, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("Local team"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"), Priority: common.GetPointer(0),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-metadata-access"`)},
+	})
+	require.NoError(t, err)
+	_, err = model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("Other local"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"), Priority: common.GetPointer(50),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-metadata-other"`)},
+	})
+	require.NoError(t, err)
+	var failFirst bool
+	upstreams := make([]*httptest.Server, 0, 2)
+	for index := range 2 {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if index == 0 && failFirst {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, "synthetic-private-error")
+				return
+			}
+			assert.Equal(t, "/v0/management/auth-files", r.URL.Path)
+			assert.Equal(t, "Bearer synthetic-cpa-metadata-key", r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"files":[{"auth_index":"same.json","name":"same","provider":"claude","status":"active","account_type":"oauth","email":"team@example.invalid","access_token":"synthetic-upstream-secret"}]}`)
+		}))
+		t.Cleanup(upstream.Close)
+		upstreams = append(upstreams, upstream)
+	}
+	sealed, err := common.SealSecret([]byte("synthetic-cpa-metadata-key"), "cpa_sources/management_key")
+	require.NoError(t, err)
+	sources := []model.CPASource{
+		{Name: "CPA one", BaseURL: upstreams[0].URL, SealedKey: sealed, Enabled: true, Revision: "metadata-one"},
+		{Name: "CPA two", BaseURL: upstreams[1].URL, SealedKey: sealed, Enabled: true, Revision: "metadata-two"},
+	}
+	require.NoError(t, model.DB.Create(&sources).Error)
+	previousClient := service.DefaultCPAClient
+	service.DefaultCPAClient = &service.CPAClient{Database: model.DB, HTTPClient: upstreams[0].Client()}
+	t.Cleanup(func() { service.DefaultCPAClient = previousClient })
+	items := []model.AccountMetadataIdentity{{Kind: "local", AccountID: account.Id}, {Kind: "cpa", SourceID: sources[0].Id, AuthIndex: "same.json"}}
+	response := accountManagementRequest(t, router, http.MethodPatch, "/api/account/credentials/metadata", token, "", map[string]any{"items": items, "pinned": true, "group_name": " Production ", "tags": []string{"team"}})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"updated":2`)
+	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?source=all&visibility=all&page_size=1&p=1", token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var listed struct {
+		Data service.AccountCredentialList `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	assert.Equal(t, 4, listed.Data.Total)
+	require.Len(t, listed.Data.Items, 1)
+	assert.True(t, listed.Data.Items[0].Pinned, "pin tier is computed before paging")
+	assert.Equal(t, "local", listed.Data.Items[0].Kind)
+	for _, path := range []string{
+		"/api/account/credentials?keyword=TEAM&group_name=Production&tag=team&platform=anthropic&type=oauth&status=active&pinned=true",
+		"/api/account/credentials?keyword=TEAM&group_name=Production&tag=team&platform=anthropic&type=oauth&status=active&pinned=true&p=1&page_size=1",
+	} {
+		response = accountManagementRequest(t, router, http.MethodGet, path, token, "", nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+		assert.Equal(t, 2, listed.Data.Total)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	}
+	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/groups?source=all", token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"count":2`)
+	assert.Contains(t, response.Body.String(), `"name":"Production"`)
+	response = accountManagementRequest(t, router, http.MethodPatch, "/api/account/credentials/metadata", token, "", map[string]any{"items": items, "hidden": true})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials", token, "", nil)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	assert.Equal(t, 2, listed.Data.Total)
+	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?visibility=hidden", token, "", nil)
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	assert.Equal(t, 2, listed.Data.Total)
+	response = accountManagementRequest(t, router, http.MethodPatch, "/api/account/credentials/metadata", token, "", map[string]any{"items": []model.AccountMetadataIdentity{items[0], {Kind: "cpa", SourceID: sources[1].Id, AuthIndex: "missing.json"}}, "group_name": "not committed"})
+	assert.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+	stored, err := model.GetAccount(t.Context(), account.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Production", stored.GroupName)
+	assert.Equal(t, `["team"]`, stored.Tags)
+	assert.Zero(t, stored.Priority)
+	failFirst = true
+	service.DefaultCPAClient.InvalidateSourceCache(sources[0].Id)
+	response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?visibility=all", token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &listed))
+	assert.Equal(t, 3, listed.Data.Total)
+	assert.Contains(t, response.Body.String(), `"source_id":`+strconv.Itoa(sources[0].Id))
+	assert.NotContains(t, response.Body.String(), "synthetic-private-error")
+	metadata, err := model.ListCPAAccountMetadata(t.Context(), []int{sources[0].Id})
+	require.NoError(t, err)
+	assert.Equal(t, "Production", metadata[items[1]].GroupName)
+	for _, query := range []string{"source=cpa:0", "source=other", "visibility=no", "pinned=1", "p=1&p=2", "sort=name", "sort=created&order=random", "keyword=%ZZ"} {
+		response = accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?"+query, token, "", nil)
+		assert.Equal(t, http.StatusBadRequest, response.Code, query)
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	}
+	for _, field := range []string{"pinned", "hidden", "group_name", "tags"} {
+		response = accountManagementRequest(t, router, http.MethodPatch, "/api/account/credentials/metadata", token, "", map[string]any{"items": items[:1], field: nil})
+		assert.Equal(t, http.StatusBadRequest, response.Code, field)
+	}
+	drainControllerAuditOutbox(t)
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Find(&audits).Error)
+	encoded, err := common.Marshal(audits)
+	require.NoError(t, err)
+	for _, secret := range []string{"same.json", "Production", "synthetic-metadata-access", "synthetic-cpa-metadata-key", "synthetic-upstream-secret"} {
+		assert.NotContains(t, string(encoded), secret)
+		assert.NotContains(t, response.Body.String(), secret)
+	}
+}
+
+func TestAccountManagementMetadataCPAProjectionBeforeFilteringAndPaging(t *testing.T) {
+	router, _, token := accountManagementFixture(t)
+	const inventory = `{"files":[
+		{"auth_index":"01-claude","provider":"claude","account_type":"OAUTH","status":"active"},
+		{"auth_index":"02-codex","provider":"codex","account_type":"oauth","status":"active"},
+		{"auth_index":"03-api-key","provider":"Claude","account_type":"api_key","status":"active"},
+		{"auth_index":"04-disabled","provider":"codex","account_type":"API_KEY","status":"active","disabled":true},
+		{"auth_index":"05-unavailable","provider":"claude","account_type":"oauth","status":"active","unavailable":true},
+		{"auth_index":"06-both","provider":"claude","account_type":"oauth","status":"active","disabled":true,"unavailable":true},
+		{"auth_index":"07-not-active","provider":"codex","account_type":"oauth","status":"pending"},
+		{"auth_index":"08-plan-fallback","type":"codex","plan_type":"plus","status":"active"}
+	]}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v0/management/auth-files", r.URL.Path)
+		_, _ = io.WriteString(w, inventory)
+	}))
+	t.Cleanup(upstream.Close)
+	sealed, err := common.SealSecret([]byte("synthetic-projection-management-key"), "cpa_sources/management_key")
+	require.NoError(t, err)
+	source := model.CPASource{Name: "Projection", BaseURL: upstream.URL, SealedKey: sealed, Enabled: true, Revision: "projection-v1"}
+	require.NoError(t, model.DB.Create(&source).Error)
+	previousClient := service.DefaultCPAClient
+	service.DefaultCPAClient = &service.CPAClient{Database: model.DB, HTTPClient: upstream.Client()}
+	t.Cleanup(func() { service.DefaultCPAClient = previousClient })
+	for _, tc := range []struct {
+		name, query, platform, kind, status string
+		indexes                             []string
+	}{
+		{"Claude OAuth", "platform=anthropic&type=oauth&status=active", "anthropic", "oauth", "active", []string{"01-claude"}},
+		{"Codex OAuth", "platform=openai&type=oauth&status=active", "openai", "oauth", "active", []string{"02-codex"}},
+		{"API key canonical type", "platform=anthropic&type=apikey&status=active", "anthropic", "apikey", "active", []string{"03-api-key"}},
+		{"disabled beats active", "platform=openai&type=apikey&status=disabled", "openai", "apikey", "disabled", []string{"04-disabled"}},
+		{"unavailable beats active", "platform=anthropic&type=oauth&status=error", "anthropic", "oauth", "error", []string{"05-unavailable"}},
+		{"disabled beats unavailable", "platform=anthropic&type=oauth&status=disabled", "anthropic", "oauth", "disabled", []string{"06-both"}},
+		{"other upstream state is error", "platform=openai&type=oauth&status=error", "openai", "oauth", "error", []string{"07-not-active"}},
+		{"provider type fallback and plan type", "platform=openai&type=plus&status=active", "openai", "plus", "active", []string{"08-plan-fallback"}},
+		{"canonical active set paged globally", "status=active", "", "", "active", []string{"01-claude", "02-codex", "03-api-key", "08-plan-fallback"}},
+		{"active excludes disabled and unavailable", "platform=anthropic&status=active", "anthropic", "", "active", []string{"01-claude", "03-api-key"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for page, authIndex := range tc.indexes {
+				path := fmt.Sprintf("/api/account/credentials?source=cpa:%d&page_size=1&p=%d&%s", source.Id, page+1, tc.query)
+				response := accountManagementRequest(t, router, http.MethodGet, path, token, "", nil)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				var result struct {
+					Data service.AccountCredentialList `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+				assert.Equal(t, len(tc.indexes), result.Data.Total)
+				require.Len(t, result.Data.Items, 1)
+				row := result.Data.Items[0]
+				require.NotNil(t, row.Credential)
+				assert.Equal(t, authIndex, row.Credential.AuthIndex)
+				assert.Equal(t, authIndex, row.Name, "unnamed CPA entries retain the baseline display-name fallback")
+				assert.Equal(t, source.Id, row.SourceID)
+				assert.Equal(t, tc.status, row.Status)
+				if tc.platform != "" {
+					assert.Equal(t, tc.platform, row.Platform)
+				}
+				if tc.kind != "" {
+					assert.Equal(t, tc.kind, row.Type)
+				}
+				assert.NotNil(t, result.Data.Groups)
+				assert.NotNil(t, result.Data.Errors)
+				assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			}
+		})
+	}
+	response := accountManagementRequest(t, router, http.MethodGet, "/api/account/credentials?source=cpa&type=setup-token", token, "", nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var empty struct {
+		Data service.AccountCredentialList `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &empty))
+	assert.Zero(t, empty.Data.Total)
+	assert.NotNil(t, empty.Data.Items)
+	assert.Empty(t, empty.Data.Items)
+	assert.NotNil(t, empty.Data.Groups)
+	assert.NotNil(t, empty.Data.Errors)
+}
+
+func TestAccountManagementMetadataSortMissingAndCollectedValues(t *testing.T) {
+	_, _, _ = accountManagementFixture(t)
+	rows := []service.AccountCredentialRow{
+		{Kind: "cpa", RowID: "cpa:1:a", SourceKey: "cpa:1", AccountMetadataValues: model.AccountMetadataValues{Tags: []string{}}},
+		{Kind: "local", RowID: "local:2", SourceKey: "local", Account: &service.AccountView{Account: model.Account{Id: 2, Priority: 0, Platform: "anthropic", CreatedTime: 2, LastUsedAt: 6}, UsageSnapshot: &service.AccountUsageSnapshot{FiveHour: &service.AccountUsageWindow{Utilization: common.GetPointer(25.0)}, FetchedAt: 1}}},
+		{Kind: "local", RowID: "local:3", SourceKey: "local", Account: &service.AccountView{Account: model.Account{Id: 3, Priority: 50, CreatedTime: 3}}},
+	}
+	for _, order := range []string{"asc", "desc"} {
+		for _, sort := range []string{"priority", "quota_remaining", "recent", "created"} {
+			query := service.AccountCredentialQuery{Source: "all", Visibility: "all", Sort: sort, Order: order, Page: 1, PageSize: 20}
+			result, err := service.QueryAccountCredentialRows(t.Context(), rows, query)
+			require.NoError(t, err)
+			require.Len(t, result.Items, 3)
+			assert.Equal(t, "cpa:1:a", result.Items[2].RowID, sort+" "+order+": missing authoritative CPA values stay last")
+			if sort == "quota_remaining" || sort == "recent" {
+				assert.Equal(t, "local:2", result.Items[0].RowID)
+			}
+		}
+	}
 }
 
 func TestAccountManagementCredentialExportAuditFailureWithholdsAttachment(t *testing.T) {

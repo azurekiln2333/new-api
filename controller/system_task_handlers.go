@@ -25,6 +25,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(usageProjectionRecoveryHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(channelFingerprintHandler{})
 	service.RegisterSystemTaskHandler(channelCheckinHandler{})
 	service.RegisterSystemTaskHandler(channelCheckinWakeHandler{})
 	service.RegisterChannelCheckinExecutor(service.NewChannelCheckinSiteAdapter())
