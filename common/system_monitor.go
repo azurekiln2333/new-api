@@ -180,6 +180,15 @@ func GetSystemStatus() SystemStatus {
 	return latestSystemStatus.Load().(SystemStatus)
 }
 
+// SetSystemStatusForTest publishes one status for tests and returns a restore
+// function. The monitor goroutine writes the same atomic value, so tests that
+// need a deterministic gate reading must not run alongside it.
+func SetSystemStatusForTest(status SystemStatus) func() {
+	previous := GetSystemStatus()
+	latestSystemStatus.Store(status)
+	return func() { latestSystemStatus.Store(previous) }
+}
+
 // CheckSystemOverload 返回哨兵应据以熔断的过载项。监控关闭、采样缺失或已超过
 // systemStatusMaxAge 时返回 nil。过载标记来自连续采样，阈值按当前配置复核，
 // 运行时关闭或调高阈值后立即放行，不必等待下一次采样。

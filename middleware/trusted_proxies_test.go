@@ -1062,6 +1062,7 @@ func TestConsoleForwarderReturns503ForMasterLocalJobs(t *testing.T) {
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/preview/preview-1", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/reply", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint", status: http.StatusServiceUnavailable},
+		{method: http.MethodPost, path: "/api/channel/42/fingerprint/recheck", status: http.StatusServiceUnavailable},
 		{method: http.MethodGet, path: "/api/channel/42/fingerprint/job-1", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/cancel", status: http.StatusServiceUnavailable},
 		{method: http.MethodPost, path: "/api/channel/42/fingerprint/job-1/retry", status: http.StatusServiceUnavailable},

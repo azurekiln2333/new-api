@@ -52,6 +52,12 @@ func TestChannelStatusRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/:id/hidden", authz.ChannelOperate, controller.UpdateChannelHidden)
 	assertChannelRoutePermission(t, http.MethodPost, "/status/batch", authz.ChannelOperate, controller.BatchUpdateChannelStatus)
 	assertChannelRoutePermission(t, http.MethodPut, "/", authz.ChannelWrite, controller.UpdateChannel)
+	// Fingerprint plaza: reading snapshots is read-only, spending a paid probe
+	// needs operate, and a routing correction needs write rights.
+	assertChannelRoutePermission(t, http.MethodGet, "/:id/fingerprint/snapshots", authz.ChannelRead, controller.GetChannelFingerprintSnapshots)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/fingerprint/recheck", authz.ChannelOperate, controller.RecheckChannelModelFingerprint)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/fingerprint/mapping/preview", authz.ChannelWrite, controller.PreviewChannelFingerprintMapping)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/fingerprint/mapping", authz.ChannelWrite, controller.ApplyChannelFingerprintMapping)
 }
 
 func TestChannelConcurrencyRequiresAuthentication(t *testing.T) {
@@ -232,6 +238,70 @@ func TestPluginLoginRoutesUseExpectedPermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/:id/plugin_login/continue", authz.ChannelSensitiveWrite, controller.ContinuePluginLogin)
 	assertChannelRoutePermission(t, http.MethodPost, "/plugin_login/callback", authz.ChannelSensitiveWrite, controller.CompletePluginLoginCallback)
 	assertChannelRoutePermission(t, http.MethodGet, "/:id/plugin_credentials", authz.ChannelRead, controller.GetPluginCredentials)
+}
+
+// TestChannelFingerprintRoutePermissions drives the production AdminAuth,
+// Casbin and scoped-PAT chain for the four fingerprint routes. A rejected call
+// must stop before any paid probe; the allowed read and the allowed mapping
+// preview prove the grant is what gates the route, not a missing table.
+func TestChannelFingerprintRoutePermissions(t *testing.T) {
+	fixture := setupAdminChannelSurfaceFixture(t)
+	require.NoError(t, fixture.database.AutoMigrate(&model.ChannelModelFingerprint{}))
+	base := "/api/channel/" + strconv.Itoa(fixture.channelId) + "/fingerprint"
+	readPAT := createAdminSurfacePAT(t, fixture.adminId, authz.ChannelRead)
+	operatePAT := createAdminSurfacePAT(t, fixture.adminId, authz.ChannelOperate)
+	writePAT := createAdminSurfacePAT(t, fixture.adminId, authz.ChannelWrite)
+
+	// A read-only grant reaches the snapshot listing but never starts work. The
+	// admin baseline already allows operate and write, so they must be denied
+	// explicitly; a matching entry would be omitted as "no override".
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionRead: true, authz.ActionOperate: false, authz.ActionWrite: false},
+	}))
+	snapshots := fixture.request(http.MethodGet, base+"/snapshots", fixture.adminSession, "")
+	require.Equal(t, http.StatusOK, snapshots.Code, snapshots.Body.String())
+	assert.Contains(t, snapshots.Body.String(), `"items":[]`)
+	assert.Equal(t, "no-store", snapshots.Header().Get("Cache-Control"))
+	for _, test := range []struct{ name, method, path, credential string }{
+		{name: "anonymous snapshot read", method: http.MethodGet, path: base + "/snapshots"},
+		{name: "read PAT recheck", method: http.MethodPost, path: base + "/recheck", credential: readPAT},
+		{name: "read session recheck", method: http.MethodPost, path: base + "/recheck", credential: fixture.adminSession},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := fixture.request(test.method, test.path, test.credential, `{"model":"fixture-model"}`)
+			if test.credential == "" {
+				assert.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
+				return
+			}
+			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		})
+	}
+
+	// Operate can spend a probe but cannot rewrite routing, and an ordinary user
+	// never passes AdminAuth regardless of its grants.
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionRead: true, authz.ActionOperate: true, authz.ActionWrite: false},
+	}))
+	for _, test := range []struct{ name, path, credential, body string }{
+		{name: "operate session mapping preview", path: base + "/mapping/preview", credential: fixture.adminSession, body: `{"model":"fixture-model"}`},
+		{name: "operate PAT mapping apply", path: base + "/mapping", credential: operatePAT, body: `{"model":"fixture-model","revision":"stale"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := fixture.request(http.MethodPost, test.path, test.credential, test.body)
+			assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		})
+	}
+	ordinary := fixture.request(http.MethodGet, base+"/snapshots", fixture.ordinarySession, "")
+	assert.Equal(t, http.StatusForbidden, ordinary.Code, ordinary.Body.String())
+
+	require.NoError(t, authz.SetUserPermissions(fixture.adminId, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionRead: true, authz.ActionOperate: true, authz.ActionWrite: true},
+	}))
+	// No snapshot exists yet, so the allowed write preview reports the missing
+	// measurement instead of a permission error.
+	preview := fixture.request(http.MethodPost, base+"/mapping/preview", writePAT, `{"model":"fixture-model"}`)
+	require.Equal(t, http.StatusNotFound, preview.Code, preview.Body.String())
+	assert.NotContains(t, preview.Body.String(), "ACCESS_TOKEN_SCOPE_DENIED")
 }
 
 func TestChannelStatusRoutesRegisterWithoutConflict(t *testing.T) {

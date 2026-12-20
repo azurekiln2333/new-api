@@ -20,6 +20,14 @@ For commercial licensing, please contact support@quantumnous.com
 // Pricing Types
 // ----------------------------------------------------------------------------
 
+export type ModelFingerprintItem = {
+  model_name: string
+  match_percent: number
+  min: number
+  max: number
+  sampled_at: number
+}
+
 export type PricingVendor = {
   id: number
   name: string

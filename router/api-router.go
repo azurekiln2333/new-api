@@ -66,6 +66,9 @@ func SetApiRouter(router *gin.Engine) {
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
 		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		// The per-group fingerprint indicator is part of the public model plaza, so
+		// it shares the pricing module policy and optional viewer resolution.
+		apiRouter.GET("/model-fingerprints", middleware.HeaderNavModuleAuth("pricing"), controller.GetPublicModelFingerprints)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
@@ -274,6 +277,9 @@ func SetApiRouter(router *gin.Engine) {
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/save", authz.SystemSettingWrite, controller.SaveWaffoPancake)
 			handlePermissionRoute(optionRoute, http.MethodPost, "/waffo-pancake/subscription-product", authz.SystemSettingWrite, controller.CreateWaffoPancakeSubscriptionProduct)
 			handlePermissionRoute(optionRoute, http.MethodGet, "/waffo-pancake/subscription-product-options", authz.SystemSettingRead, controller.ListWaffoPancakeSubscriptionProductOptions)
+			// Scheduled channel fingerprints are root-only and off by default.
+			handlePermissionRoute(optionRoute, http.MethodGet, "/channel_fingerprints", authz.SystemSettingRead, middleware.DisableCache(), controller.GetChannelFingerprintSettings)
+			handlePermissionRoute(optionRoute, http.MethodPut, "/channel_fingerprints", authz.SystemSettingWrite, controller.UpdateChannelFingerprintSettings)
 		}
 
 		apiRouter.POST("/account/cnb/register", middleware.DisableCache(), controller.RegisterCNBOrganization)

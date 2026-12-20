@@ -28,28 +28,42 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import i18next from 'i18next'
+import { StrictMode, useState, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJSONStorage } from 'zustand/middleware'
 
+import { ResourceUsage } from '@/components/resource-usage'
 import { api, type ApiRequestConfig } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
+import { getModelFingerprints } from '../api'
 import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
-import { ModelDetailsDrawer } from '../components/model-details'
+import {
+  ModelDetailsContent,
+  ModelDetailsDrawer,
+} from '../components/model-details'
+import { ModelFingerprintIndicator } from '../components/model-fingerprint-indicator'
 import { PricingToolbar } from '../components/pricing-toolbar'
 import { useFilters } from '../hooks/use-filters'
-import type { PricingModel } from '../types'
+import {
+  useModelFingerprints,
+  type ModelFingerprintScope,
+} from '../hooks/use-model-fingerprints'
+import { Pricing } from '../index'
+import type { ModelFingerprintItem, PricingModel } from '../types'
 
 // Chart canvas rendering is outside jsdom; exercise the real details drawer.
 vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
@@ -65,6 +79,66 @@ function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
     group_ratio: { default: 1, premium: 3 },
     ...overrides,
   }
+}
+
+const fingerprintModels = [pricingModel()]
+const fingerprintGroups = {
+  default: { desc: '', ratio: 1 },
+  premium: { desc: '', ratio: 3 },
+}
+const fingerprintScope: ModelFingerprintScope = {
+  group: 'default',
+  usableGroup: fingerprintGroups,
+  models: fingerprintModels,
+}
+
+function measuredFingerprint(
+  overrides: Partial<ModelFingerprintItem> = {}
+): ModelFingerprintItem {
+  return {
+    model_name: 'example-model',
+    match_percent: 92,
+    min: 88,
+    max: 98,
+    sampled_at: Math.floor(Date.now() / 1000) - 3600,
+    ...overrides,
+  }
+}
+
+function FingerprintQueryProvider(props: { children: ReactNode }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {props.children}
+    </QueryClientProvider>
+  )
+}
+
+function setFingerprintViewer(id = 1, role = 1, sid = 'session-a') {
+  useAuthStore.setState((state) => ({
+    auth: {
+      ...state.auth,
+      bootstrapState: 'complete',
+      user: { id, role, username: `viewer-${id}` },
+      session: {
+        sid,
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: 2,
+      },
+    },
+  }))
+}
+
+function pendingFingerprintResponse() {
+  let resolve!: (value: { data: unknown }) => void
+  const promise = new Promise<{ data: unknown }>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
 }
 
 function FilteredModelCards({ models }: { models: PricingModel[] }) {
@@ -138,6 +212,8 @@ function PricingToolbarFixture() {
 let queryClient: QueryClient
 const originalStorage = useSystemConfigStore.persist.getOptions().storage
 beforeEach(() => {
+  useAuthStore.getState().auth.reset()
+  useAuthStore.getState().auth.setBootstrapState('complete')
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -161,6 +237,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   queryClient.clear()
+  useAuthStore.getState().auth.reset()
   useSystemConfigStore
     .getState()
     .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
@@ -1452,6 +1529,852 @@ describe('model cards', () => {
           'bg-muted-foreground',
           'opacity-20'
         )
+      }
+    }
+  )
+})
+
+describe('selected-group public model fingerprints', () => {
+  it('sends the exact group and optional model through the real API with cancellation', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [] } },
+    })
+    const controller = new AbortController()
+    const group = 'premium/team+exact'
+    const model = 'Provider/Model+Exact'
+    await getModelFingerprints(group, model, controller.signal)
+    expect(request).toHaveBeenCalledWith('/api/model-fingerprints', {
+      params: { group, model },
+      signal: controller.signal,
+      skipErrorHandler: true,
+    })
+    await getModelFingerprints(group, undefined, controller.signal)
+    expect(request).toHaveBeenLastCalledWith('/api/model-fingerprints', {
+      params: { group },
+      signal: controller.signal,
+      skipErrorHandler: true,
+    })
+  })
+
+  it.each(['', 'all', 'auto', 'unknown', 'Default'])(
+    'omits a request and all cached indicators for non-selectable group %j',
+    async (group) => {
+      const request = vi.spyOn(api, 'get')
+      const { result } = renderHook(
+        () => useModelFingerprints({ ...fingerprintScope, group }),
+        { wrapper: FingerprintQueryProvider }
+      )
+      expect(result.current.isEnabled).toBe(false)
+      expect(result.current.fingerprints.size).toBe(0)
+      expect(request).not.toHaveBeenCalled()
+    }
+  )
+
+  it('omits a usable group that has no billing ratio, matching server selectability', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [measuredFingerprint()] } },
+    })
+    // `/api/pricing` returns usable groups only if their ratio is known. Should a
+    // stale catalog keep both maps apart, the ratio map is the narrower one and
+    // asking for a ratio-less group would only produce an explicit 403.
+    const initialProps: ModelFingerprintScope = {
+      ...fingerprintScope,
+      groupRatio: { premium: 3 },
+    }
+    const { result, rerender } = renderHook(
+      (scope: ModelFingerprintScope) => useModelFingerprints(scope),
+      {
+        initialProps,
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    expect(result.current.isEnabled).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+    rerender({ ...fingerprintScope, groupRatio: { default: 1, premium: 3 } })
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a cached sample on an explicit 403 but keeps it across a transient 502', async () => {
+    const item = measuredFingerprint()
+    const refuse = Object.assign(
+      new Error('the selected group is unavailable'),
+      {
+        response: { status: 403 },
+      }
+    )
+    const outage = Object.assign(new Error('Bad Gateway'), {
+      response: { status: 502 },
+    })
+    const request = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [item] } },
+      })
+      .mockRejectedValueOnce(refuse)
+    const { result, unmount } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      { wrapper: FingerprintQueryProvider }
+    )
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: ['public-model-fingerprints'],
+      })
+    })
+    // An authorization answer is not a refresh failure: the aggregation is no
+    // longer this viewer's to read.
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(0))
+    expect(result.current.error).not.toBeNull()
+    expect(request).toHaveBeenCalledTimes(2)
+
+    unmount()
+    // Drop the previous observer's cache entry so the transient case starts from
+    // a clean read and proves the 502 behavior on its own.
+    queryClient.clear()
+    request.mockReset()
+    request
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [item] } },
+      })
+      .mockRejectedValueOnce(outage)
+    const transient = renderHook(() => useModelFingerprints(fingerprintScope), {
+      wrapper: FingerprintQueryProvider,
+    })
+    await waitFor(() =>
+      expect(transient.result.current.fingerprints.size).toBe(1)
+    )
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: ['public-model-fingerprints'],
+      })
+    })
+    await waitFor(() => expect(transient.result.current.error).not.toBeNull())
+    expect(transient.result.current.fingerprints.get('example-model')).toEqual(
+      item
+    )
+    transient.unmount()
+  })
+
+  it('waits for viewer bootstrap and omits a model outside the selected group', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [measuredFingerprint()] } },
+    })
+    useAuthStore.getState().auth.setBootstrapState('checking')
+    const { result, rerender } = renderHook(
+      (scope: ModelFingerprintScope) => useModelFingerprints(scope),
+      { initialProps: fingerprintScope, wrapper: FingerprintQueryProvider }
+    )
+    expect(result.current.isEnabled).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+    act(() => useAuthStore.getState().auth.setBootstrapState('complete'))
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    rerender({ ...fingerprintScope, requestedModel: 'unavailable-model' })
+    expect(result.current.fingerprints.size).toBe(0)
+    expect(result.current.isEnabled).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    rerender({
+      ...fingerprintScope,
+      models: [pricingModel({ enable_groups: ['premium'] })],
+    })
+    expect(result.current.isEnabled).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('projects only data.items and the five public fields, preserving measured zero', async () => {
+    const item = measuredFingerprint({ match_percent: 0, min: 0, max: 0 })
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        items: [measuredFingerprint({ model_name: 'top-level-decoy' })],
+        data: {
+          items: [
+            {
+              ...item,
+              channel_id: 17,
+              channel_name: 'private channel',
+              key: 'private credential',
+              model_mapping: { secret: 'target' },
+              is_routed_mismatch: true,
+            },
+            measuredFingerprint({ model_name: 'another-group-model' }),
+          ],
+        },
+      },
+    })
+    const { result } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      {
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    expect(result.current.fingerprints.get('example-model')).toEqual(item)
+    expect(request).toHaveBeenCalledWith('/api/model-fingerprints', {
+      params: { group: 'default' },
+      signal: expect.any(AbortSignal),
+      skipErrorHandler: true,
+    })
+    const stored = queryClient.getQueryCache().findAll({
+      queryKey: ['public-model-fingerprints'],
+      exact: false,
+    })[0].state.data
+    expect(stored).toEqual([item])
+    expect(JSON.stringify(stored)).not.toMatch(
+      /channel|credential|mapping|mismatch/
+    )
+  })
+
+  it.each([
+    { success: true, items: [measuredFingerprint()] },
+    { success: true, data: [measuredFingerprint()] },
+    { success: true, data: { items: null } },
+    {
+      success: false,
+      message: 'the selected group is unavailable',
+      data: { items: [measuredFingerprint()] },
+    },
+  ])(
+    'rejects an invalid envelope instead of accepting fallback data: %j',
+    async (response) => {
+      vi.spyOn(api, 'get').mockResolvedValue({ data: response })
+      const { result } = renderHook(
+        () => useModelFingerprints(fingerprintScope),
+        {
+          wrapper: FingerprintQueryProvider,
+        }
+      )
+      await waitFor(() => expect(result.current.error).not.toBeNull())
+      expect(result.current.fingerprints.size).toBe(0)
+    }
+  )
+
+  it('aborts the old group, removes its cache and ignores its late result without fallback', async () => {
+    const first = pendingFingerprintResponse()
+    const second = pendingFingerprintResponse()
+    const request = vi
+      .spyOn(api, 'get')
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+    const { result, rerender } = renderHook(
+      (scope: ModelFingerprintScope) => useModelFingerprints(scope),
+      { initialProps: fingerprintScope, wrapper: FingerprintQueryProvider }
+    )
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    const signal = request.mock.calls[0][1]?.signal
+    rerender({ ...fingerprintScope, group: 'premium' })
+    expect(signal?.aborted).toBe(true)
+    expect(result.current.fingerprints.size).toBe(0)
+    expect(
+      queryClient
+        .getQueryCache()
+        .findAll({
+          queryKey: ['public-model-fingerprints'],
+          exact: false,
+        })
+        .every((query) => query.queryKey[4] !== 'default')
+    ).toBe(true)
+    await act(async () => {
+      first.resolve({
+        data: { success: true, data: { items: [measuredFingerprint()] } },
+      })
+      await first.promise
+      second.resolve({
+        data: { success: false, message: 'the selected group is unavailable' },
+      })
+      await second.promise
+    })
+    await waitFor(() => expect(result.current.error).not.toBeNull())
+    expect(result.current.fingerprints.size).toBe(0)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.map((call) => call[1]?.params)).toEqual([
+      { group: 'default' },
+      { group: 'premium' },
+    ])
+  })
+
+  // Each viewer transition states both the replacement viewer and the cache
+  // key it must leave behind, so the expectation cannot drift from the trigger.
+  const viewerChanges = {
+    user: { viewer: [2, 1, 'session-a'], key: [2, 1, 'session-a'] },
+    role: { viewer: [1, 10, 'session-a'], key: [1, 10, 'session-a'] },
+    session: { viewer: [1, 1, 'session-b'], key: [1, 1, 'session-b'] },
+    logout: { viewer: null, key: [null, 0, null] },
+  } as const
+
+  it.each(['user', 'role', 'session', 'logout'] as const)(
+    'isolates pending results and caches after a %s change',
+    async (change) => {
+      setFingerprintViewer()
+      const first = pendingFingerprintResponse()
+      const replacement = pendingFingerprintResponse()
+      const request = vi
+        .spyOn(api, 'get')
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => replacement.promise)
+      const { result } = renderHook(
+        () => useModelFingerprints(fingerprintScope),
+        {
+          wrapper: FingerprintQueryProvider,
+        }
+      )
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+      const oldSignal = request.mock.calls[0][1]?.signal
+      act(() => {
+        const viewer = viewerChanges[change].viewer
+        if (viewer === null) {
+          useAuthStore.getState().auth.reset()
+          return
+        }
+        setFingerprintViewer(viewer[0], viewer[1], viewer[2])
+      })
+      expect(oldSignal?.aborted).toBe(true)
+      expect(result.current.fingerprints.size).toBe(0)
+      await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        first.resolve({
+          data: { success: true, data: { items: [measuredFingerprint()] } },
+        })
+        await first.promise
+      })
+      expect(result.current.fingerprints.size).toBe(0)
+      const replacementItem = measuredFingerprint({
+        match_percent: 70,
+        min: 70,
+        max: 70,
+      })
+      await act(async () => {
+        replacement.resolve({
+          data: { success: true, data: { items: [replacementItem] } },
+        })
+        await replacement.promise
+      })
+      await waitFor(() =>
+        expect(result.current.fingerprints.get('example-model')).toEqual(
+          replacementItem
+        )
+      )
+      const keys = queryClient
+        .getQueryCache()
+        .findAll({
+          queryKey: ['public-model-fingerprints'],
+          exact: false,
+        })
+        .map((query) => query.queryKey.slice(1, 4))
+      expect(keys).toEqual([viewerChanges[change].key])
+    }
+  )
+
+  it('keys reads by the exact model set and cancels a removed model before its response arrives', async () => {
+    const first = pendingFingerprintResponse()
+    const second = pendingFingerprintResponse()
+    const request = vi
+      .spyOn(api, 'get')
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+    const { result, rerender } = renderHook(
+      (scope: ModelFingerprintScope) => useModelFingerprints(scope),
+      { initialProps: fingerprintScope, wrapper: FingerprintQueryProvider }
+    )
+    const newModel = pricingModel({ model_name: 'Example-Model', id: 2 })
+    rerender({ ...fingerprintScope, models: [newModel] })
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(result.current.fingerprints.size).toBe(0)
+    await act(async () => {
+      first.resolve({
+        data: { success: true, data: { items: [measuredFingerprint()] } },
+      })
+      second.resolve({
+        data: {
+          success: true,
+          data: {
+            items: [
+              measuredFingerprint(),
+              measuredFingerprint({ model_name: newModel.model_name }),
+            ],
+          },
+        },
+      })
+      await Promise.all([first.promise, second.promise])
+    })
+    await waitFor(() =>
+      expect([...result.current.fingerprints.keys()]).toEqual(['Example-Model'])
+    )
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('masks an existing result while disabled and cancels an in-flight read on unmount', async () => {
+    const pending = pendingFingerprintResponse()
+    const request = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [measuredFingerprint()] } },
+      })
+      .mockImplementationOnce(() => pending.promise)
+    const { result, rerender, unmount } = renderHook(
+      (scope: ModelFingerprintScope) => useModelFingerprints(scope),
+      { initialProps: fingerprintScope, wrapper: FingerprintQueryProvider }
+    )
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    rerender({ ...fingerprintScope, enabled: false })
+    expect(result.current.fingerprints.size).toBe(0)
+    rerender({ ...fingerprintScope, group: 'premium' })
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    const signal = request.mock.calls[1][1]?.signal
+    unmount()
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('keeps the scoped observer active through StrictMode effect replay', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [measuredFingerprint()] } },
+    })
+    const { result } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      {
+        wrapper: (props) => (
+          <StrictMode>
+            <FingerprintQueryProvider>
+              {props.children}
+            </FingerprintQueryProvider>
+          </StrictMode>
+        ),
+      }
+    )
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+  })
+
+  it('uses the exact optional model filter on a direct detail read', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [measuredFingerprint()] } },
+    })
+    const { result } = renderHook(
+      () =>
+        useModelFingerprints({
+          ...fingerprintScope,
+          requestedModel: 'example-model',
+        }),
+      { wrapper: FingerprintQueryProvider }
+    )
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    expect(request).toHaveBeenCalledWith('/api/model-fingerprints', {
+      params: { group: 'default', model: 'example-model' },
+      signal: expect.any(AbortSignal),
+      skipErrorHandler: true,
+    })
+  })
+
+  it('discards invalid, future, stale and unlisted samples but includes the exact 24-hour boundary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-12T12:00:00Z'))
+    const now = Date.now() / 1000
+    const items = [
+      measuredFingerprint({
+        model_name: 'zero',
+        match_percent: 0,
+        min: 0,
+        max: 0,
+      }),
+      measuredFingerprint({ model_name: 'boundary', sampled_at: now - 86400 }),
+      measuredFingerprint({ model_name: 'stale', sampled_at: now - 86401 }),
+      measuredFingerprint({ model_name: 'future', sampled_at: now + 1 }),
+      measuredFingerprint({
+        model_name: 'milliseconds',
+        sampled_at: now * 1000,
+      }),
+      measuredFingerprint({ model_name: 'negative', match_percent: -1 }),
+      measuredFingerprint({ model_name: 'over', match_percent: 101 }),
+      measuredFingerprint({ model_name: 'nan', match_percent: Number.NaN }),
+      measuredFingerprint({
+        model_name: 'infinite',
+        max: Number.POSITIVE_INFINITY,
+      }),
+      measuredFingerprint({ model_name: 'range', min: 99 }),
+      measuredFingerprint({
+        model_name: 'nil',
+        match_percent: null as unknown as number,
+      }),
+    ]
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items } },
+    })
+    const models = items.map((item, id) =>
+      pricingModel({ id, model_name: item.model_name })
+    )
+    const { result } = renderHook(
+      () => useModelFingerprints({ ...fingerprintScope, models }),
+      {
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    await waitFor(() =>
+      expect([...result.current.fingerprints.keys()]).toEqual([
+        'zero',
+        'boundary',
+      ])
+    )
+  })
+
+  it('keeps a still-fresh sample visible and keeps polling across one failed refresh', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    })
+    vi.setSystemTime(new Date('2026-12-12T12:00:00Z'))
+    const first = measuredFingerprint({ sampled_at: Date.now() / 1000 - 600 })
+    const recovered = measuredFingerprint({
+      match_percent: 71,
+      min: 71,
+      max: 71,
+      sampled_at: Date.now() / 1000 - 60,
+    })
+    const request = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [first] } },
+      })
+      .mockRejectedValueOnce(new Error('refresh unavailable'))
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [recovered] } },
+      })
+    const { result } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      {
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.fingerprints.get('example-model')).toEqual(first)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+      // The observer notification is queued by the rejected refresh at 60s.
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(request).toHaveBeenCalledTimes(2)
+    // One 502 must not erase a sample that is still inside its 24-hour window.
+    expect(result.current.error).not.toBeNull()
+    expect(result.current.fingerprints.get('example-model')).toEqual(first)
+    expect(result.current.isFetching).toBe(false)
+    // Polling must continue without a focus event or a reload.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+      // The recovered response notifies through a zero-delay scheduler tick.
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(result.current.fingerprints.get('example-model')).toEqual(recovered)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('reads public fingerprints for a decided anonymous visitor and still waits for a pending check', async () => {
+    const request = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [measuredFingerprint()] } },
+    })
+    // The public boot path records a hintless visitor as anonymous without
+    // marking the check complete, so `idle` with no viewer must be eligible.
+    useAuthStore.getState().auth.reset('idle')
+    const { result, rerender } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      {
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    expect(result.current.isEnabled).toBe(true)
+    await waitFor(() => expect(result.current.fingerprints.size).toBe(1))
+    expect(request).toHaveBeenCalledTimes(1)
+    act(() => useAuthStore.getState().auth.setBootstrapState('checking'))
+    rerender()
+    expect(result.current.isEnabled).toBe(false)
+    expect(result.current.fingerprints.size).toBe(0)
+  })
+
+  it('expires an already displayed sample immediately after 24 hours even if refresh fails', async () => {
+    vi.useFakeTimers({
+      toFake: [
+        'Date',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    })
+    vi.setSystemTime(new Date('2026-12-12T12:00:00Z'))
+    const item = measuredFingerprint({ sampled_at: Date.now() / 1000 - 86400 })
+    vi.spyOn(api, 'get')
+      .mockResolvedValueOnce({
+        data: { success: true, data: { items: [item] } },
+      })
+      .mockRejectedValue(new Error('refresh unavailable'))
+    const { result } = renderHook(
+      () => useModelFingerprints(fingerprintScope),
+      {
+        wrapper: FingerprintQueryProvider,
+      }
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.fingerprints.size).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(result.current.fingerprints.size).toBe(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000)
+    })
+    expect(result.current.error).not.toBeNull()
+    expect(result.current.fingerprints.size).toBe(0)
+  })
+
+  it.each([
+    [0, 'text-red-600'],
+    [69.99, 'text-red-600'],
+    [70, 'text-amber-600'],
+    [89.99, 'text-amber-600'],
+    [90, 'text-emerald-600'],
+    [100, 'text-emerald-600'],
+  ])(
+    'shows measured %s%% with its reference-consistency threshold color',
+    (percent, color) => {
+      render(
+        <ModelFingerprintIndicator
+          item={measuredFingerprint({
+            match_percent: Number(percent),
+            min: 0,
+            max: 100,
+          })}
+          modelName='example-model'
+        />
+      )
+      const indicator = screen.getByRole('button', {
+        name: `Group fingerprint match for example-model: ${percent}%`,
+      })
+      expect(within(indicator).getByText(`${percent}%`)).toBeVisible()
+      expect(indicator.querySelector('svg')).toHaveAttribute(
+        'aria-hidden',
+        'true'
+      )
+      expect(indicator.querySelectorAll('circle')[1]).toHaveClass(String(color))
+    }
+  )
+
+  it('retains the original resource usage colors and one-decimal precision', () => {
+    const { container, rerender } = render(<ResourceUsage value={92.34} />)
+    expect(screen.getByText('92.3%')).toBeVisible()
+    expect(container.querySelectorAll('circle')[1]).toHaveClass('text-red-500')
+    rerender(<ResourceUsage value={42} />)
+    expect(container.querySelectorAll('circle')[1]).toHaveClass(
+      'text-emerald-500'
+    )
+    // Origin/main calls this component as `value` + `unknownLabel`; the added
+    // props are optional, so that exact signature must keep rendering the
+    // unknown label instead of a fabricated percentage.
+    rerender(<ResourceUsage value={null} unknownLabel='Unknown' />)
+    expect(screen.getByText('Unknown')).toBeVisible()
+    expect(container.textContent).not.toMatch(/%/)
+  })
+
+  it('keeps the reference tooltip keyboard-accessible without activating the card or copy action', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(
+      <ModelCard
+        model={pricingModel()}
+        onClick={onClick}
+        selectedGroup='default'
+        fingerprint={measuredFingerprint()}
+      />
+    )
+    const indicator = screen.getByRole('button', {
+      name: 'Group fingerprint match for example-model: 92%',
+    })
+    indicator.focus()
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')
+      ).toHaveTextContent('Reference consistency')
+    )
+    await user.keyboard('{Enter}')
+    expect(onClick).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(indicator).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Copy model name' }))
+    expect(await navigator.clipboard.readText()).toBe('example-model')
+    expect(onClick).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('heading', { name: 'example-model' }))
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+
+  it('shows the same percentage, range, seconds-based check time and reference explanation in details', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-12T12:00:00Z'))
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { summary: null } },
+    })
+    const item = measuredFingerprint({ match_percent: 89.99, min: 70, max: 95 })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelDetailsContent
+          model={pricingModel()}
+          selectedGroup='default'
+          fingerprint={item}
+          usableGroup={fingerprintGroups}
+          groupRatio={{ default: 1 }}
+          autoGroups={[]}
+          endpointMap={{}}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+    const reference = screen.getByRole('region', {
+      name: 'Reference consistency',
+    })
+    expect(within(reference).getByText('Group fingerprint match')).toBeVisible()
+    expect(within(reference).getByText('89.99%')).toBeVisible()
+    expect(
+      within(reference).getByText('Range 70%–95% · Checked 1 hour ago')
+    ).toBeVisible()
+    expect(
+      within(reference).getByText(
+        'Reference consistency compares measured responses with the reference library for the selected group.'
+      )
+    ).toBeVisible()
+    expect(reference).not.toHaveTextContent(
+      /channel|upstream|authenticity|request success|routing probability/i
+    )
+  })
+
+  it.each(['all', 'auto', '', 'unknown'])(
+    'omits the details reference section for non-concrete or inaccessible group %j',
+    (group) => {
+      vi.spyOn(api, 'get').mockResolvedValue({
+        data: { success: true, data: { summary: null } },
+      })
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ModelDetailsContent
+            model={pricingModel()}
+            selectedGroup={group}
+            fingerprint={measuredFingerprint()}
+            usableGroup={fingerprintGroups}
+            groupRatio={{ default: 1 }}
+            autoGroups={[]}
+            endpointMap={{}}
+            priceRate={1}
+            usdExchangeRate={1}
+            tokenUnit='M'
+          />
+        </QueryClientProvider>
+      )
+      expect(
+        screen.queryByRole('region', { name: 'Reference consistency' })
+      ).not.toBeInTheDocument()
+    }
+  )
+
+  it('keeps a table-opened details drawer querying even when no cards are mounted', async () => {
+    const user = userEvent.setup()
+    const item = measuredFingerprint({ match_percent: 0, min: 0, max: 0 })
+    const request = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/model-fingerprints') {
+        return { data: { success: true, data: { items: [item] } } }
+      }
+      if (url === '/api/pricing') {
+        return {
+          data: {
+            success: true,
+            data: fingerprintModels,
+            vendors: [],
+            group_ratio: { default: 1, premium: 3 },
+            usable_group: fingerprintGroups,
+            supported_endpoint: {},
+            auto_groups: [],
+          },
+        }
+      }
+      if (url === '/api/notice') return { data: { success: true, data: '' } }
+      if (url === '/api/status') return { data: { success: true, data: {} } }
+      return {
+        data: {
+          success: true,
+          data: { models: [], summary: null, groups: [] },
+        },
+      }
+    })
+    const root = createRootRoute()
+    const pricing = createRoute({
+      getParentRoute: () => root,
+      path: '/pricing/',
+      validateSearch: (search) => search,
+      component: Pricing,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([pricing]),
+      history: createMemoryHistory({
+        initialEntries: ['/pricing/?view=table&group=default'],
+      }),
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+    const model = await screen.findByText('example-model')
+    expect(
+      request.mock.calls.filter((call) => call[0] === '/api/model-fingerprints')
+    ).toHaveLength(0)
+    await user.click(model)
+    const drawer = await screen.findByRole('dialog', { name: 'example-model' })
+    expect(
+      await within(drawer).findByRole('button', {
+        name: 'Group fingerprint match for example-model: 0%',
+      })
+    ).toBeVisible()
+    expect(within(drawer).getByText('0%')).toBeVisible()
+    expect(within(drawer).getByText(/Range 0%–0% · Checked/)).toBeVisible()
+    expect(request).toHaveBeenCalledWith('/api/model-fingerprints', {
+      params: { group: 'default' },
+      signal: expect.any(AbortSignal),
+      skipErrorHandler: true,
+    })
+    await user.click(within(drawer).getByRole('button', { name: 'Close' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'example-model' })
+      ).not.toBeInTheDocument()
+    )
+    expect(
+      screen.queryByRole('button', { name: /Group fingerprint match for/ })
+    ).not.toBeInTheDocument()
+  })
+
+  it.each(['zhCN', 'zhTW', 'en', 'fr', 'ru', 'ja', 'vi', 'invalid_locale!'])(
+    'formats reference numbers and timestamps with interface locale %s',
+    async (language) => {
+      try {
+        await i18next.changeLanguage(language)
+        const item = measuredFingerprint({ match_percent: 89.99 })
+        render(
+          <ModelFingerprintIndicator
+            item={item}
+            modelName='example-model'
+            showDetails
+          />
+        )
+        expect(
+          screen.getByRole('button', { name: /example-model/ })
+        ).toHaveTextContent(/89[.,]99%/)
+      } finally {
+        await i18next.changeLanguage('en')
       }
     }
   )
