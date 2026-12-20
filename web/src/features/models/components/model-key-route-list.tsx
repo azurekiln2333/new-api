@@ -242,13 +242,17 @@ export function ModelKeyRouteList(props: {
             })
           const current =
             item.concurrency_current === null
-              ? '-'
+              ? t('Unknown')
               : formatNumber(item.concurrency_current, locale)
-          const limit =
-            !item.concurrency_limit || item.concurrency_limit <= 0
-              ? '∞'
-              : formatNumber(item.concurrency_limit, locale)
-          let scope = t('Unavailable')
+          const limitKnown = item.concurrency_limit_known !== false
+          let limit = t('Unknown')
+          if (limitKnown) {
+            limit =
+              !item.concurrency_limit || item.concurrency_limit <= 0
+                ? '∞'
+                : formatNumber(item.concurrency_limit, locale)
+          }
+          let scope = t('Unknown')
           if (item.concurrency_scope === 'cluster') scope = t('Cluster')
           else if (item.concurrency_scope === 'instance') {
             scope = t('Instance')

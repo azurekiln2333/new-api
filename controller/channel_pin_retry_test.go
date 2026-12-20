@@ -2985,6 +2985,20 @@ func TestModelKeyRouteUnlimitedHTTP(t *testing.T) {
 				saved, err := model.SaveModelKeyRouteOrder(order.Model, order.Group, order.Revision, ids)
 				require.NoError(t, err)
 				require.Equal(t, first.EntryID, saved.Items[0].EntryID)
+				// The plan's first two entries sit on their own Priority tiers so
+				// routing selects them deterministically: equal-Priority
+				// default-weight Keys share one global weighted draw, so an
+				// unpinned tie could otherwise reach a sibling entry.
+				topPriority := int64(10)
+				nextPriority := int64(5)
+				order, err = model.GetModelKeyRouteOrder(order.Model, order.Group)
+				require.NoError(t, err)
+				order, err = model.SaveModelKeyRouteSettings(order.Model, order.Group, order.Revision, first.EntryID, &topPriority, nil)
+				require.NoError(t, err)
+				order, err = model.GetModelKeyRouteOrder(order.Model, order.Group)
+				require.NoError(t, err)
+				_, err = model.SaveModelKeyRouteSettings(order.Model, order.Group, order.Revision, second, &nextPriority, nil)
+				require.NoError(t, err)
 				var dispatchedID int64
 				engine := gin.New()
 				engine.POST("/v1/responses", middleware.BodyStorageCleanup(), middleware.TokenAuth(), func(c *gin.Context) {
@@ -3154,7 +3168,16 @@ func budgetReplacementFixture(t *testing.T, planKeys []string) (*responsesEncryp
 	require.NoError(t, err)
 	order, err = model.GetModelKeyRouteOrder("gpt-r46-resume", "default")
 	require.NoError(t, err)
-	_ = order
+	// Each planned Key sits on its own Priority tier so the budget refusal
+	// walks to the next planned Key instead of entering the equal-Priority
+	// weighted draw over the channel's remaining Keys.
+	for i, id := range ids[:len(planKeys)] {
+		order, err = model.GetModelKeyRouteOrder(order.Model, order.Group)
+		require.NoError(t, err)
+		priority := int64(len(planKeys)-i) * 10
+		_, err = model.SaveModelKeyRouteSettings(order.Model, order.Group, order.Revision, id, &priority, nil)
+		require.NoError(t, err)
+	}
 	planned := make([]model.ChannelAllocation, 0, len(planKeys))
 	for _, id := range ids[:len(planKeys)] {
 		for position := range snapshot.KeyEntryIDs {
@@ -3327,6 +3350,13 @@ func TestModelKeyRouteUnlimitedFirstAttemptHTTP(t *testing.T) {
 					}
 				}
 				_, err = model.SaveModelKeyRouteOrder(order.Model, order.Group, order.Revision, ordered)
+				require.NoError(t, err)
+				// Lift the unlimited first Key above its siblings so the weighted
+				// tier draw cannot pick another default-weight entry.
+				order, err = model.GetModelKeyRouteOrder(order.Model, order.Group)
+				require.NoError(t, err)
+				topPriority := int64(10)
+				_, err = model.SaveModelKeyRouteSettings(order.Model, order.Group, order.Revision, first.EntryID, &topPriority, nil)
 				require.NoError(t, err)
 				var dispatchedID int64
 				engine := gin.New()

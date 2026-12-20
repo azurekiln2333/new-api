@@ -836,6 +836,8 @@ export function transformChannelToFormDefaults(
     upstream_first_byte_timeout_mode: 'inherit' | 'custom'
     upstream_first_byte_timeout_seconds: number
     supported_endpoints: NonNullable<ChannelSettings['supported_endpoints']>
+    model_endpoints: NonNullable<ChannelSettings['model_endpoints']>
+    gemini_upstream_auth: '' | 'bearer'
     task_plugin_key: string
     task_extend_plugin_keys: string[]
     request_plugins: string[]
