@@ -155,6 +155,104 @@ func loadModelChannelPriorityOverrides(modelName, group string) (map[int]int64, 
 	return resolved, nil
 }
 
+// modelChannelPriorityScopeBatch caps how many scope digests one statement
+// carries, so a large group cannot exceed a dialect's statement variable limit.
+const modelChannelPriorityScopeBatch = 200
+
+// loadModelChannelPriorityScopes is the batch form of
+// loadModelChannelPriorityScopeRows: one round trip resolves the explicit
+// all-groups and exact-group priorities of many models, so a listing never
+// issues one priority query per model/channel pair.
+func loadModelChannelPriorityScopes(db *gorm.DB, group string, modelNames []string, locking bool) (modelChannelPriorityScopes, error) {
+	// The zero value resolves every pair to the channel priority.
+	scopes := modelChannelPriorityScopes{}
+	if len(modelNames) == 0 {
+		return scopes, nil
+	}
+	// The digest is the only predicate; the display values are re-validated in
+	// Go. requested maps each exact key back to the model it was built for, so a
+	// row can never be attributed to another model's scope.
+	requested := make(map[string]string, len(modelNames)*2)
+	for _, modelName := range modelNames {
+		requested[modelChannelPriorityScopeKey(modelName, "")] = modelName
+		if group != "" {
+			requested[modelChannelPriorityScopeKey(modelName, group)] = modelName
+		}
+	}
+	keys := make([]string, 0, len(requested))
+	for key := range requested {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	// Bound the predicate width: a large group must not build an unbounded IN
+	// list (SQLite limits statement variables, PostgreSQL caps parameters). The
+	// number of statements stays constant for a given input size and does not
+	// grow with each channel/model pair.
+	for start := 0; start < len(keys); start += modelChannelPriorityScopeBatch {
+		end := min(start+modelChannelPriorityScopeBatch, len(keys))
+		query := db.Where("scope_key IN ?", keys[start:end])
+		if locking {
+			query = lockForUpdate(query)
+		}
+		var rows []ModelChannelPriority
+		if err := query.Find(&rows).Error; err != nil {
+			return modelChannelPriorityScopes{}, err
+		}
+		for _, row := range rows {
+			modelName, ok := requested[row.ScopeKey]
+			if !ok || row.Model != modelName || row.ScopeKey != modelChannelPriorityScopeKey(row.Model, row.GroupName) {
+				continue
+			}
+			if row.Priority < -maxSortablePriority || row.Priority > maxSortablePriority {
+				return modelChannelPriorityScopes{}, ErrChannelPriorityRange
+			}
+			if row.GroupName == "" {
+				if scopes.allGroups == nil {
+					scopes.allGroups = make(map[string]map[int]int64, len(modelNames))
+				}
+				if scopes.allGroups[row.Model] == nil {
+					scopes.allGroups[row.Model] = make(map[int]int64)
+				}
+				scopes.allGroups[row.Model][row.ChannelId] = row.Priority
+				continue
+			}
+			if row.GroupName != group {
+				continue
+			}
+			if scopes.groupOverrides == nil {
+				scopes.groupOverrides = make(map[string]map[int]int64, len(modelNames))
+			}
+			if scopes.groupOverrides[row.Model] == nil {
+				scopes.groupOverrides[row.Model] = make(map[int]int64)
+			}
+			scopes.groupOverrides[row.Model][row.ChannelId] = row.Priority
+		}
+	}
+	return scopes, nil
+}
+
+// modelChannelPriorityScopes holds the preloaded exact-spelling overrides of
+// many models. A nil map means "no explicit row", i.e. the channel priority.
+type modelChannelPriorityScopes struct {
+	allGroups      map[string]map[int]int64
+	groupOverrides map[string]map[int]int64
+}
+
+// effective resolves the documented override order for one channel: an exact
+// group override wins, then an all-groups override, then the channel priority.
+func (scopes modelChannelPriorityScopes) effective(group string, channel *Channel, modelName string) int64 {
+	if channel == nil {
+		return 0
+	}
+	if priority, ok := scopes.groupOverrides[modelName][channel.Id]; ok {
+		return priority
+	}
+	if priority, ok := scopes.allGroups[modelName][channel.Id]; ok {
+		return priority
+	}
+	return channel.GetPriority()
+}
+
 // loadModelChannelPriorityScopeRows reads rows by digest and validates their
 // exact display values in Go. Mutations request a locking current read.
 func loadModelChannelPriorityScopeRows(db *gorm.DB, modelName, group string, locking bool) (map[int]int64, map[int]int64, error) {

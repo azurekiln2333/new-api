@@ -460,7 +460,7 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			initCol()
 			t.Cleanup(func() {
 				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
-				require.NoError(t, db.Migrator().DropTable(&ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}, &Model{}))
+				require.NoError(t, db.Migrator().DropTable(&ChannelModelFingerprint{}, &ModelKeyRoute{}, &ModelChannelPriority{}, &Ability{}, &Channel{}, &Option{}, &Model{}))
 				channelSyncLock.Lock()
 				modelChannelPriorityIndex = nil
 				channelSyncLock.Unlock()
@@ -478,7 +478,9 @@ func TestModelChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
-			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Option{}, &Model{}}
+			// The snapshot table has a fixed name outside the fixture prefix.
+			require.NoError(t, db.Migrator().DropTable(&ChannelModelFingerprint{}))
+			tables := []any{&Channel{}, &Ability{}, &ModelChannelPriority{}, &ModelKeyRoute{}, &Option{}, &Model{}, &ChannelModelFingerprint{}}
 			// Startup runs the additive migration on every boot; both passes must succeed.
 			require.NoError(t, db.AutoMigrate(tables...))
 			require.NoError(t, db.AutoMigrate(tables...))

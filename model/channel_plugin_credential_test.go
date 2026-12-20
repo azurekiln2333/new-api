@@ -273,10 +273,10 @@ func useScheduledChannelDatabase(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, anchor.Close()) })
 	}
-	tables := []any{&Channel{}, &Ability{}, &SystemTask{}, &Option{}, &ChannelKeyEntry{}}
+	tables := []any{&Channel{}, &Ability{}, &SystemTask{}, &Option{}, &ChannelKeyEntry{}, &ChannelModelFingerprint{}, &ModelChannelPriority{}}
 	// ChannelKeyEntry has a fixed table name, so the prefix cannot isolate rows
 	// left by earlier tests in this disposable database, including the first run.
-	require.NoError(t, db.Migrator().DropTable(&ChannelKeyEntry{}))
+	require.NoError(t, db.Migrator().DropTable(&ChannelKeyEntry{}, &ChannelModelFingerprint{}))
 	require.NoError(t, db.AutoMigrate(tables...))
 	previousDB, previousType, previousMemory := DB, common.MainDatabaseType(), common.MemoryCacheEnabled
 	DB = db

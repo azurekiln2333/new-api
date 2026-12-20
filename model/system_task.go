@@ -26,6 +26,9 @@ const (
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
 	SystemTaskTypeChannelBalance = "channel_balance"
 	SystemTaskTypeCleanup        = "system_task_cleanup"
+	// SystemTaskTypeChannelFingerprint runs the root-scheduled whitelist probe
+	// pass. It is separate from channel_test so its own lease and cadence apply.
+	SystemTaskTypeChannelFingerprint = "channel_fingerprint"
 	// SystemTaskTypeNodeUpdate is the cross-node manual container update
 	// orchestration task. It has no scheduled handler: any runner claims it and
 	// drives one or more nodes through their local manual updater webhook.

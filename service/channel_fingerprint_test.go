@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -11,10 +12,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/lmfp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestFingerprintTerminalRecoversTransientWrite(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	previous := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() { common.SetMainDatabaseType(previous) })
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
+	require.NoError(t, db.AutoMigrate(&model.ChannelModelFingerprint{}, &model.SystemTask{}))
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: t.Name(), Models: "m", Group: "default", Key: "fixture", Status: common.ChannelStatusEnabled}
+	require.NoError(t, channel.Insert())
+	channel, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+	require.NoError(t, err)
+	allocation, ok := channel.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	begin, err := model.BeginChannelModelFingerprintRun(t.Context(), channel.Id, "m", allocation, model.ChannelModelFingerprintSourceUpstream, "job")
+	require.NoError(t, err)
+	interrupted := false
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:interrupt_snapshot", func(tx *gorm.DB) {
+		if !interrupted && tx.Statement.Table == begin.TableName() {
+			interrupted = true
+			tx.AddError(errors.New("transient write failure"))
+		}
+	}))
+	persistFingerprintTerminal(t.Context(), begin, fingerprintTerminal{State: "cancelled"}, false)
+	require.True(t, interrupted)
+	stored, err := model.GetChannelModelFingerprint(t.Context(), channel.Id, "m")
+	require.NoError(t, err)
+	assert.Equal(t, begin.RunID, stored.RunID)
+	assert.Equal(t, model.ChannelModelFingerprintCancelled, stored.Status)
+	assert.Equal(t, model.ChannelModelFingerprintErrCancelled, stored.ErrorCode)
+}
 
 func TestFingerprintDetectorConfigurationErrorIsSafe(t *testing.T) {
 	dataDir := t.TempDir()
@@ -1148,4 +1184,439 @@ func TestStartChannelFingerprintAdmitsOnlyActiveCap(t *testing.T) {
 			t.Fatal("cancelled job did not stop before registry teardown")
 		}
 	}
+}
+
+// TestChannelFingerprintRunHonorsCallerCancellation pins the scheduled-pass
+// contract with a real in-flight probe: losing the lease stops the remaining
+// paid requests, while the interactive diagnostic keeps its legacy
+// out-of-request lifetime.
+func TestChannelFingerprintRunHonorsCallerCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		honor     bool
+		wantCalls int
+	}{
+		{name: "scheduled pass stops on a lost lease", honor: true, wantCalls: 1},
+		{name: "interactive diagnostic outlives its request", honor: false, wantCalls: len(testChallenges)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fingerprintJobs.mu.Lock()
+			previous := fingerprintJobs.jobs
+			fingerprintJobs.jobs = map[string]*FingerprintJob{}
+			fingerprintJobs.mu.Unlock()
+			t.Cleanup(func() {
+				fingerprintJobs.mu.Lock()
+				fingerprintJobs.jobs = previous
+				fingerprintJobs.mu.Unlock()
+			})
+
+			var calls atomic.Int32
+			// The first probe stays in flight until the lease is cancelled and the
+			// test releases it, so the run demonstrably holds an issued request.
+			started := make(chan struct{}, 1)
+			release := make(chan struct{})
+			parent, cancel := context.WithCancel(t.Context())
+			job, err := startChannelFingerprintWithChallenges(parent, FingerprintRequest{
+				ChannelID: 11, ChannelName: "cancel", Model: "cancel-model", Count: len(testChallenges),
+				TokenBudget: 10_000, HonorCallerCancellation: tc.honor,
+			}, testChallenges, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+				attempt := calls.Add(1)
+				if attempt == 1 {
+					started <- struct{}{}
+				}
+				<-release
+				return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+			}, nil, nil)
+			require.NoError(t, err)
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no paid probe was issued before the lease was cancelled")
+			}
+			cancel()
+			close(release)
+			require.NoError(t, WaitChannelFingerprint(context.Background(), job.ID))
+			assert.Equal(t, int32(tc.wantCalls), calls.Load())
+			final, err := GetChannelFingerprint(job.ID)
+			require.NoError(t, err)
+			if tc.honor {
+				// The cancelled lease stops the run at the in-flight probe instead
+				// of dispatching the two still queued challenges.
+				assert.Equal(t, "cancelled", final.Probes[1].State)
+				assert.Equal(t, "cancelled", final.Probes[2].State)
+				return
+			}
+			for _, probe := range final.Probes {
+				assert.Equal(t, "complete", probe.State, "the interactive run ignores its request lifetime")
+			}
+		})
+	}
+}
+
+func TestFingerprintSnapshotPrefersEligiblePublicKey(t *testing.T) {
+	channel := &model.Channel{
+		Id: 42, Key: "bound\npublic", Models: "m", Status: common.ChannelStatusEnabled,
+		KeyEntryIDs: []int64{101, 102}, KeyEntryRevisions: []int64{4, 7},
+		ChannelInfo: model.ChannelInfo{
+			IsMultiKey: true, MultiKeySize: 2, MultiKeyUsers: map[int]int{0: 9},
+		},
+	}
+	selected, ok := fingerprintSnapshotAllocation(channel, "m")
+	require.True(t, ok)
+	assert.Equal(t, int64(102), selected.EntryID)
+	assert.Equal(t, int64(7), selected.Revision)
+
+	// A private-only model remains measurable for the administrator.
+	channel.ChannelInfo.MultiKeyModels = map[int][]string{1: {"another-model"}}
+	selected, ok = fingerprintSnapshotAllocation(channel, "m")
+	require.True(t, ok)
+	assert.Equal(t, int64(101), selected.EntryID)
+	channel.ChannelInfo.MultiKeyStatusList = map[int]int{0: common.ChannelStatusManuallyDisabled}
+	_, ok = fingerprintSnapshotAllocation(channel, "m")
+	assert.False(t, ok)
+}
+
+// TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe pins that the fixed
+// safety gate is re-evaluated per paid probe, not only when the run starts, and
+// that the same gate is carried into the attempt so the relay can re-check it
+// after a capacity wait.
+func TestChannelFingerprintProbeAdmissionRunsBeforeEveryProbe(t *testing.T) {
+	fingerprintJobs.mu.Lock()
+	previous := fingerprintJobs.jobs
+	fingerprintJobs.jobs = map[string]*FingerprintJob{}
+	fingerprintJobs.mu.Unlock()
+	t.Cleanup(func() {
+		fingerprintJobs.mu.Lock()
+		fingerprintJobs.jobs = previous
+		fingerprintJobs.mu.Unlock()
+	})
+
+	calls, checks, carried := 0, 0, 0
+	job, err := startChannelFingerprintWithChallenges(t.Context(), FingerprintRequest{
+		ChannelID: 12, ChannelName: "gate", Model: "gate-model", Count: len(testChallenges), TokenBudget: 10_000,
+		DispatchGate: func(context.Context) error {
+			checks++
+			if checks > 1 {
+				return ErrChannelFingerprintBusy
+			}
+			return nil
+		},
+	}, testChallenges, func(ctx context.Context, _ lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+		// The final pre-dispatch gate must reach the attempt through its context.
+		if FingerprintDispatchGate(ctx) != nil {
+			carried++
+		}
+		calls++
+		return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+	}, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, WaitChannelFingerprint(context.Background(), job.ID))
+	assert.Equal(t, 1, calls, "the closed gate must stop before the second paid probe")
+	assert.Equal(t, 1, carried, "the attempt carries the post-wait gate")
+	assert.GreaterOrEqual(t, checks, 2)
+	final, err := GetChannelFingerprint(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", final.Probes[1].State)
+}
+
+// TestFingerprintGateStopMarksRunForAbandon pins that a gate error which means
+// "this run may not continue" freezes GateClosed into the terminal evidence,
+// while a transient CPU gate leaves it false so the run still publishes its
+// measured result. The snapshot writer uses that flag to release the stored run
+// as configuration_changed instead of leaving it running until its lease.
+func TestFingerprintGateStopMarksRunForAbandon(t *testing.T) {
+	fingerprintJobs.mu.Lock()
+	previous := fingerprintJobs.jobs
+	fingerprintJobs.jobs = map[string]*FingerprintJob{}
+	fingerprintJobs.mu.Unlock()
+	t.Cleanup(func() {
+		fingerprintJobs.mu.Lock()
+		fingerprintJobs.jobs = previous
+		fingerprintJobs.mu.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name         string
+		gateErr      error
+		stopRun      func(error) bool
+		wantGateFlag bool
+		wantError    string
+	}{
+		{
+			name: "a disabled schedule stops and marks the run", gateErr: ErrChannelFingerprintSchedulingDisabled,
+			stopRun:      func(err error) bool { return errors.Is(err, ErrChannelFingerprintSchedulingDisabled) },
+			wantGateFlag: true, wantError: FingerprintGateChanged,
+		},
+		{
+			name: "a transient CPU gate records its code and keeps the run", gateErr: ErrChannelFingerprintBusy,
+			stopRun: func(error) bool { return false }, wantGateFlag: false, wantError: FingerprintGateCPU,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			var observed fingerprintTerminal
+			job, err := startChannelFingerprintWithChallenges(t.Context(), FingerprintRequest{
+				ChannelID: 14, ChannelName: "gate-stop", Model: "gate-stop-model", Count: len(testChallenges), TokenBudget: 10_000,
+				DispatchGate: func(context.Context) error { return tc.gateErr },
+				StopRun:      tc.stopRun,
+			}, testChallenges, func(context.Context, lmfp.Challenge, uint) (FingerprintProbeResult, error) {
+				calls++
+				return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+			}, nil, func(terminal fingerprintTerminal) { observed = terminal })
+			require.NoError(t, err)
+			require.NoError(t, WaitChannelFingerprint(t.Context(), job.ID))
+			assert.Zero(t, calls, "a closed gate must stop before the first paid probe")
+			assert.Equal(t, tc.wantGateFlag, observed.GateClosed)
+			final, err := GetChannelFingerprint(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantError, final.Error)
+		})
+	}
+
+	t.Run("a gate refusal after the capacity wait stops the run before scoring", func(t *testing.T) {
+		// The first two probes return real replies and are the last ones actually
+		// sent; the third is refused by the gate after its capacity wait, the way
+		// runFingerprintProbe reports scheduling disabled mid-run. The run must
+		// stop on that probe, keep the two counted and billed probes, withdraw
+		// the unsent one, carry no ranking, and expose the same terminal state on
+		// both the local job and the frozen terminal evidence.
+		calls := 0
+		stopCalled := false
+		var observed fingerprintTerminal
+		var callbackDone atomic.Bool
+		// The first two replies are well-formed answers to their own challenges,
+		// so the detector's non-strict mode would rank them as a partial result.
+		goodReplies := []string{"1 2 3 4 5", "6 7 8 9 10"}
+		job, err := startChannelFingerprintWithChallenges(t.Context(), FingerprintRequest{
+			ChannelID: 15, ChannelName: "gate-after-wait", Model: "gate-after-wait-model", Count: len(testChallenges), TokenBudget: 10_000,
+			DispatchGate: func(context.Context) error { return nil },
+			StopRun: func(err error) bool {
+				stopCalled = true
+				return errors.Is(err, ErrChannelFingerprintSchedulingDisabled)
+			},
+		}, testChallenges, func(_ context.Context, _ lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+			calls++
+			if calls == 3 {
+				return FingerprintProbeResult{}, ErrChannelFingerprintSchedulingDisabled
+			}
+			return FingerprintProbeResult{Text: goodReplies[calls-1], ParsedCount: 5, PromptTokens: 10, OutputTokens: 5}, nil
+		}, nil, func(terminal fingerprintTerminal) {
+			callbackDone.Store(true)
+			observed = terminal
+		})
+		require.NoError(t, err)
+		require.NoError(t, WaitChannelFingerprint(t.Context(), job.ID))
+		assert.True(t, callbackDone.Load(), "the waiter returns only after the terminal callback finished")
+		assert.Equal(t, 3, calls, "two real replies and one refused dispatch")
+		assert.True(t, stopCalled, "the stop callback sees the gate refusal")
+		assert.True(t, observed.GateClosed)
+		assert.Equal(t, "failed", observed.State, "the stopped run publishes no ranking")
+		assert.Nil(t, observed.Analysis, "two partial replies are never scored into a ranking")
+		assert.Equal(t, FingerprintGateChanged, observed.Error)
+		final, err := GetChannelFingerprint(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, FingerprintGateChanged, final.Error)
+		assert.Equal(t, 2, final.RequestsUsed, "the unsent third request is withdrawn from the count")
+		assert.Equal(t, 2*(10+5), final.TokensUsed, "only the two sent probes are charged, by their reported usage")
+		assert.Nil(t, final.Analysis, "the local job exposes the same unranked terminal state as the stored run")
+		assert.Equal(t, "complete", final.Probes[0].State)
+		assert.Equal(t, "complete", final.Probes[1].State)
+		assert.Equal(t, "cancelled", final.Probes[2].State)
+	})
+}
+
+// TestScheduledRunStopsSpendingWhenSchedulingDisabledMidRun pins the P1 finding
+// that disabling scheduling mid-run stops the current round before the next paid
+// probe: a blocked fake upstream releases its first call, then scheduling is
+// turned off, and no further probe is dispatched. The stored run is released as
+// configuration_changed so an immediate retry is possible.
+func TestScheduledRunStopsSpendingWhenSchedulingDisabledMidRun(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	previousType := common.MainDatabaseType()
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() { common.SetMainDatabaseType(previousType) })
+	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
+	// This test runs standalone as well as in the package suite: the global
+	// option map starts nil and the cleanup path of channel.Delete() prunes
+	// the priority and key-route tables, so both must exist here.
+	require.NoError(t, db.AutoMigrate(&model.ChannelModelFingerprint{}, &model.SystemTask{},
+		&model.ModelChannelPriority{}, &model.ModelKeyRoute{}))
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(previousOptions)
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	// A fresh, low CPU sample admits the run; the monitor goroutine is not
+	// running in tests, so the injected reading is the only one.
+	restoreStatus := common.SetSystemStatusForTest(common.SystemStatus{
+		CPUUsage: 5, SampledAt: time.Now(), CPUSampled: true, SampledEnabled: true,
+	})
+	t.Cleanup(restoreStatus)
+
+	channel := &model.Channel{Type: constant.ChannelTypeOpenAI, Name: t.Name(), Models: "sched-model", Group: "default", Key: "fixture", Status: common.ChannelStatusEnabled}
+	require.NoError(t, channel.Insert())
+	t.Cleanup(func() { require.NoError(t, channel.Delete()) })
+	stored, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), channel.Id)
+	require.NoError(t, err)
+	allocation, ok := stored.ChannelAllocationByPosition(0)
+	require.True(t, ok)
+	assert.NotZero(t, allocation.EntryID)
+
+	settings, err := common.Marshal(map[string]any{
+		"enabled": true, "interval_hours": 24, "concurrency": 1,
+		"whitelist": []map[string]any{{"channel_id": channel.Id, "model_name": "sched-model"}},
+	})
+	require.NoError(t, err)
+	SetChannelFingerprintSettingsJSON(string(settings))
+	const schedulingOff = `{"enabled":false,"interval_hours":24,"concurrency":1,"whitelist":[]}`
+	t.Cleanup(func() { SetChannelFingerprintSettingsJSON(schedulingOff) })
+	require.True(t, ScheduledFingerprintPairEligible(channel.Id, "sched-model"))
+
+	fingerprintJobs.mu.Lock()
+	previousJobs := fingerprintJobs.jobs
+	fingerprintJobs.jobs = map[string]*FingerprintJob{}
+	fingerprintJobs.mu.Unlock()
+	t.Cleanup(func() {
+		fingerprintJobs.mu.Lock()
+		fingerprintJobs.jobs = previousJobs
+		fingerprintJobs.mu.Unlock()
+	})
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	probeFor := func(selection FingerprintKeySelection) FingerprintProber {
+		return func(ctx context.Context, _ lmfp.Challenge, _ uint) (FingerprintProbeResult, error) {
+			// Mirror the relay's pre-dispatch recheck of the carried gate.
+			if gate := FingerprintDispatchGate(ctx); gate != nil {
+				if err := gate(ctx); err != nil {
+					return FingerprintProbeResult{}, err
+				}
+			}
+			n := calls.Add(1)
+			if n == 1 {
+				close(entered)
+				<-release
+			}
+			return FingerprintProbeResult{Text: "1 2 3", ParsedCount: 3}, nil
+		}
+	}
+
+	job, err := startChannelFingerprintSnapshotRun(t.Context(), channel.Id, "sched-model", probeFor, false, true)
+	require.NoError(t, err)
+	<-entered
+	// Disable scheduling while the first paid probe is still in flight.
+	SetChannelFingerprintSettingsJSON(schedulingOff)
+	require.False(t, ScheduledFingerprintPairEligible(channel.Id, "sched-model"))
+	close(release)
+	require.NoError(t, WaitChannelFingerprint(t.Context(), job.ID))
+	assert.Equal(t, int32(1), calls.Load(), "no paid probe may be dispatched after scheduling was disabled")
+
+	snapshot, err := model.GetChannelModelFingerprint(t.Context(), channel.Id, "sched-model")
+	require.NoError(t, err)
+	assert.Equal(t, model.ChannelModelFingerprintFailed, snapshot.Status)
+	assert.Equal(t, model.ChannelModelFingerprintErrConfigurationChanged, snapshot.ErrorCode,
+		"the released run is closed as configuration_changed so the pair retries at once")
+	// The released pair can be claimed again immediately.
+	reopened, err := model.BeginChannelModelFingerprintRun(t.Context(), channel.Id, "sched-model", allocation, model.ChannelModelFingerprintSourceUpstream, "retry-job")
+	require.NoError(t, err)
+	assert.NotNil(t, reopened)
+	assert.NotEqual(t, snapshot.RunID, reopened.RunID)
+}
+
+// TestFingerprintTerminalFreezesEvidenceWithoutCopyingJobLock pins the terminal
+// boundary a snapshot writer depends on: the frozen evidence is plain data, the
+// writer runs with the job lock released, mutating that copy cannot reach live
+// evidence, and the completion signal opens only after the writer returned.
+func TestFingerprintTerminalFreezesEvidenceWithoutCopyingJobLock(t *testing.T) {
+	job := &FingerprintJob{ID: "terminal-job", State: "running", done: make(chan struct{})}
+	var observed fingerprintTerminal
+	var lockFree, doneOpen bool
+	job.onTerminal = func(terminal fingerprintTerminal) {
+		if job.mu.TryLock() {
+			lockFree = true
+			job.mu.Unlock()
+		}
+		if terminal.Analysis != nil && len(terminal.Analysis.Results) > 0 {
+			terminal.Analysis.Results[0].Model = "rewritten"
+		}
+		select {
+		case <-job.done:
+		default:
+			doneOpen = true
+		}
+		observed = terminal
+	}
+	job.setTerminal("completed", "", &lmfp.Analysis{Decision: "scored", Results: []lmfp.Candidate{{Model: "top", Score: 1}}})
+
+	assert.True(t, lockFree, "the writer must not be invoked with the job lock held")
+	assert.True(t, doneOpen, "completion stays open until the writer returned")
+	select {
+	case <-job.done:
+	default:
+		assert.Fail(t, "the completion signal must close after the writer returns")
+	}
+	assert.Equal(t, "completed", observed.State)
+	assert.Equal(t, "completed", job.State)
+	require.NotNil(t, job.Analysis)
+	assert.Equal(t, "top", job.Analysis.Results[0].Model, "the frozen copy never aliases live scoring evidence")
+
+	// A waiter must not return between the terminal timestamp and the end of
+	// the callback: evidence written by the callback is only readable after
+	// the completion signal closes.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	blocked := &FingerprintJob{ID: "waiter-job", State: "running", done: make(chan struct{})}
+	blocked.onTerminal = func(fingerprintTerminal) {
+		close(entered)
+		<-release
+	}
+	fingerprintJobs.mu.Lock()
+	previousJobs := fingerprintJobs.jobs
+	fingerprintJobs.jobs = map[string]*FingerprintJob{blocked.ID: blocked}
+	fingerprintJobs.mu.Unlock()
+	t.Cleanup(func() {
+		fingerprintJobs.mu.Lock()
+		fingerprintJobs.jobs = previousJobs
+		fingerprintJobs.mu.Unlock()
+	})
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		blocked.setTerminal("completed", "", nil)
+	}()
+	<-entered
+	// The terminal timestamp is published and the callback is still blocked;
+	// a waiter must wait for the completion signal instead of returning now.
+	waited := make(chan error, 1)
+	go func() {
+		waited <- WaitChannelFingerprint(context.Background(), blocked.ID)
+	}()
+	select {
+	case err := <-waited:
+		require.Failf(t, "the waiter returned before the terminal callback finished", "err=%v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-waited:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the waiter did not return after the callback finished")
+	}
+	<-workerDone
+
+	// An accepted cancellation still overrides the state the worker reported,
+	// and the frozen evidence carries no ranking to publish.
+	cancelled := &FingerprintJob{ID: "cancelled-job", State: "running", cancelled: true}
+	var cancelledEvidence fingerprintTerminal
+	cancelled.onTerminal = func(terminal fingerprintTerminal) { cancelledEvidence = terminal }
+	cancelled.setTerminal("completed", "", &lmfp.Analysis{Results: []lmfp.Candidate{{Model: "top"}}})
+	assert.Equal(t, "cancelled", cancelledEvidence.State)
+	assert.Nil(t, cancelledEvidence.Analysis)
 }

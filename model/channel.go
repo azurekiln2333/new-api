@@ -1168,6 +1168,17 @@ func UpdateChannelOtherInfoLocked(ctx context.Context, channelID int, update fun
 		if err := tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error; err != nil {
 			return err
 		}
+		// A catalog write that drops a model prunes that exact pair in this same
+		// transaction, judged against the catalog read under the row lock. Without
+		// it, removing and re-adding a model (for example an upstream sync that
+		// removes, then restores, the same catalog) would revive the old
+		// measurement, its run fence and any mismatch verdict built on it.
+		if nextModels, ok := updates["models"].(string); ok {
+			removed := removedChannelModels(channel.Models, nextModels)
+			if err := DeleteChannelModelFingerprintModelsTx(tx, channelID, removed); err != nil {
+				return err
+			}
+		}
 		written = true
 		return nil
 	})
@@ -1476,6 +1487,10 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 			return 0, err
 		}
 		if err := pruneModelKeyRouteTx(tx, chunk); err != nil {
+			tx.Rollback()
+			return 0, err
+		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, chunk); err != nil {
 			tx.Rollback()
 			return 0, err
 		}
@@ -1834,6 +1849,9 @@ func (channel *Channel) Delete() error {
 			return err
 		}
 		if err := pruneModelKeyRouteTx(tx, []int{channel.Id}); err != nil {
+			return err
+		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, []int{channel.Id}); err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error; err != nil {
@@ -2391,6 +2409,9 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
 			return err
 		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
+			return err
+		}
 		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
 			return err
 		}
@@ -2426,6 +2447,9 @@ func DeleteDisabledChannel() (int64, error) {
 			return err
 		}
 		if err := pruneModelKeyRouteTx(tx, ids); err != nil {
+			return err
+		}
+		if err := DeleteChannelModelFingerprintSnapshotsTx(tx, ids); err != nil {
 			return err
 		}
 		if err := pruneChannelCheckinsTx(tx, ids); err != nil {
