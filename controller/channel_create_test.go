@@ -288,6 +288,7 @@ func TestChannelAccountPoolWritesRequireRootSessionAndPreserveLockedSetting(t *t
 	stored, err = model.GetChannelById(channelID, true)
 	require.NoError(t, err)
 	assert.Equal(t, common.GetPointer(nullPoolSetting), stored.Setting)
+}
 
 func newChannelBrowserIdentity(t *testing.T, userID int) service.AuthIdentity {
 	t.Helper()

@@ -3377,6 +3377,7 @@ func TestChannelCapacityReleaseSymmetry(t *testing.T) {
 			})
 		})
 	}
+}
 
 // TestChannelCapacityRedisLeaseRenewsAcrossOldTTL proves that a healthy peer
 // lease keeps its exact score while renewing across the original 30s TTL, so

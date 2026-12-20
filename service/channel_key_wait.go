@@ -328,7 +328,7 @@ func (c *channelWaitCoordinator) dispatchPoolEntriesLocked(now time.Time, admitR
 						}
 						candidate.Allocation = current
 						entry.candidates[index] = candidate
-						lease, err = acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true)
+						lease, err = acquireAllocationChannelCapacity(entry.leaseCtx, candidate.Allocation, true, admitReady)
 					}
 					if err != nil {
 						if err.GetErrorCode() != types.ErrorCodeChannelCapacitySaturated {
