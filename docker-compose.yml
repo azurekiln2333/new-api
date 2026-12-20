@@ -1,63 +1,55 @@
 # New-API Docker Compose Configuration
-# 
-# Quick Start:
-#   1. docker-compose up -d
-#   2. Access at http://localhost:3000
 #
-# Using MySQL instead of PostgreSQL:
-#   1. Comment out the postgres service and SQL_DSN line 15
-#   2. Uncomment the mysql service and SQL_DSN line 16
-#   3. Uncomment mysql in depends_on (line 28)
-#   4. Uncomment mysql_data in volumes section (line 64)
+# Quick Start:
+#   1. cp .env.example .env  # Edit per-node settings (HOST_PORT, SQL_DSN, REDIS_CONN_STRING, NODE_NAME, etc.)
+#   2. Local DB/Redis node: keep COMPOSE_PROFILES=local-db in .env
+#      Remote DB/Redis node: set COMPOSE_PROFILES= (empty) in .env (starts only new-api)
+#   3. docker compose up -d
+#   4. Access at http://localhost:${HOST_PORT:-3000}
+#
+# Multi-node deployments can keep this docker-compose.yml identical across all machines
+# and customize only the local .env file on each node.
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
-version: '3.4' # For compatibility with older Docker versions
+x-logging: &default-logging  # 容器日志轮转：单个文件最大 10MB，最多保留 3 个 (Container log rotation: 10MB per file, 3 files kept)
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
 
 services:
   new-api:
-    image: calciumion/new-api:latest
+    image: ${NEW_API_IMAGE:-ghcr.io/azurekiln2333/new-api:latest}
     container_name: new-api
     restart: always
-    command: --log-dir /app/logs
+    # 2C2G 主机建议：同时取消下面两行注释，限制容器内存并保留少量 swap 余量，避免占满宿主机。
+    # For a 2C2G host, uncomment these two lines to cap container memory while leaving a small swap allowance.
+#   mem_limit: 1024m
+#   memswap_limit: 1280m
+    logging: *default-logging
+    command: ["--log-dir", "${LOG_DIR-/app/logs}"]
+    mem_limit: ${NEW_API_MEM_LIMIT:-1024m}        # 硬内存上限（默认 1GB，可在 .env 覆盖）
+    memswap_limit: ${NEW_API_MEMSWAP_LIMIT:-1280m} # 内存+Swap 总上限（默认最多再借 256MB Swap）
     ports:
-      - "3000:3000"
+      - "${HOST_PORT:-3000}:3000"
     volumes:
       - ./data:/data
       - ./logs:/app/logs
+    env_file:
+      - path: .env
+        required: false
+    # Fallback defaults when .env is absent; any key set in .env automatically overrides these
+    # and all other new-api variables (SESSION_SECRET, CRYPTO_SECRET, LOG_SQL_DSN, GOMEMLIMIT, etc.) are loaded via env_file.
     environment:
-      - SQL_DSN=postgresql://root:123456@postgres:5432/new-api # ⚠️ IMPORTANT: Change the password in production!
-#      - SQL_DSN=root:123456@tcp(mysql:3306)/new-api  # Point to the mysql service, uncomment if using MySQL
-#      - LOG_SQL_DSN=postgresql://root:123456@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this
-#      - LOG_SQL_DSN=clickhouse://default:123456@clickhouse:9000/new_api_logs # OPTIONAL: Use ClickHouse for logs only; also uncomment clickhouse in depends_on and the clickhouse service below
-#      - LOG_SQL_CLICKHOUSE_TTL_DAYS=0 # OPTIONAL: ClickHouse log retention days. Unset or 0 disables automatic deletion; set to e.g. 30 to keep 30 days
-      - REDIS_CONN_STRING=redis://:123456@redis:6379 # ⚠️ IMPORTANT: Change the password in production!
-      - TZ=Asia/Shanghai
-      - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
-      - BATCH_UPDATE_ENABLED=true  # 是否启用批量更新 (Whether to enable batch update)
-      - NODE_NAME=new-api-node-1  # 节点名称，用于审计日志中标识节点身份；多节点/容器部署时建议设置 (Node name used in audit logs; recommended when running multiple instances or in containers)
-#      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN、zh-TW，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en, zh-CN or zh-TW; en if unset)
-#      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认120秒，如果出现空补全可以尝试改为更大值 （Streaming timeout in seconds, default is 120s. Increase if experiencing empty completions）
-#      - RELAY_IDLE_CONN_TIMEOUT=90  # Relay HTTP 客户端空闲连接超时时间，单位秒，默认跟随 Go 标准库，设置为0表示不限制 (Relay HTTP client idle keep-alive timeout in seconds, defaults to Go standard library; set 0 to disable)
-#      - SESSION_SECRET=random_string  # 多机部署时设置，必须修改这个随机字符串！！ （multi-node deployment, set this to a random string!!!!!!!）
-#      - SESSION_COOKIE_SECURE=true  # true：启用 Secure Refresh Cookie 和严格 refresh/logout OriginGuard；false/未配置：关闭 OriginGuard，仅用于本地 HTTP (true: Secure cookie + strict refresh/logout OriginGuard; false/unset: guard disabled for local HTTP only)
-#      - SESSION_COOKIE_TRUSTED_URL=https://example.com,https://admin.example.com  # Secure=true 时必填的精确 HTTPS Origin；不是 relay CORS 白名单，不支持通配符/路径 (Required exact HTTPS origins when Secure=true; not a relay CORS allowlist, no wildcard/path)
-#      - TRUSTED_PROXIES=172.20.0.0/16  # 未配置时信任回环/RFC1918/fc00::/7 并告警，none 为严格模式，显式列表替代默认值 (Unset trusts loopback/RFC 1918/fc00::/7 with a warning; none trusts no proxies; an explicit list replaces defaults)
-#      - USER_SESSION_ACTIVE_LIMIT=0  # 默认不限并发会话；正数启用上限，签发频率限制仍生效 (0: unlimited concurrent sessions; issuance limits still apply)
-#      - USER_SESSION_ISSUANCE_LIMIT=100
-#      - USER_SESSION_ISSUANCE_WINDOW_SECONDS=86400  # 不得大于 revoked 保留期 (must not exceed revoked retention)
-#      - USER_SESSION_REVOKED_RETENTION_DAYS=7
-#      - USER_SESSION_HOURLY_ALERT_THRESHOLD=5000  # 仅告警，不做全局拒绝 (alert only; never globally rejects login)
-#      - SYNC_FREQUENCY=60  # Uncomment if regular database syncing is needed
-#      - GOOGLE_ANALYTICS_ID=G-XXXXXXXXXX  # Google Analytics 的测量 ID (Google Analytics Measurement ID)
-#      - UMAMI_WEBSITE_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx  # Umami 网站 ID (Umami Website ID)
-#      - UMAMI_SCRIPT_URL=https://analytics.umami.is/script.js  # Umami 脚本 URL，默认为官方地址 (Umami Script URL, defaults to official URL)
-
-    depends_on:
-      - redis
-      - postgres
-#      - mysql  # Uncomment if using MySQL
-#      - clickhouse  # Uncomment if using ClickHouse for LOG_SQL_DSN
+      - SQL_DSN=${SQL_DSN:-postgresql://${POSTGRES_USER:-root}:${POSTGRES_PASSWORD:-123456}@postgres:5432/${POSTGRES_DB:-new-api}}
+      - REDIS_CONN_STRING=${REDIS_CONN_STRING:-redis://:${REDIS_PASSWORD:-123456}@redis:6379}
+      - TZ=${TZ:-Asia/Shanghai}
+      - ERROR_LOG_ENABLED=${ERROR_LOG_ENABLED:-true}
+      - BATCH_UPDATE_ENABLED=${BATCH_UPDATE_ENABLED:-true}
+      - NODE_NAME=${NODE_NAME:-new-api-node-1}
+#      - GOMEMLIMIT=750MiB  # 2C2G 主机的 Go 内存（含非堆）软上限；由 Go 运行时读取 (Go heap soft limit for a 2C2G host; read by the Go runtime)
+#      - GOGC=50  # 2C2G 主机建议更积极地回收 Go 堆 (Recommended for more aggressive Go heap collection on a 2C2G host)
     networks:
       - new-api-network
     healthcheck:
@@ -65,14 +57,19 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    labels:
-      - com.centurylinklabs.watchtower.enable=true # 允许 Watchtower 自动更新此容器 (Allow Watchtower to auto-update this container)
 
   redis:
     image: redis:latest
     container_name: redis
     restart: always
-    command: ["redis-server", "--requirepass", "123456"]  # ⚠️ IMPORTANT: Change this password in production!
+    logging: *default-logging
+    profiles:
+      - local-db
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    memswap_limit: ${REDIS_MEMSWAP_LIMIT:-512m}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-123456}"]  # ⚠️ IMPORTANT: Change in .env for production!
     networks:
       - new-api-network
 
@@ -80,64 +77,58 @@ services:
     image: postgres:15
     container_name: postgres
     restart: always
+    logging: *default-logging
+    profiles:
+      - local-db
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    memswap_limit: ${POSTGRES_MEMSWAP_LIMIT:-768m}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: root
-      POSTGRES_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
-      POSTGRES_DB: new-api
+      POSTGRES_USER: ${POSTGRES_USER:-root}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
+      POSTGRES_DB: ${POSTGRES_DB:-new-api}
     volumes:
       - pg_data:/var/lib/postgresql/data
     networks:
       - new-api-network
-#    ports:
-#      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
 
 #  mysql:
 #    image: mysql:8.2
 #    container_name: mysql
 #    restart: always
+#    logging: *default-logging
+#    profiles:
+#      - local-mysql
 #    environment:
-#      MYSQL_ROOT_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
-#      MYSQL_DATABASE: new-api
+#      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
+#      MYSQL_DATABASE: ${MYSQL_DATABASE:-new-api}
 #    volumes:
 #      - mysql_data:/var/lib/mysql
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
+#      - "${MYSQL_PORT:-3306}:3306"
 
 #  clickhouse:
 #    image: clickhouse/clickhouse-server:24.8
 #    container_name: clickhouse
 #    restart: always
+#    logging: *default-logging
+#    profiles:
+#      - local-clickhouse
 #    environment:
-#      CLICKHOUSE_DB: new_api_logs
-#      CLICKHOUSE_USER: default
-#      CLICKHOUSE_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
+#      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-new_api_logs}
+#      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+#      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-123456}  # ⚠️ IMPORTANT: Change in .env for production!
 #      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
 #    volumes:
 #      - clickhouse_data:/var/lib/clickhouse
 #    networks:
 #      - new-api-network
 #    ports:
-#      - "8123:8123"  # HTTP interface, uncomment if you need external access
-#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
-
-  watchtower:
-    image: nickfedor/watchtower:latest # 维护中的分支；原版 containrrr/watchtower 已归档，不兼容 Docker 29+ (Maintained fork; the original containrrr/watchtower is archived and incompatible with Docker 29+)
-    container_name: watchtower
-    restart: always
-    # 仅在显式启用 watchtower profile 时启动，默认 up -d 不会重复启动 (Only started with the watchtower profile; default up -d skips it)
-    # 首次部署全局 watchtower：docker compose --profile watchtower up -d (First-time global watchtower: docker compose --profile watchtower up -d)
-    profiles: ["watchtower"]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    environment:
-      - TZ=Asia/Shanghai
-      - WATCHTOWER_LABEL_ENABLE=true # 只更新带 watchtower.enable=true 标签的容器；new-api 已带该标签 (Only update containers labeled watchtower.enable=true; new-api carries the label)
-      - WATCHTOWER_CLEANUP=true # 更新后删除旧镜像；与上一项一并开启，避免旧镜像堆积 (Remove old images after updating; keep enabled with the option above to avoid image buildup)
-      - WATCHTOWER_POLL_INTERVAL=3600 # 检查更新间隔，单位秒 (Update check interval in seconds)
-    networks:
-      - new-api-network
+#      - "8123:8123"
+#      - "9000:9000"
 
 volumes:
   pg_data:

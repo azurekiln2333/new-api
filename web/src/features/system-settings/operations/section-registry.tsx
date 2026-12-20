@@ -116,6 +116,10 @@ const OPERATIONS_SECTIONS = [
             settings['log_setting.max_range_days'] ?? 365,
           'log_setting.retention_days':
             settings['log_setting.retention_days'] ?? 0,
+          'log_setting.usage_event_retention_days':
+            settings['log_setting.usage_event_retention_days'] ?? 0,
+          'log_setting.usage_event_cleanup_batch':
+            settings['log_setting.usage_event_cleanup_batch'] ?? 500,
           'log_setting.request_content_retention_days':
             settings['log_setting.request_content_retention_days'] ?? 3,
           'log_setting.request_content_enabled':

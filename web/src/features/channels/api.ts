@@ -27,45 +27,54 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
+import {
+  isKeyRoutingPriority,
+  isKeyRoutingWeight,
+} from './lib/key-routing-policy'
 import type {
   PluginCredentialSummary,
   PluginLoginInput,
   PluginLoginStep,
 } from './lib/plugin-login'
-import type {
-  AddChannelRequest,
-  BatchDeleteParams,
-  BatchSetTagParams,
-  Channel,
-  ChannelBalanceResponse,
-  ChannelBudgetView,
-  ChannelOpsResponse,
-  ChannelOptionsParams,
-  ChannelOptionsResponse,
-  ChannelTestResponse,
-  ChannelConcurrencyEntry,
-  ChannelUpdateRequest,
-  ChannelUsageDetail,
-  ChannelUsageSummary,
-  CopyChannelParams,
-  CopyChannelResponse,
-  FetchModelsResponse,
-  GetChannelResponse,
-  GetChannelsParams,
-  GetChannelsResponse,
-  KeyModelMappingMode,
-  MultiKeyDedupResult,
-  MultiKeyManageParams,
-  MultiKeyModelSelection,
-  MultiKeyModelSyncResult,
-  MultiKeyProtocolResponse,
-  MultiKeyStatusResponse,
-  ChannelUpstreamProtocol,
-  ResetChannelBudgetParams,
-  SearchChannelsParams,
-  SearchChannelsResponse,
-  SetChannelBudgetParams,
-  TagOperationParams,
+import {
+  channelCheckinSummarySchema,
+  type AddChannelRequest,
+  type BatchDeleteParams,
+  type BatchSetTagParams,
+  type Channel,
+  type ChannelBalanceResponse,
+  type ChannelBudgetView,
+  type ChannelCheckinRequestResponse,
+  type ChannelCheckinSummary,
+  type ChannelConcurrencyEntry,
+  type ChannelOpsResponse,
+  type ChannelOptionsParams,
+  type ChannelOptionsResponse,
+  type ChannelTestResponse,
+  type ChannelUpstreamProtocol,
+  type ChannelUpdateRequest,
+  type ChannelUsageDetail,
+  type ChannelUsageSummary,
+  type CopyChannelParams,
+  type CopyChannelResponse,
+  type FetchModelsResponse,
+  type GetChannelResponse,
+  type GetChannelsParams,
+  type GetChannelsResponse,
+  type KeyConcurrencyGroup,
+  type KeyModelMappingMode,
+  type MultiKeyConfigurationResponse,
+  type MultiKeyDedupResult,
+  type MultiKeyManageParams,
+  type MultiKeyModelSelection,
+  type MultiKeyModelSyncResult,
+  type MultiKeyProtocolResponse,
+  type MultiKeyStatusResponse,
+  type ResetChannelBudgetParams,
+  type SearchChannelsParams,
+  type SearchChannelsResponse,
+  type SetChannelBudgetParams,
+  type TagOperationParams,
 } from './types'
 
 const channelActionConfig = (
@@ -138,6 +147,107 @@ export async function getChannelUsageSummaries(
   return { items: result.items ?? [], coverage: response.data.coverage }
 }
 
+export async function getChannelCheckinSummary(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<ChannelCheckinSummary> {
+  const response = await api.get<{
+    success: boolean
+    data: ChannelCheckinSummary
+  }>(`/api/channel/${channelId}/checkin`, { signal, disableDuplicate: true })
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data)
+  if (
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId
+  ) {
+    throw new Error('Check-in status unavailable')
+  }
+  return summary.data
+}
+
+/** Root-only active accounts of one site platform, masked management view. */
+export async function getChannelCheckinAccounts(
+  platform: 'sub2api' | 'newapi',
+  params: {
+    p: number
+    page_size: number
+    platform: string
+    status: string
+    keyword?: string
+  },
+  signal?: AbortSignal
+): Promise<{
+  items: { id: number; name: string; platform: string; status: string }[]
+  total: number
+}> {
+  const response = await api.get<{
+    success: boolean
+    data: {
+      items: { id: number; name: string; platform: string; status: string }[]
+      total: number
+    }
+  }>('/api/account/', {
+    params: {
+      ...params,
+      platform,
+      ...(params.keyword ? { keyword: params.keyword } : {}),
+    },
+    signal,
+    disableDuplicate: true,
+  })
+  const data = requireServerSuccess(response.data)
+  const items = Array.isArray(data.data?.items) ? data.data.items : []
+  return {
+    items: items.filter(
+      (item) =>
+        item && typeof item.id === 'number' && typeof item.name === 'string'
+    ),
+    total:
+      typeof data.data?.total === 'number' ? data.data.total : items.length,
+  }
+}
+
+export async function requestChannelCheckin(
+  channelId: number,
+  action: 'status' | 'submit',
+  options: { signal?: AbortSignal; accountId?: number; proof?: string } = {}
+): Promise<ChannelCheckinRequestResponse> {
+  const path = action === 'status' ? 'status' : ''
+  const query =
+    options.accountId && options.accountId > 0
+      ? `?account_id=${encodeURIComponent(String(options.accountId))}`
+      : ''
+  const response = await api.post<{
+    success: boolean
+    data: ChannelCheckinRequestResponse
+  }>(
+    `/api/channel/${channelId}/checkin${path ? `/${path}` : ''}${query}`,
+    {},
+    channelActionConfig({
+      signal: options.signal,
+      timeout: 30_000,
+      singleUseAuthorization: true,
+      ...(options.proof
+        ? { headers: { 'X-Security-Proof': options.proof } }
+        : {}),
+    })
+  )
+  const data = requireServerSuccess(response.data)
+  const summary = channelCheckinSummarySchema.safeParse(data.data?.summary)
+  if (
+    data.success !== true ||
+    !summary.success ||
+    summary.data.channel_id !== channelId ||
+    typeof data.data?.pending !== 'boolean' ||
+    typeof data.data?.request_id !== 'string'
+  ) {
+    throw new Error('Check-in status unavailable')
+  }
+  return { ...data.data, summary: summary.data }
+}
+
 export async function getChannelUsageDetail(
   channelId: number,
   signal?: AbortSignal
@@ -167,6 +277,32 @@ export async function getChannelConcurrency(
     disableDuplicate: true,
   })
   return requireServerSuccess(response.data).data.items ?? []
+}
+
+export type ChannelConcurrencyRefreshResult = {
+  expired_owners: number
+  retired_boot_owners: number
+}
+
+/** Reconcile stale owners through the shared service and return safe counts only. */
+export async function refreshChannelConcurrency(
+  signal?: AbortSignal
+): Promise<ChannelConcurrencyRefreshResult> {
+  const response = await api.post<{
+    success: boolean
+    data?: ChannelConcurrencyRefreshResult
+  }>('/api/channel/concurrency/refresh', {}, { signal })
+  const result = requireServerSuccess(response.data).data
+  if (
+    !result ||
+    !Number.isSafeInteger(result.expired_owners) ||
+    result.expired_owners < 0 ||
+    !Number.isSafeInteger(result.retired_boot_owners) ||
+    result.retired_boot_owners < 0
+  ) {
+    throw new Error('Concurrency readings are unavailable')
+  }
+  return result
 }
 
 export type TaskPluginOption = {
@@ -671,6 +807,7 @@ export async function manageMultiKeys(
 ): Promise<MultiKeyStatusResponse | { success: boolean; message?: string }> {
   const write =
     params.action !== 'get_key_status' &&
+    params.action !== 'get_concurrency_groups' &&
     params.action !== 'fetch_key_models' &&
     !(
       (params.action === 'deduplicate_keys' ||
@@ -681,6 +818,57 @@ export async function manageMultiKeys(
     '/api/channel/multi_key/manage',
     params,
     channelActionConfig({ singleUseAuthorization: write, signal })
+  )
+  return res.data
+}
+
+/**
+ * Save every editable field of one stable allocation in a single transaction.
+ * The server validates the locked row and returns the new row and list
+ * revisions; a validation failure reports `error_field` naming the input.
+ */
+export async function setMultiKeyConfiguration(params: {
+  channelId: number
+  keyEntryId: string
+  expectedRev: number
+  expectedRevision: number
+  name?: string
+  remark?: string
+  reason?: string
+  secret?: string
+  upstreamProtocol?: ChannelUpstreamProtocol
+  maxConcurrentRequests?: number | null
+  concurrencyGroupId?: string | null
+  models?: string[]
+  scopeMode?: 'all' | 'allowlist'
+}): Promise<MultiKeyConfigurationResponse> {
+  const body: MultiKeyManageParams = {
+    channel_id: params.channelId,
+    action: 'set_key_configuration',
+    key_entry_id: params.keyEntryId,
+    expected_rev: params.expectedRev,
+    expected_revision: params.expectedRevision,
+    ...(params.name !== undefined ? { name: params.name } : {}),
+    ...(params.remark !== undefined ? { remark: params.remark } : {}),
+    ...(params.reason !== undefined ? { reason: params.reason } : {}),
+    ...(params.secret !== undefined ? { secret: params.secret } : {}),
+    ...(params.upstreamProtocol !== undefined
+      ? { upstream_protocol: params.upstreamProtocol }
+      : {}),
+    ...(params.maxConcurrentRequests !== undefined
+      ? { max_concurrent_requests: params.maxConcurrentRequests }
+      : {}),
+    // Only sent when the editor changed the group; null leaves any group.
+    ...(params.concurrencyGroupId != null
+      ? { concurrency_group_id: params.concurrencyGroupId }
+      : {}),
+    ...(params.models !== undefined ? { models: params.models } : {}),
+    ...(params.scopeMode !== undefined ? { scope_mode: params.scopeMode } : {}),
+  }
+  const res = await api.post<MultiKeyConfigurationResponse>(
+    '/api/channel/multi_key/manage',
+    body,
+    channelActionConfig({ singleUseAuthorization: true })
   )
   return res.data
 }
@@ -1001,6 +1189,79 @@ export async function setMultiKeyModelMapping(params: {
       channel_models: string[]
     }
   }>
+}
+
+/** Set nullable routing defaults for one allocation, without changing channel policy. */
+export async function setMultiKeyRouting(
+  params: {
+    channelId: number
+    keyEntryId: string
+    expectedRev: number
+    priority: number | null
+    weight: number | null
+  },
+  signal?: AbortSignal
+): Promise<{
+  success: boolean
+  message?: string
+  data?: {
+    revision: number
+    key_entry_id: string
+    rev: number
+    priority: number | null
+    weight: number | null
+  }
+}> {
+  if (
+    !/^[1-9]\d*$/.test(params.keyEntryId) ||
+    !Number.isSafeInteger(params.expectedRev) ||
+    params.expectedRev < 1
+  ) {
+    throw new Error('Channel key configuration changed, reload and retry')
+  }
+  if (!isKeyRoutingPriority(params.priority)) {
+    throw new Error('Priority must be a safe integer.')
+  }
+  if (!isKeyRoutingWeight(params.weight)) {
+    throw new Error('Weight must be an integer between 0 and 1000000.')
+  }
+  return manageMultiKeys(
+    {
+      channel_id: params.channelId,
+      action: 'set_key_routing',
+      key_entry_id: params.keyEntryId,
+      expected_rev: params.expectedRev,
+      priority: params.priority,
+      weight: params.weight,
+    },
+    signal
+  ) as Promise<{
+    success: boolean
+    message?: string
+    data?: {
+      revision: number
+      key_entry_id: string
+      rev: number
+      priority: number | null
+      weight: number | null
+    }
+  }>
+}
+
+/** List the channel's named concurrency groups with membership and live samples. */
+export async function getKeyConcurrencyGroups(
+  channelId: number,
+  signal?: AbortSignal
+): Promise<{ revision: number; concurrency_groups: KeyConcurrencyGroup[] }> {
+  const response = await api.post<{
+    success: boolean
+    data: { revision: number; concurrency_groups: KeyConcurrencyGroup[] }
+  }>(
+    '/api/channel/multi_key/manage',
+    { channel_id: channelId, action: 'get_concurrency_groups' },
+    channelActionConfig({ signal, disableDuplicate: true })
+  )
+  return requireServerSuccess(response.data).data
 }
 
 /** Set the stable allocation's independent concurrency or restore inheritance. */

@@ -1128,6 +1128,7 @@ func requestContentPhysicalUsage(ctx context.Context) (int64, error) {
 }
 
 var errRequestContentNotLinked = errors.New("request content is not linked to a surviving log")
+var errRequestContentCapacityExceeded = errors.New("request content capacity ceiling exceeded")
 
 // logRequestRawReader streams a reconstruction and verifies the digest before
 // reporting a clean EOF. The completion channel is closed exactly once and the
@@ -1944,6 +1945,9 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 	if LOG_DB == nil {
 		return errRequestContentNoStore
 	}
+	if requestContentShouldDropForCapacity(raw.TotalBytes) {
+		return errRequestContentCapacityExceeded
+	}
 	// Keep the registration live across metadata probes, verification and the
 	// unchanged publication transaction; no payload presence cache outlives it.
 	writerToken, err := acquireRequestBlobGate(ctx, false)
@@ -2001,6 +2005,11 @@ func storeRequestRaw(ctx context.Context, raw *common.RequestContentRaw, body io
 	if err := DB.WithContext(ctx).Where("ref = ?", raw.Ref).Delete(&LogRequestRawPending{}).Error; err != nil {
 		return errRequestContentStorage
 	}
+	writtenBytes := manifest.StoredBytes
+	for _, blob := range blobs {
+		writtenBytes += blob.StoredBytes
+	}
+	recordRequestContentWriteBytes(writtenBytes)
 	markLogRequestCapacityDirty()
 	return consumeRequestPendingResponse(ctx, manifest)
 }

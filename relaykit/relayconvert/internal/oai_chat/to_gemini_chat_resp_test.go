@@ -38,12 +38,16 @@ func TestResponseOpenAI2GeminiMapsTextToolFinishReasonAndUsage(t *testing.T) {
 			PromptTokens:     11,
 			CompletionTokens: 5,
 			TotalTokens:      16,
+			PromptTokensDetails: dto.InputTokenDetails{
+				CachedTokens: 4,
+			},
 		},
 	}, nil)
 
 	assert.Equal(t, 11, resp.UsageMetadata.PromptTokenCount)
 	assert.Equal(t, 5, resp.UsageMetadata.CandidatesTokenCount)
 	assert.Equal(t, 16, resp.UsageMetadata.TotalTokenCount)
+	assert.Equal(t, 4, resp.UsageMetadata.CachedContentTokenCount)
 	require.NotNil(t, resp.UsageMetadata.BillingUsage)
 	require.NotNil(t, resp.UsageMetadata.BillingUsage.OpenAIUsage)
 	assert.Equal(t, dto.BillingUsageSourceOAIChat, resp.UsageMetadata.BillingUsage.Source)
@@ -86,6 +90,9 @@ func TestStreamResponseOpenAI2GeminiMapsToolCallFinishReasonAndUsage(t *testing.
 			PromptTokens:     13,
 			CompletionTokens: 8,
 			TotalTokens:      21,
+			InputTokensDetails: &dto.InputTokenDetails{
+				CachedTokens: 6,
+			},
 		},
 	}, &convmeta.Values{})
 
@@ -93,6 +100,7 @@ func TestStreamResponseOpenAI2GeminiMapsToolCallFinishReasonAndUsage(t *testing.
 	assert.Equal(t, 13, resp.UsageMetadata.PromptTokenCount)
 	assert.Equal(t, 8, resp.UsageMetadata.CandidatesTokenCount)
 	assert.Equal(t, 21, resp.UsageMetadata.TotalTokenCount)
+	assert.Equal(t, 6, resp.UsageMetadata.CachedContentTokenCount)
 	require.NotNil(t, resp.UsageMetadata.BillingUsage)
 	require.NotNil(t, resp.UsageMetadata.BillingUsage.OpenAIUsage)
 	assert.Equal(t, 13, resp.UsageMetadata.BillingUsage.OpenAIUsage.PromptTokens)
@@ -105,6 +113,56 @@ func TestStreamResponseOpenAI2GeminiMapsToolCallFinishReasonAndUsage(t *testing.
 	require.NotNil(t, resp.Candidates[0].Content.Parts[0].FunctionCall)
 	assert.Equal(t, "lookup", resp.Candidates[0].Content.Parts[0].FunctionCall.FunctionName)
 	assert.Equal(t, map[string]any{"q": "x"}, resp.Candidates[0].Content.Parts[0].FunctionCall.Arguments)
+}
+
+func TestResponseOpenAI2GeminiKeepsReasoningAsThoughtParts(t *testing.T) {
+	reasoning := "check the forecast"
+	toolIndex := 0
+	message := dto.Message{Role: "assistant", Content: "hello", ReasoningContent: &reasoning}
+	message.SetToolCalls([]dto.ToolCallRequest{{
+		ID:   "call_weather",
+		Type: "function",
+		Function: dto.FunctionRequest{
+			Name:      "weather",
+			Arguments: `{"city":"Paris"}`,
+		},
+	}})
+	response := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{{
+			Message:      message,
+			FinishReason: "tool_calls",
+		}},
+	}, nil)
+	require.Len(t, response.Candidates, 1)
+	parts := response.Candidates[0].Content.Parts
+	require.Len(t, parts, 3)
+	assert.Equal(t, "hello", parts[0].Text)
+	assert.False(t, parts[0].Thought)
+	assert.Equal(t, "check the forecast", parts[1].Text)
+	assert.True(t, parts[1].Thought, "reasoning must not be returned as answer text")
+	require.NotNil(t, parts[2].FunctionCall)
+
+	stream := StreamResponseOpenAI2Gemini(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+				ReasoningContent: &reasoning,
+				ToolCalls: []dto.ToolCallResponse{{
+					Index: &toolIndex,
+					Type:  "function",
+					Function: dto.FunctionResponse{
+						Name:      "lookup",
+						Arguments: `{"q":"x"}`,
+					},
+				}},
+			},
+		}},
+	}, &convmeta.Values{})
+	require.NotNil(t, stream)
+	parts = stream.Candidates[0].Content.Parts
+	require.Len(t, parts, 2)
+	assert.True(t, parts[0].Thought)
+	assert.Equal(t, "check the forecast", parts[0].Text)
+	require.NotNil(t, parts[1].FunctionCall)
 }
 
 func geminiRespPtr[T any](value T) *T {

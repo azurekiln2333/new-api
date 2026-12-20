@@ -59,12 +59,23 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 	// Public key possession lookup has its own IP/key-hash guards, not PAT auth.
 	"POST /api/key-usage/lookup",
+	// CNB organization registration is called by the CNB platform with its own
+	// X-Reg-Token header and per-IP/token rate limits, not by a dashboard user.
+	"POST /api/account/cnb/register",
+	// Edge node API uses node tokens issued by the handshake, never access tokens.
+	"POST /api/edge-node/handshake",
+	"GET /api/edge-node/snapshot",
+	"POST /api/edge-node/leases",
+	"POST /api/edge-node/leases/:lease_id/renew",
+	"DELETE /api/edge-node/leases/:lease_id",
+	"POST /api/edge-node/usage",
 
 	// Anonymous account entry points.
 	"GET /api/verification",
 	"GET /api/reset_password",
 	"POST /api/user/reset",
 	"POST /api/user/register",
+	"POST /api/user/invitation/validate",
 	"GET /api/user/login/encryption-key",
 	"POST /api/user/login",
 	"POST /api/user/login/2fa",
@@ -172,6 +183,13 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 	setupRelayRouterTestDB(t)
+	// The route is Casbin-guarded (authz.LogRead); seeding the global baselines
+	// only happens on a master node, so the fixture turns that on for this test.
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = true
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(model.DB))
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios)) })
@@ -491,7 +509,7 @@ func setupAdminChannelSurfaceFixture(t *testing.T) *adminChannelSurfaceFixture {
 	// fixture, and an empty Option table keeps channel budgeting inactive.
 	// Every flag InitDB consults is set before it runs, so an ambient value can
 	// neither activate budgeting nor skip the reserved-column setup.
-	common.SQLitePath = filepath.Join(taskDir, "admin-channel-surface.db")
+	common.SQLitePath = common.SQLiteDSN(filepath.Join(taskDir, "admin-channel-surface.db"))
 	t.Setenv("SQL_DSN", "local")
 	t.Setenv("LOG_SQL_DSN", "")
 	t.Setenv("CHANNEL_BUDGET_ENABLED", "false")
@@ -880,7 +898,9 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	rootPAT := createAdminSurfacePAT(t, root.Id, authz.Permission{Resource: "option", Action: authz.ActionRead})
 	routes := []gin.RouteInfo{}
 	for _, route := range fixture.engine.Routes() {
-		if strings.HasPrefix(route.Path, "/api/account/") {
+		// The CNB registration callback authenticates with the X-Reg-Token header
+		// rather than a console session, so it has its own contract below.
+		if strings.HasPrefix(route.Path, "/api/account/") && route.Path != "/api/account/cnb/register" {
 			routes = append(routes, route)
 		}
 	}
@@ -924,6 +944,12 @@ func TestAccountRoutesRequireUncachedLiveRootSessions(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, denied.Code, "a previously issued root session cannot retain root access after demotion")
 	assert.Contains(t, denied.Header().Get("Cache-Control"), "no-store")
 	assert.NotContains(t, denied.Body.String(), account.Name)
+
+	// The CNB registration callback is a machine endpoint keyed on X-Reg-Token;
+	// without the header a session bearer cannot reach it either.
+	register := fixture.request(http.MethodPost, "/api/account/cnb/register", bundle.AccessToken, `{}`)
+	assert.Equal(t, http.StatusUnauthorized, register.Code, register.Body.String())
+	assert.Contains(t, register.Header().Get("Cache-Control"), "no-store")
 }
 
 func TestAccountCredentialFileRoutesDenyUnverifiedAndOversizedRequests(t *testing.T) {

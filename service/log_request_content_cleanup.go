@@ -10,9 +10,11 @@ import (
 )
 
 const (
-	logRequestContentCleanupInterval = 10 * time.Minute
-	logRequestContentCleanupTimeout  = 5 * time.Minute
-	logRequestContentCleanupBatch    = 100
+	logRequestContentCleanupInterval  = 1 * time.Minute
+	logRequestContentCleanupTimeout   = 5 * time.Minute
+	logRequestContentCleanupBatch     = 500
+	logRequestContentCleanupMaxPasses = 20
+	logRequestContentPressureDebounce = 5 * time.Second
 )
 
 // StartLogRequestContentCleanup reclaims original request bodies whose usage
@@ -28,8 +30,19 @@ func StartLogRequestContentCleanup() {
 		cleanupLogRequestContent()
 		ticker := time.NewTicker(logRequestContentCleanupInterval)
 		defer ticker.Stop()
-		for range ticker.C {
-			cleanupLogRequestContent()
+		pressure := model.LogRequestCapacityPressureNotify()
+		lastPressure := time.Time{}
+		for {
+			select {
+			case <-ticker.C:
+				cleanupLogRequestContent()
+			case <-pressure:
+				if !lastPressure.IsZero() && time.Since(lastPressure) < logRequestContentPressureDebounce {
+					continue
+				}
+				cleanupLogRequestContent()
+				lastPressure = time.Now()
+			}
 		}
 	}()
 }
@@ -55,8 +68,26 @@ func cleanupLogRequestContent() {
 	if err := model.CleanupLogRequestDetails(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
 		common.SysError(common.LogText("failed to reclaim original request content: %s", err.Error()))
 	}
-	if err := model.MaintainConfiguredLogRequestCapacity(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
-		common.SysError(common.LogText("failed to maintain original request content capacity: %s", err.Error()))
+	// Drain oldest payloads continuously until usage drops within the ceiling
+	// (or no further unpinned progress can be made) instead of capping at one
+	// small batch per tick.
+	var previousUsed int64 = -1
+	for range logRequestContentCleanupMaxPasses {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := model.MaintainConfiguredLogRequestCapacity(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
+			common.SysError(common.LogText("failed to maintain original request content capacity: %s", err.Error()))
+			break
+		}
+		status := model.GetLogRequestCapacityStatus()
+		if status.LimitBytes <= 0 || status.UsedBytes == nil || *status.UsedBytes <= status.LimitBytes {
+			break
+		}
+		if previousUsed >= 0 && *status.UsedBytes >= previousUsed {
+			break
+		}
+		previousUsed = *status.UsedBytes
 	}
 	if err := model.CollectOrphanRequestContentBlobs(ctx, common.GetTimestamp(), logRequestContentCleanupBatch); err != nil {
 		common.SysError(common.LogText("failed to reclaim orphan original request chunks: %s", err.Error()))

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -209,4 +210,120 @@ func TestRequestContentRawSnapshotSourceLifetime(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestEvidenceOriginalKeepsBytesForNormalWriterAndHit(t *testing.T) {
+	payloads := map[string][]byte{
+		"clean":   []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}`),
+		"invalid": []byte(`{"messages":[{"role":"user","content":"cut"`),
+	}
+	for name, payload := range payloads {
+		t.Run(name, func(t *testing.T) {
+			c, _ := requestMessageScanContext(t, payload)
+			require.True(t, BeginRequestContentCapture(c))
+			t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+			_, err := GetRequestBody(c)
+			require.NoError(t, err)
+			requestID := c.GetString(RequestIdKey)
+			t.Cleanup(func() { DropEvidenceOriginal(requestID) })
+			reader, size := EvidenceOriginal(requestID)
+			require.NotNil(t, reader, "evidence original must be copied on first read")
+			got, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(payload)), size)
+			assert.Equal(t, payload, got)
+			// The normal writer still owns its own single-use raw lease.
+			snapshot := RequestContentRawSnapshot(c)
+			require.NotNil(t, snapshot)
+			require.NotNil(t, snapshot.Raw, "the normal raw writer must keep its source")
+			require.NotNil(t, snapshot.Raw.Source, "the normal raw writer must keep its single-use lease")
+			lease, leaseSize, taken := snapshot.Raw.Source.Take()
+			require.True(t, taken)
+			body, err := io.ReadAll(lease)
+			require.NoError(t, err)
+			_ = lease.Close()
+			assert.Equal(t, int64(len(payload)), leaseSize)
+			assert.Equal(t, payload, body)
+		})
+	}
+}
+
+func TestEvidenceOriginalCopiedWhenUsageCaptureIsDisabled(t *testing.T) {
+	payload := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"disabled"}]}`)
+	c, _ := requestMessageScanContext(t, payload)
+	require.True(t, BeginEvidenceOriginalCapture(c))
+	t.Cleanup(func() { ReleaseRequestContentRaw(c) })
+	_, err := GetRequestBody(c)
+	require.NoError(t, err)
+	requestID := c.GetString(RequestIdKey)
+	t.Cleanup(func() { DropEvidenceOriginal(requestID) })
+	// Usage-log content stays disabled; evidence keeps its own lease and the
+	// request-content snapshot reports nothing.
+	require.Nil(t, RequestContent(c))
+	reader, size := EvidenceOriginal(requestID)
+	require.NotNil(t, reader, "evidence original is independent of the usage-log capture switch")
+	got, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(payload)), size)
+	assert.Equal(t, payload, got)
+}
+
+// A body that a request never touched keeps only a lease: an in-memory body
+// shares the stored slice (zero copy) and a disk body pins one storage reader
+// without copying any bytes into memory. The lease outlives the request's
+// storage cleanup and is released with it.
+func TestEvidenceOriginalLeaseHoldsNoBodyCopy(t *testing.T) {
+	t.Run("memory shares the stored slice", func(t *testing.T) {
+		payload := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"no hit"}]}`)
+		c, storage := requestMessageScanContext(t, payload)
+		require.True(t, BeginEvidenceOriginalCapture(c))
+		t.Cleanup(func() { ReleaseEvidenceOriginal(c) })
+		_, err := GetRequestBody(c)
+		require.NoError(t, err)
+		requestID := c.GetString(RequestIdKey)
+		t.Cleanup(func() { DropEvidenceOriginal(requestID) })
+		source := EvidenceOriginalSource(c)
+		require.NotNil(t, source)
+		stored, err := storage.Bytes()
+		require.NoError(t, err)
+		require.NotEmpty(t, source.data)
+		assert.Equal(t, &stored[0], &source.data[0], "memory lease must share the stored slice, not copy it")
+		assert.Nil(t, source.disk)
+	})
+	t.Run("disk pins a reader without copying to memory", func(t *testing.T) {
+		diskCacheTestFixture(t)
+		payload := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"` + strings.Repeat("a", 256<<10) + `"}]}`)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+		t.Cleanup(func() { CleanupBodyStorage(c) })
+		require.True(t, BeginEvidenceOriginalCapture(c))
+		t.Cleanup(func() { ReleaseEvidenceOriginal(c) })
+		seeker, err := GetRequestBody(c)
+		require.NoError(t, err)
+		storage, ok := seeker.(BodyStorage)
+		require.True(t, ok)
+		require.True(t, storage.IsDisk(), "the fixture body must be disk-backed")
+		requestID := c.GetString(RequestIdKey)
+		t.Cleanup(func() { DropEvidenceOriginal(requestID) })
+		source := EvidenceOriginalSource(c)
+		require.NotNil(t, source)
+		assert.Nil(t, source.data, "a disk lease must not hold an in-memory copy of the body")
+		require.NotNil(t, source.disk)
+		// The lease outlives the request's storage cleanup; the bytes still read
+		// back exactly and the pinned file is released when the request ends.
+		CleanupBodyStorage(c)
+		reader, size := EvidenceOriginal(requestID)
+		require.NotNil(t, reader)
+		got, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		assert.Equal(t, int64(len(payload)), size)
+		assert.Equal(t, payload, got)
+		DropEvidenceOriginal(requestID)
+		ReleaseEvidenceOriginal(c)
+		reader, _ = EvidenceOriginal(requestID)
+		assert.Nil(t, reader, "the last release drops the lease and its pinned reader")
+	})
 }

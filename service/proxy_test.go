@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -188,6 +189,7 @@ func managedProxyStoreFixture(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&model.Proxy{}, &model.ProxySubscription{}, &model.ProxyNode{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 	return db
 }
 
@@ -442,7 +444,7 @@ func TestManagedProxyMihomoSyncUsesAuthenticatedListenersAndRetainsFailureForRet
 	assert.NotContains(t, string(encoded), "synthetic-mihomo-controller-key")
 	var option model.Option
 	require.NoError(t, db.Where(&model.Option{Key: "proxy.mihomo_secret"}).First(&option).Error)
-	assert.True(t, strings.HasPrefix(option.Value, "v1:"))
+	assert.True(t, strings.HasPrefix(option.Value, "v2:"))
 	assert.NotContains(t, option.Value, "synthetic-mihomo-controller-key")
 	result, err := ImportClashSubscription(t.Context(), ClashSubscriptionImport{Name: "Managed sidecar", Source: "file", Data: []byte("proxies: [{name: Node, type: vmess, server: node.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, alterId: 0, cipher: auto, network: ws, tls: true, ws-opts: {path: /synthetic, headers: {Host: cdn.invalid}}, udp: true}]")})
 	require.NoError(t, err)
@@ -1656,4 +1658,605 @@ func TestManagedProxyUnsafeTargetsNeverReachTheProxy(t *testing.T) {
 		QualityTargets: []ProxyQualityTarget{{Name: "ok", URL: "http://ip-api.com/json/", AllowedStatuses: []int{200}}}}).CheckQuality(t.Context(), proxy)
 	require.Error(t, err)
 	assert.Zero(t, calls.Load(), "a rejected target never reaches the proxy")
+}
+
+func TestManagedProxySub2APIDataPayloadLinksAccountsAndRoundTrips(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}, &model.AuditEventOutbox{}))
+	const proxyKey = "http|edge.invalid|8080|synthetic-user|synthetic-edge-password"
+	const backupKey = "socks5|backup.invalid|1080||synthetic-backup-password"
+	payload := AccountDataPayload{
+		Type: "sub2api-data", Version: 1, ExportedAt: "2026-01-02T03:04:05Z",
+		Proxies: []AccountDataProxy{
+			{ProxyKey: proxyKey, Name: "Edge", Protocol: "http", Host: "edge.invalid", Port: 8080, Username: "synthetic-user", Password: "synthetic-edge-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Backup", ExpiryWarnDays: 7},
+			{ProxyKey: backupKey, Name: "Backup", Protocol: "socks5", Host: "backup.invalid", Port: 1080, Password: "synthetic-backup-password", Status: "inactive", FallbackMode: "direct", ExpiryWarnDays: 3},
+		},
+		Accounts: []AccountDataAccount{},
+	}
+	linked := AccountDataAccount{Name: "Linked", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-linked-access"`)}, ProxyKey: common.GetPointer(proxyKey), Concurrency: 3, Priority: 50}
+	unlinked := AccountDataAccount{Name: "Unlinked", Platform: "openai", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-unlinked-access"`)}, Concurrency: 3, Priority: 50}
+	payload.Accounts = []AccountDataAccount{linked, unlinked}
+	result, err := importAccountDataForTest(t, payload)
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.ProxyCreated)
+	assert.Equal(t, 2, result.AccountCreated)
+	require.Empty(t, result.Errors)
+
+	proxies, total, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	byName := make(map[string]model.Proxy, len(proxies))
+	for i := range proxies {
+		byName[proxies[i].Name] = proxies[i]
+		assert.NotEqual(t, "synthetic-edge-password", proxies[i].Password, "password is stored sealed")
+		assert.True(t, strings.HasPrefix(proxies[i].Password, "v1:") || strings.HasPrefix(proxies[i].Password, "v2:") || proxies[i].Password == "")
+	}
+	edge, backup := byName["Edge"], byName["Backup"]
+	require.NotZero(t, edge.Id)
+	require.NotZero(t, backup.Id)
+	assert.Equal(t, "disabled", backup.Status, "inactive proxies map onto the management status")
+	require.NotNil(t, edge.BackupProxyId, "the primary keeps its fallback edge to the backup row in the database")
+	assert.Equal(t, backup.Id, *edge.BackupProxyId)
+	assert.Equal(t, "proxy", edge.FallbackMode)
+
+	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	byAccount := map[string]model.Account{}
+	for _, row := range rows {
+		byAccount[row.Name] = row
+	}
+	require.NotNil(t, byAccount["Linked"].ProxyId)
+	assert.Equal(t, edge.Id, *byAccount["Linked"].ProxyId, "account is bound to the materialised proxy row")
+	assert.Nil(t, byAccount["Unlinked"].ProxyId)
+	assert.NotContains(t, byAccount["Linked"].Extra, "synthetic-edge-password")
+	assert.NotContains(t, byAccount["Linked"].Credentials, "synthetic-linked-access")
+	counts, err := model.ManagedProxyAccountCounts(t.Context(), []int{edge.Id, backup.Id})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, counts[edge.Id])
+	assert.Zero(t, counts[backup.Id])
+
+	// Re-import the exported payload: rows are reused, edges and statuses kept.
+	exportedForReimport, err := ExportAccountData(t.Context(), []int{byAccount["Linked"].Id})
+	require.NoError(t, err)
+	reimported, err := importAccountDataForTest(t, *exportedForReimport)
+	require.NoError(t, err)
+	assert.Zero(t, reimported.ProxyCreated, "re-import reuses the stored proxy rows")
+	assert.Equal(t, 2, reimported.ProxyReused)
+	assert.Equal(t, 1, reimported.AccountCreated)
+	_, total, err = model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, total)
+	edgeAgain, err := model.GetProxy(t.Context(), edge.Id)
+	require.NoError(t, err)
+	assert.True(t, edgeAgain.Password == edge.Password, "re-import leaves the stored sealed credential untouched")
+
+	exported, err := ExportAccountData(t.Context(), []int{byAccount["Linked"].Id})
+	require.NoError(t, err)
+	require.Len(t, exported.Accounts, 1)
+	require.NotNil(t, exported.Accounts[0].ProxyKey)
+	assert.Equal(t, proxyKey, *exported.Accounts[0].ProxyKey)
+	require.Len(t, exported.Proxies, 2, "export carries the bound proxy and its escrowed backup chain")
+	assert.Equal(t, "Edge", exported.Proxies[0].Name)
+	assert.Equal(t, "Backup", exported.Proxies[0].BackupProxyName)
+	assert.Equal(t, "proxy", exported.Proxies[0].FallbackMode)
+	assert.Equal(t, "Backup", exported.Proxies[1].Name)
+	assert.Equal(t, "direct", exported.Proxies[1].FallbackMode)
+	encoded, err := common.Marshal(exported)
+	require.NoError(t, err)
+	assert.Contains(t, string(encoded), "synthetic-edge-password", "export is the only surface carrying clear credentials")
+	encodedResult, err := common.Marshal(result)
+	require.NoError(t, err)
+	for _, secret := range []string{"synthetic-edge-password", "synthetic-backup-password", "synthetic-linked-access", proxyKey} {
+		assert.NotContains(t, string(encodedResult), secret)
+	}
+
+	// The bound proxy is protected by the deletion guard through the real binding.
+	err = model.DeleteProxy(t.Context(), edge.Id)
+	assert.ErrorIs(t, err, model.ErrProxyInUse)
+	// A listener-backed proxy is infrastructure and cannot be bound or exported.
+	require.NoError(t, db.Model(&model.Proxy{}).Where("id = ?", backup.Id).Update("node_id", 9001).Error)
+	require.Error(t, db.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		return model.SetAccountProxyTx(tx, byAccount["Linked"].Id, &backup.Id)
+	}))
+}
+
+func TestAccountDataReviewRoundOneRegressions(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+
+	const primaryKey = "synthetic-review-primary"
+	const backupKey = "synthetic-review-backup"
+	backup := AccountDataProxy{ProxyKey: backupKey, Name: "Review Backup", Protocol: "socks5", Host: "review-backup.invalid", Port: 1080, Password: "synthetic-review-backup-password", Status: "active", FallbackMode: "direct", ExpiryWarnDays: 7}
+	primary := AccountDataProxy{ProxyKey: primaryKey, Name: "Review Primary", Protocol: "http", Host: "review-primary.invalid", Port: 8080, Password: "synthetic-review-primary-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Review Backup", ExpiryWarnDays: 7}
+	account := AccountDataAccount{Name: "review account", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-review-access"`)}, ProxyKey: common.GetPointer(primaryKey), Concurrency: 3, Priority: 50}
+	imported, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{primary, backup}, Accounts: []AccountDataAccount{account}})
+	require.NoError(t, err)
+	require.Equal(t, 1, imported.AccountCreated)
+	require.Empty(t, imported.Errors)
+
+	// (4) The primary/backup edge is persisted on the real rows.
+	proxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, proxies, 2)
+	byName := map[string]model.Proxy{}
+	for _, row := range proxies {
+		byName[row.Name] = row
+	}
+	edgeRow, backupRow := byName["Review Primary"], byName["Review Backup"]
+	require.NotNil(t, edgeRow.BackupProxyId)
+	assert.Equal(t, backupRow.Id, *edgeRow.BackupProxyId)
+	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	bound := rows[0]
+	require.NotNil(t, bound.ProxyId)
+	assert.Equal(t, edgeRow.Id, *bound.ProxyId)
+
+	// (7) A bound account is not reported as pending.
+	view, err := AccountManagementView(&bound)
+	require.NoError(t, err)
+	assert.False(t, view.ProxyPending, "a live binding is not pending")
+	assert.NotNil(t, view.ProxyId)
+	// A pending legacy account (snapshot reference, no live binding, never
+	// explicitly unbound) is reported as pending and exposes no binding.
+	pendingState, err := common.Marshal(AccountImportState{
+		Account: AccountDataAccount{ProxyKey: common.GetPointer("synthetic-review-pending")},
+	})
+	require.NoError(t, err)
+	pendingRow, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("review pending"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-review-pending-access"`)}, ImportData: pendingState,
+	})
+	clear(pendingState)
+	require.NoError(t, err)
+	pendingView, err := AccountManagementView(pendingRow)
+	require.NoError(t, err)
+	assert.True(t, pendingView.ProxyPending, "a snapshot reference without a binding is pending")
+	assert.Nil(t, pendingView.ProxyId)
+
+	// Restore the original fixture for the remaining checks in this database.
+	edgeRow = byName["Review Primary"]
+	require.NoError(t, model.DB.Model(&model.Account{}).Where("id = ?", bound.Id).Update("proxy_id", edgeRow.Id).Error)
+
+	// (5) mutate the live proxy then export: the attachment reflects the current
+	// configuration and never includes the replaced credential.
+	_, err = model.UpdateProxy(t.Context(), edgeRow.Id, model.ProxyInput{
+		Name: common.GetPointer("Review Primary Renamed"), Status: common.GetPointer("disabled"),
+		FallbackMode: common.GetPointer("direct"), BackupProxyId: common.GetPointer(0),
+		Password: common.GetPointer("synthetic-review-new-password"),
+	})
+	require.NoError(t, err)
+	changed, err := ExportAccountData(t.Context(), []int{bound.Id})
+	require.NoError(t, err)
+	require.Len(t, changed.Proxies, 1)
+	assert.Equal(t, "Review Primary Renamed", changed.Proxies[0].Name)
+	assert.Equal(t, "disabled", changed.Proxies[0].Status)
+	assert.Equal(t, "direct", changed.Proxies[0].FallbackMode)
+	assert.Equal(t, "synthetic-review-new-password", changed.Proxies[0].Password)
+	assert.Equal(t, "http|review-primary.invalid|8080||synthetic-review-new-password", changed.Proxies[0].ProxyKey)
+	encodedChanged, err := common.Marshal(changed)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encodedChanged), "synthetic-review-primary-password", "the replaced credential is not exported")
+	assert.NotContains(t, string(encodedChanged), "Review Backup", "a detached backup is not exported")
+
+	// Re-import the exported attachment into a clean database: one proxy, current state.
+	clean := managedProxyStoreFixture(t)
+	require.NoError(t, clean.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	replayed, err := importAccountDataForTest(t, *changed)
+	require.NoError(t, err)
+	require.Equal(t, 1, replayed.AccountCreated)
+	require.Empty(t, replayed.Errors)
+	replayedRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, replayedRows, 1)
+	require.NotNil(t, replayedRows[0].ProxyId)
+	replayedProxy, err := model.GetProxy(t.Context(), *replayedRows[0].ProxyId)
+	require.NoError(t, err)
+	assert.Equal(t, "Review Primary Renamed", replayedProxy.Name)
+	assert.Equal(t, "disabled", replayedProxy.Status)
+	assert.Nil(t, replayedProxy.BackupProxyId)
+	_, replayedTotal, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, replayedTotal)
+
+	// (6) The management update path unbinds with proxy_id=0: clears the live
+	// binding, marks the sealed envelope unbound and keeps every optional field
+	// the account had explicitly set. Export keeps no proxy and re-import into
+	// an empty database binds none.
+	zeroProxy := 0
+	unbound, err := model.UpdateAccount(t.Context(), bound.Id, model.AccountInput{ProxyId: &zeroProxy})
+	require.NoError(t, err)
+	unbound, err = model.GetAccount(t.Context(), bound.Id)
+	require.NoError(t, err)
+	require.Nil(t, unbound.ProxyId)
+	view, err = AccountManagementView(unbound)
+	require.NoError(t, err)
+	assert.False(t, view.ProxyPending, "an explicitly unbound account is not pending")
+	assert.Nil(t, view.ProxyId)
+	exportedUnbound, err := ExportAccountData(t.Context(), []int{unbound.Id})
+	require.NoError(t, err)
+	require.Len(t, exportedUnbound.Accounts, 1)
+	assert.Nil(t, exportedUnbound.Accounts[0].ProxyKey)
+	assert.Empty(t, exportedUnbound.Proxies)
+
+	// (3) an existing proxy is reused from empty proxies[] and bound; a name
+	// conflict fails the reference explicitly instead of dropping the binding.
+	// The primary was renamed and re-keyed by check (5); reuse uses its current
+	// credential identity as the payload names it.
+	const renamedKey = "http|review-primary.invalid|8080||synthetic-review-new-password"
+	reuseAccount := account
+	reuseAccount.Name = "review reuse"
+	reuseAccount.ProxyKey = common.GetPointer(renamedKey)
+	reused, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{reuseAccount}})
+	require.NoError(t, err)
+	require.Equal(t, 1, reused.AccountCreated)
+	require.Empty(t, reused.Errors)
+	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "review reuse"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].ProxyId, "empty proxies[] still binds the known proxy")
+
+	conflictAccount := account
+	conflictAccount.Name = "review conflict"
+	conflictAccount.ProxyKey = common.GetPointer("http|review-primary.invalid|8080||other-proxy-password")
+	conflicting, err := importAccountDataForTest(t, AccountDataPayload{
+		Proxies:  []AccountDataProxy{{ProxyKey: "synthetic-review-other", Name: "Review Primary Renamed", Protocol: "http", Host: "review-primary.invalid", Port: 8080, Password: "other-proxy-password", Status: "active"}},
+		Accounts: []AccountDataAccount{conflictAccount},
+	})
+	require.NoError(t, err)
+	assert.Zero(t, conflicting.AccountCreated)
+	assert.Equal(t, 1, conflicting.AccountFailed, "a name conflict fails the referencing account explicitly")
+
+	// (3b) a payload reference that never existed still fails.
+	missingAccount := account
+	missingAccount.Name = "review missing"
+	missingAccount.ProxyKey = common.GetPointer("synthetic-review-missing")
+	missing, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{missingAccount}})
+	require.NoError(t, err)
+	assert.Zero(t, missing.AccountCreated)
+	assert.Equal(t, 1, missing.AccountFailed)
+
+	// (2) account create and bind share one transaction: a bind failure leaves
+	// no account behind. The proxy row the account names is listener-backed, so
+	// the resolver rejects it and the referencing account fails as a whole.
+	liveProxies, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, liveProxies, 1)
+	liveEdge := liveProxies[0]
+	require.NoError(t, model.DB.Model(&model.Proxy{}).Where("id = ?", liveEdge.Id).Update("node_id", 9002).Error)
+	brokenAccount := account
+	brokenAccount.Name = "review broken bind"
+	brokenAccount.ProxyKey = common.GetPointer(renamedKey)
+	broken, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{brokenAccount}})
+	require.NoError(t, err)
+	assert.Zero(t, broken.AccountCreated)
+	assert.Equal(t, 1, broken.AccountFailed)
+	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "review broken bind"}, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, rows, "a failed bind leaves no orphan account")
+	require.NoError(t, model.DB.Model(&model.Proxy{}).Where("id = ?", liveEdge.Id).Update("node_id", nil).Error)
+
+	// (1) A failure after the first new proxy row was inserted rolls the whole
+	// resolver back: both rows vanish, the error is surfaced and no account or
+	// binding is counted as created. Only the second proxy UPDATE fails; the
+	// SQLite reservation no-op write (1 = 0) passes through.
+	proxyUpdates := 0
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("review-fail-proxy-update", func(tx *gorm.DB) {
+		if tx.Statement.Table == "proxies" {
+			proxyUpdates++
+			if proxyUpdates >= 2 {
+				_ = tx.AddError(fmt.Errorf("synthetic-review-failure"))
+			}
+		}
+	}))
+	_, proxiesBefore, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 50)
+	require.NoError(t, err)
+	rollbackAlpha := AccountDataProxy{ProxyKey: "synthetic-rollback-alpha", Name: "Rollback Alpha", Protocol: "http", Host: "rollback-alpha.invalid", Port: 8091, Password: "synthetic-rollback-alpha-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Rollback Beta", ExpiryWarnDays: 7}
+	rollbackBeta := AccountDataProxy{ProxyKey: "synthetic-rollback-beta", Name: "Rollback Beta", Protocol: "http", Host: "rollback-beta.invalid", Port: 8092, Password: "synthetic-rollback-beta-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7}
+	failedAccount := account
+	failedAccount.Name = "review rollback"
+	failedAccount.ProxyKey = common.GetPointer(rollbackAlpha.ProxyKey)
+	failed, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{rollbackAlpha, rollbackBeta}, Accounts: []AccountDataAccount{failedAccount}})
+	assert.Error(t, err, "a transaction failure is returned, not swallowed")
+	assert.Zero(t, failed.AccountCreated)
+	assert.GreaterOrEqual(t, proxyUpdates, 2, "the injected failure fired after a new proxy row was written")
+	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "review rollback"}, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+	_, proxiesAfter, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 50)
+	require.NoError(t, err)
+	assert.EqualValues(t, proxiesBefore, proxiesAfter, "no proxy row from the rolled-back transaction survives")
+	require.NoError(t, model.DB.Callback().Update().Remove("review-fail-proxy-update"))
+
+	// A failure of the binding update after the account insert leaves no orphan
+	// account behind: create and bind share one transaction.
+	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register("review-fail-bind-update", func(tx *gorm.DB) {
+		if tx.Statement.Table == "accounts" && strings.Contains(fmt.Sprint(tx.Statement.Dest), "proxy_id") {
+			_ = tx.AddError(fmt.Errorf("synthetic-review-bind-failure"))
+		}
+	}))
+	clearUpdates := func() { require.NoError(t, model.DB.Callback().Update().Remove("review-fail-bind-update")) }
+	orphanAccount := account
+	orphanAccount.Name = "review orphan bind"
+	orphanAccount.ProxyKey = common.GetPointer(renamedKey)
+	orphan, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{orphanAccount}})
+	clearUpdates()
+	require.NoError(t, err)
+	assert.Zero(t, orphan.AccountCreated)
+	assert.Equal(t, 1, orphan.AccountFailed)
+	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "review orphan bind"}, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, rows, "a failed bind leaves no orphan account")
+}
+
+func TestAccountDataReviewRoundThreeRegressions(t *testing.T) {
+	db := managedProxyStoreFixture(t)
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+
+	// (P0) AutoMigrate on the accounts table is idempotent and a raw row written
+	// without the optional proxy columns still inserts.
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	require.NoError(t, db.Table("accounts").Create(map[string]any{
+		"name": "legacy raw", "platform": "anthropic", "type": "oauth", "credentials": "", "extra": "{}",
+		"concurrency": 3, "priority": 50, "rate_multiplier": 1, "status": "active", "schedulable": true, "auto_pause_on_expired": true,
+	}).Error)
+	legacyRaw, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "legacy raw"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, legacyRaw, 1)
+	assert.Nil(t, legacyRaw[0].ProxyId)
+
+	// (P1-3) A proxy created only in proxy management is reusable by credential
+	// identity with an empty proxies[] without rewriting its current settings.
+	mgmt, err := model.CreateProxy(t.Context(), model.ProxyInput{
+		Name: common.GetPointer("Managed Only"), Protocol: common.GetPointer("http"), Host: common.GetPointer("managed.invalid"),
+		Port: common.GetPointer(8080), Password: common.GetPointer("synthetic-managed-password"),
+		Status: common.GetPointer("active"), FallbackMode: common.GetPointer("none"), ExpiryWarnDays: common.GetPointer(7),
+	})
+	require.NoError(t, err)
+	const managedKey = "http|managed.invalid|8080||synthetic-managed-password"
+	mgmtAccount := AccountDataAccount{Name: "managed reuse", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-managed-access"`)}, ProxyKey: common.GetPointer(managedKey)}
+	result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{mgmtAccount}})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.AccountCreated)
+	require.Empty(t, result.Errors)
+	managedRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "managed reuse"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, managedRows, 1)
+	require.NotNil(t, managedRows[0].ProxyId, "a management-only proxy resolves by credential identity")
+	assert.Equal(t, mgmt.Id, *managedRows[0].ProxyId)
+
+	// Disable the proxy in management, then import another account that only
+	// references it (escrow snapshot is still active): the live row stays
+	// disabled because only an explicit bundle entry updates configuration.
+	require.NoError(t, model.DB.Model(&model.Proxy{}).Where("id = ?", mgmt.Id).Update("status", "disabled").Error)
+	snapshotState, err := common.Marshal(AccountImportState{Proxies: []AccountDataProxy{{ProxyKey: managedKey, Name: "Managed Only", Protocol: "http", Host: "managed.invalid", Port: 8080, Password: "synthetic-managed-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7}}})
+	require.NoError(t, err)
+	_, err = model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("escrow seed"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-escrow-seed"`)}, ImportData: snapshotState,
+	})
+	clear(snapshotState)
+	require.NoError(t, err)
+	referenceOnly := mgmtAccount
+	referenceOnly.Name = "reference only"
+	reused, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{referenceOnly}})
+	require.NoError(t, err)
+	require.Equal(t, 1, reused.AccountCreated)
+	reusedRow, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "reference only"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, reusedRow, 1)
+	require.NotNil(t, reusedRow[0].ProxyId)
+	storedMgmt, err := model.GetProxy(t.Context(), mgmt.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "disabled", storedMgmt.Status, "a pure reference never reapplies a stored snapshot over the live row")
+
+	// Duplicate credential identity rows are ambiguous for a pure reference.
+	_, err = model.CreateProxy(t.Context(), model.ProxyInput{
+		Name: common.GetPointer("Dup A"), Protocol: common.GetPointer("http"), Host: common.GetPointer("dup.invalid"),
+		Port: common.GetPointer(8081), Password: common.GetPointer("synthetic-dup-password"),
+		Status: common.GetPointer("active"), FallbackMode: common.GetPointer("none"), ExpiryWarnDays: common.GetPointer(7),
+	})
+	require.NoError(t, err)
+	_, err = model.CreateProxy(t.Context(), model.ProxyInput{
+		Name: common.GetPointer("Dup B"), Protocol: common.GetPointer("http"), Host: common.GetPointer("dup.invalid"),
+		Port: common.GetPointer(8081), Password: common.GetPointer("synthetic-dup-password"),
+		Status: common.GetPointer("active"), FallbackMode: common.GetPointer("none"), ExpiryWarnDays: common.GetPointer(7),
+	})
+	require.NoError(t, err)
+	dupAccount := AccountDataAccount{Name: "duplicate identity", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-dup-access"`)}, ProxyKey: common.GetPointer("http|dup.invalid|8081||synthetic-dup-password")}
+	dupResult, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{dupAccount}})
+	require.NoError(t, err)
+	assert.Zero(t, dupResult.AccountCreated)
+	assert.Equal(t, 1, dupResult.AccountFailed)
+
+	// (P1-4) A legitimate reversal A→B becomes B→A without a transient cycle.
+	revA := AccountDataProxy{ProxyKey: "synthetic-rev-a", Name: "Rev A", Protocol: "http", Host: "rev-a.invalid", Port: 8082, Password: "synthetic-rev-a-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Rev B", ExpiryWarnDays: 7}
+	revB := AccountDataProxy{ProxyKey: "synthetic-rev-b", Name: "Rev B", Protocol: "http", Host: "rev-b.invalid", Port: 8083, Password: "synthetic-rev-b-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7}
+	revAccount := AccountDataAccount{Name: "rev seed", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-rev-access"`)}, ProxyKey: common.GetPointer(revA.ProxyKey)}
+	_, err = importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{revA, revB}, Accounts: []AccountDataAccount{revAccount}})
+	require.NoError(t, err)
+	revRows, _, err := model.ListProxies(t.Context(), model.ProxyFilter{}, 0, 20)
+	require.NoError(t, err)
+	revID := map[string]int{}
+	for _, r := range revRows {
+		revID[r.Name] = r.Id
+	}
+	revA2 := revA
+	revA2.FallbackMode, revA2.BackupProxyName = "none", ""
+	revB2 := revB
+	revB2.FallbackMode, revB2.BackupProxyName = "proxy", "Rev A"
+	revAccount.Name = "rev reversed"
+	revAccount.ProxyKey = common.GetPointer(revB.ProxyKey)
+	revResult, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{revA2, revB2}, Accounts: []AccountDataAccount{revAccount}})
+	require.NoError(t, err)
+	require.Empty(t, revResult.Errors)
+	require.Equal(t, 2, revResult.ProxyReused)
+	require.Equal(t, 0, revResult.ProxyFailed)
+	require.Equal(t, 1, revResult.AccountCreated, "reversing a fallback edge is not a cycle")
+	reversedA, err := model.GetProxy(t.Context(), revID["Rev A"])
+	require.NoError(t, err)
+	reversedB, err := model.GetProxy(t.Context(), revID["Rev B"])
+	require.NoError(t, err)
+	assert.Nil(t, reversedA.BackupProxyId)
+	require.NotNil(t, reversedB.BackupProxyId)
+	assert.Equal(t, reversedA.Id, *reversedB.BackupProxyId)
+	assert.Equal(t, "proxy", reversedB.FallbackMode)
+
+	// (P1-5) A conflicting bundle entry invalidates only its own chain. Bundle
+	// entry "Clash Name" conflicts with the stored proxy of that name; the
+	// account referencing it fails while a second account referencing its
+	// otherwise valid backup still binds in the same batch.
+	_, err = model.CreateProxy(t.Context(), model.ProxyInput{
+		Name: common.GetPointer("Clash Name"), Protocol: common.GetPointer("http"), Host: common.GetPointer("clash-reserved.invalid"),
+		Port: common.GetPointer(8084), Password: common.GetPointer("synthetic-clash-reserved-password"),
+		Status: common.GetPointer("active"), FallbackMode: common.GetPointer("none"), ExpiryWarnDays: common.GetPointer(7),
+	})
+	require.NoError(t, err)
+	conflictA := AccountDataProxy{ProxyKey: "synthetic-conflict-a", Name: "Clash Name", Protocol: "http", Host: "conflict-a.invalid", Port: 8085, Password: "synthetic-conflict-a-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Isolated Backup", ExpiryWarnDays: 7}
+	isolatedB := AccountDataProxy{ProxyKey: "synthetic-isolated-b", Name: "Isolated Backup", Protocol: "http", Host: "isolated-b.invalid", Port: 8086, Password: "synthetic-isolated-b-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7}
+	accountA := AccountDataAccount{Name: "conflicted chain", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-conflict-a-access"`)}, ProxyKey: common.GetPointer(conflictA.ProxyKey)}
+	accountB := AccountDataAccount{Name: "isolated backup", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-isolated-b-access"`)}, ProxyKey: common.GetPointer(isolatedB.ProxyKey)}
+	isolated, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{conflictA, isolatedB}, Accounts: []AccountDataAccount{accountA, accountB}})
+	require.NoError(t, err)
+	assert.Zero(t, isolated.AccountCreated-1, "only the isolated account is created")
+	assert.Equal(t, 1, isolated.AccountCreated)
+	assert.Equal(t, 1, isolated.AccountFailed)
+	isolatedRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "isolated backup"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, isolatedRows, 1)
+	require.NotNil(t, isolatedRows[0].ProxyId, "the valid sibling reference binds")
+	isolatedProxy, err := model.GetProxy(t.Context(), *isolatedRows[0].ProxyId)
+	require.NoError(t, err)
+	assert.Equal(t, "Isolated Backup", isolatedProxy.Name)
+	conflictRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "conflicted chain"}, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, conflictRows)
+
+	// A renamed existing backup resolves by its planned new name.
+	renamePayload := AccountDataPayload{
+		Proxies: []AccountDataProxy{
+			{ProxyKey: "synthetic-isolated-b", Name: "Renamed Backup", Protocol: "http", Host: "isolated-b.invalid", Port: 8086, Password: "synthetic-isolated-b-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7},
+			{ProxyKey: "synthetic-renamed-primary", Name: "Renamed Primary", Protocol: "http", Host: "renamed-primary.invalid", Port: 8087, Password: "synthetic-renamed-primary-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "Renamed Backup", ExpiryWarnDays: 7},
+		},
+		Accounts: []AccountDataAccount{{Name: "renamed backup account", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-renamed-access"`)}, ProxyKey: common.GetPointer("synthetic-renamed-primary")}},
+	}
+	renamed, err := importAccountDataForTest(t, renamePayload)
+	require.NoError(t, err)
+	assert.Equal(t, 1, renamed.AccountCreated, "the primary resolves the backup by its planned new name")
+	renamedRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "renamed backup account"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, renamedRows, 1)
+	require.NotNil(t, renamedRows[0].ProxyId)
+	renamedPrimary, err := model.GetProxy(t.Context(), *renamedRows[0].ProxyId)
+	require.NoError(t, err)
+	require.NotNil(t, renamedPrimary.BackupProxyId)
+	assert.Equal(t, isolatedProxy.Id, *renamedPrimary.BackupProxyId)
+
+	// (P1-6) Mixed export: a pending legacy account with a stale snapshot never
+	// shadows the live binding regardless of account id order.
+	for _, boundFirst := range []bool{true, false} {
+		stale := AccountImportState{
+			Account: AccountDataAccount{ProxyKey: common.GetPointer("http|mixed.invalid|8090||synthetic-mixed-password")},
+			Proxies: []AccountDataProxy{{ProxyKey: "http|mixed.invalid|8090||synthetic-mixed-password", Name: "Stale Snapshot", Protocol: "http", Host: "mixed.invalid", Port: 8090, Password: "synthetic-mixed-password", Status: "active", FallbackMode: "direct", ExpiryWarnDays: 7}},
+		}
+		staleRaw, err := common.Marshal(stale)
+		require.NoError(t, err)
+		createPending := func(name string) *model.Account {
+			row, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer(name), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-mixed-access"`)}, ImportData: staleRaw,
+			})
+			require.NoError(t, err)
+			return row
+		}
+		makeBound := func(name string) *model.Account {
+			row, err := model.CreateAccount(t.Context(), model.AccountInput{
+				Name: common.GetPointer(name), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+				Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-mixed-bound-access"`)},
+			})
+			require.NoError(t, err)
+			return row
+		}
+		mixedName := "Mixed Live"
+		if !boundFirst {
+			mixedName = "Mixed Live Reverse"
+		}
+		mixedProxy, err := model.CreateProxy(t.Context(), model.ProxyInput{
+			Name: common.GetPointer(mixedName), Protocol: common.GetPointer("http"), Host: common.GetPointer("mixed.invalid"),
+			Port: common.GetPointer(8090), Password: common.GetPointer("synthetic-mixed-password"),
+			Status: common.GetPointer("disabled"), FallbackMode: common.GetPointer("none"), ExpiryWarnDays: common.GetPointer(7),
+		})
+		require.NoError(t, err)
+		var pendingRow, boundRow *model.Account
+		if boundFirst {
+			boundRow = makeBound("mixed bound early")
+			pendingRow = createPending("mixed pending late")
+		} else {
+			pendingRow = createPending("mixed pending early")
+			boundRow = makeBound("mixed bound late")
+		}
+		require.NoError(t, model.DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+			return model.SetAccountProxyTx(tx, boundRow.Id, &mixedProxy.Id)
+		}))
+		mixedPayload, err := ExportAccountData(t.Context(), []int{pendingRow.Id, boundRow.Id})
+		require.NoError(t, err)
+		require.Len(t, mixedPayload.Proxies, 1, "the live record wins over the stale snapshot regardless of id order")
+		assert.Equal(t, mixedName, mixedPayload.Proxies[0].Name)
+		assert.Equal(t, "disabled", mixedPayload.Proxies[0].Status)
+	}
+
+	// (P2-7) Unbinding preserves the explicit optional-field presence record.
+	notes := ""
+	rate := 1.0
+	expiry := int64(0)
+	pause := true
+	preserveState, err := common.Marshal(AccountImportState{
+		Account: AccountDataAccount{Notes: &notes, RateMultiplier: &rate, ExpiresAt: &expiry, AutoPauseOnExpired: &pause, ProxyKey: common.GetPointer(managedKey)},
+		Proxies: []AccountDataProxy{{ProxyKey: managedKey, Name: "Managed Only", Protocol: "http", Host: "managed.invalid", Port: 8080, Password: "synthetic-managed-password", Status: "active", FallbackMode: "none", ExpiryWarnDays: 7}},
+	})
+	require.NoError(t, err)
+	preserveRow, err := model.CreateAccount(t.Context(), model.AccountInput{
+		Name: common.GetPointer("preserve optional"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-preserve-access"`)}, ImportData: preserveState,
+	})
+	clear(preserveState)
+	require.NoError(t, err)
+	preserved, err := ExportAccountData(t.Context(), []int{preserveRow.Id})
+	require.NoError(t, err)
+	require.Len(t, preserved.Accounts, 1)
+	require.NotNil(t, preserved.Accounts[0].Notes, "an explicit empty notes stays present")
+	assert.Equal(t, "", *preserved.Accounts[0].Notes)
+	require.NotNil(t, preserved.Accounts[0].RateMultiplier)
+	assert.Equal(t, 1.0, *preserved.Accounts[0].RateMultiplier)
+	require.NotNil(t, preserved.Accounts[0].ExpiresAt)
+	assert.Equal(t, int64(0), *preserved.Accounts[0].ExpiresAt)
+	require.NotNil(t, preserved.Accounts[0].AutoPauseOnExpired)
+	assert.True(t, *preserved.Accounts[0].AutoPauseOnExpired)
+
+	// A corrupted sealed envelope fails the unbind and leaves the binding whole.
+	require.NoError(t, model.DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		return model.SetAccountProxyTx(tx, preserveRow.Id, &mgmt.Id)
+	}))
+	require.NoError(t, model.DB.Model(&model.Account{}).Where("id = ?", preserveRow.Id).Update("import_data", "v1:not-a-valid-envelope").Error)
+	require.Error(t, model.DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+		return model.SetAccountProxyTx(tx, preserveRow.Id, nil)
+	}))
+	stillBound, err := model.GetAccount(t.Context(), preserveRow.Id)
+	require.NoError(t, err)
+	require.NotNil(t, stillBound.ProxyId)
+	assert.Equal(t, mgmt.Id, *stillBound.ProxyId)
+
+	// (P2-8) A cancelled context still aborts a regular account create.
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = model.CreateAccount(cancelled, model.AccountInput{
+		Name: common.GetPointer("cancelled create"), Platform: common.GetPointer("anthropic"), Type: common.GetPointer("oauth"),
+		Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-cancelled-access"`)},
+	})
+	assert.ErrorIs(t, err, context.Canceled)
+	cancelledRows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "cancelled create"}, 0, 10)
+	require.NoError(t, err)
+	assert.Empty(t, cancelledRows)
 }

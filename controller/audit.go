@@ -81,6 +81,12 @@ var auditContentTemplates = map[string]string{
 	"subscription.user_plan_reset":  "Reset active plan ${plan_id} subscriptions for user ${target_user_id}",
 	"subscription.user_quota_reset": "Administrator reset the quota of subscription plan ${plan_title} (ID: ${plan_id})",
 	"subscription.admin_grant":      "Granted subscription plan ${plan_id} to user ${target_user_id} (deduct_balance=${deduct_balance}, charged_quota=${charged_quota})",
+
+	"security_auto_ban":       "Banned user ${username} (ID: ${user_id}) after confirmed violations reached the auto-ban threshold",
+	"security_unban":          "Unbanned user ${username} (ID: ${user_id})",
+	"security_prehash_admit":  "Added a confirmed message to the global pre-hash list (${category})",
+	"security_prehash_delete": "Deleted one message from the global pre-hash list (${hash})",
+	"security_prehash_clear":  "Cleared the global pre-hash list (${removed} entries)",
 }
 
 func recordPasskeyDomainAudit(c *gin.Context, change *model.PasskeyDomainChange, confirmed bool, err error) {

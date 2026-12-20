@@ -211,6 +211,30 @@ export async function getAuditSummary(
   return unwrap(response.data, t('Failed to load the audit summary'))
 }
 
+export interface AuditSegmentResult {
+  generation: number
+  event_id: string
+}
+
+/** Start the current generation only after the operator completed step-up. */
+export async function startAuditSegment(
+  generation: number,
+  proofToken: string,
+  signal?: AbortSignal
+): Promise<AuditSegmentResult> {
+  const response = await api.post<ApiEnvelope<AuditSegmentResult>>(
+    `${BASE}/chain/segment`,
+    { generation },
+    {
+      headers: { 'X-Security-Proof': proofToken },
+      singleUseAuthorization: true,
+      signal,
+      skipErrorHandler: true,
+    }
+  )
+  return unwrap(response.data, t('Failed to start a new audit segment'))
+}
+
 /**
  * Clear every business audit record in the current chain generation. The
  * server writes the tombstone before it reports success, so the UI must treat

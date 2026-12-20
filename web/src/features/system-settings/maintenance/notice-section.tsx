@@ -45,9 +45,15 @@ type NoticeFormValues = z.infer<typeof noticeSchema>
 
 type NoticeSectionProps = {
   defaultValue: string
+  showTitle?: boolean
+  active?: boolean
 }
 
-export function NoticeSection({ defaultValue }: NoticeSectionProps) {
+export function NoticeSection({
+  defaultValue,
+  showTitle = false,
+  active = true,
+}: NoticeSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const form = useForm<NoticeFormValues>({
@@ -73,14 +79,16 @@ export function NoticeSection({ defaultValue }: NoticeSectionProps) {
   }
 
   return (
-    <SettingsSection title={t('System Notice')}>
+    <SettingsSection title={t('Site Pop-up Notice')} showTitle={showTitle}>
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
-            saveLabel='Save notice'
-          />
+          {active && (
+            <SettingsPageFormActions
+              onSave={form.handleSubmit(onSubmit)}
+              isSaving={updateOption.isPending}
+              saveLabel='Save notice'
+            />
+          )}
           <FormField
             control={form.control}
             name='Notice'
@@ -89,7 +97,7 @@ export function NoticeSection({ defaultValue }: NoticeSectionProps) {
                 <FormLabel>{t('Announcement content')}</FormLabel>
                 <FormControl>
                   <Textarea
-                    rows={8}
+                    className='max-h-[70vh] min-h-[240px]'
                     placeholder={t(
                       'Planned maintenance on Friday at 22:00 UTC...'
                     )}

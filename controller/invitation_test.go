@@ -281,6 +281,79 @@ func TestInvitationLoginOnlyMethodsCannotProvision(t *testing.T) {
 	assert.Equal(t, model.InvitationEnabled, invitation.Status)
 }
 
+func TestInvitationValidationProbeIsReadOnlyAndNonEnumerating(t *testing.T) {
+	setupInvitationTest(t)
+	keys, err := model.CreateInvitations(1, "probe", 5, 0)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.Invitation{}).Where("code = ?", keys[1]).Update("status", model.InvitationDisabled).Error)
+	require.NoError(t, model.DB.Model(&model.Invitation{}).Where("code = ?", keys[2]).Update("status", model.InvitationUsed).Error)
+	require.NoError(t, model.DB.Model(&model.Invitation{}).Where("code = ?", keys[3]).Update("expired_time", time.Now().Unix()-1).Error)
+
+	// validate posts the code exactly like the sign-up form does and returns
+	// the single boolean the browser consumes.
+	validate := func(t *testing.T, body string) bool {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/invitation/validate", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		ValidateInvitation(c)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Valid bool `json:"valid"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result), recorder.Body.String())
+		require.True(t, result.Success, recorder.Body.String())
+		return result.Data.Valid
+	}
+
+	withCode := func(code string) string { return `{"invitation_code":"` + code + `"}` }
+	for _, attempt := range []struct {
+		name string
+		code string
+		want bool
+	}{
+		{name: "redeemable", code: keys[0], want: true},
+		{name: "unknown", code: "does-not-exist"},
+		{name: "disabled", code: keys[1]},
+		{name: "used", code: keys[2]},
+		{name: "expired", code: keys[3]},
+		{name: "blank", code: "   "},
+		{name: "too long", code: strings.Repeat("a", 65)},
+	} {
+		valid := validate(t, withCode(attempt.code))
+		assert.Equal(t, attempt.want, valid, attempt.name)
+	}
+	// A payload the handler does not recognise is a request error rather than
+	// a positive validity answer.
+	recorder := httptest.NewRecorder()
+	unknown, _ := gin.CreateTestContext(recorder)
+	unknown.Request = httptest.NewRequest(http.MethodPost, "/api/user/invitation/validate", strings.NewReader("not-json"))
+	ValidateInvitation(unknown)
+	assert.False(t, decodeSecurityEnrollmentResponse(t, recorder).Success)
+
+	// Probing is read-only: the same code still registers exactly once and
+	// only then stops reporting as valid.
+	assert.True(t, validate(t, withCode(keys[0])))
+	var stored model.Invitation
+	require.NoError(t, model.DB.Where("code = ?", keys[0]).Take(&stored).Error)
+	assert.Equal(t, model.InvitationEnabled, stored.Status)
+	assert.Zero(t, stored.UsedUserId)
+	assert.Zero(t, stored.UsedTime)
+	user := model.User{Username: "probe-consumer", Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error { return model.InsertUserWithInvitation(tx, &user, 0, keys[0]) }))
+	assert.False(t, validate(t, withCode(keys[0])), "a consumed code is no longer valid")
+
+	common.InviteRegisterEnabled = false
+	assert.False(t, validate(t, withCode(keys[4])), "disabled invitation registration never reports a valid code")
+	var untouched model.Invitation
+	require.NoError(t, model.DB.Where("code = ?", keys[4]).Take(&untouched).Error)
+	assert.Equal(t, model.InvitationEnabled, untouched.Status)
+}
+
 func TestInvitationManagement(t *testing.T) {
 	setupInvitationTest(t)
 	keys, err := model.CreateInvitations(1, "100%_literal", 2, 0)

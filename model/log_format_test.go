@@ -26,6 +26,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	sqlmysql "github.com/go-sql-driver/mysql"
@@ -395,12 +396,47 @@ func TestLogRequestDetailRetentionDatabaseMatrix(t *testing.T) {
 		for _, table := range GetLogStorageTables(t.Context()) {
 			if common.UsingLogDatabase(common.DatabaseTypeSQLite) {
 				assert.Nil(t, table.Bytes, "SQLite without cheap per-table metadata reports unknown")
-			} else if table.Name != "log_request_content_protections" {
+			} else if !IsMainDatabaseLogStorageTable(table.Name) {
 				require.NotNil(t, table.Bytes, "metadata must be available with fixture privileges")
 				assert.GreaterOrEqual(t, *table.Bytes, int64(0))
 			}
 		}
 	})
+}
+
+// TestLogStorageTableStoreOnIndependentLogDatabase pins the store a table's
+// metadata query runs on when the primary and log databases share a dialect.
+// An independent deployment sets both Database fields to the same type, so only
+// the table name can decide between the payload store and the primary.
+func TestLogStorageTableStoreOnIndependentLogDatabase(t *testing.T) {
+	main := openRequestLogSQLite(t)
+	logs := openRequestLogSQLite(t)
+	require.NoError(t, main.AutoMigrate(&LogRequestContentProtection{}, &UsageEventArchiveHour{}))
+	require.NoError(t, logs.AutoMigrate(&Log{}, &LogRequestDetail{}, &LogRequestManifest{}, &LogRequestChunkRef{}, &LogRequestBlob{}))
+	useRequestLogTestStores(t, main, logs, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+
+	require.Equal(t, string(common.DatabaseTypeSQLite), string(common.MainDatabaseType()))
+	require.Equal(t, string(common.DatabaseTypeSQLite), string(common.LogDatabaseType()))
+
+	for _, name := range []string{"logs", "log_request_details", "log_request_manifests", "log_request_chunk_refs", "log_request_blobs"} {
+		store, _ := logStorageTableStore(name)
+		assert.Same(t, logs, store, "%s belongs to the log database even when both stores share a dialect", name)
+	}
+	for _, name := range []string{"log_request_content_protections", "usage_events", "usage_event_archive_hours", "usage_legacy_acknowledgements"} {
+		store, _ := logStorageTableStore(name)
+		assert.Same(t, main, store, "%s belongs to the primary database", name)
+	}
+
+	// The reported Database labels still describe each table's owning store,
+	// so an independent deployment can tell them apart in the settings UI.
+	for _, table := range GetLogStorageTables(t.Context()) {
+		want := string(common.LogDatabaseType())
+		if IsMainDatabaseLogStorageTable(table.Name) {
+			want = string(common.MainDatabaseType())
+		}
+		assert.Equal(t, want, table.Database, "%s database label", table.Name)
+		assert.Nil(t, table.Bytes, "SQLite reports unknown table sizes")
+	}
 }
 
 func TestLogRequestDetailCapacityDatabaseMatrix(t *testing.T) {
@@ -2240,4 +2276,71 @@ func TestFlushLogRequestRawWriter(t *testing.T) {
 			assert.Equal(t, common.RequestContentStatusRecorded, manifest.Status)
 		})
 	}
+}
+
+func TestRequestContentCapacityHardLimitBackpressure(t *testing.T) {
+	assert.EqualValues(t, operation_setting.DefaultRequestContentCapacityBytes, operation_setting.DefaultLogSetting().RequestContentCapacityBytes)
+	assert.EqualValues(t, int64(2_000_000_000), operation_setting.DefaultRequestContentCapacityBytes)
+
+	settings := operation_setting.GetLogSetting()
+	common.OptionMapRWMutex.RLock()
+	previous := *settings
+	common.OptionMapRWMutex.RUnlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		*settings = previous
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	previousDB, previousLogs := DB, LOG_DB
+	DB, LOG_DB = db, db
+	t.Cleanup(func() {
+		DB, LOG_DB = previousDB, previousLogs
+		requestContentCapacity.Lock()
+		requestContentCapacity.store = nil
+		requestContentCapacity.status = LogRequestCapacityStatus{}
+		requestContentCapacity.approxDelta = 0
+		requestContentCapacity.Unlock()
+	})
+
+	// Drain any prior signal.
+	select {
+	case <-LogRequestCapacityPressureNotify():
+	default:
+	}
+
+	const capBytes int64 = 2 << 20 // 2 MiB -> high watermark 1.8 MiB, hard limit 2.2 MiB
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentCapacityBytes = capBytes
+	common.OptionMapRWMutex.Unlock()
+
+	used := int64(1900 << 10) // 1.9 MiB: above 90% high watermark, below 2.2 MiB hard limit
+	requestContentCapacity.Lock()
+	requestContentCapacity.store = LOG_DB
+	requestContentCapacity.status = LogRequestCapacityStatus{UsedBytes: &used}
+	requestContentCapacity.approxDelta = 0
+	requestContentCapacity.Unlock()
+
+	assert.False(t, requestContentShouldDropForCapacity(64<<10), "above high watermark wakes sweeper without dropping yet")
+	select {
+	case <-LogRequestCapacityPressureNotify():
+	default:
+		t.Fatal("expected pressure notification above 90% high watermark")
+	}
+
+	// Pushing live delta past hard limit (2.2 MiB) trips write-side protection
+	// so bursts drop raw capture cleanly instead of filling disk.
+	recordRequestContentWriteBytes(400 << 10)
+	assert.True(t, requestContentShouldDropForCapacity(1024))
+	raw := &common.RequestContentRaw{Ref: "0000000000000000000000000000cafe", TotalBytes: 1024}
+	err = storeRequestRaw(t.Context(), raw, bytes.NewReader(make([]byte, 1024)))
+	assert.ErrorIs(t, err, errRequestContentCapacityExceeded)
+
+	// Explicit 0 disables backpressure.
+	common.OptionMapRWMutex.Lock()
+	settings.RequestContentCapacityBytes = 0
+	common.OptionMapRWMutex.Unlock()
+	assert.False(t, requestContentShouldDropForCapacity(1024))
 }

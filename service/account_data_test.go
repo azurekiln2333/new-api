@@ -23,19 +23,58 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// importAccountDataForTest supplies the live root browser session the account
+// import handler always passes; proxy writes additionally need the audit
+// obligation the handler builds for the proxy.import event.
+func importAccountDataForTest(t *testing.T, payload AccountDataPayload) (AccountDataImportResult, error) {
+	t.Helper()
+	return ImportAccountData(t.Context(), payload, accountDataImportAuthority(t))
+}
+
+// accountDataImportAuthority returns the account import authority of a live
+// root dashboard session in the current test database.
+func accountDataImportAuthority(t *testing.T) AccountDataImportAuthority {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.UserSession{}))
+	var user model.User
+	if model.DB.Where("username = ?", "data-import-root").First(&user).Error != nil {
+		user = model.User{Username: "data-import-root", Password: "unused-password-hash", Role: common.RoleRootUser,
+			Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+		require.NoError(t, model.DB.Create(&user).Error)
+	}
+	var session model.UserSession
+	if model.DB.Where("sid = ?", "data-import-root-session").First(&session).Error != nil {
+		session = model.UserSession{SID: "data-import-root-session", UserID: user.Id, Version: 1, UserAuthVersion: 1,
+			Status: model.UserSessionStatusActive, RefreshHash: strings.Repeat("s", 64), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		require.NoError(t, model.DB.Create(&session).Error)
+	}
+	identity := model.AuthSessionIdentity{UserID: user.Id, SessionID: session.SID, UserAuthVersion: user.AuthVersion, SessionVersion: session.Version}
+	return AccountDataImportAuthority{
+		Identity: identity,
+		Audit: model.AuditEventDraft{EventId: common.NewRequestId(), Action: "proxy.import", ActorUserId: identity.UserID,
+			ActorRole: common.RoleRootUser, Success: true},
+	}
+}
+
 func accountStoreFixture(t *testing.T) *gorm.DB {
 	t.Helper()
 	t.Setenv("CRYPTO_SECRET", "synthetic-service-account-key")
-	if dialect := os.Getenv("TEST_ACCOUNT_DIALECT"); dialect != "" && dialect != "sqlite" {
+	dialect := os.Getenv("TEST_TASK_DB_DIALECT")
+	if dialect == "" {
+		dialect = os.Getenv("TEST_ACCOUNT_DIALECT")
+	}
+	if dialect != "" && dialect != "sqlite" {
 		t.Setenv("TEST_TASK_DB_DIALECT", dialect)
 		db := useProviderPluginDatabase(t)
 		db.Logger = logger.Discard
-		require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+		require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{},
+			&model.ProxySubscription{}, &model.ProxyNode{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 		return db
 	}
 	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/accounts.db"), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	require.NoError(t, db.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{},
+		&model.ProxySubscription{}, &model.ProxyNode{}, &model.AuditEventOutbox{}, &model.User{}, &model.UserSession{}))
 	previous, previousType := model.DB, common.MainDatabaseType()
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -112,7 +151,7 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 			row, err := model.GetAccount(t.Context(), result.Items[0].AccountID)
 			require.NoError(t, err)
 			assert.Equal(t, scenario.platform, row.Platform)
-			assert.True(t, strings.HasPrefix(row.Credentials, "v1:"))
+			assert.True(t, strings.HasPrefix(row.Credentials, "v2:"))
 			view, err := AccountManagementView(row)
 			require.NoError(t, err)
 			assert.Equal(t, scenario.platform, view.Platform, "a non-secret source discriminator remains visible in the ordinary account view")
@@ -136,7 +175,7 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 					require.NoError(t, common.Unmarshal(record["secrets"], &secrets))
 					assert.Equal(t, `"synthetic-workspace-key"`, string(secrets["proxyKey"]))
 					assert.Equal(t, `"synthetic-personal-key"`, string(secrets["pat"]))
-					assert.Equal(t, `"synthetic-registration-key"`, string(secrets["registrationToken"]))
+					assert.NotContains(t, secrets, "registrationToken", "registration credentials are write-once and only returned by explicit rotation")
 					assert.Contains(t, string(exportedRecords[0]), `"proxyKey"`)
 				} else {
 					assert.Contains(t, string(exportedRecords[0]), `"unknown":9007199254740993`)
@@ -155,7 +194,13 @@ func TestAccountCredentialSourceImportsPreserveProviderDocuments(t *testing.T) {
 			if scenario.source != "native-account-json" {
 				want := scenario.body
 				if scenario.source == "cnb2api-panel" {
-					want = "[" + want + "]"
+					var record map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(want, &record))
+					secrets, _ := record["secrets"].(map[string]any)
+					delete(secrets, "registrationToken")
+					encoded, err := common.Marshal(record)
+					require.NoError(t, err)
+					want = "[" + string(encoded) + "]"
 				}
 				assert.JSONEq(t, want, string(exported[0].Data), "source structure and unknown members survive alongside the exact-number assertions")
 			}
@@ -463,7 +508,7 @@ func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 	const fixture = `{"type":"sub2api-data","version":1,"exported_at":"2026-01-02T03:04:05Z","proxies":[{"proxy_key":"http|first.invalid|8080|synthetic-user|synthetic-proxy-password","name":"first","protocol":"http","host":"first.invalid","port":8080,"username":"synthetic-user","password":"synthetic-proxy-password","status":"active","expires_at":1900000000,"fallback_mode":"proxy","backup_proxy_name":"second","expiry_warn_days":7},{"proxy_key":"socks5|second.invalid|1080||","name":"second","protocol":"socks5","host":"second.invalid","port":1080,"status":"inactive","fallback_mode":"direct","expiry_warn_days":3}],"accounts":[{"name":"Claude synthetic","notes":"","platform":"anthropic","type":"oauth","credentials":{"access_token":"synthetic-import-access","refresh_token":"synthetic-import-refresh","nested":{"large":9007199254740993,"enabled":false}},"extra":{"custom":[1,false,"kept"]},"proxy_key":"http|first.invalid|8080|synthetic-user|synthetic-proxy-password","concurrency":0,"priority":0,"rate_multiplier":0,"expires_at":1900000001,"auto_pause_on_expired":false},{"name":"unknown proxy","platform":"openai","type":"oauth","credentials":{"access_token":"synthetic-unknown"},"proxy_key":"unknown-secret-key","concurrency":1,"priority":1},{"name":"invalid","platform":"anthropic","type":"oauth","credentials":{},"concurrency":1,"priority":1}]}`
 	var payload AccountDataPayload
 	require.NoError(t, common.UnmarshalJsonStr(fixture, &payload))
-	result, err := ImportAccountData(t.Context(), payload)
+	result, err := importAccountDataForTest(t, payload)
 	require.NoError(t, err)
 	assert.Equal(t, 2, result.ProxyCreated)
 	assert.Equal(t, 1, result.AccountCreated)
@@ -478,30 +523,53 @@ func TestAccountDataImportExportPreservesSub2APIPayload(t *testing.T) {
 	require.NoError(t, db.First(&stored).Error)
 	assert.NotContains(t, stored.Extra, "synthetic-proxy-password")
 	assert.NotContains(t, stored.ImportData, "synthetic-proxy-password")
-	assert.True(t, strings.HasPrefix(stored.ImportData, "v1:"))
+	assert.True(t, strings.HasPrefix(stored.ImportData, "v2:"))
+	// The imported account is bound to the live proxy row and its backup edge.
+	require.NotNil(t, stored.ProxyId)
+	bound, err := model.GetProxy(t.Context(), *stored.ProxyId)
+	require.NoError(t, err)
+	assert.Equal(t, "first", bound.Name)
+	require.NotNil(t, bound.BackupProxyId)
+	backupRow, err := model.GetProxy(t.Context(), *bound.BackupProxyId)
+	require.NoError(t, err)
+	assert.Equal(t, "second", backupRow.Name)
+	assert.Equal(t, "disabled", backupRow.Status, "inactive maps to the management status")
 	exported, err := ExportAccountData(t.Context(), []int{stored.Id})
 	require.NoError(t, err)
 	assert.Equal(t, "sub2api-data", exported.Type)
 	assert.Equal(t, 1, exported.Version)
-	assert.Equal(t, payload.Proxies, exported.Proxies)
+	require.Len(t, exported.Proxies, 2)
+	assert.Equal(t, "first", exported.Proxies[0].Name)
+	assert.Equal(t, "proxy", exported.Proxies[0].FallbackMode)
+	assert.Equal(t, "second", exported.Proxies[0].BackupProxyName)
+	assert.Equal(t, "second", exported.Proxies[1].Name)
+	assert.Equal(t, "disabled", exported.Proxies[1].Status)
 	require.Len(t, exported.Accounts, 1)
+	require.NotNil(t, exported.Accounts[0].ProxyKey)
+	assert.Equal(t, exported.Proxies[0].ProxyKey, *exported.Accounts[0].ProxyKey)
+	// The account JSON is preserved verbatim: optional fields, nested values and
+	// explicit zeros keep their presence and type, and the proxy reference is
+	// the live proxy's credential identity.
 	want, err := common.Marshal(payload.Accounts[0])
 	require.NoError(t, err)
 	actual, err := common.Marshal(exported.Accounts[0])
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), string(actual))
 	exported.Type = "sub2api-bundle"
-	reimported, err := ImportAccountData(t.Context(), *exported)
+	reimported, err := importAccountDataForTest(t, *exported)
 	require.NoError(t, err)
 	assert.Equal(t, 1, reimported.AccountCreated)
 	assert.Equal(t, 2, reimported.ProxyReused)
-	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
+	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: "Claude synthetic"}, 0, 10)
 	require.NoError(t, err)
-	again, err := ExportAccountData(t.Context(), []int{rows[0].Id})
+	again, err := ExportAccountData(t.Context(), []int{rows[1].Id})
 	require.NoError(t, err)
-	actual, err = common.Marshal(again.Accounts[0])
+	assert.Len(t, again.Proxies, 2)
+	againJSON, err := common.Marshal(again.Accounts[0])
 	require.NoError(t, err)
-	assert.JSONEq(t, string(want), string(actual))
+	assert.Contains(t, string(againJSON), "synthetic-import-access", "the export attachment is the one surface carrying clear credentials")
+	assert.Contains(t, string(againJSON), "http|first.invalid|8080|synthetic-user|synthetic-proxy-password")
+	assert.JSONEq(t, string(want), string(againJSON), "a clean re-import round-trips the account record unchanged")
 }
 
 func TestAccountUsagePureParsersKeepOnlyValidProviderWindows(t *testing.T) {
@@ -559,11 +627,11 @@ func TestAccountDataEscrowKeepsReferencedBackupChainOnReuse(t *testing.T) {
 	primary := AccountDataProxy{ProxyKey: "synthetic-primary-key", Name: "primary", Protocol: "http", Host: "primary.invalid", Port: 8080, Password: "synthetic-primary-password", Status: "active", FallbackMode: "proxy", BackupProxyName: "backup"}
 	backup := AccountDataProxy{ProxyKey: "synthetic-backup-key", Name: "backup", Protocol: "socks5", Host: "backup.invalid", Port: 1080, Password: "synthetic-backup-password", Status: "active", FallbackMode: "direct"}
 	account := AccountDataAccount{Name: "seed", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-escrow-access"`)}, ProxyKey: &primary.ProxyKey, Concurrency: 3, Priority: 50}
-	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{primary, backup}, Accounts: []AccountDataAccount{account}})
+	result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{primary, backup}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.AccountCreated)
 	account.Name = "reuse only primary"
-	result, err = ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{account}})
+	result, err = importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.AccountCreated)
 	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{Keyword: account.Name}, 0, 10)
@@ -571,7 +639,11 @@ func TestAccountDataEscrowKeepsReferencedBackupChainOnReuse(t *testing.T) {
 	require.Len(t, rows, 1)
 	exported, err := ExportAccountData(t.Context(), []int{rows[0].Id})
 	require.NoError(t, err)
-	assert.Equal(t, []AccountDataProxy{primary, backup}, exported.Proxies, "an escrow reuse must preserve the referenced backup, not only the primary")
+	require.Len(t, exported.Proxies, 2)
+	assert.Equal(t, "primary", exported.Proxies[0].Name)
+	assert.Equal(t, "backup", exported.Proxies[0].BackupProxyName)
+	assert.Equal(t, "backup", exported.Proxies[1].Name)
+	require.NotNil(t, rows[0].ProxyId, "a reused proxy is still a live binding on the new account")
 }
 
 func TestAccountDataEscrowDoesNotCopyUnrelatedProxyBundlePerAccount(t *testing.T) {
@@ -579,7 +651,7 @@ func TestAccountDataEscrowDoesNotCopyUnrelatedProxyBundlePerAccount(t *testing.T
 	primary := AccountDataProxy{ProxyKey: "synthetic-small-key", Name: "selected", Protocol: "http", Host: "selected.invalid", Port: 8080, Status: "active"}
 	unrelated := AccountDataProxy{ProxyKey: "synthetic-unrelated-key", Name: "unrelated", Protocol: "http", Host: "unrelated.invalid", Port: 8081, Password: strings.Repeat("x", 41000), Status: "active"}
 	account := AccountDataAccount{Name: "bounded escrow", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-small-access"`)}, ProxyKey: &primary.ProxyKey, Concurrency: 3, Priority: 50}
-	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{primary, unrelated}, Accounts: []AccountDataAccount{account}})
+	result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{primary, unrelated}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.AccountCreated, "the unrelated bundle is larger than the per-account escrow limit")
 	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
@@ -598,7 +670,7 @@ func TestAccountDataUnreferencedProxiesSurviveAccountDeletionAndLaterReuse(t *te
 	db := accountStoreFixture(t)
 	proxy := AccountDataProxy{ProxyKey: "synthetic-unassigned-key", Name: "unassigned", Protocol: "http", Host: "unassigned.invalid", Port: 8080, Password: "synthetic-unassigned-password", Status: "active"}
 	account := AccountDataAccount{Name: "no proxy seed", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-unassigned-access"`)}, Concurrency: 3, Priority: 50}
-	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
+	result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.ProxyCreated)
 	rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
@@ -611,7 +683,7 @@ func TestAccountDataUnreferencedProxiesSurviveAccountDeletionAndLaterReuse(t *te
 	require.Len(t, escrows, 1, "a successful proxy import must not depend on a surviving account")
 	assert.NotContains(t, escrows[0].Payload, proxy.Password)
 	account.Name, account.ProxyKey = "later proxy assignment", &proxy.ProxyKey
-	result, err = ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{account}})
+	result, err = importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	require.Equal(t, 1, result.AccountCreated)
 	rows, _, err = model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
@@ -619,8 +691,12 @@ func TestAccountDataUnreferencedProxiesSurviveAccountDeletionAndLaterReuse(t *te
 	require.Len(t, rows, 1)
 	exported, err := ExportAccountData(t.Context(), []int{rows[0].Id})
 	require.NoError(t, err)
-	assert.Equal(t, []AccountDataProxy{proxy}, exported.Proxies)
-	result, err = ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{}})
+	require.Len(t, exported.Proxies, 1)
+	assert.Equal(t, proxy.Name, exported.Proxies[0].Name)
+	assert.Equal(t, "none", exported.Proxies[0].FallbackMode, "live binding normalizes the absent fallback mode")
+	assert.Equal(t, 7, exported.Proxies[0].ExpiryWarnDays)
+	assert.Equal(t, "http|unassigned.invalid|8080||synthetic-unassigned-password", exported.Proxies[0].ProxyKey, "export names the proxy by its credential identity")
+	result, err = importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{}})
 	require.NoError(t, err, "a proxy-only sub2api bundle retains the independent inventory")
 	assert.Equal(t, 1, result.ProxyReused)
 	require.NoError(t, db.Find(&escrows).Error)
@@ -637,7 +713,7 @@ func TestAccountDataProxyRetentionFailureIsNotReportedAsCreated(t *testing.T) {
 	}))
 	t.Cleanup(func() { assert.NoError(t, db.Callback().Create().Remove("account-proxy-retention-failure")) })
 	account := AccountDataAccount{Name: "unretained reference", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-failed-access"`)}, ProxyKey: &proxy.ProxyKey}
-	result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
+	result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{proxy}, Accounts: []AccountDataAccount{account}})
 	require.NoError(t, err)
 	assert.Zero(t, result.ProxyCreated)
 	assert.Zero(t, result.ProxyReused)
@@ -670,7 +746,7 @@ func TestAccountDataRejectsAmbiguousBackupNamesWithoutChoosingCredentials(t *tes
 					clear(state)
 					require.NoError(t, err)
 				} else {
-					result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: []AccountDataProxy{backup}, Accounts: []AccountDataAccount{}})
+					result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: []AccountDataProxy{backup}, Accounts: []AccountDataAccount{}})
 					require.NoError(t, err)
 					require.Equal(t, 1, result.ProxyCreated)
 				}
@@ -680,16 +756,21 @@ func TestAccountDataRejectsAmbiguousBackupNamesWithoutChoosingCredentials(t *tes
 				proxies = []AccountDataProxy{primary, backup}
 			}
 			account := AccountDataAccount{Name: "ambiguous backup", Platform: "anthropic", Type: "oauth", Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-ambiguity-access"`)}, ProxyKey: &primary.ProxyKey}
-			result, err := ImportAccountData(t.Context(), AccountDataPayload{Proxies: proxies, Accounts: []AccountDataAccount{account}})
+			result, err := importAccountDataForTest(t, AccountDataPayload{Proxies: proxies, Accounts: []AccountDataAccount{account}})
 			require.NoError(t, err)
 			if scenario == "same key reused is unambiguous" {
 				require.Equal(t, 1, result.AccountCreated)
 				rows, _, err := model.ListAccounts(t.Context(), model.AccountFilter{}, 0, 10)
 				require.NoError(t, err)
 				require.Len(t, rows, 1)
+				require.NotNil(t, rows[0].ProxyId)
 				exported, err := ExportAccountData(t.Context(), []int{rows[0].Id})
 				require.NoError(t, err)
-				assert.Equal(t, []AccountDataProxy{primary, backup}, exported.Proxies)
+				require.Len(t, exported.Proxies, 2)
+				assert.Equal(t, "primary", exported.Proxies[0].Name)
+				assert.Equal(t, "backup", exported.Proxies[0].BackupProxyName)
+				assert.Equal(t, "backup", exported.Proxies[1].Name)
+				assert.Equal(t, "proxy", exported.Proxies[0].FallbackMode)
 				return
 			}
 			assert.Zero(t, result.AccountCreated)

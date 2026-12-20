@@ -2480,7 +2480,8 @@ func usageMigrationTables() []usageMigrationTable {
 	modelPriority["scope_key"] = fmt.Sprintf("%x", sha256.Sum256(scopeBytes))
 	modelKeyRoute := map[string]any{
 		"scope_key": modelPriority["scope_key"], "model": modelPriority["model"], "group_name": "",
-		"key_entry_id": int64(9007199254740993), "channel_id": int64(17), "position": int64(0), "updated_at": int64(1700000123),
+		"key_entry_id": int64(9007199254740993), "channel_id": int64(17), "position": int64(0),
+		"priority": int64(-7), "weight": uint(250), "updated_at": int64(1700000123),
 	}
 	return []usageMigrationTable{
 		{"usage_events", event, []string{"id"}, []redemptionIndex{

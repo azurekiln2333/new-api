@@ -15,12 +15,21 @@ import (
 
 // PreviewGroupVisibility uses the same resolver as token authorization. Draft
 // visibility and levels are accepted only on the administrator-only route.
+// An optional descriptions draft relabels visible groups without granting any.
+// An optional ratio draft (group_ratio) replaces the saved GroupRatio for the
+// visibility filter and rank inheritance of this preview; omitted fields keep
+// the saved options, so older callers see the previous behavior. The response
+// carries the visible group names and the resolver's label map.
 func PreviewGroupVisibility(c *gin.Context) {
 	var request struct {
 		UserGroup     string                       `json:"user_group"`
 		Levels        common.RawMessage            `json:"levels"`
 		UsableGroups  map[string]string            `json:"usable_groups"`
 		SpecialGroups map[string]map[string]string `json:"special_groups"`
+		// Descriptions is the optional GroupDescriptions draft. Omitted keeps the saved option.
+		Descriptions map[string]string `json:"descriptions"`
+		// GroupRatio is the optional GroupRatio draft. Omitted keeps the saved option.
+		GroupRatio *common.RawMessage `json:"group_ratio"`
 	}
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.UserGroup == "" {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -31,15 +40,36 @@ func PreviewGroupVisibility(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	groups := service.ResolveUserUsableGroups(request.UserGroup, request.UsableGroups, request.SpecialGroups[request.UserGroup], levels)
+	var ratioDraft map[string]float64
+	if request.GroupRatio != nil && len(*request.GroupRatio) > 0 && string(*request.GroupRatio) != "null" {
+		if err := common.Unmarshal(*request.GroupRatio, &ratioDraft); err != nil || ratioDraft == nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	}
+	groups := service.ResolveUserUsableGroupsWithRatio(request.UserGroup, request.UsableGroups, request.SpecialGroups[request.UserGroup], levels, ratioDraft, request.Descriptions)
+	descriptions := make(map[string]string, len(groups))
+	for group, desc := range groups {
+		descriptions[group] = desc
+	}
 	visible := make([]string, 0, len(groups))
 	for group := range groups {
-		if group == "auto" || ratio_setting.ContainsGroupRatio(group) {
+		// The authorized auto pseudo group is kept regardless of the ratio
+		// table; every other group needs a row in the table the preview uses.
+		if group == "auto" || groupHasPreviewRatio(group, ratioDraft) {
 			visible = append(visible, group)
 		}
 	}
 	slices.Sort(visible)
-	common.ApiSuccess(c, visible)
+	common.ApiSuccess(c, gin.H{"groups": visible, "descriptions": descriptions})
+}
+
+func groupHasPreviewRatio(group string, ratioDraft map[string]float64) bool {
+	if ratioDraft != nil {
+		_, ok := ratioDraft[group]
+		return ok
+	}
+	return ratio_setting.ContainsGroupRatio(group)
 }
 
 func GetGroups(c *gin.Context) {

@@ -18,7 +18,9 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [],
+  "children": [
+    "12-18-security-audit-c3-c4-autoban-prehash"
+  ],
   "parent": null,
   "relatedFiles": [],
   "notes": "",

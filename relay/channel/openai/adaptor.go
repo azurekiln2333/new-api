@@ -44,6 +44,12 @@ type Adaptor struct {
 }
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
+	if info.UpstreamTextEndpoint == types.RelayFormatClaude {
+		return (&claude.Adaptor{}).ConvertGeminiRequest(c, info, request)
+	}
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return convertToGeminiUpstream(c, info, request)
+	}
 	result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAI, request)
 	if err != nil {
 		return nil, err
@@ -78,6 +84,9 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 		// Claude adaptor keeps the body and applies its own thinking/max_tokens
 		// normalization instead of converting to chat completions.
 		return (&claude.Adaptor{}).ConvertClaudeRequest(c, info, request)
+	}
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return convertToGeminiUpstream(c, info, request)
 	}
 	//if !strings.Contains(request.Model, "claude") {
 	//	return nil, fmt.Errorf("you are using openai channel type with path /v1/messages, only claude model supported convert, but got %s", request.Model)
@@ -119,6 +128,12 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	if info.ChannelType == constant.ChannelTypeAzure && info.RelayMode == relayconstant.RelayModeResponses {
 		info.VendorToolUsage = azureResponsesToolUsage
 	}
+	if info.ChannelMeta != nil && (info.UpstreamTextEndpoint == types.RelayFormatGemini || info.UpstreamTextEndpoint == types.RelayFormatClaude) && info.RelayFormat == types.RelayFormatOpenAIResponses {
+		// The OpenAI channel adaptor defaults to chat; a Responses client
+		// converted to another upstream protocol keeps its Responses mode so
+		// the response and the relay accounting follow the client protocol.
+		info.RelayMode = relayconstant.RelayModeResponses
+	}
 
 	// initialize ThinkingContentInfo when thinking_to_content is enabled
 	if info.ChannelSetting.ThinkingToContent {
@@ -131,6 +146,9 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return geminiUpstreamRequestURL(info), nil
+	}
 	if info.UpstreamTextEndpoint == types.RelayFormatOpenAI {
 		return relaycommon.GetFullRequestURL(info.ChannelBaseUrl, "/v1/chat/completions", info.ChannelType), nil
 	}
@@ -218,6 +236,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 }
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return setupGeminiUpstreamHeaders(c, header, info)
+	}
 	channel.SetupApiRequestHeader(info, c, header)
 	if info.ChannelType == constant.ChannelTypeAzure {
 		header.Set("api-key", info.ApiKey)
@@ -289,6 +310,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		// Messages-only declaration: the existing Claude converter turns the
 		// OpenAI chat request into an Anthropic Messages request.
 		return (&claude.Adaptor{}).ConvertOpenAIRequest(c, info, request)
+	}
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return convertToGeminiUpstream(c, info, request)
 	}
 	if info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAzure &&
 		info.ChannelKeyProtocol != dto.ChannelEndpointChat && info.ChannelKeyProtocol != dto.ChannelEndpointResponses {
@@ -714,6 +738,13 @@ func detectImageMimeType(filename string) string {
 }
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		converted, err := convertToGeminiUpstream(c, info, &request)
+		if err != nil {
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		return converted, nil
+	}
 	if info.UpstreamTextEndpoint == types.RelayFormatOpenAI {
 		result, err := service.ConvertRequest(c, info, types.RelayFormatOpenAI, &request)
 		if err != nil {
@@ -813,6 +844,15 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.ChannelMeta != nil && (info.UpstreamTextEndpoint == types.RelayFormatGemini || info.UpstreamTextEndpoint == types.RelayFormatClaude) && info.RelayFormat == types.RelayFormatOpenAIResponses {
+		// PrepareResponsesRequest runs before the adaptor init; a Responses
+		// client converted to a non-Responses upstream keeps its Responses
+		// accounting mode here as well.
+		info.RelayMode = relayconstant.RelayModeResponses
+	}
+	if info.UpstreamTextEndpoint == types.RelayFormatGemini {
+		return geminiUpstreamDoResponse(c, info, resp)
+	}
 	if info.UpstreamTextEndpoint == types.RelayFormatOpenAI && info.RelayFormat == types.RelayFormatOpenAIResponses {
 		info.FinalRequestRelayFormat = types.RelayFormatOpenAI
 		if info.IsStream {

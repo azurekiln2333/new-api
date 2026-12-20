@@ -182,7 +182,7 @@ func channelCapacityKey(channelID int) string {
 // The suffix attributes a live owner to a stable Key entry without changing
 // the capacity set's cardinality, renewal, expiry or owner-specific release.
 func channelCapacityOwner(entryID int64) string {
-	owner := uuid.NewString()
+	owner := fmt.Sprintf("c1:%s:%s:%s", channelCapacityNodeHex(), channelPoolPolicies.bootID, uuid.NewString())
 	if entryID > 0 {
 		owner = fmt.Sprintf("%s|%d", owner, entryID)
 	}
@@ -199,9 +199,11 @@ func channelCapacityMarkerKey(channelID int) string {
 // Server time and owner tokens prevent a delayed gateway from renewing an
 // expired lease or releasing the slot of a later owner. Expired owners are
 // removed atomically before checking capacity; the key expires when idle.
-var channelCapacityAcquireScript = redis.NewScript(`
+var channelCapacityAcquireScript = redis.NewScript(channelCapacityOwnerLua + `
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+if not capacityAllowed(ARGV[2]) then return -1 end
+capacityReap(KEYS[1], now)
 -- A lost reply can replay this same admission after another request queued.
 -- Confirm only an existing live owner, without renewing its score or key TTL.
 local expiry = redis.call('ZSCORE', KEYS[1], ARGV[2])
@@ -209,40 +211,31 @@ if expiry and tonumber(expiry)>now then return 1 end
 if #KEYS >= 3 then
   local head = redis.call('ZRANGE',KEYS[2],0,0)[1]
   while head do
-    local expiry = redis.call('ZSCORE',KEYS[3],head)
-    if expiry and tonumber(expiry)>now then return 0 end
+    local deadline = redis.call('ZSCORE',KEYS[3],head)
+    if deadline and tonumber(deadline)>now then return 0 end
     redis.call('ZREM',KEYS[2],head)
     head = redis.call('ZRANGE',KEYS[2],0,0)[1]
   end
 end
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[3]), ARGV[2])
-redis.call('PEXPIRE', KEYS[1], ARGV[3])
+if redis.call('ZCOUNT',KEYS[1],'('..now,'+inf') >= tonumber(ARGV[1]) then return 0 end
+capacityAdd(KEYS[1], ARGV[2], now + tonumber(ARGV[3]), ARGV[3])
 return 1
 `)
 
 // Unlimited channels are counted without a cap: the same lease lifecycle owns
 // the owner token, while zero/unset still means "never reject".
-var channelCapacityCountAdmitScript = redis.NewScript(`
+var channelCapacityCountAdmitScript = redis.NewScript(channelCapacityOwnerLua + `
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[1])
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
+if not capacityAllowed(ARGV[1]) then return -1 end
+capacityReap(KEYS[1], now)
+capacityAdd(KEYS[1], ARGV[1], now + tonumber(ARGV[2]), ARGV[2])
 return 1
 `)
 
 // Owner markers expire on their own; the write-time reap only bounds the set
 // and never touches the capacity key.
-var channelCapacityMarkerScript = redis.NewScript(`
-local clock = redis.call('TIME')
-local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[1])
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
-return 1
-`)
+var channelCapacityMarkerScript = channelCapacityCountAdmitScript
 
 // Non-mutating read. Every invocation reads its own Redis server TIME, so the
 // returned time belongs to that channel's count; a pipelined batch is not one
@@ -258,9 +251,10 @@ return {now, current, incomplete}
 // Late Key attribution changes only the member name, never its score or key
 // TTL. Add before removing so a sole owner's key cannot disappear and lose its
 // expiry. A same-alias replay confirms ownership without renewing it.
-var channelCapacityAttributeKeyScript = redis.NewScript(`
+var channelCapacityAttributeKeyScript = redis.NewScript(channelCapacityOwnerLua + `
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+if not capacityAllowed(ARGV[1]) or not capacityAllowed(ARGV[2]) then return 0 end
 local expiry = redis.call('ZSCORE', KEYS[1], ARGV[1])
 if not expiry then
   local attributed = redis.call('ZSCORE', KEYS[1], ARGV[2])
@@ -269,13 +263,16 @@ if not expiry then
 end
 if tonumber(expiry) <= now then return 0 end
 redis.call('ZADD', KEYS[1], expiry, ARGV[2])
-redis.call('ZREM', KEYS[1], ARGV[1])
+capacityIndex(KEYS[1], ARGV[2], expiry, math.max(1, expiry-now))
+capacityRemove(KEYS[1], ARGV[1])
 return 1
 `)
 
-var channelCapacityRenewScript = redis.NewScript(`
+var channelCapacityRenewScript = redis.NewScript(channelCapacityOwnerLua + `
 local clock = redis.call('TIME')
 local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+if not capacityAllowed(ARGV[1]) then return 0 end
+capacityReap(KEYS[1], now)
 local owner = ARGV[1]
 local expiry = redis.call('ZSCORE', KEYS[1], owner)
 -- Attribution can have committed even when its reply was lost. Both names
@@ -285,10 +282,21 @@ if not expiry and ARGV[3] and ARGV[3] ~= '' then
   expiry = redis.call('ZSCORE', KEYS[1], owner)
 end
 if not expiry or tonumber(expiry) <= now then return 0 end
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), owner)
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
+capacityAdd(KEYS[1], owner, now + tonumber(ARGV[2]), ARGV[2])
 return 1
 `)
+
+// channelCapacityReleaseLua removes every listed owner member from every
+// listed key through the shared index-aware remove, so the node owner index
+// never keeps a pointer to a member the ZSET no longer holds.
+const channelCapacityReleaseLua = channelCapacityOwnerLua + `
+for _,key in ipairs(KEYS) do
+  for _,owner in ipairs(ARGV) do capacityRemove(key,owner) end
+end
+return 1
+`
+
+var channelCapacityReleaseScript = redis.NewScript(channelCapacityReleaseLua)
 
 var localChannelCapacity = struct {
 	sync.Mutex
@@ -505,8 +513,12 @@ func (l *ChannelCapacityLease) AttributeSelectedKey(c *gin.Context) {
 func (l *ChannelCapacityLease) redisOwnerMembers() []any {
 	l.telemetryMu.Lock()
 	defer l.telemetryMu.Unlock()
+	return l.redisOwnerMembersLocked()
+}
+
+func (l *ChannelCapacityLease) redisOwnerMembersLocked() []any {
 	owners := []any{l.owner}
-	if l.attributedOwner != "" {
+	if l.attributedOwner != "" && l.attributedOwner != l.owner {
 		owners = append(owners, l.attributedOwner)
 	}
 	return owners
@@ -605,7 +617,7 @@ func (l *ChannelCapacityLease) Release() {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), channelCapacityRedisTimeout)
 			defer cancel()
-			err := l.client.ZRem(ctx, l.key, l.redisOwnerMembers()...).Err()
+			_, err := channelCapacityReleaseScript.Run(ctx, l.client, []string{l.key}, l.redisOwnerMembers()...).Result()
 			if err != nil {
 				l.scheduleReleaseCleanup(false, false, channelCapacityRedisErrorClass(err))
 			}
@@ -745,7 +757,11 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityTelemetryTimeout)
 	var counted int
 	var err error
-	if lease.poolPolicy != nil {
+	if claimErr := ensureChannelCapacityNodeClaimed(commandCtx, common.RDB); claimErr != nil {
+		// The attempt itself is never rejected; it stays outside the shared
+		// count with a local lost-owner signal until release.
+		err = claimErr
+	} else if lease.poolPolicy != nil {
 		counted, err = channelPoolTelemetryScript.Run(commandCtx, common.RDB, []string{key, channelCapacityControlKey(channelID)}, owner, channelCapacityLeaseTTL.Milliseconds(), channelPoolPolicies.bootID).Int()
 	} else {
 		counted, err = channelCapacityCountAdmitScript.Run(commandCtx, common.RDB, []string{key}, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
@@ -767,7 +783,7 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 	if err == nil {
 		// The write outcome is ambiguous; expiration bounds this token.
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
-		_ = common.RDB.ZRem(cleanupCtx, key, owner).Err()
+		_ = channelCapacityReleaseScript.Run(cleanupCtx, common.RDB, []string{key}, owner).Err()
 		cleanupCancel()
 	}
 	// A failed registration leaves a live owner outside the shared count. Publish
@@ -791,7 +807,10 @@ func acquireUnlimitedChannelCapacity(ctx context.Context, channelID int, entryID
 func (l *ChannelCapacityLease) publishTelemetryMarker() error {
 	markerCtx, markerCancel := context.WithTimeout(context.Background(), channelCapacityMarkerTimeout)
 	defer markerCancel()
-	_, err := channelCapacityMarkerScript.Run(markerCtx, l.client, []string{l.markerKey}, l.owner, channelCapacityMarkerTTL.Milliseconds()).Int()
+	marked, err := channelCapacityMarkerScript.Run(markerCtx, l.client, []string{l.markerKey}, l.owner, channelCapacityMarkerTTL.Milliseconds()).Int()
+	if err == nil && marked != 1 {
+		return errors.New("channel capacity marker boot was superseded")
+	}
 	return err
 }
 
@@ -812,24 +831,19 @@ func (l *ChannelCapacityLease) releaseUnlimited() {
 	}
 	l.telemetryMu.Lock()
 	lost := l.telemetryLost
+	owners := l.redisOwnerMembersLocked()
 	l.telemetryRegistered, l.telemetryMarker, l.telemetryLost = false, false, false
+	l.telemetryMu.Unlock()
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
-	var ownerCmd, markerCmd *redis.IntCmd
 	var releaseErr error
 	if l.client != nil {
-		pipe := l.client.Pipeline()
-		ownerCmd = pipe.ZRem(releaseCtx, l.key, l.owner)
-		markerCmd = pipe.ZRem(releaseCtx, l.markerKey, l.owner)
-		_, releaseErr = pipe.Exec(releaseCtx)
+		keys := []string{l.key, l.markerKey}
+		if l.poolKey != "" {
+			keys = append(keys, l.poolKey)
+		}
+		_, releaseErr = channelCapacityReleaseScript.Run(releaseCtx, l.client, keys, owners...).Result()
 	}
 	releaseCancel()
-	if ownerCmd != nil && ownerCmd.Err() != nil {
-		releaseErr = ownerCmd.Err()
-	}
-	if markerCmd != nil && markerCmd.Err() != nil {
-		releaseErr = markerCmd.Err()
-	}
-	l.telemetryMu.Unlock()
 	if releaseErr != nil {
 		if !l.scheduleReleaseCleanup(true, lost, channelCapacityRedisErrorClass(releaseErr)) && lost {
 			removeLostChannelCapacityOwner(l.channelID)
@@ -856,7 +870,8 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOw
 	if l.client == nil || !l.releaseRetryStarted.CompareAndSwap(false, true) {
 		return false
 	}
-	client, key, owner, markerKey, channelID := l.client, l.key, l.owner, l.markerKey, l.channelID
+	client, key, poolKey, markerKey, channelID := l.client, l.key, l.poolKey, l.markerKey, l.channelID
+	includePool := poolKey != "" && !l.unlimited
 	owners := l.redisOwnerMembers()
 	diagnosticCtx := channelCapacityDiagnosticContext(l.control)
 	deadline := time.Now().Add(channelCapacityLeaseTTL)
@@ -884,14 +899,64 @@ func (l *ChannelCapacityLease) scheduleReleaseCleanup(includeMarker, clearLostOw
 			}
 			commandTimeout := min(channelCapacityRedisTimeout, remaining)
 			ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-			ownerErr := client.ZRem(ctx, key, owners...).Err()
-			var markerErr error
-			if includeMarker && markerKey != "" {
-				markerErr = client.ZRem(ctx, markerKey, owner).Err()
+			keys := []string{key}
+			if includePool && poolKey != "" {
+				keys = append(keys, poolKey)
 			}
+			if includeMarker && markerKey != "" {
+				keys = append(keys, markerKey)
+			}
+			_, ownerErr := channelCapacityReleaseScript.Run(ctx, client, keys, owners...).Result()
 			cancel()
-			if ownerErr == nil && markerErr == nil {
+			if ownerErr == nil {
 				notifyCtx, notifyCancel := context.WithTimeout(context.Background(), min(channelCapacityTelemetryTimeout, remaining))
+				_ = client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
+				notifyCancel()
+				return
+			}
+			remaining = time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			timer := time.NewTimer(min(channelCapacityReleaseRetryInterval, remaining))
+			<-timer.C
+		}
+	}()
+	return true
+}
+
+// scheduleImmediateOwnerCleanup retries removing a standalone owner whose
+// admission reply was ambiguous and whose first removal failed. The original
+// owner is the only member touched; admission is never replayed.
+func (l *ChannelCapacityLease) scheduleImmediateOwnerCleanup(errorClass string) bool {
+	if l.client == nil {
+		return false
+	}
+	if !l.releaseRetryStarted.CompareAndSwap(false, true) {
+		return false
+	}
+	client, key, owner, channelID := l.client, l.key, l.owner, l.channelID
+	deadline := time.Now().Add(channelCapacityLeaseTTL)
+	if expiry := l.leaseExpiry.Load(); expiry > 0 {
+		if confirmedExpiry := time.Unix(0, expiry); confirmedExpiry.After(deadline) {
+			deadline = confirmedExpiry
+		}
+	}
+	if !deadline.After(time.Now()) {
+		return false
+	}
+	logChannelCapacityRedisError(l.control, channelID, channelCapacityReleasePhase, errorClass)
+	go func() {
+		for {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), min(channelCapacityRedisTimeout, remaining))
+			_, ownerErr := channelCapacityReleaseScript.Run(ctx, client, []string{key}, owner).Result()
+			cancel()
+			if ownerErr == nil {
+				notifyCtx, notifyCancel := context.WithTimeout(context.Background(), channelCapacityTelemetryTimeout)
 				_ = client.Publish(notifyCtx, channelWaitNotifications, "release").Err()
 				notifyCancel()
 				return
@@ -966,12 +1031,12 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 		return false
 	}
 	l.telemetryMu.Lock()
-	registered, marked := l.telemetryRegistered, l.telemetryMarker
+	registered, marked, attributed := l.telemetryRegistered, l.telemetryMarker, l.attributedOwner
 	l.telemetryMu.Unlock()
 
 	if registered {
 		renewalStarted := time.Now()
-		renewed, err := channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+		renewed, err := channelCapacityRenewScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds(), attributed).Int()
 		if err == nil && renewed == 1 {
 			l.leaseExpiry.Store(renewalStarted.Add(channelCapacityLeaseTTL).UnixNano())
 			return l.reconcileTelemetry(marked)
@@ -983,8 +1048,18 @@ func (l *ChannelCapacityLease) refreshUnlimited() bool {
 	}
 	// Re-register the still-running owner. A released lease has already
 	// stopped this loop, so a drained owner is never resurrected.
+	member := l.owner
+	if attributed != "" {
+		member = attributed
+	}
 	registrationStarted := time.Now()
-	counted, err := channelCapacityCountAdmitScript.Run(ctx, l.client, []string{l.key}, l.owner, channelCapacityLeaseTTL.Milliseconds()).Int()
+	var counted int
+	var err error
+	if claimErr := ensureChannelCapacityNodeClaimed(ctx, l.client); claimErr != nil {
+		err = claimErr
+	} else {
+		counted, err = channelCapacityCountAdmitScript.Run(ctx, l.client, []string{l.key}, member, channelCapacityLeaseTTL.Milliseconds()).Int()
+	}
 	if err == nil && counted == 1 {
 		l.leaseExpiry.Store(registrationStarted.Add(channelCapacityLeaseTTL).UnixNano())
 		l.telemetryMu.Lock()
@@ -1024,7 +1099,7 @@ func (l *ChannelCapacityLease) markTelemetryLost() {
 func (l *ChannelCapacityLease) reconcileTelemetry(marked bool) bool {
 	if marked {
 		clearCtx, clearCancel := context.WithTimeout(context.Background(), channelCapacityMarkerTimeout)
-		err := l.client.ZRem(clearCtx, l.markerKey, l.owner).Err()
+		_, err := channelCapacityReleaseScript.Run(clearCtx, l.client, []string{l.markerKey}, l.redisOwnerMembers()...).Result()
 		clearCancel()
 		if err != nil {
 			return false
@@ -1052,6 +1127,15 @@ func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Clie
 	owner := channelCapacityOwner(entryID)
 	acquireStarted := time.Now()
 	commandCtx, cancel := context.WithTimeout(ctx, channelCapacityAdmissionTimeout())
+	// A superseded boot must fail closed instead of clearing another
+	// generation's identical-looking owner token.
+	if claimErr := ensureChannelCapacityNodeClaimed(commandCtx, client); claimErr != nil {
+		cancel()
+		if ctx.Err() == nil {
+			logChannelCapacityRedisError(ctx, channelID, channelCapacityAdmissionPhase, channelCapacityRedisErrorClass(claimErr))
+		}
+		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+	}
 	admitted, err := channelCapacityAcquireScript.Run(commandCtx, client, []string{key, channelWaitQueueKey(channelID), channelWaitGlobalKey}, limit, owner, channelCapacityLeaseTTL.Milliseconds()).Int()
 	cancel()
 	if err != nil {
@@ -1060,12 +1144,21 @@ func acquireRedisChannelCapacityForEntry(ctx context.Context, client *redis.Clie
 		}
 		// The result of a timed-out write is ambiguous. Remove this token
 		// only; expiration also bounds cleanup if Redis is still unavailable.
+		// A failed removal is retried under the original owner, never replayed.
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), channelCapacityAdmissionCleanupTimeout)
-		_ = client.ZRem(cleanupCtx, key, owner).Err()
+		_, cleanupErr := channelCapacityReleaseScript.Run(cleanupCtx, client, []string{key}, owner).Result()
 		cleanupCancel()
+		if cleanupErr != nil {
+			retry := &ChannelCapacityLease{client: client, key: key, channelID: channelID, owner: owner}
+			retry.leaseExpiry.Store(acquireStarted.Add(channelCapacityLeaseTTL).UnixNano())
+			retry.scheduleImmediateOwnerCleanup(channelCapacityRedisErrorClass(err))
+		}
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
 	}
-	if admitted == 0 {
+	if admitted != 1 {
+		if admitted < 0 {
+			return nil, channelCapacityError(types.ErrorCodeChannelCapacityUnavailable)
+		}
 		return nil, channelCapacityError(types.ErrorCodeChannelCapacitySaturated)
 	}
 	lease := newChannelCapacityLease(ctx, channelID)

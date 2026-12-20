@@ -31,17 +31,23 @@ func accountManagementFixture(t *testing.T) (*gin.Engine, service.AuthIdentity, 
 	t.Setenv("CRYPTO_SECRET", "synthetic-controller-account-key")
 	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
-	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountProxyEscrow{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Account{}, &model.AccountCNB{}, &model.AccountProxyEscrow{}, &model.Proxy{}))
 	t.Cleanup(func() {
-		assert.NoError(t, model.DB.Migrator().DropTable(&model.Account{}, &model.AccountProxyEscrow{}))
+		assert.NoError(t, model.DB.Migrator().DropTable(&model.AccountCNB{}, &model.Account{}, &model.AccountProxyEscrow{}, &model.Proxy{}))
 	})
 	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "account-management")
 	require.NoError(t, err)
 	identity, err = service.ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 	router := gin.New()
+	router.POST("/api/account/cnb/register", middleware.DisableCache(), RegisterCNBOrganization)
 	group := router.Group("/api/account", middleware.DisableCache(), middleware.RootAuth())
 	group.GET("/", ListAccounts)
+	group.GET("/cnb/orgs", ListCNBOrganizations)
+	group.POST("/cnb/orgs/:id/rotate", middleware.CriticalRateLimit(), RotateCNBRegistrationToken)
+	group.POST("/cnb/orgs/:id/probe", middleware.CriticalRateLimit(), ProbeCNBOrganization)
+	group.POST("/cnb/orgs/:id/quota/refresh", middleware.CriticalRateLimit(), RefreshCNBOrganizationQuota)
+	group.PATCH("/cnb/orgs/:id/enabled", middleware.CriticalRateLimit(), UpdateCNBOrganization)
 	group.GET("/:id", GetAccount)
 	group.POST("/", CreateAccount)
 	group.PUT("/:id", UpdateAccount)
@@ -85,6 +91,24 @@ func accountManagementProof(t *testing.T, identity service.AuthIdentity, action 
 	return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}, "password")
 }
 
+func accountCNBRotationProof(t *testing.T, identity service.AuthIdentity, id int, revision string) string {
+	t.Helper()
+	context, err := common.Marshal(service.AccountManageContext{Action: "rotate-registration-token", IDs: []int{id}, ExpectedRevision: revision})
+	require.NoError(t, err)
+	return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAccountManage, Context: context}, "password")
+}
+
+func accountCNBCallbackRequest(router *gin.Engine, token, uri, remote string) *httptest.ResponseRecorder {
+	body, _ := common.Marshal(map[string]string{"uri": uri})
+	request := httptest.NewRequest(http.MethodPost, "/api/account/cnb/register", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Reg-Token", token)
+	request.RemoteAddr = remote
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	return response
+}
+
 func TestAccountManagementRootAuthorizationOnEveryEndpoint(t *testing.T) {
 	router, identity, _ := accountManagementFixture(t)
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleAdminUser).Error)
@@ -92,7 +116,7 @@ func TestAccountManagementRootAuthorizationOnEveryEndpoint(t *testing.T) {
 	bundle, err := service.CreateLoginSession(identity.UserID, "password", "127.0.0.1", "admin")
 	require.NoError(t, err)
 	for _, route := range router.Routes() {
-		if !strings.HasPrefix(route.Path, "/api/account") {
+		if !strings.HasPrefix(route.Path, "/api/account") || route.Path == "/api/account/cnb/register" {
 			continue
 		}
 		path := strings.ReplaceAll(route.Path, ":id", "1")
@@ -106,7 +130,7 @@ func TestAccountManagementRejectsRootPATAndRevokedBrowser(t *testing.T) {
 	router, identity, token := accountManagementFixture(t)
 	pat, _ := createScopedAccessToken(t, identity.UserID, 0, "option:write", "option:read", "account_security:write")
 	for _, route := range router.Routes() {
-		if !strings.HasPrefix(route.Path, "/api/account") {
+		if !strings.HasPrefix(route.Path, "/api/account") || route.Path == "/api/account/cnb/register" {
 			continue
 		}
 		path := strings.ReplaceAll(route.Path, ":id", "1")
@@ -834,4 +858,66 @@ func TestAccountManagementCredentialExportAuditFailureWithholdsAttachment(t *tes
 	assert.Equal(t, http.StatusInternalServerError, response.Code)
 	assert.Empty(t, response.Header().Get("Content-Disposition"))
 	assert.NotContains(t, response.Body.String(), "synthetic-source-audit-secret")
+}
+
+func TestAccountManagementImportExportSub2APIProxyPayload(t *testing.T) {
+	router, identity, token := accountManagementFixture(t)
+	payload := service.AccountDataPayload{
+		Proxies: []service.AccountDataProxy{
+			{ProxyKey: "synthetic-controller-backup", Name: "Controller Backup", Protocol: "socks5", Host: "controller-backup.invalid", Port: 1080, Password: "synthetic-controller-proxy-backup-secret", Status: "active", FallbackMode: "direct", ExpiryWarnDays: 7},
+			{ProxyKey: "synthetic-controller-primary", Name: "Controller Primary", Protocol: "http", Host: "controller-primary.invalid", Port: 8080, Password: "synthetic-controller-proxy-primary-secret", Status: "active", FallbackMode: "proxy", BackupProxyName: "Controller Backup", ExpiryWarnDays: 7},
+		},
+		Accounts: []service.AccountDataAccount{{
+			Name: "Controller proxy account", Platform: "anthropic", Type: "oauth",
+			Credentials: map[string]common.RawMessage{"access_token": common.RawMessage(`"synthetic-controller-proxy-access"`)},
+			ProxyKey:    common.GetPointer("synthetic-controller-primary"), Concurrency: 3, Priority: 50,
+		}},
+	}
+	encodedPayload, err := common.Marshal(payload)
+	require.NoError(t, err)
+	proof := accountManagementProof(t, identity, "import", []int{})
+	response := accountManagementRequest(t, router, "POST", "/api/account/import", token, proof, map[string]any{"data": payload})
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"proxy_created":2`)
+	assert.Contains(t, response.Body.String(), `"account_created":1`)
+	for _, secret := range []string{"synthetic-controller-proxy-primary-secret", "synthetic-controller-proxy-backup-secret", "synthetic-controller-proxy-access", string(encodedPayload)} {
+		assert.NotContains(t, response.Body.String(), secret)
+	}
+
+	var accounts []model.Account
+	require.NoError(t, model.DB.Find(&accounts).Error)
+	require.Len(t, accounts, 1)
+	require.NotNil(t, accounts[0].ProxyId)
+
+	proof = accountManagementProof(t, identity, "export", []int{accounts[0].Id})
+	response = accountManagementRequest(t, router, "GET", fmt.Sprintf("/api/account/export?ids=%d", accounts[0].Id), token, proof, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var exported service.AccountDataPayload
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &exported))
+	require.Len(t, exported.Proxies, 2)
+	require.Len(t, exported.Accounts, 1)
+	require.NotNil(t, exported.Accounts[0].ProxyKey)
+	assert.Equal(t, "Controller Primary", exported.Proxies[0].Name)
+	assert.Equal(t, "synthetic-controller-proxy-primary-secret", exported.Proxies[0].Password)
+	assert.Equal(t, "Controller Backup", exported.Proxies[0].BackupProxyName)
+	assert.Equal(t, "Controller Backup", exported.Proxies[1].Name)
+	assert.Equal(t, "synthetic-controller-proxy-backup-secret", exported.Proxies[1].Password)
+	assert.Equal(t, exported.Proxies[0].ProxyKey, *exported.Accounts[0].ProxyKey, "the exported account points at the exported primary proxy identity")
+
+	// Response envelope and audit rows never carry the proxy secrets or the
+	// account credential; the import and export audit events themselves exist.
+	drainControllerAuditOutbox(t)
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Find(&audits).Error)
+	actions := map[string]bool{}
+	for _, audit := range audits {
+		actions[audit.Action] = true
+	}
+	assert.True(t, actions["account.import"], "the import audit event is recorded")
+	assert.True(t, actions["account.export"], "the export audit event is recorded")
+	encodedAudits, err := common.Marshal(audits)
+	require.NoError(t, err)
+	for _, secret := range []string{"synthetic-controller-proxy-primary-secret", "synthetic-controller-proxy-backup-secret", "synthetic-controller-proxy-access"} {
+		assert.NotContains(t, string(encodedAudits), secret)
+	}
 }

@@ -1,0 +1,8 @@
+{"file":"service/channel_capacity_test.go","reason":"Existing channel/Key/Redis lifecycle regression suite"}
+{"file":"controller/responses_websocket_test.go","reason":"Existing end-to-end Responses WebSocket lifecycle suite"}
+{"file":"service/channel_capacity.go","reason":"Canonical request lease, renewal, release, and unlimited telemetry"}
+{"file":"service/channel_key_capacity.go","reason":"Selected Key pool admission and release"}
+{"file":"service/channel_wait.go","reason":"Legacy Redis queued-grant ownership"}
+{"file":"service/channel_key_wait.go","reason":"Selected Key/pool queued-grant ownership"}
+{"file":"relay/responses_websocket.go","reason":"Active Responses turn and persistent target lifetimes"}
+{"file":"service/channel_capacity_metrics.go","reason":"Channel/Key live-count projections"}

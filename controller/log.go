@@ -19,7 +19,7 @@ import (
 // authorization, and neither the list display id nor a query node is trusted.
 func GetLogRequestContent(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if c.GetInt("role") < common.RoleAdminUser {
+	if !common.IsAdminRole(c.GetInt("role")) {
 		c.Status(http.StatusForbidden)
 		return
 	}
@@ -160,7 +160,7 @@ func GetUserLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if c.GetInt("role") < common.RoleAdminUser {
+	if !common.IsAdminRole(c.GetInt("role")) {
 		startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
 		if err != nil {
 			common.ApiError(c, err)
@@ -186,7 +186,7 @@ func ExportAllLogs(c *gin.Context) {
 
 // ExportUserLogs streams the caller's own logs matching the search.
 func ExportUserLogs(c *gin.Context) {
-	if c.GetInt("role") < common.RoleAdminUser && !operation_setting.GetLogSetting().UserExportEnabled {
+	if !common.IsAdminRole(c.GetInt("role")) && !operation_setting.GetLogSetting().UserExportEnabled {
 		common.ApiErrorT(c, "Log export is disabled")
 		return
 	}
@@ -382,7 +382,7 @@ func GetLogsSelfStat(c *gin.Context) {
 		return
 	}
 	filter.UserId = c.GetInt("id")
-	if c.GetInt("role") < common.RoleAdminUser {
+	if !common.IsAdminRole(c.GetInt("role")) {
 		var err error
 		if filter.StartTimestamp, err = limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp); err != nil {
 			common.ApiError(c, err)

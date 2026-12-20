@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 )
 
@@ -35,6 +36,15 @@ var userSessionSigningKeyLease struct {
 	generation  uint64
 }
 
+var userSessionSigningKeyRenewer struct {
+	started bool
+	wake    chan struct{}
+}
+
+var userSessionSigningKeyRenewerMu sync.Mutex
+
+const userSessionSigningKeyRenewerTick = time.Second
+
 const userSessionSigningKeyLeaseSeconds int64 = 30
 
 // sessionSigningKeyDBTime deliberately does not use GetDBTimestamp: that helper
@@ -58,42 +68,93 @@ func sessionSigningKeyDBTime(tx *gorm.DB) (int64, error) {
 	return now, nil
 }
 
-// ensureUserSessionSigningKeyActive grants only reads a bounded, database-issued
+// userSessionSigningKeyRenewWindow is how much of the local lease must remain
+// before the background renewer asks the database for another lease. Database
+// renewal acquires the fixed signing-key head lock, so it stays off request
+// paths: readers only consume an already-granted, unexpired lease.
+const userSessionSigningKeyRenewWindow = 10 * time.Second
+
+// sessionSigningKeyLeaseState reports whether the local lease currently
+// authorizes reads for this store, node and key, and whether a background
+// renewal should be requested because it is about to expire.
+func sessionSigningKeyLeaseState(store *gorm.DB, now time.Time) (authorized bool, renewDue bool) {
+	if store == nil {
+		return false, false
+	}
+	lease := &userSessionSigningKeyLease
+	lease.RLock()
+	defer lease.RUnlock()
+	if lease.failed {
+		return false, false
+	}
+	identityMatches := lease.store == store && lease.pool == store.Config.ConnPool &&
+		lease.nodeName == sessionSigningKeyNodeName() && lease.fingerprint == UserSessionSigningKeyFingerprint()
+	if !identityMatches || lease.epoch == "" {
+		return false, false
+	}
+	remaining := lease.deadline.Sub(now)
+	return remaining > 0, remaining <= userSessionSigningKeyRenewWindow
+}
+
+// ensureUserSessionSigningKeyActive serves reads from a bounded, database-issued
 // lease. The local deadline is monotonic and starts before the SQL operation,
 // so neither application clock skew nor a delayed commit extends the DB lease.
 // Renewal and retirement take the same fixed head lock. A retiring key cannot
 // renew, and final retirement waits for every committed read lease to drain.
+//
+// The hot path (an unexpired lease near its renew window) never takes the head
+// lock: it signals the background renewer and returns. Only a missing or
+// expired lease falls back to one synchronous renewal, because a request then
+// has no authority to serve at all. The failed-reporter latch still fails
+// closed before any SQL.
 func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	if store == nil {
 		return ErrUserSessionInactive
 	}
+	authorized, renewDue := sessionSigningKeyLeaseState(store, time.Now())
+	if authorized {
+		if renewDue {
+			requestUserSessionSigningKeyRenewal()
+		}
+		return nil
+	}
+	if err := renewUserSessionSigningKeyIfMissing(store); err != nil {
+		requestUserSessionSigningKeyRenewal()
+		return err
+	}
+	return nil
+}
+
+// renewUserSessionSigningKeyIfMissing is the cold-path fallback: a request with
+// no local lease performs the same serialized renewal the background loop runs.
+// It never clears the failed-reporter latch, and it returns the storage error
+// unchanged so a forced failure still fails closed.
+func renewUserSessionSigningKeyIfMissing(store *gorm.DB) error {
+	userSessionSigningKeyLease.renew.Lock()
+	defer userSessionSigningKeyLease.renew.Unlock()
+	userSessionSigningKeyLease.RLock()
+	failed := userSessionSigningKeyLease.failed
+	userSessionSigningKeyLease.RUnlock()
+	if failed {
+		return ErrUserSessionInactive
+	}
+	return renewUserSessionSigningKey(store)
+}
+
+// renewUserSessionSigningKey performs the SQL renewal for store and publishes
+// the new local lease only if the process-wide state was not invalidated while
+// the transaction was in flight. Callers must serialize it through
+// userSessionSigningKeyLease.renew.
+func renewUserSessionSigningKey(store *gorm.DB) error {
 	fingerprint := UserSessionSigningKeyFingerprint()
 	nodeName := sessionSigningKeyNodeName()
 	lease := &userSessionSigningKeyLease
 	lease.RLock()
 	failed := lease.failed
-	valid := !failed && lease.store == store && lease.pool == store.Config.ConnPool && lease.nodeName == nodeName && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
-	lease.RUnlock()
-	if failed {
-		return ErrUserSessionInactive
-	}
-	if valid {
-		return nil
-	}
-	// Do not hold the cache lock while acquiring a SQL lock: cleanup owns the
-	// SQL head and publishes deny-cache entries in the opposite direction.
-	lease.renew.Lock()
-	defer lease.renew.Unlock()
-	lease.RLock()
-	failed = lease.failed
-	valid = !failed && lease.store == store && lease.pool == store.Config.ConnPool && lease.nodeName == nodeName && lease.fingerprint == fingerprint && lease.epoch != "" && time.Now().Before(lease.deadline)
 	revision := lease.revision
 	lease.RUnlock()
 	if failed {
 		return ErrUserSessionInactive
-	}
-	if valid {
-		return nil
 	}
 	started := time.Now()
 	var identity *SessionSigningKeyEpoch
@@ -153,6 +214,105 @@ func ensureUserSessionSigningKeyActive(store *gorm.DB) error {
 	}
 	lease.store, lease.pool, lease.nodeName, lease.fingerprint, lease.epoch, lease.deadline = store, store.Config.ConnPool, nodeName, fingerprint, identity.Epoch, deadline
 	return nil
+}
+
+// userSessionSigningKeyRenewer is the single background loop that keeps this
+// process's read lease fresh. It has no lifecycle of its own beyond the
+// process: a successful committed heartbeat (sessionSigningKeyReporterRecovered)
+// re-arms it after invalidation, re-open or failure.
+
+// StartUserSessionSigningKeyRenewer starts the once-per-process background loop
+// that renews the signing-key read lease before it expires. It never runs SQL
+// on the caller's goroutine and coalesces every request into one renewal.
+func StartUserSessionSigningKeyRenewer() {
+	userSessionSigningKeyRenewerMu.Lock()
+	if userSessionSigningKeyRenewer.started {
+		userSessionSigningKeyRenewerMu.Unlock()
+		return
+	}
+	userSessionSigningKeyRenewer.started = true
+	userSessionSigningKeyRenewer.wake = make(chan struct{}, 1)
+	userSessionSigningKeyRenewerMu.Unlock()
+	gopool.Go(func() {
+		runUserSessionSigningKeyRenewer()
+	})
+}
+
+// GrantUserSessionSigningKeyReadLease performs one serialized renewal attempt
+// for the given store when its local lease is missing. Startup and tests call
+// it to model the background loop that keeps the lease ahead of expiry; the
+// failed-reporter latch is never cleared here, only by a committed heartbeat.
+func GrantUserSessionSigningKeyReadLease(store *gorm.DB) error {
+	if store == nil {
+		return ErrUserSessionInactive
+	}
+	if authorized, _ := sessionSigningKeyLeaseState(store, time.Now()); authorized {
+		return nil
+	}
+	userSessionSigningKeyLease.renew.Lock()
+	defer userSessionSigningKeyLease.renew.Unlock()
+	if authorized, _ := sessionSigningKeyLeaseState(store, time.Now()); authorized {
+		return nil
+	}
+	userSessionSigningKeyLease.RLock()
+	failed := userSessionSigningKeyLease.failed
+	userSessionSigningKeyLease.RUnlock()
+	if failed {
+		return ErrUserSessionInactive
+	}
+	return renewUserSessionSigningKey(store)
+}
+
+// requestUserSessionSigningKeyRenewal wakes the background renewer without
+// blocking. Coalesced requests become a single renewal attempt.
+func requestUserSessionSigningKeyRenewal() {
+	userSessionSigningKeyRenewerMu.Lock()
+	wake := userSessionSigningKeyRenewer.wake
+	userSessionSigningKeyRenewerMu.Unlock()
+	if wake == nil {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func runUserSessionSigningKeyRenewer() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-userSessionSigningKeyRenewer.wake:
+		case <-ticker.C:
+		}
+		renewUserSessionSigningKeyIfDue()
+	}
+}
+
+// renewUserSessionSigningKeyIfDue runs one serialized renewal attempt for the
+// current primary store. It skips healthy leases and never clears or bypasses
+// the failed-reporter latch: only a committed heartbeat recovers it.
+func renewUserSessionSigningKeyIfDue() {
+	store := DB
+	authorized, renewDue := sessionSigningKeyLeaseState(store, time.Now())
+	if authorized && !renewDue {
+		return
+	}
+	lease := &userSessionSigningKeyLease
+	lease.renew.Lock()
+	defer lease.renew.Unlock()
+	authorized, renewDue = sessionSigningKeyLeaseState(store, time.Now())
+	if authorized && !renewDue {
+		return
+	}
+	lease.RLock()
+	failed := lease.failed
+	lease.RUnlock()
+	if failed {
+		return
+	}
+	_ = renewUserSessionSigningKey(store)
 }
 
 // invalidateUserSessionSigningKeyLease fences an observed refresh failure and

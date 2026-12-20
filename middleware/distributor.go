@@ -105,7 +105,7 @@ func Distribute() func(c *gin.Context) {
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, request.Group)
 			}
 			if request.ChannelID != nil {
-				if c.GetBool("use_access_token") || c.GetInt("role") < common.RoleAdminUser || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
+				if c.GetBool("use_access_token") || !common.IsAdminRole(c.GetInt("role")) || !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelRead) {
 					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthChannelSelectForbidden))
 					return
 				}
@@ -834,6 +834,55 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	}
 	c.Set("channel_capacity_fixed_key", entryID > 0)
 	state.KeyRouteEntryID = 0
+	if entryID > 0 {
+		if exactIndex := slices.Index(channel.KeyEntryIDs, entryID); exactIndex >= 0 {
+			// The route (or an encrypted producer) named this exact allocation.
+			// Direct selection keeps it even when a bound user owns none and
+			// when the channel's own random/polling policy would draw another.
+			// A failed or disabled allocation is refused so the caller can fail
+			// over to the next eligible route entry, and setup never polls or
+			// rewrites channel info for an exact selection.
+			if slices.Contains(excludedIDs, entryID) {
+				return types.NewError(model.ErrChannelKeyEntryNotFound, types.ErrorCodeChannelKeyScopeUnsatisfied)
+			}
+			if status, found := channel.ChannelInfo.MultiKeyStatusList[exactIndex]; found && status != common.ChannelStatusEnabled {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if !channel.KeyServesModel(exactIndex, modelName) {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if owner := channel.ChannelInfo.MultiKeyUsers[exactIndex]; owner != 0 && owner != c.GetInt("id") {
+				return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+			}
+			if len(channel.ChannelInfo.ModelUnavailable) > 0 {
+				// Reuse the model's mapped-credential availability rule restricted
+				// to this allocation, without changing the cached channel's maps.
+				candidate := *channel
+				candidate.ChannelInfo.IsMultiKey = true
+				candidate.ChannelInfo.MultiKeyStatusList = make(map[int]int, len(channel.KeyEntryIDs))
+				for position := range channel.KeyEntryIDs {
+					if position != exactIndex {
+						candidate.ChannelInfo.MultiKeyStatusList[position] = common.ChannelStatusManuallyDisabled
+					}
+				}
+				if candidate.ModelUnavailableForServingKeys(modelName, c.GetInt("id")) {
+					return types.NewError(errors.New("no enabled key serves this request"), types.ErrorCodeChannelKeyScopeUnsatisfied, types.ErrOptionWithStatusCode(http.StatusServiceUnavailable))
+				}
+			}
+			if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
+				return newAPIError
+			}
+			keys := channel.GetKeys()
+			if newAPIError := setSelectedChannelKey(c, channel, keys[exactIndex], exactIndex); newAPIError != nil {
+				return newAPIError
+			}
+			if !slices.Contains(state.TriedKeyEntryIDs, entryID) {
+				state.TriedKeyEntryIDs = append(state.TriedKeyEntryIDs, entryID)
+			}
+			service.RememberResponsesEncryptedSelection(c)
+			return nil
+		}
+	}
 	if newAPIError := applySelectedChannelContext(c, channel, modelName); newAPIError != nil {
 		return newAPIError
 	}
@@ -864,6 +913,38 @@ func SetupContextForSelectedChannelExcluding(c *gin.Context, channel *model.Chan
 	return nil
 }
 
+// NextModelKeyRouteEntryID returns the saved model route entry a capacity
+// retry of channel should try next, after the entries already excluded. It
+// reads the same ordered route the distributor used, so a saturated allocation
+// is followed by the next saved or priority-ranked sibling, never a random one.
+func NextModelKeyRouteEntryID(c *gin.Context, channel *model.Channel, modelName, group string, excludedIDs []int64) (int64, bool) {
+	if c == nil || channel == nil {
+		return 0, false
+	}
+	if group == "auto" {
+		group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	}
+	state := service.RequestPolicy(c)
+	userID := c.GetInt("id")
+	for _, ref := range model.ModelKeyRouteFor(group, modelName) {
+		if ref.ChannelID != channel.Id || ref.EntryID <= 0 || slices.Contains(excludedIDs, ref.EntryID) || slices.Contains(state.TriedKeyEntryIDs, ref.EntryID) {
+			continue
+		}
+		index := slices.Index(channel.KeyEntryIDs, ref.EntryID)
+		if index < 0 || index >= len(channel.GetKeys()) || !channel.KeyServesModel(index, modelName) {
+			continue
+		}
+		if status, exists := channel.ChannelInfo.MultiKeyStatusList[index]; exists && status != common.ChannelStatusEnabled {
+			continue
+		}
+		if owner := channel.ChannelInfo.MultiKeyUsers[index]; owner != 0 && owner != userID {
+			continue
+		}
+		return ref.EntryID, true
+	}
+	return 0, false
+}
+
 // SetupContextForReservedChannelAllocation revalidates and binds the exact Key
 // already counted by a queue grant. No random Key selection follows a grant.
 func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Channel, modelName string, selected model.ChannelAllocation) *types.NewAPIError {
@@ -877,7 +958,7 @@ func SetupContextForReservedChannelAllocation(c *gin.Context, channel *model.Cha
 	}
 	index := slices.Index(channel.KeyEntryIDs, selected.EntryID)
 	current, ok := channel.ChannelAllocationByPosition(index)
-	if !ok || current.ChannelID != selected.ChannelID || current.Revision != selected.Revision || current.Key != selected.Key {
+	if !ok || current.ChannelID != selected.ChannelID || current.AuthorizationEpoch != selected.AuthorizationEpoch || current.Revision != selected.Revision || current.Key != selected.Key {
 		return types.NewError(model.ErrChannelKeyEntryRevisionStale, types.ErrorCodeChannelKeyScopeUnsatisfied)
 	}
 	excluded := make([]int64, 0, len(channel.KeyEntryIDs)-1)

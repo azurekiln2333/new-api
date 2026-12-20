@@ -246,6 +246,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAdminUserDelete:       "user:write",
 	VerificationScopeAdminUserRestore:      "",
 	VerificationScopeAdminUserManage:       "user:write",
+	VerificationScopeAdminUserRole:         "",
 	VerificationScopeAdminUserPasskeyReset: "user:write",
 	VerificationScopeAdminUserTwoFADisable: "user:write",
 	VerificationScopeAdminUserBindingClear: "user:write",
@@ -275,17 +276,25 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeInstanceDNSUpdate:   "",
 	VerificationScopeInstanceDNSTest:     "",
 	VerificationScopeInstanceDNSRotation: "",
-	VerificationScopeAuditClear:          "",
-	VerificationScopeAuditExport:         "",
-	VerificationScopeAuditRetention:      "",
+	// Node updates restart production containers: browser-only, root-only.
+	VerificationScopeNodeUpdate:        "",
+	VerificationScopeAuditClear:        "",
+	VerificationScopeAuditSegmentStart: "",
+	VerificationScopeAuditExport:       "",
+	VerificationScopeAuditRetention:    "",
 	// Ops backup maintenance is root-only and browser-session only: no
 	// personal access token may obtain its proof.
-	VerificationScopeOpsBackupCreate:    "",
-	VerificationScopeOpsBackupDownload:  "",
-	VerificationScopeOpsBackupRestore:   "",
-	VerificationScopeOpsBackupDelete:    "",
-	VerificationScopeOpsBackupRetention: "",
-	VerificationScopeAccountManage:      "",
+	VerificationScopeOpsBackupCreate:     "",
+	VerificationScopeOpsBackupDownload:   "",
+	VerificationScopeOpsBackupRestore:    "",
+	VerificationScopeOpsBackupDelete:     "",
+	VerificationScopeOpsBackupRetention:  "",
+	VerificationScopeAuditEvidenceDelete: "",
+	VerificationScopeAuditUnban:          "",
+	VerificationScopePrehashDelete:       "",
+	VerificationScopePrehashClear:        "",
+	VerificationScopePrehashAdmit:        "",
+	VerificationScopeAccountManage:       "",
 	// Managed proxy writes are root-only browser actions. A personal access
 	// token must never obtain their proof, because the same token could then
 	// mint write-only proxy credentials it cannot otherwise read.

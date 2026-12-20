@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Loader2, Lock } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -42,7 +42,11 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { register, wechatLoginByCode } from '@/features/auth/api'
+import {
+  register,
+  validateInvitationCode,
+  wechatLoginByCode,
+} from '@/features/auth/api'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
@@ -53,11 +57,26 @@ import {
   getAffiliateCode,
   saveAffiliateCode,
 } from '@/features/auth/lib/storage'
+import {
+  getInvitedCodeFromLocation,
+  MAX_INVITATION_CODE_LENGTH,
+} from '@/features/invitation-codes/lib/invitation-link'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+
+/** Result of the read-only invitation probe; `unknown` is a failed request. */
+type InvitationCheckStatus =
+  | 'idle'
+  | 'checking'
+  | 'valid'
+  | 'invalid'
+  | 'unknown'
+
+/** Delay before a typed code is checked, so each keystroke is not a request. */
+const INVITATION_CHECK_DEBOUNCE_MS = 500
 
 export function SignUpForm({
   className,
@@ -66,7 +85,17 @@ export function SignUpForm({
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
-  const [invitationCode, setInvitationCode] = useState('')
+  const invitedCode = useMemo(() => getInvitedCodeFromLocation(), [])
+  // Limit the controlled value from first paint so a pasted code cannot grow
+  // past the server's 64-character bound, even before a keystroke is seen.
+  const [invitationCode, setInvitationCode] = useState(() =>
+    invitedCode.slice(0, MAX_INVITATION_CODE_LENGTH)
+  )
+  const [invitationCheck, setInvitationCheck] = useState<{
+    code: string
+    status: Exclude<InvitationCheckStatus, 'idle'>
+  } | null>(null)
+  const invitationCheckAbort = useRef<AbortController | null>(null)
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
@@ -82,6 +111,11 @@ export function SignUpForm({
     status?.register_enabled !== false &&
     status?.password_register_enabled !== false
   const invitationReady = !inviteEnabled || invitationCode.trim().length > 0
+  // Only an explicit "invalid" answer blocks submission; idle, pending and
+  // failed probes leave the existing fill-then-submit flow untouched.
+  const invitationInvalid =
+    invitationCheck?.code === invitationCode.trim() &&
+    invitationCheck.status === 'invalid'
   const {
     isTurnstileEnabled,
     turnstileSiteKey,
@@ -156,6 +190,79 @@ export function SignUpForm({
     }
   }, [])
 
+  // Probe the code the user typed or the link carried. The probe is read-only;
+  // the authoritative check and the single-use claim stay in register(). A
+  // pending request is aborted when the code changes so a stale answer can
+  // never label the current value. A link-supplied code is checked as soon as
+  // the form knows invitation registration is on; a typed code waits for the
+  // input to settle (or for the user to leave the field).
+  useEffect(() => {
+    if (!inviteEnabled) return
+    const code = invitationCode.trim()
+    invitationCheckAbort.current?.abort()
+    if (code === '') return
+    const controller = new AbortController()
+    invitationCheckAbort.current = controller
+    setInvitationCheck({ code, status: 'checking' })
+    const request = { code, signal: controller.signal }
+    if (invitedCode !== '') {
+      void runInvitationCheck(request)
+      return () => {
+        if (!controller.signal.aborted) controller.abort()
+        if (invitationCheckAbort.current === controller) {
+          invitationCheckAbort.current = null
+        }
+      }
+    }
+    const timer = window.setTimeout(() => {
+      void runInvitationCheck(request)
+    }, INVITATION_CHECK_DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      if (!controller.signal.aborted) controller.abort()
+      if (invitationCheckAbort.current === controller) {
+        invitationCheckAbort.current = null
+      }
+    }
+  }, [inviteEnabled, invitationCode, invitedCode])
+
+  async function runInvitationCheck(request: {
+    code: string
+    signal: AbortSignal
+  }) {
+    try {
+      const valid = await validateInvitationCode(request.code, request.signal)
+      setInvitationCheck({
+        code: request.code,
+        status: valid ? 'valid' : 'invalid',
+      })
+    } catch {
+      if (request.signal.aborted) return
+      // A failed or throttled request is never reported as a valid code, and
+      // it must not block a submission the server can still judge.
+      setInvitationCheck({ code: request.code, status: 'unknown' })
+    }
+  }
+
+  function checkInvitationOnBlur() {
+    const code = invitationCode.trim()
+    if (!inviteEnabled || code === '') return
+    // Skip only a settled answer for this exact code; a failed probe may be
+    // retried when the user leaves the field again.
+    if (
+      invitationCheck?.code === code &&
+      (invitationCheck.status === 'valid' ||
+        invitationCheck.status === 'invalid')
+    ) {
+      return
+    }
+    invitationCheckAbort.current?.abort()
+    const controller = new AbortController()
+    invitationCheckAbort.current = controller
+    setInvitationCheck({ code, status: 'checking' })
+    void runInvitationCheck({ code, signal: controller.signal })
+  }
+
   async function onSubmit(data: z.infer<typeof registerFormSchema>) {
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
@@ -163,6 +270,10 @@ export function SignUpForm({
     }
 
     if (!passwordRegistrationEnabled || !invitationReady) return
+    if (invitationInvalid) {
+      toast.error(t('Invitation code is invalid or unavailable'))
+      return
+    }
 
     // Validate email verification if required
     if (emailVerificationRequired) {
@@ -235,6 +346,10 @@ export function SignUpForm({
       return
     }
 
+    if (invitationInvalid) {
+      toast.error(t('Invitation code is invalid or unavailable'))
+      return
+    }
     setIsWeChatSubmitting(true)
     try {
       const res = await wechatLoginByCode(
@@ -267,6 +382,21 @@ export function SignUpForm({
     verificationCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
   }
 
+  // A code carried by the registration link is locked, so the invitee cannot
+  // edit or delete it before submitting. Without the link the field keeps its
+  // original free-form behavior.
+  const invitationLocked = invitedCode !== ''
+  const invitationStatus = invitationCheck?.status ?? 'idle'
+  const invitationStatusText: Record<InvitationCheckStatus, string> = {
+    idle: invitationLocked
+      ? t('This invitation code comes from your registration link')
+      : '',
+    checking: t('Checking invitation code...'),
+    valid: t('Invitation code is valid'),
+    invalid: t('Invitation code is invalid or unavailable'),
+    unknown: t('Unable to check the invitation code right now'),
+  }
+
   if (!registrationEnabled) {
     return (
       <p role='status'>
@@ -284,15 +414,57 @@ export function SignUpForm({
       >
         {inviteEnabled && (
           <div className='grid gap-2'>
-            <Label htmlFor='invitation-code'>{t('Invitation code')}</Label>
+            <div className='flex items-center gap-1.5'>
+              <Label htmlFor='invitation-code'>{t('Invitation code')}</Label>
+              {invitationLocked && (
+                <span
+                  className='text-muted-foreground inline-flex items-center gap-1 text-xs'
+                  data-slot='invitation-locked'
+                >
+                  <Lock aria-hidden='true' className='size-3' />
+                  {t('Code locked')}
+                </span>
+              )}
+            </div>
             <Input
               id='invitation-code'
               value={invitationCode}
-              onChange={(event) => setInvitationCode(event.target.value)}
-              maxLength={64}
+              onChange={(event) =>
+                setInvitationCode(
+                  event.target.value.slice(0, MAX_INVITATION_CODE_LENGTH)
+                )
+              }
+              onBlur={checkInvitationOnBlur}
+              maxLength={MAX_INVITATION_CODE_LENGTH}
               autoComplete='off'
+              readOnly={invitationLocked}
+              aria-readonly={invitationLocked || undefined}
+              aria-invalid={invitationInvalid || undefined}
+              aria-describedby='invitation-code-status'
+              className={cn(
+                invitationLocked &&
+                  'bg-muted/50 focus-visible:ring-0 read-only:cursor-default'
+              )}
+              placeholder={
+                invitationLocked ? undefined : t('Enter your invitation code')
+              }
               required
             />
+            <p
+              id='invitation-code-status'
+              role='status'
+              aria-live='polite'
+              className={cn(
+                'min-h-4 text-xs',
+                invitationStatus === 'valid' && 'text-success',
+                invitationStatus === 'invalid' && 'text-destructive',
+                (invitationStatus === 'checking' ||
+                  invitationStatus === 'unknown') &&
+                  'text-muted-foreground'
+              )}
+            >
+              {invitationStatusText[invitationStatus]}
+            </p>
           </div>
         )}
         {passwordRegistrationEnabled && (
@@ -423,14 +595,12 @@ export function SignUpForm({
             />
           </div>
         )}
-
         <LegalConsent
           status={status}
           checked={agreedToLegal}
           onCheckedChange={setAgreedToLegal}
           className='mt-1'
         />
-
         {/* Submit Button */}
         {passwordRegistrationEnabled && (
           <Button
@@ -440,20 +610,21 @@ export function SignUpForm({
               isLoading ||
               (requiresLegalConsent && !agreedToLegal) ||
               !turnstileReady ||
-              !invitationReady
+              !invitationReady ||
+              invitationInvalid
             }
           >
             {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
             {t('Create account')}
           </Button>
         )}
-
         {oauthRegisterEnabled && (
           <OAuthProviders
             status={status}
             disabled={
               isLoading ||
               !invitationReady ||
+              invitationInvalid ||
               (requiresLegalConsent && !agreedToLegal)
             }
             invitationCode={invitationCode.trim() || undefined}
@@ -492,6 +663,7 @@ export function SignUpForm({
                 disabled={
                   isWeChatSubmitting ||
                   !wechatCode.trim() ||
+                  invitationInvalid ||
                   (requiresLegalConsent && !agreedToLegal)
                 }
                 className='gap-2'

@@ -122,6 +122,8 @@ export interface AuditChainStatus {
   total_rows: number
   /** Business rows written before the chain existed; never verifiable. */
   legacy_rows?: number
+  /** Retained business rows from earlier segments signed by a previous key. */
+  previous_key_rows?: number
   broken_at_event_id?: string
   first_broken_seq?: number
   missing_to_seq?: number
@@ -191,6 +193,7 @@ export interface AuditOverview {
   high_risk: number
   chain_ok: boolean
   chain_status: string
+  previous_key_rows?: number
   categories: AuditCategoryCount[]
   failed_logins?: number
   top_ips: AuditTopIp[]

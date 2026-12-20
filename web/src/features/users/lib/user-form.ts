@@ -24,10 +24,10 @@ import {
   normalizeAdminPermissions,
 } from '@/lib/admin-permissions'
 import { quotaUnitsToDollars } from '@/lib/format'
-import { ROLE } from '@/lib/roles'
+import { isAdminRole, normalizeRole } from '@/lib/roles'
 
 import { DEFAULT_GROUP } from '../constants'
-import { type UserFormData, type User } from '../types'
+import type { UserFormData, User } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -74,7 +74,8 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
 export function transformFormDataToPayload(
   data: UserFormValues,
   userId?: number,
-  catalog?: PermissionCatalog
+  catalog?: PermissionCatalog,
+  roleKey?: string
 ): UserFormData & { id?: number } {
   const payload: UserFormData & { id?: number } = {
     username: data.username,
@@ -82,15 +83,18 @@ export function transformFormDataToPayload(
     password: data.password || undefined,
   }
 
-  const role = userId === undefined ? data.role || 1 : (data.role ?? 0)
+  const role = normalizeRole(
+    userId === undefined ? data.role || 1 : (data.role ?? 0)
+  )
 
   // Only send the permission matrix when the target is an admin and the catalog
   // is available; without the catalog we cannot build a full matrix, so we omit
   // the field (the backend then leaves existing permissions untouched).
-  if (role >= ROLE.ADMIN && catalog) {
+  if (isAdminRole(role) && catalog) {
     payload.admin_permissions = normalizeAdminPermissions(
       data.admin_permissions as AdminPermissionMatrix | undefined,
-      catalog
+      catalog,
+      roleKey
     )
   }
 
@@ -117,7 +121,7 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     username: user.username,
     display_name: user.display_name,
     password: '',
-    role: user.role,
+    role: normalizeRole(user.role),
     quota_dollars: quotaUnitsToDollars(user.quota),
     group: user.group || DEFAULT_GROUP,
     remark: user.remark || '',

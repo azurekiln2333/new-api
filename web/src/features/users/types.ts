@@ -28,7 +28,7 @@ import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
 export const userStatusSchema = z.number()
 export type UserStatus = z.infer<typeof userStatusSchema>
 
-/** User role: 1 = common user, 10 = admin, 100 = root */
+/** User role: 100 Root, 90 L1, 70 L2, 50 L3, 30 L4, 1 common user. */
 export const userRoleSchema = z.number()
 export type UserRole = z.infer<typeof userRoleSchema>
 
@@ -145,6 +145,19 @@ export type ManageUserAction =
   | 'disable'
   | 'delete'
   | 'add_quota'
+  | 'set_role'
+
+export interface SetUserRolePayload {
+  id: number
+  action: 'set_role'
+  value: number
+}
+
+export interface SetUserRoleResult {
+  role: number
+  previous_role: number
+  level: string
+}
 
 export type QuotaAdjustMode = 'add' | 'subtract' | 'override'
 

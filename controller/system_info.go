@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -36,6 +37,40 @@ func ListSystemInstances(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data":    responses,
+	})
+}
+
+// SecretBoxStatusResponse summarizes which live nodes use the current key.
+type SecretBoxStatusResponse struct {
+	Configured bool     `json:"configured"`
+	Mismatched []string `json:"mismatched_nodes"`
+	Unreported []string `json:"unreported_nodes"`
+}
+
+// GetSecretBoxStatus returns only whether live nodes agree with this node's
+// encryption key. Fingerprints and key material are not returned.
+func GetSecretBoxStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	keys, err := common.SecretBoxKeyFingerprints()
+	if errors.Is(err, common.ErrSecretBoxUnconfigured) {
+		common.ApiSuccess(c, SecretBoxStatusResponse{
+			Mismatched: []string{}, Unreported: []string{},
+		})
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	status, err := service.GetSecretBoxNodeStatus(keys.Current, common.GetTimestamp())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, SecretBoxStatusResponse{
+		Configured: true,
+		Mismatched: status.Mismatched,
+		Unreported: status.Unreported,
 	})
 }
 

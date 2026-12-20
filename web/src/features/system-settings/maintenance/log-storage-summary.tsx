@@ -42,15 +42,21 @@ export function LogStorageSummary() {
   })
 
   const capacity = summary.data?.request_content_capacity
+  const usageRetention = summary.data?.usage_event_retention
   let maintenance = t('Request content maintenance is pending')
+  let maintenanceToneClass = 'border-border bg-background text-muted-foreground'
   if (capacity?.reclaim_state === 'reclaimed') {
     maintenance = t('Request content maintenance completed at {{time}}', {
       time: formatTimestampToDate(capacity.last_reclaimed_at),
     })
+    maintenanceToneClass =
+      'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
   } else if (capacity?.reclaim_state === 'deferred_writer') {
     maintenance = t(
       'Request content maintenance is deferred while writers are active'
     )
+    maintenanceToneClass =
+      'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
   } else if (capacity?.reclaim_state === 'reusable') {
     maintenance = t(
       'Deleted request content space is reusable inside the database'
@@ -63,22 +69,41 @@ export function LogStorageSummary() {
     maintenance = t(
       'Request content maintenance failed; the next scheduled attempt will retry'
     )
+    maintenanceToneClass =
+      'border-destructive/30 bg-destructive/10 text-destructive'
   }
 
   return (
     <div
-      className='text-muted-foreground flex min-w-0 flex-col gap-2 text-sm'
+      className='bg-muted/20 text-muted-foreground flex min-w-0 flex-col gap-3 rounded-lg border p-4 text-sm'
       aria-live='polite'
     >
       {summary.isPending && <LoadingState inline message={t('Loading...')} />}
       {!summary.isPending && !summary.data && (
-        <p>{t('Storage metadata unavailable')}</p>
+        <p className='text-xs'>{t('Storage metadata unavailable')}</p>
       )}
       {summary.data && (
         <>
           {capacity && (
-            <div className='flex min-w-0 flex-col gap-1'>
-              <p>
+            <div className='flex min-w-0 flex-col gap-2'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <p className='text-foreground font-medium tabular-nums'>
+                  {t('Request content capacity: {{limit}}', {
+                    limit:
+                      capacity.limit_bytes === 0
+                        ? t('Unlimited')
+                        : formatBytes(capacity.limit_bytes, locale),
+                  })}
+                </p>
+                {capacity.limit_bytes > 0 && (
+                  <p
+                    className={`rounded-md border px-2 py-0.5 text-xs ${maintenanceToneClass}`}
+                  >
+                    {maintenance}
+                  </p>
+                )}
+              </div>
+              <p className='text-xs'>
                 {capacity.used_bytes == null
                   ? t(
                       'Request content usage has not been measured on this node'
@@ -88,58 +113,112 @@ export function LogStorageSummary() {
                       time: formatTimestampToDate(capacity.measured_at),
                     })}
               </p>
-              <p>
-                {t('Request content capacity: {{limit}}', {
-                  limit:
-                    capacity.limit_bytes === 0
-                      ? t('Unlimited')
-                      : formatBytes(capacity.limit_bytes, locale),
-                })}
-              </p>
-              {capacity.limit_bytes > 0 && <p>{maintenance}</p>}
-              <p>
+              <p className='text-xs leading-relaxed'>
                 {t(
                   'Capacity counts original captured JSON bytes. Database allocation is shown separately below.'
                 )}
               </p>
             </div>
           )}
-          <p>
-            {t('Effective capture on this node: {{enabled}}, limit {{limit}}', {
-              enabled: summary.data.capture_enabled
-                ? t('Enabled')
-                : t('Disabled'),
-              limit: formatBytes(summary.data.capture_max_bytes, locale),
-            })}
-          </p>
-          {(summary.data.capture_enabled_override ||
-            summary.data.capture_max_bytes_override) && (
-            <p>
+
+          <div className='bg-background/70 flex min-w-0 flex-col gap-1 rounded-md border px-3 py-2 text-xs'>
+            <p className='text-foreground/90 font-medium tabular-nums'>
               {t(
-                'Environment overrides are active on this node. Saved capture settings apply only where no override is configured.'
+                'Effective capture on this node: {{enabled}}, limit {{limit}}',
+                {
+                  enabled: summary.data.capture_enabled
+                    ? t('Enabled')
+                    : t('Disabled'),
+                  limit: formatBytes(summary.data.capture_max_bytes, locale),
+                }
               )}
             </p>
+            {(summary.data.capture_enabled_override ||
+              summary.data.capture_max_bytes_override) && (
+              <p className='leading-relaxed'>
+                {t(
+                  'Environment overrides are active on this node. Saved capture settings apply only where no override is configured.'
+                )}
+              </p>
+            )}
+          </div>
+
+          {summary.data.tables.length > 0 && (
+            <dl className='bg-background/70 divide-y rounded-md border'>
+              {summary.data.tables.map((table) => (
+                <div
+                  key={table.name}
+                  className='flex items-center justify-between gap-4 px-3 py-2 text-xs'
+                >
+                  <dt className='text-foreground min-w-0 font-mono break-all'>
+                    {table.name} ({table.database})
+                  </dt>
+                  <dd className='text-foreground shrink-0 font-medium tabular-nums'>
+                    {table.bytes == null
+                      ? t('Unknown')
+                      : formatBytes(table.bytes, locale)}
+                    {table.estimated && table.bytes != null
+                      ? ` (${t('Estimated')})`
+                      : ''}
+                  </dd>
+                </div>
+              ))}
+            </dl>
           )}
-          <dl className='grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1'>
-            {summary.data.tables.map((table) => (
-              <div key={table.name} className='contents'>
-                <dt className='break-all'>
-                  {table.name} ({table.database})
-                </dt>
-                <dd>
-                  {table.bytes == null
-                    ? t('Unknown')
-                    : formatBytes(table.bytes, locale)}
-                  {table.estimated && table.bytes != null
-                    ? ` (${t('Estimated')})`
-                    : ''}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          {usageRetention && (
+            <div className='bg-background/70 flex min-w-0 flex-col gap-1 rounded-md border px-3 py-2 text-xs'>
+              <p>
+                {t('Usage event detail: {{events}} events, oldest {{oldest}}', {
+                  events: usageRetention.retained_events.toLocaleString(locale),
+                  oldest:
+                    usageRetention.oldest_occurred_at > 0
+                      ? formatTimestampToDate(usageRetention.oldest_occurred_at)
+                      : t('None'),
+                })}
+              </p>
+              <p>
+                {t(
+                  'Hourly archive: {{rows}} rows; archive boundary: {{boundary}}',
+                  {
+                    rows: usageRetention.archive_rows.toLocaleString(locale),
+                    boundary:
+                      usageRetention.raw_boundary > 0
+                        ? formatTimestampToDate(usageRetention.raw_boundary)
+                        : t('Not started'),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Legacy acknowledgements: {{acks}}, {{stale}} without a backing row',
+                  {
+                    acks: usageRetention.legacy_acknowledgements.toLocaleString(
+                      locale
+                    ),
+                    stale:
+                      usageRetention.stale_legacy_acknowledgements.toLocaleString(
+                        locale
+                      ),
+                  }
+                )}
+              </p>
+              <p>
+                {t(
+                  'Usage event retention: {{days}} days, cleanup batch {{batch}}',
+                  {
+                    days:
+                      usageRetention.retention_days === 0
+                        ? t('Unlimited')
+                        : usageRetention.retention_days,
+                    batch: usageRetention.cleanup_batch,
+                  }
+                )}
+              </p>
+            </div>
+          )}
         </>
       )}
-      <p>
+      <p className='text-xs leading-relaxed'>
         {t(
           'Storage estimates are labeled. PostgreSQL reuses deleted space; returning it to the OS requires VACUUM FULL or pg_repack.'
         )}

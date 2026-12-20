@@ -162,7 +162,7 @@ func rateLimitBypassRole(c *gin.Context) bool {
 		return false
 	}
 	role := c.GetInt("role")
-	if !common.IsValidateRole(role) || role < common.RoleAdminUser {
+	if !common.IsAdminRole(role) {
 		return false
 	}
 	return true
@@ -356,7 +356,7 @@ func peekConsoleSubject(c *gin.Context) (role int, ok bool) {
 }
 
 func isAdminOrRootRole(role int) bool {
-	return common.IsValidateRole(role) && role >= common.RoleAdminUser
+	return common.IsAdminRole(role)
 }
 
 // preAuthRateLimit runs an IP-keyed bucket mounted before authentication.
@@ -521,6 +521,35 @@ func CriticalRateLimitFor(scope CriticalRateLimitScope) gin.HandlerFunc {
 		return limit
 	}
 	return defNext
+}
+
+// InvitationValidationRateLimit secures the anonymous read-only invitation
+// probe. It deliberately uses its own window instead of
+// CriticalScopeRegistration: validating a code while filling the form must
+// never spend the single submit allowance that /api/user/register shares. The
+// limit is generous enough for a person correcting a typo and bounded enough
+// that the endpoint cannot be used to load the database at will. Turning off
+// the critical limiter leaves the probe unmetered like the other anonymous
+// account routes.
+const (
+	invitationValidationRateLimitMark = "IV"
+	invitationValidationMaxRequests   = 30
+	invitationValidationDuration      = 60
+)
+
+func InvitationValidationRateLimit() gin.HandlerFunc {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+	limit := rateLimitFactory(invitationValidationMaxRequests, invitationValidationDuration, invitationValidationRateLimitMark)
+	return func(c *gin.Context) {
+		if rateLimitBypassRole(c) {
+			c.Next()
+			return
+		}
+		limit(c)
+	}
 }
 
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {

@@ -23,6 +23,7 @@ import { getCodeVisualState } from '@/components/code-management/code-visual-sta
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { Invitation } from '../api'
+import { InvitationLinkCopyButton } from './invitation-link-copy-button'
 
 export function InvitationDetailsDialog(props: {
   invitation: Invitation
@@ -37,6 +38,12 @@ export function InvitationDetailsDialog(props: {
       title={t('Invitation code details')}
       code={invitation.key}
       copyLabel={t('Copy invitation code')}
+      codeActions={
+        <InvitationLinkCopyButton
+          code={invitation.key}
+          tooltip={t('Copy invitation link')}
+        />
+      }
       onClose={props.onClose}
       fields={[
         { label: t('ID'), value: String(invitation.id) },

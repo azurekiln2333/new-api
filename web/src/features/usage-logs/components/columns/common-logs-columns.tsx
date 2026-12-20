@@ -73,7 +73,6 @@ import {
   renderAuditContent,
   renderLogContent,
 } from '../../lib/format'
-import { countObservedHits } from '../../lib/request-content'
 import {
   isDisplayableLogType,
   isTimingLogType,
@@ -732,12 +731,11 @@ export function useCommonLogsColumns(
           const modelInfo = formatModelName(log)
           const other = parseLogOther(log.other)
           const requestPlugins = other?.request_plugins
-          // A rule that observed a hit let the request through. Only the relay
-          // writes `hit_action`, and only under admin_info, so this marker can
-          // never reach a regular user's log payload.
-          const observedHits = isAdmin
-            ? countObservedHits(other?.admin_info?.request_plugins ?? [])
-            : 0
+          // hit_action, judgment and review live under admin_info only, so the
+          // marker with an audit summary is gated on the administrator role
+          // and never derived from the public record a regular user receives.
+          const adminInfo = isAdmin ? other?.admin_info : undefined
+          const showMarker = isAdmin || Boolean(requestPlugins?.length)
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>
@@ -750,30 +748,12 @@ export function useCommonLogsColumns(
               ) : (
                 <span className='text-muted-foreground/60 text-xs'>-</span>
               )}
-              {requestPlugins?.length ? (
-                <RequestPluginLogMarker items={requestPlugins} />
+              {showMarker ? (
+                <RequestPluginLogMarker
+                  items={requestPlugins}
+                  adminInfo={adminInfo}
+                />
               ) : null}
-              {observedHits > 0 && (
-                <TooltipProvider delay={300}>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={<span className='w-fit' tabIndex={0} />}
-                    >
-                      <StatusBadge
-                        label={t('Suspect hit')}
-                        variant='warning'
-                        size='sm'
-                        copyable={false}
-                      />
-                    </TooltipTrigger>
-                    <TooltipContent side='top' className='max-w-xs break-words'>
-                      {t(
-                        'A request processing rule matched this request and was configured to let it through.'
-                      )}
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              )}
             </div>
           )
         },

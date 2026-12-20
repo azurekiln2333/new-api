@@ -163,7 +163,7 @@ func TestMigrationSchemaStability(t *testing.T) {
 			case "sqlite":
 				dsn = "local"
 				previousPath := common.SQLitePath
-				common.SQLitePath = filepath.Join(t.TempDir(), "migration.db")
+				common.SQLitePath = common.SQLiteDSN(filepath.Join(t.TempDir(), "migration.db"))
 				t.Cleanup(func() { common.SQLitePath = previousPath })
 			case "mysql":
 				dsn = os.Getenv("TEST_MYSQL_DSN")
@@ -207,7 +207,10 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.NoError(t, db.AutoMigrate(&migrationChannelKeyEntryV1{}))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "model_mapping"))
 							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
-							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Remark", "MaxConcurrentRequests").Create(&rows).Error)
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "max_concurrent_requests"))
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "priority"))
+							require.False(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "weight"))
+							require.NoError(t, db.Omit("ModelMapping", "ModelMappingMode", "UpstreamProtocol", "Name", "Remark", "MaxConcurrentRequests", "Priority", "Weight").Create(&rows).Error)
 							legacyIndexes = codeOperationIndexSnapshot(t, db, &migrationChannelKeyEntryV1{})
 						}
 						for pass := range 2 {
@@ -221,6 +224,8 @@ func TestMigrationSchemaStability(t *testing.T) {
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "name"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "remark"))
 							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "max_concurrent_requests"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "priority"))
+							require.True(t, db.Migrator().HasColumn(&ChannelKeyEntry{}, "weight"))
 							if pass == 0 {
 								if mode == "fresh" {
 									require.NoError(t, db.Create(&rows).Error)

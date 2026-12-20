@@ -110,14 +110,44 @@ func PrepareRequestTokenEstimate(c *gin.Context, info *relaycommon.RelayInfo) (i
 		}
 		bodyBytes = int64(len(body))
 	}
+	// Capture inline media lengths before media estimation, which can clear
+	// large base64 sources. Keep URL sources in the text bound: they are not
+	// inline payload bytes, and ordinary prompt text must remain reserved.
+	inlineMediaBytes := int64(0)
+	for _, file := range meta.Files {
+		if file == nil || file.Source == nil || file.Source.IsURL() {
+			continue
+		}
+		rawData := file.Source.GetRawData()
+		if strings.HasPrefix(rawData, "data:") {
+			_, encoded, ok := strings.Cut(rawData, ";base64,")
+			if !ok {
+				continue
+			}
+			rawData = encoded
+		}
+		if rawData == "" {
+			continue
+		}
+		dataBytes := int64(len(rawData))
+		if dataBytes > bodyBytes || inlineMediaBytes > bodyBytes-dataBytes {
+			return 0, meta, errors.New("invalid inline media byte estimate")
+		}
+		inlineMediaBytes += dataBytes
+	}
 	mediaTokens, err := countRequestMediaTokens(c, meta, info)
 	if err != nil {
 		return 0, meta, err
 	}
-	// A BPE token covers at least one byte. Four per original JSON byte also
-	// covers replacement UTF-8, joined separators and per-message/tool framing.
-	// Media quantities are independent and retain their established estimates.
-	reservation, err := common.QuotaFromFloatStrict(float64(bodyBytes)*4 + 3 + float64(mediaTokens))
+	textBytes := bodyBytes - inlineMediaBytes
+	// OpenAI BPE has a one-token-per-byte upper bound. Weighted estimators can
+	// exceed that (for example repeated '@'), so preserve main's fourfold text
+	// headroom for those families. Inline media stays separately estimated.
+	textMultiplier := 4.0
+	if tokenkit.ModelFamily(common.GetContextKeyString(c, constant.ContextKeyOriginalModel)) == tokenkit.FamilyOpenAI {
+		textMultiplier = 1
+	}
+	reservation, err := common.QuotaFromFloatStrict(float64(textBytes)*textMultiplier + 3 + float64(mediaTokens))
 	if err != nil {
 		return 0, meta, err
 	}
@@ -298,14 +328,15 @@ func CountTokenRealtime(info *relaycommon.RelayInfo, request dto.RealtimeEvent, 
 			msgTokens := tokenkit.Count(model, request.Session.Instructions)
 			textToken += msgTokens
 		}
-	case dto.RealtimeEventResponseAudioDelta:
+	case dto.RealtimeEventResponseAudioDelta, "response.output_audio.delta":
 		// count audio token
 		atk, err := CountAudioTokenOutput(request.Delta, info.OutputAudioFormat)
 		if err != nil {
 			return 0, 0, fmt.Errorf("error counting audio token: %v", err)
 		}
 		audioToken += atk
-	case dto.RealtimeEventResponseAudioTranscriptionDelta, dto.RealtimeEventResponseFunctionCallArgumentsDelta:
+	case dto.RealtimeEventResponseAudioTranscriptionDelta, "response.output_audio_transcript.delta",
+		"response.text.delta", "response.output_text.delta", dto.RealtimeEventResponseFunctionCallArgumentsDelta:
 		// count text token
 		tkm := tokenkit.Count(model, request.Delta)
 		textToken += tkm
@@ -321,7 +352,7 @@ func CountTokenRealtime(info *relaycommon.RelayInfo, request dto.RealtimeEvent, 
 			switch request.Item.Type {
 			case "message":
 				for _, content := range request.Item.Content {
-					if content.Type == "input_text" {
+					if content.Type == "input_text" && (request.Item.Role == "" || request.Item.Role == "user") {
 						tokens := tokenkit.Count(model, content.Text)
 						textToken += tokens
 					}

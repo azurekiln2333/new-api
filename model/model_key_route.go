@@ -31,12 +31,39 @@ type ModelKeyRoute struct {
 	KeyEntryId int64  `json:"key_entry_id,string" gorm:"primaryKey;autoIncrement:false;index"`
 	ChannelId  int    `json:"channel_id" gorm:"not null;index"`
 	Position   int    `json:"position" gorm:"not null"`
+	Priority   *int64 `json:"priority" gorm:"type:bigint"`
+	Weight     *uint  `json:"weight" gorm:"type:bigint"`
 	UpdatedAt  int64  `json:"updated_at" gorm:"type:bigint;autoCreateTime:false;autoUpdateTime:false"`
+}
+
+// MaxKeyRoutingPriority keeps routing priorities lossless in the web console's
+// JSON number representation.
+const MaxKeyRoutingPriority int64 = maxSortablePriority
+
+// MaxKeyRoutingWeight bounds a per-Key weight to a value every supported
+// database, JSON number and Go uint can hold without overflow.
+const MaxKeyRoutingWeight = 1_000_000
+
+func cloneUintPointer(value *uint) *uint {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func validKeyRoutingValues(priority *int64, weight *uint) bool {
+	if priority != nil && (*priority < -maxSortablePriority || *priority > maxSortablePriority) {
+		return false
+	}
+	return weight == nil || *weight <= MaxKeyRoutingWeight
 }
 
 type KeyRouteRef struct {
 	ChannelID int
 	EntryID   int64
+	Priority  *int64
+	Weight    *uint
 }
 
 // ModelKeyRouteItem deliberately contains no credential or credential preview.
@@ -47,12 +74,21 @@ type ModelKeyRouteItem struct {
 	ChannelType     int    `json:"channel_type"`
 	ChannelStatus   int    `json:"channel_status"`
 	ChannelPriority int64  `json:"channel_priority"`
-	EntryID         int64  `json:"entry_id,string"`
-	KeyIndex        int    `json:"key_index"`
-	KeyName         string `json:"key_name"`
-	KeyStatus       int    `json:"key_status"`
-	BoundUserID     int    `json:"bound_user_id"`
-	New             bool   `json:"new"`
+	// EntryPriority and EntryWeight are the Key's saved defaults (nil when
+	// unset). PriorityOverride and WeightOverride are this scope's saved
+	// overrides. Effective values resolve override > Key default > 0 / 1.
+	EntryPriority     *int64 `json:"entry_priority"`
+	EntryWeight       *uint  `json:"entry_weight"`
+	PriorityOverride  *int64 `json:"priority_override"`
+	WeightOverride    *uint  `json:"weight_override"`
+	EffectivePriority int64  `json:"effective_priority"`
+	EffectiveWeight   uint   `json:"effective_weight"`
+	EntryID           int64  `json:"entry_id,string"`
+	KeyIndex          int    `json:"key_index"`
+	KeyName           string `json:"key_name"`
+	KeyStatus         int    `json:"key_status"`
+	BoundUserID       int    `json:"bound_user_id"`
+	New               bool   `json:"new"`
 	// ConcurrencyOverride is an internal projection from the stable allocation;
 	// the controller resolves inheritance against the channel setting.
 	ConcurrencyOverride *int `json:"-"`
@@ -72,6 +108,18 @@ type modelKeyRouteCandidate struct {
 	Weight          uint              `json:"weight"`
 	EntryRevision   int64             `json:"entry_revision"`
 	ChannelRevision int64             `json:"channel_revision"`
+}
+
+func keyRoutingDefaults(entry ChannelKeyEntry) (int64, uint) {
+	priority := int64(0)
+	if entry.Priority != nil {
+		priority = *entry.Priority
+	}
+	weight := uint(1)
+	if entry.Weight != nil {
+		weight = *entry.Weight
+	}
+	return priority, weight
 }
 
 type modelKeyRouteSnapshot struct {
@@ -97,7 +145,7 @@ func loadModelKeyRouteIndex() (map[string]map[string][]KeyRouteRef, error) {
 		if index[row.Model] == nil {
 			index[row.Model] = make(map[string][]KeyRouteRef)
 		}
-		index[row.Model][row.GroupName] = append(index[row.Model][row.GroupName], KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId})
+		index[row.Model][row.GroupName] = append(index[row.Model][row.GroupName], KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId, Priority: cloneInt64Pointer(row.Priority), Weight: cloneUintPointer(row.Weight)})
 	}
 	return index, nil
 }
@@ -215,7 +263,7 @@ func ModelKeyRouteFor(group, modelName string) []KeyRouteRef {
 			rows = groupRows
 		}
 		for _, row := range rows {
-			refs = append(refs, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId})
+			refs = append(refs, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId, Priority: cloneInt64Pointer(row.Priority), Weight: cloneUintPointer(row.Weight)})
 		}
 		return nil
 	})
@@ -467,7 +515,7 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking, al
 	}
 	for chunk := range slices.Chunk(ids, channelKeyEntryProjectionChunk) {
 		// Neither the read projection nor the revision needs a credential.
-		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "status", "config_revision").
+		query := db.Select("id", "channel_id", "position", "bound_user_id", "scope_mode", "upstream_protocol", "models", "model_mapping", "model_mapping_mode", "name", "remark", "max_concurrent_requests", "priority", "weight", "status", "config_revision").
 			Where("channel_id IN ? AND retired_at = 0", chunk).Order("channel_id, id")
 		if locking {
 			query = lockForUpdate(query)
@@ -542,7 +590,7 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking, al
 			if keyName == "" {
 				keyName = entry.Remark
 			}
-			snapshot.Candidates = append(snapshot.Candidates, modelKeyRouteCandidate{
+			candidate := modelKeyRouteCandidate{
 				Item: ModelKeyRouteItem{
 					ChannelID: channel.Id, ChannelName: channel.Name, ChannelType: channel.Type,
 					ChannelStatus: channel.Status, ChannelPriority: priority, EntryID: entry.Id,
@@ -550,7 +598,12 @@ func readModelKeyRouteSnapshot(db *gorm.DB, modelName, group string, locking, al
 					ConcurrencyOverride: entry.MaxConcurrentRequests,
 				},
 				Weight: weight, EntryRevision: entry.ConfigRevision, ChannelRevision: channel.ChannelInfo.KeyEntryRevision,
-			})
+			}
+			keyPriority, keyWeight := keyRoutingDefaults(entry)
+			candidate.Item.EntryPriority = cloneInt64Pointer(entry.Priority)
+			candidate.Item.EntryWeight = cloneUintPointer(entry.Weight)
+			candidate.Item.EffectivePriority, candidate.Item.EffectiveWeight = keyPriority, keyWeight
+			snapshot.Candidates = append(snapshot.Candidates, candidate)
 		}
 	}
 	slices.SortFunc(snapshot.Candidates, func(left, right modelKeyRouteCandidate) int {
@@ -591,6 +644,10 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 			byID[candidate.Item.EntryID] = candidate.Item
 		}
 	}
+	rowByEntryID := make(map[int64]ModelKeyRoute, len(rows))
+	for _, row := range rows {
+		rowByEntryID[row.KeyEntryId] = row
+	}
 	seen := make(map[int64]struct{}, len(rows))
 	for _, row := range rows {
 		item, exists := byID[row.KeyEntryId]
@@ -601,6 +658,24 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 			continue
 		}
 		seen[item.EntryID] = struct{}{}
+		item.EffectivePriority = 0
+		if item.EntryPriority != nil {
+			item.EffectivePriority = *item.EntryPriority
+		}
+		item.EffectiveWeight = 1
+		if item.EntryWeight != nil {
+			item.EffectiveWeight = *item.EntryWeight
+		}
+		if row, ok := rowByEntryID[row.KeyEntryId]; ok {
+			item.PriorityOverride = cloneInt64Pointer(row.Priority)
+			item.WeightOverride = cloneUintPointer(row.Weight)
+			if row.Priority != nil {
+				item.EffectivePriority = *row.Priority
+			}
+			if row.Weight != nil {
+				item.EffectiveWeight = *row.Weight
+			}
+		}
 		order.Items = append(order.Items, item)
 	}
 	for _, candidate := range snapshot.Candidates {
@@ -611,6 +686,14 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 			continue
 		}
 		item := candidate.Item
+		item.EffectivePriority = 0
+		if item.EntryPriority != nil {
+			item.EffectivePriority = *item.EntryPriority
+		}
+		item.EffectiveWeight = 1
+		if item.EntryWeight != nil {
+			item.EffectiveWeight = *item.EntryWeight
+		}
 		item.New = order.Custom
 		order.Items = append(order.Items, item)
 	}
@@ -619,6 +702,9 @@ func buildModelKeyRouteOrder(snapshot modelKeyRouteSnapshot) (ModelKeyRouteOrder
 		return ModelKeyRouteOrder{}, err
 	}
 	order.Revision = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	if len(rows) > 0 {
+		sortModelKeyRouteItems(order.Items)
+	}
 	return order, nil
 }
 
@@ -635,15 +721,83 @@ func GetModelKeyRouteOrder(modelName, group string) (ModelKeyRouteOrder, error) 
 	return result, err
 }
 
+type modelKeyRouteSettingsChange struct {
+	Priority *int64
+	Weight   *uint
+}
+
+// sortModelKeyRouteItems presents custom plans by effective Priority descending;
+// entries at the same Priority keep their saved position (ties broken by stable
+// allocation ID). New Keys always follow saved items.
+func sortModelKeyRouteItems(items []ModelKeyRouteItem) {
+	for i := range items {
+		items[i].EffectivePriority = 0
+		if items[i].EntryPriority != nil {
+			items[i].EffectivePriority = *items[i].EntryPriority
+		}
+		items[i].EffectiveWeight = 1
+		if items[i].EntryWeight != nil {
+			items[i].EffectiveWeight = *items[i].EntryWeight
+		}
+		if items[i].PriorityOverride != nil {
+			items[i].EffectivePriority = *items[i].PriorityOverride
+		}
+		if items[i].WeightOverride != nil {
+			items[i].EffectiveWeight = *items[i].WeightOverride
+		}
+	}
+	slices.SortStableFunc(items, func(a, b ModelKeyRouteItem) int {
+		if a.New != b.New {
+			if a.New {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(b.EffectivePriority, a.EffectivePriority)
+	})
+}
+
 func SaveModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64) (ModelKeyRouteOrder, error) {
-	return mutateModelKeyRouteOrder(modelName, group, revision, entryIDs, false)
+	return mutateModelKeyRouteOrder(modelName, group, revision, entryIDs, false, nil)
+}
+
+// SaveModelKeyRouteSettings stores model/group routing overrides for one stable
+// allocation. Positions are preserved; the order save and reset paths keep
+// these overrides by allocation ID. Explicit nil clears an override while a
+// non-nil zero is saved as zero.
+func SaveModelKeyRouteSettings(modelName, group, revision string, entryID int64, priority *int64, weight *uint) (ModelKeyRouteOrder, error) {
+	if entryID <= 0 || !validKeyRoutingValues(priority, weight) {
+		return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+	}
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, false, map[int64]modelKeyRouteSettingsChange{
+		entryID: {Priority: cloneInt64Pointer(priority), Weight: cloneUintPointer(weight)},
+	})
+}
+
+// SaveModelKeyRouteSettingsBatch stores the same priority/weight overrides for
+// every stable allocation named in entryIDs, atomically under one revision.
+func SaveModelKeyRouteSettingsBatch(modelName, group, revision string, entryIDs []int64, priority *int64, weight *uint) (ModelKeyRouteOrder, error) {
+	if len(entryIDs) == 0 || !validKeyRoutingValues(priority, weight) {
+		return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+	}
+	settings := make(map[int64]modelKeyRouteSettingsChange, len(entryIDs))
+	for _, entryID := range entryIDs {
+		if entryID <= 0 {
+			return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+		}
+		if _, exists := settings[entryID]; exists {
+			return ModelKeyRouteOrder{}, ErrModelKeyRouteInvalid
+		}
+		settings[entryID] = modelKeyRouteSettingsChange{Priority: cloneInt64Pointer(priority), Weight: cloneUintPointer(weight)}
+	}
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, false, settings)
 }
 
 func ResetModelKeyRouteOrder(modelName, group, revision string) (ModelKeyRouteOrder, error) {
-	return mutateModelKeyRouteOrder(modelName, group, revision, nil, true)
+	return mutateModelKeyRouteOrder(modelName, group, revision, nil, true, nil)
 }
 
-func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64, reset bool) (ModelKeyRouteOrder, error) {
+func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int64, reset bool, settings map[int64]modelKeyRouteSettingsChange) (ModelKeyRouteOrder, error) {
 	channelPublicationLock.Lock()
 	defer channelPublicationLock.Unlock()
 
@@ -683,6 +837,42 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 				if hidden[row.ChannelId] {
 					rows = append(rows, row)
 				}
+			}
+		} else if len(settings) > 0 {
+			// Only the overrides change. Merge into the current ordered items so
+			// rows without a saved order can still receive a scope override.
+			for entryID := range settings {
+				if !slices.ContainsFunc(current.Items, func(item ModelKeyRouteItem) bool { return item.EntryID == entryID }) {
+					return ErrModelKeyRouteInvalid
+				}
+			}
+			baseRows := targetRows
+			if group != "" && len(baseRows) == 0 {
+				baseRows = snapshot.AllGroups
+			}
+			baseByID := make(map[int64]ModelKeyRoute, len(baseRows))
+			nextPosition := 0
+			for _, row := range baseRows {
+				baseByID[row.KeyEntryId] = row
+				nextPosition = max(nextPosition, row.Position+1)
+			}
+			candidates := make(map[int64]int, len(snapshot.Candidates))
+			for _, candidate := range snapshot.Candidates {
+				candidates[candidate.Item.EntryID] = candidate.Item.ChannelID
+			}
+			for _, item := range current.Items {
+				row, existed := baseByID[item.EntryID]
+				if !existed {
+					row = ModelKeyRoute{ScopeKey: scopeKey, Model: snapshot.Model, GroupName: group, KeyEntryId: item.EntryID, Position: nextPosition, UpdatedAt: common.GetTimestamp()}
+					nextPosition++
+				}
+				row.ChannelId = candidates[item.EntryID]
+				row.Priority, row.Weight = cloneInt64Pointer(item.PriorityOverride), cloneUintPointer(item.WeightOverride)
+				if change, changed := settings[item.EntryID]; changed {
+					row.Priority, row.Weight = cloneInt64Pointer(change.Priority), cloneUintPointer(change.Weight)
+					row.UpdatedAt = common.GetTimestamp()
+				}
+				rows = append(rows, row)
 			}
 		} else {
 			if len(entryIDs) != len(current.Items) {
@@ -736,6 +926,20 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 				rows[i].UpdatedAt = common.GetTimestamp()
 				position++
 			}
+			// Overrides follow the allocation ID: after reordering, each row keeps
+			// the overrides saved for the Key it names, not the slot it came from.
+			byEntry := make(map[int64]ModelKeyRouteItem, len(current.Items))
+			for _, item := range current.Items {
+				byEntry[item.EntryID] = item
+			}
+			for i := range rows {
+				if hidden[rows[i].ChannelId] {
+					continue
+				}
+				if item, ok := byEntry[rows[i].KeyEntryId]; ok {
+					rows[i].Priority, rows[i].Weight = cloneInt64Pointer(item.PriorityOverride), cloneUintPointer(item.WeightOverride)
+				}
+			}
 		}
 		hiddenIDs := make([]int, 0)
 		for _, channel := range snapshot.Visibility {
@@ -774,7 +978,7 @@ func mutateModelKeyRouteOrder(modelName, group, revision string, entryIDs []int6
 			return cmp.Compare(left.KeyEntryId, right.KeyEntryId)
 		})
 		for _, row := range rows {
-			published = append(published, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId})
+			published = append(published, KeyRouteRef{ChannelID: row.ChannelId, EntryID: row.KeyEntryId, Priority: cloneInt64Pointer(row.Priority), Weight: cloneUintPointer(row.Weight)})
 		}
 		// Clearing the last persisted-only scope is valid even after its last
 		// ability disappeared. Only this post-mutation read accepts no scope.

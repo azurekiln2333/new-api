@@ -31,7 +31,6 @@ const defaultAuthSettings: AuthSettings = {
   RegisterEnabled: true,
   InviteRegisterEnabled: false,
   RegisterAffiliateLinkEnabled: true,
-  AffiliateCardEnabled: true,
   LoginVerificationRequiredEnabled: false,
   EmailDomainRestrictionEnabled: false,
   EmailAliasRestrictionEnabled: false,

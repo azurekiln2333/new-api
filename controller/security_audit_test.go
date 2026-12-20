@@ -45,6 +45,7 @@ func newSecurityAuditRouter(extraMiddleware ...gin.HandlerFunc) *gin.Engine {
 	api.GET("/summary", middleware.RequirePermission(authz.AuditRead), GetSecurityAuditSummaryState)
 	api.POST("/export", middleware.RequirePermission(authz.AuditRead), ExportSecurityAuditLogs)
 	api.POST("/clear", middleware.RequirePermission(authz.AuditRead), ClearSecurityAuditLogsHandler)
+	api.POST("/chain/segment", middleware.RequirePermission(authz.AuditRead), StartSecurityAuditSegment)
 	api.PUT("/settings/retention", middleware.RequirePermission(authz.AuditRead), UpdateSecurityAuditRetention)
 	return router
 }
@@ -204,7 +205,11 @@ func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
 	_, browserJWT := createAccessTokenTestSession(t, user.Id, "audit-read-session")
 
 	response := securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
-	require.Equal(t, http.StatusForbidden, response.Code, "an admin without AuditRead is rejected by the server")
+	require.Equal(t, http.StatusOK, response.Code, "the senior-admin preset reads audit logs by default")
+
+	grantSecurityAuditRead(t, user.Id, false)
+	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
+	require.Equal(t, http.StatusForbidden, response.Code, "revoking AuditRead takes effect without a restart")
 
 	grantSecurityAuditRead(t, user.Id, true)
 	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs?page_size=3", browserJWT, "", "")
@@ -222,7 +227,7 @@ func TestSecurityAuditListRequiresAuditRead(t *testing.T) {
 
 	grantSecurityAuditRead(t, user.Id, false)
 	response = securityAuditCall(router, http.MethodGet, "/api/security-audit/logs", browserJWT, "", "")
-	require.Equal(t, http.StatusForbidden, response.Code, "revoking AuditRead takes effect without a restart")
+	require.Equal(t, http.StatusForbidden, response.Code, "the override is still in force after the list read")
 }
 
 func TestSecurityAuditListRejectsInvalidFilters(t *testing.T) {
@@ -371,6 +376,63 @@ func errorCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
 	return envelope.Code
 }
 
+func TestSecurityAuditSegmentRechecksRootAndSession(t *testing.T) {
+	_, identity := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	common.CryptoSecret = "synthetic-controller-next-key"
+	actor := model.SecurityAuditActor{UserId: identity.UserID, Role: common.RoleRootUser}
+	before := model.GetSecurityAuditChainState(t.Context())
+	require.Equal(t, model.AuditChainStatusSecretChanged, before.Reason)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleAdminUser).Error)
+	_, err := model.StartSecurityAuditSegment(t.Context(), actor, before.Generation, identity)
+	require.ErrorIs(t, err, model.ErrUserSessionInactive)
+	assert.Equal(t, before, model.GetSecurityAuditChainState(t.Context()))
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", identity.UserID).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.DB.Model(&model.UserSession{}).Where("sid = ?", identity.SessionID).Update("revoked_at", time.Now().Unix()).Error)
+	_, err = model.StartSecurityAuditSegment(t.Context(), actor, before.Generation, identity)
+	require.ErrorIs(t, err, model.ErrUserSessionInactive)
+	assert.Equal(t, before, model.GetSecurityAuditChainState(t.Context()))
+}
+
+func TestSecurityAuditSegmentRequiresBoundProof(t *testing.T) {
+	browserJWT, identity := setupSecurityAuditController(t)
+	seedSecurityAuditRows(t)
+	common.CryptoSecret = "synthetic-controller-next-key"
+	router := newSecurityAuditRouter()
+	const path = "/api/security-audit/chain/segment"
+	const body = `{"generation":1}`
+	operation := service.VerificationOperation{Scope: "audit.segment.start", Context: []byte(body)}
+	expired := securityAuditReportProof(t, router, browserJWT, operation)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	expiredResponse := securityAuditCall(router, http.MethodPost, path, browserJWT, expired, body)
+	require.Equal(t, http.StatusForbidden, expiredResponse.Code)
+	assert.EqualValues(t, 1, model.GetSecurityAuditChainState(t.Context()).Generation)
+	response := securityAuditCall(router, http.MethodPost, path, browserJWT, "", body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "SECURITY_PROOF_REQUIRED", errorCodeOf(t, response))
+	wrong := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, wrong, `{"generation":2}`)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	proof := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, proof, body)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	result := decodeSecurityAuditEnvelope(t, response)
+	require.True(t, result.Success)
+	assert.EqualValues(t, 2, result.Data["generation"])
+	var event model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("event_id = ?", result.Data["event_id"]).Take(&event).Error)
+	assert.Equal(t, identity.UserID, event.UserId)
+	assert.Equal(t, "audit.segment.start", event.Action)
+	assert.True(t, model.GetSecurityAuditChainState(t.Context()).Verifiable)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, proof, body)
+	require.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "SECURITY_PROOF_CONSUMED", errorCodeOf(t, response))
+	stale := securityAuditReportProof(t, router, browserJWT, operation)
+	response = securityAuditCall(router, http.MethodPost, path, browserJWT, stale, body)
+	require.Equal(t, http.StatusConflict, response.Code)
+	assert.Contains(t, response.Body.String(), "AUDIT_SEGMENT_UNAVAILABLE")
+}
+
 func TestSecurityAuditClearRequiresRootAndFreshProof(t *testing.T) {
 	browserJWT, identity := setupSecurityAuditController(t)
 	seedSecurityAuditRows(t)
@@ -436,7 +498,7 @@ func TestSecurityAuditClearIsRootOnly(t *testing.T) {
 	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("role", common.RoleAdminUser).Error)
 	response := securityAuditCall(router, http.MethodPost, "/api/security-audit/clear", adminJWT, proof, "")
 	require.NotEqual(t, http.StatusOK, response.Code, "clear is root only")
-	assert.Equal(t, "SECURITY_ACTION_FORBIDDEN", errorCodeOf(t, response))
+	assert.Equal(t, "AUTH_INSUFFICIENT_PRIVILEGE", errorCodeOf(t, response))
 	var survivors int64
 	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Where("event_id LIKE 'api-evt-%'").Count(&survivors).Error)
 	assert.EqualValues(t, 6, survivors, "a non-root operator deletes nothing")

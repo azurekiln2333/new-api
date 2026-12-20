@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/12-15-admin-roles/prd.md", "reason": "R97 approved user requirements and acceptance."}
+{"file": ".trellis/tasks/12-15-admin-roles/design.md", "reason": "V2 API, role, permission, migration and security contract."}
+{"file": ".trellis/tasks/12-15-admin-roles/implement.md", "reason": "Ordered implementation and validation plan."}
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend conventions index."}
+{"file": ".trellis/spec/backend/secure-verification.md", "reason": "Existing proof/session contract."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer authorization boundaries."}

@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -103,6 +106,32 @@ func applyManagedChannelStatus(current *model.Channel, entries []model.ChannelKe
 		info["status_time"] = common.GetTimestamp()
 		current.SetOtherInfo(info)
 	}
+}
+
+// decodeKeyRoutingInt validates a JSON number from a routing settings payload:
+// only integral values inside the exact integer range are accepted, so null
+// (clearing an override), 0 and fractional or out-of-range numbers differ.
+func decodeKeyRoutingInt(value any) (int64, bool) {
+	var text string
+	switch number := value.(type) {
+	case json.Number:
+		text = number.String()
+	case float64:
+		if math.IsNaN(number) || math.IsInf(number, 0) || number != math.Trunc(number) || math.Abs(number) > 9007199254740992 {
+			return 0, false
+		}
+		return int64(number), true
+	default:
+		return 0, false
+	}
+	if integer, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return integer, true
+	}
+	float, err := strconv.ParseFloat(text, 64)
+	if err != nil || float != math.Trunc(float) || math.Abs(float) > 9007199254740992 {
+		return 0, false
+	}
+	return int64(float), true
 }
 
 func channelKeyRequestIndex(request MultiKeyManageRequest, entries []model.ChannelKeyEntry) (int, error) {
@@ -282,9 +311,11 @@ func channelKeyDedupPreview(tx *gorm.DB, ch *model.Channel, entries []model.Chan
 
 func isChannelKeyAllocationAction(action string) bool {
 	switch action {
+	case "set_key_configuration":
+		return true
 	case "append_keys":
 		return true
-	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
+	case "disable_key", "enable_key", "enable_all_keys", "disable_all_keys", "delete_key", "delete_disabled_keys", "set_key_models", "set_key_model_mapping", "set_key_name", "set_key_remark", "set_key_protocol", "set_key_concurrency", "set_key_routing", "set_key_user", "set_key_quota", "reset_key_quota", "deduplicate_keys", "reorder_keys":
 		return true
 	default:
 		return false
@@ -294,6 +325,10 @@ func isChannelKeyAllocationAction(action string) bool {
 func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, request MultiKeyManageRequest) bool {
 	if !isChannelKeyAllocationAction(request.Action) {
 		return false
+	}
+	if request.Action == "set_key_configuration" {
+		handleChannelKeyConfiguration(c, channel, request)
+		return true
 	}
 	if request.Action == "append_keys" {
 		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelWrite) {
@@ -323,6 +358,53 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		return true
 	}
 	var concurrency *int
+	var routingPriority *int64
+	var routingWeight *uint
+	if request.Action == "set_key_routing" {
+		if request.KeyEntryID == "" || request.ExpectedRev == nil || *request.ExpectedRev <= 0 ||
+			(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0) || len(request.Priority) == 0 || len(request.Weight) == 0 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
+		decodeSetting := func(raw json.RawMessage) (any, bool) {
+			if string(bytes.TrimSpace(raw)) == "null" {
+				return nil, true
+			}
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return nil, false
+			}
+			if _, ok := value.(json.Number); !ok {
+				return nil, false
+			}
+			return value, true
+		}
+		priority, priorityOK := decodeSetting(request.Priority)
+		weight, weightOK := decodeSetting(request.Weight)
+		if !priorityOK || !weightOK {
+			common.ApiErrorT(c, "Invalid parameters")
+			return true
+		}
+		if priority != nil {
+			value, ok := decodeKeyRoutingInt(priority)
+			if !ok || value < -model.MaxKeyRoutingPriority || value > model.MaxKeyRoutingPriority {
+				common.ApiErrorT(c, "Invalid parameters")
+				return true
+			}
+			routingPriority = &value
+		}
+		if weight != nil {
+			value, ok := decodeKeyRoutingInt(weight)
+			if !ok || value < 0 || value > model.MaxKeyRoutingWeight {
+				common.ApiErrorT(c, "Invalid parameters")
+				return true
+			}
+			converted := uint(value)
+			routingWeight = &converted
+		}
+	}
 	if request.Action == "set_key_concurrency" {
 		if request.KeyEntryID == "" || request.ExpectedRev == nil || *request.ExpectedRev <= 0 ||
 			(request.ExpectedRevision != nil && *request.ExpectedRevision <= 0) || len(request.MaxConcurrentRequests) == 0 ||
@@ -375,6 +457,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 	var nameResult gin.H
 	var remarkResult gin.H
 	var concurrencyResult gin.H
+	var routingResult gin.H
 	auditActor := snapshotAuditActor(c)
 	updated, err := model.MutateChannelKeyEntries(c.Request.Context(), channel.Id, expected, func(tx *gorm.DB, current *model.Channel, entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
 		if request.Action == "append_keys" {
@@ -474,7 +557,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			return next, retired, nil
 		}
 		if request.Action == "reorder_keys" {
-			if len(request.KeyEntryIDs) != len(entries) {
+			if request.KeyEntryIDs == nil || len(*request.KeyEntryIDs) != len(entries) {
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			byID := map[string]model.ChannelKeyEntry{}
@@ -482,7 +565,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				byID[strconv.FormatInt(entry.Id, 10)] = entry
 			}
 			next := make([]model.ChannelKeyEntry, 0, len(entries))
-			for _, id := range request.KeyEntryIDs {
+			for _, id := range *request.KeyEntryIDs {
 				entry, ok := byID[id]
 				if !ok {
 					return nil, nil, model.ErrChannelKeyEntryRevisionStale
@@ -622,6 +705,19 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			}
 		case "set_key_concurrency":
 			entry.MaxConcurrentRequests = concurrency
+			// An independent Key pool and a shared group are mutually exclusive
+			// capacity identities; setting one clears the other so a Key never
+			// spends two pools at once. The membership map is pruned here, inside
+			// the same locked mutation that persists the new limit.
+			if concurrency != nil {
+				delete(current.ChannelInfo.KeyConcurrencyGroups, strconv.FormatInt(entry.Id, 10))
+				if len(current.ChannelInfo.KeyConcurrencyGroups) == 0 {
+					current.ChannelInfo.KeyConcurrencyGroups = nil
+				}
+			}
+		case "set_key_routing":
+			entry.Priority = routingPriority
+			entry.Weight = routingWeight
 		case "set_key_name":
 			if err := entry.SetName(*request.Name); err != nil {
 				return nil, nil, err
@@ -683,7 +779,8 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 			return nil, nil, nil
 		}
 		entry.ConfigRevision++
-		if request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" {
+		ensureAudit := request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" || request.Action == "set_key_routing"
+		if ensureAudit {
 			// persistKeyEntries advances the list revision once after this callback.
 			// The audit, catalog, scope and abilities share its transaction, so any
 			// later persistence failure also removes this audit obligation.
@@ -724,6 +821,11 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 				params["rev"] = entry.ConfigRevision
 				concurrencyResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "max_concurrent_requests": entry.MaxConcurrentRequests}
 			}
+			if request.Action == "set_key_routing" {
+				params["fields"] = []string{"priority", "weight"}
+				params["rev"] = entry.ConfigRevision
+				routingResult = gin.H{"revision": current.ChannelInfo.KeyEntryRevision + 1, "key_entry_id": request.KeyEntryID, "rev": entry.ConfigRevision, "priority": entry.Priority, "weight": entry.Weight}
+			}
 			draft := buildAuditDraft(auditActor, "channel.multi_key_manage", params)
 			if _, err := model.EnqueueAuditEventTx(tx, draft); err != nil {
 				return nil, nil, err
@@ -740,7 +842,7 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		common.ApiSuccess(c, preview)
 		return true
 	}
-	if request.Action == "append_keys" || request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" {
+	if request.Action == "append_keys" || request.Action == "set_key_models" || request.Action == "set_key_model_mapping" || request.Action == "set_key_protocol" || request.Action == "set_key_name" || request.Action == "set_key_remark" || request.Action == "set_key_concurrency" || request.Action == "set_key_routing" {
 		markAuditLogged(c)
 	} else {
 		recordManageAudit(c, "channel.multi_key_manage", map[string]any{"id": channel.Id, "action": request.Action, "entry_id": request.KeyEntryID, "revision": updated.ChannelInfo.KeyEntryRevision})
@@ -777,6 +879,8 @@ func handleChannelKeyAllocationAction(c *gin.Context, channel *model.Channel, re
 		}
 	} else if request.Action == "set_key_concurrency" {
 		common.ApiSuccess(c, concurrencyResult)
+	} else if request.Action == "set_key_routing" {
+		common.ApiSuccess(c, routingResult)
 	} else if request.Action == "set_key_name" {
 		common.ApiSuccess(c, nameResult)
 	} else if request.Action == "set_key_remark" {

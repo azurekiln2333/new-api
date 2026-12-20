@@ -23,6 +23,7 @@ import { AuthOperationError } from '@/lib/secure-verification'
 import {
   getServerErrorMessageKey,
   getServerMessage,
+  requireServerSuccess,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -270,6 +271,22 @@ export async function register(payload: RegisterPayload): Promise<ApiResponse> {
     params: { turnstile: payload.turnstile ?? '' },
   })
   return res.data
+}
+
+// Check whether an invitation code could still be redeemed. Read-only: the
+// server only answers with a single boolean, so this never reveals whether a
+// code is unknown, disabled, used or expired.
+export async function validateInvitationCode(
+  invitationCode: string,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const res = await api.post<ApiResponse<{ valid: boolean }>>(
+    '/api/user/invitation/validate',
+    { invitation_code: invitationCode },
+    { signal, skipErrorHandler: true, skipAuthRefresh: true }
+  )
+  requireServerSuccess(res.data)
+  return res.data.data?.valid === true
 }
 
 // Send email verification code

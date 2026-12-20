@@ -18,10 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Gauge, HeartPulse, Timer } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
@@ -35,7 +36,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 const PERFORMANCE_WINDOW_HOURS = 24
-const TOP_MODEL_LIMIT = 6
+const TOP_MODEL_LIMIT = 10
 
 export function PerformanceHealthPanel() {
   const { t } = useTranslation()
@@ -60,13 +61,77 @@ export function PerformanceHealthPanel() {
   const loading = metricsQuery.isLoading
   const hasData = models.length > 0
 
+  let modelsSection: ReactNode
+  if (loading) {
+    modelsSection = (
+      <div className='flex flex-1 flex-col justify-center gap-2'>
+        {['success', 'latency', 'throughput', 'extra'].map((key) => (
+          <Skeleton key={key} className='h-7 w-full rounded-lg' />
+        ))}
+      </div>
+    )
+  } else if (hasData) {
+    modelsSection = (
+      <div className='bg-muted/20 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border'>
+        <div className='text-muted-foreground border-b px-3 py-1.5 text-[11px] font-medium'>
+          {t('Top models by traffic')}
+        </div>
+        <ScrollArea className='max-h-48 flex-1'>
+          <div className='divide-border/60 divide-y'>
+            {topModels.map((model) => (
+              <div
+                key={model.model_name}
+                className='flex items-center justify-between gap-3 px-3 py-1.5 text-xs'
+              >
+                <span className='min-w-0 flex-1 truncate font-mono text-[11px] font-medium'>
+                  {model.model_name}
+                </span>
+                <div className='flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums'>
+                  <span className='text-muted-foreground hidden sm:inline'>
+                    {formatLatency(model.avg_latency_ms)}
+                  </span>
+                  <span className='text-muted-foreground hidden sm:inline'>
+                    {formatThroughput(model.avg_tps)}
+                  </span>
+                  <span className='inline-flex items-center gap-1'>
+                    <span
+                      className={cn(
+                        'size-1.5 rounded-full',
+                        getSuccessRateDotClass(model.success_rate)
+                      )}
+                      aria-hidden='true'
+                    />
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        getSuccessRateTextClass(model.success_rate)
+                      )}
+                    >
+                      {formatUptimePct(model.success_rate)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </ScrollArea>
+      </div>
+    )
+  } else {
+    modelsSection = (
+      <div className='text-muted-foreground flex min-h-32 flex-1 items-center justify-center rounded-xl border border-dashed text-xs'>
+        {t('No data available')}
+      </div>
+    )
+  }
+
   return (
     <section
       role='region'
       aria-label={t('Performance health')}
-      className='bg-card h-full overflow-hidden rounded-2xl border shadow-none'
+      className='bg-card flex h-full flex-col overflow-hidden rounded-2xl border shadow-none'
     >
-      <div className='flex items-center gap-2 border-b px-4 py-3 sm:px-5'>
+      <div className='flex shrink-0 items-center gap-2 border-b px-4 py-3 sm:px-5'>
         <IconBadge tone='success' size='sm'>
           <HeartPulse />
         </IconBadge>
@@ -76,8 +141,8 @@ export function PerformanceHealthPanel() {
         </span>
       </div>
 
-      <div className='space-y-3 p-4 sm:p-5'>
-        <div className='grid grid-cols-3 gap-2'>
+      <div className='flex min-h-0 flex-1 flex-col gap-3 p-3.5 sm:p-4'>
+        <div className='grid shrink-0 grid-cols-3 gap-2'>
           <MetricCell
             icon={HeartPulse}
             label={t('Success rate')}
@@ -104,50 +169,7 @@ export function PerformanceHealthPanel() {
           />
         </div>
 
-        {loading ? (
-          <div className='space-y-1'>
-            {['success', 'latency', 'throughput'].map((key) => (
-              <Skeleton key={key} className='h-5 w-full rounded' />
-            ))}
-          </div>
-        ) : (
-          hasData && (
-            <div>
-              <span className='text-muted-foreground mb-1 block text-[11px] font-medium'>
-                {t('Top models by traffic')}
-              </span>
-              <div className='grid grid-cols-1 gap-x-4 sm:grid-cols-2'>
-                {topModels.map((model) => (
-                  <div
-                    key={model.model_name}
-                    className='flex items-center justify-between gap-2 rounded px-1.5 py-1'
-                  >
-                    <span className='min-w-0 flex-1 truncate font-mono text-[11px]'>
-                      {model.model_name}
-                    </span>
-                    <span className='inline-flex shrink-0 items-center gap-1'>
-                      <span
-                        className={cn(
-                          'size-1.5 rounded-full',
-                          getSuccessRateDotClass(model.success_rate)
-                        )}
-                        aria-hidden='true'
-                      />
-                      <span
-                        className={cn(
-                          'font-mono text-[11px] font-semibold tabular-nums',
-                          getSuccessRateTextClass(model.success_rate)
-                        )}
-                      >
-                        {formatUptimePct(model.success_rate)}
-                      </span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )
-        )}
+        {modelsSection}
       </div>
     </section>
   )

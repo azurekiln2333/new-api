@@ -47,9 +47,66 @@ type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *ty
 type responsesWSErrorLogKey struct{}
 
 // This holder outlives only one middleware invocation. It carries a detached
-// diagnostic draft, never the pooled request context or writer.
+// diagnostic draft and the turn's evidence lease, never the pooled request
+// context or writer.
 type responsesWSErrorLogHolder struct {
-	draft *service.DeferredRelayErrorLog
+	draft    *service.DeferredRelayErrorLog
+	evidence *common.EvidenceOriginalHandle
+}
+
+// SetResponsesWSEvidenceOriginal hands the turn's evidence lease to the turn
+// that owns the retained original after the middleware has cleaned the
+// request body. The holder takes its own reference, so the source stays alive
+// once the middleware releases the request's reference. The turn releases it
+// with ReleaseEvidence after its retention write finished.
+func SetResponsesWSEvidenceOriginal(request *http.Request, source *common.EvidenceOriginalHandle) bool {
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		source.Retain()
+		holder.evidence = source
+		return true
+	}
+	return false
+}
+
+// EvidenceOriginalFromRequest returns the turn's evidence lease carried by a
+// WebSocket turn request.
+func ResponsesWSEvidenceOriginalFromRequest(request *http.Request) *common.EvidenceOriginalHandle {
+	if request == nil {
+		return nil
+	}
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		return holder.EvidenceOriginal()
+	}
+	return nil
+}
+
+// ResponsesWSEvidenceOriginal returns the turn's evidence lease, if any.
+func (h *responsesWSErrorLogHolder) EvidenceOriginal() *common.EvidenceOriginalHandle {
+	if h == nil {
+		return nil
+	}
+	return h.evidence
+}
+
+// ReleaseEvidence drops the holder's own reference once the turn's retention
+// write finished.
+func (h *responsesWSErrorLogHolder) ReleaseEvidence() {
+	if h == nil || h.evidence == nil {
+		return
+	}
+	h.evidence.Release()
+	h.evidence = nil
+}
+
+// ResponsesWSDraft returns the detached middleware draft carried by a turn.
+func ResponsesWSDraft(request *http.Request) *service.DeferredRelayErrorLog {
+	if request == nil {
+		return nil
+	}
+	if holder, ok := request.Context().Value(responsesWSErrorLogKey{}).(*responsesWSErrorLogHolder); ok {
+		return holder.draft
+	}
+	return nil
 }
 
 // SetResponsesWSErrorLog transfers the detached middleware draft to the turn
@@ -110,6 +167,8 @@ type responsesWSCallState struct {
 	cancelEventID atomic.Pointer[string]
 	streamID      string
 	terminal      *responsesWSMessage
+	lease         *service.ChannelCapacityLease
+	leaseTarget   *websocket.Conn
 	// A nonzero closeCode ends the connection after this request.
 	closeCode   int
 	closeReason string
@@ -152,6 +211,8 @@ type responsesWSSession struct {
 	lockedKeyIndex           int
 	lockedAllocationID       int64
 	lockedAllocationRevision int64
+	lockedAuthorizationHash  string
+	lockedAuthorizationEpoch int64
 	lockedContext            map[appconstant.ContextKey]any
 	lockedRoute              dto.AdvancedCustomRoute
 	goalHeaderUsed           bool
@@ -239,7 +300,15 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 	errorLog := &responsesWSErrorLogHolder{}
 	defer func() {
 		var delivered *service.GatewayErrorResponse
-		defer func() { errorLog.draft.Write(delivered) }()
+		defer func() {
+			// Retain this turn's interception decision before the terminal
+			// client write is delivered, while its own evidence lease is still
+			// readable. The write itself may read the published original.
+			service.RetainWSTurnInterception(requestID, errorLog.draft, errorLog.EvidenceOriginal())
+			errorLog.draft.Write(delivered)
+			common.DropEvidenceOriginal(requestID)
+			errorLog.ReleaseEvidence()
+		}()
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket request panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
@@ -260,6 +329,9 @@ func (s *responsesWSSession) runRequest(requestContext context.Context, state *r
 		}
 		s.clientWriteMu.Lock()
 		s.stateMu.Lock()
+		// Settlement, report hooks and middleware have finished. Release before
+		// publishing the terminal, while the next turn is still fenced out.
+		s.releaseTurnLease(state.leaseTarget, state.lease)
 		if outgoing != nil {
 			if err := s.client.SetWriteDeadline(s.clientWriteBudget.Deadline(time.Now(), len(outgoing.body))); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
@@ -434,16 +506,22 @@ retryEncrypted:
 	for {
 		apiErr = nil
 		if s.lockedChannelID != 0 {
-			s.connectionMu.Lock()
-			connectionLease := s.targetLease
-			s.connectionMu.Unlock()
-			if connectionLease != nil {
-				c.Request = c.Request.WithContext(connectionLease.Context())
-			}
 			service.GetPreferredChannelByAffinity(c, modelName, common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup))
 			if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
 				return apiErr
 			}
+			settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, appconstant.ContextKeyChannelSetting)
+			pendingLease, apiErr = service.AcquireSelectedChannelCapacity(originalCallRequest.Context(), c, s.lockedChannelID, settings)
+			if apiErr != nil {
+				return apiErr
+			}
+			target := s.getTarget()
+			if target == nil || !s.setTarget(target, pendingLease) {
+				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
+			state.lease, state.leaseTarget = pendingLease, target
+			c.Request = c.Request.WithContext(pendingLease.Context())
+			pendingLease = nil
 			info = relaycommon.GenRelayInfoResponses(c, &create.Request)
 			info.IsStream = true
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
@@ -487,9 +565,8 @@ retryEncrypted:
 						}
 						return selectionErr
 					}
-					// The upstream socket outlives this response.create's middleware
-					// invocation, so its lease belongs to the whole session context.
-					pendingLease, selectionErr = service.AcquireSelectedChannelCapacity(s.ctx, c, channel.Id, channel.GetSetting())
+					// The physical socket is reusable; capacity belongs to this turn.
+					pendingLease, selectionErr = service.AcquireSelectedChannelCapacity(originalCallRequest.Context(), c, channel.Id, channel.GetSetting())
 					if selectionErr == nil {
 						break
 					}
@@ -504,6 +581,7 @@ retryEncrypted:
 					}
 					lastBusy = selectionErr
 				}
+				c.Request = originalCallRequest.WithContext(pendingLease.Context())
 				if draft := service.TakeDeferredRelayErrorLog(c); draft != nil {
 					draft.Write(nil)
 				}
@@ -547,6 +625,7 @@ retryEncrypted:
 					coordinationErr := pendingLease.Err()
 					pendingLease.Release()
 					pendingLease = nil
+					c.Request = originalCallRequest
 					if coordinationErr != nil {
 						return coordinationErr
 					}
@@ -586,7 +665,8 @@ retryEncrypted:
 					return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 				}
 				c.Request = c.Request.WithContext(pendingLease.Context())
-				pendingLease = nil // ownership transferred to the connection
+				state.lease, state.leaseTarget = pendingLease, target
+				pendingLease = nil // the active turn, not the idle socket, owns it
 				// DoWssRequest admitted this first turn before dialing the socket.
 				if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
 					state.closeCode = websocket.CloseInternalServerErr
@@ -596,6 +676,8 @@ retryEncrypted:
 				s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 				allocation, _ := common.GetContextKeyType[appmodel.ChannelAllocation](c, appconstant.ContextKeyChannelAllocation)
 				s.lockedAllocationID, s.lockedAllocationRevision = allocation.EntryID, allocation.Revision
+				s.lockedAuthorizationHash = allocation.AuthorizationFingerprint
+				s.lockedAuthorizationEpoch = allocation.AuthorizationEpoch
 				s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 				s.lockedContext = make(map[appconstant.ContextKey]any)
 				for _, key := range []appconstant.ContextKey{
@@ -997,7 +1079,11 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		// only the allocation that authorized the established upstream socket.
 		keyIndex = slices.Index(channel.KeyEntryIDs, s.lockedAllocationID)
 		allocation, keyEnabled = channel.ChannelAllocationByPosition(keyIndex)
-		keyEnabled = keyEnabled && allocation.Revision == s.lockedAllocationRevision && allocation.Key == s.lockedKey &&
+		// The epoch fences channel-wide eligibility and transport edits; the
+		// fingerprint fences this allocation's credential and traffic scope, so a
+		// presentation or capacity edit that only advances the CAS revision keeps
+		// the established upstream credential.
+		keyEnabled = keyEnabled && allocation.AuthorizationEpoch == s.lockedAuthorizationEpoch && allocation.Revision >= s.lockedAllocationRevision && allocation.AuthorizationFingerprint == s.lockedAuthorizationHash && allocation.Key == s.lockedKey &&
 			(allocation.UserID == 0 || allocation.UserID == c.GetInt("id"))
 	} else if channel.ChannelInfo.KeyEntryRevision == 0 {
 		// Only a legacy, unmigrated channel can reuse its old credential pin
@@ -1146,7 +1232,7 @@ func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, 
 	// Chat and Messages conversions are HTTP-only. Refuse before either a
 	// dial or a send on a reused socket; never put their bodies in a Responses
 	// WebSocket event or silently switch the selected Key's protocol.
-	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI {
+	if info.UpstreamTextEndpoint == types.RelayFormatClaude || info.UpstreamTextEndpoint == types.RelayFormatOpenAI || info.UpstreamTextEndpoint == types.RelayFormatGemini {
 		return nil, types.NewErrorWithStatusCode(
 			errors.New(i18n.T(c, i18n.MsgRelayChannelEndpointUnsupported)),
 			types.ErrorCodeInvalidRequest,
@@ -1259,6 +1345,23 @@ func (s *responsesWSSession) releaseIdleConnectionLease(closedTarget *websocket.
 		lease.Release()
 	}
 }
+func (s *responsesWSSession) releaseTurnLease(target *websocket.Conn, lease *service.ChannelCapacityLease) {
+	if lease == nil {
+		return
+	}
+	s.connectionMu.Lock()
+	var stop func() bool
+	if s.target == target && s.targetLease == lease {
+		s.targetLease = nil
+		stop, s.stopLeaseClose = s.stopLeaseClose, nil
+	}
+	s.connectionMu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	lease.Release()
+}
+
 func (s *responsesWSSession) getTarget() *websocket.Conn {
 	s.connectionMu.Lock()
 	defer s.connectionMu.Unlock()
@@ -1273,13 +1376,22 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn, lease *service.Ch
 		_ = target.Close()
 		return false
 	}
-	s.target = target
-	s.targetClosed = make(chan struct{})
-	s.targetReaderDone = make(chan struct{})
+	if s.target != target {
+		s.target = target
+		s.targetClosed = make(chan struct{})
+		s.targetReaderDone = make(chan struct{})
+	}
 	s.targetLease = lease
 	s.stopLeaseClose = context.AfterFunc(lease.Context(), func() {
 		s.connectionMu.Lock()
+		if s.target != target || s.targetLease != lease {
+			s.connectionMu.Unlock()
+			return
+		}
 		s.capacityErr = lease.Err()
+		// Fence a concurrent next turn before releasing connectionMu. Merely
+		// checking target is insufficient when the same socket is reused.
+		s.cancel()
 		s.connectionMu.Unlock()
 		s.shutdown(websocket.CloseInternalServerErr, "channel capacity lease ended")
 	})
@@ -1315,7 +1427,8 @@ func (s *responsesWSSession) disconnectEncryptedTarget() {
 	// Response IDs are scoped to an upstream connection. The replacement
 	// provider may legitimately issue the same ID as the retired connection.
 	s.lastResponseID = ""
-	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision = 0, 0, 0
+	s.lockedChannelID, s.lockedAllocationID, s.lockedAllocationRevision, s.lockedAuthorizationEpoch = 0, 0, 0, 0
+	s.lockedAuthorizationHash = ""
 	s.lockedKey, s.lockedGroup, s.lockedContext = "", "", nil
 }
 
