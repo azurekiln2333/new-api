@@ -369,6 +369,8 @@ function renderModelsPage(
     /** Use the application Query client, including its retry and 500 policy. */
     appQueryClient?: boolean
     onInternalServerError?: () => void
+    /** Forces the All Groups preview to answer with an outdated source revision. */
+    globalPreviewRevision?: string
   } = {}
 ) {
   useAuthStore.getState().auth.setUser({
@@ -393,6 +395,12 @@ function renderModelsPage(
   })
   let serverOrder = options.order ?? initialOrder
   let serverModels = options.models ?? catalog
+  const appliedGlobals: Array<{
+    model: string
+    group: string
+    revision: string
+    global_revision: string
+  }> = []
   const priorityOrders = new Map<string, ModelChannelPriorityOrder>()
   if (options.priorityOrder) {
     priorityOrders.set(
@@ -575,21 +583,33 @@ function renderModelsPage(
       if (rejectRead) {
         return { data: { success: false, message: 'Route read failed' } }
       }
-      const params = config?.params as { model: string; group: string }
+      const params = config?.params as {
+        model: string
+        group: string
+        global_preview?: string
+      }
       const order =
         params.model === primaryModel
           ? serverOrder
           : { ...initialOrder, items: [firstKey] }
-      return {
-        data: {
-          success: true,
-          data: {
-            ...order,
-            model: options.routedModel ?? params.model,
-            group: params.group,
-          },
-        },
+      const base = {
+        ...order,
+        model: options.routedModel ?? params.model,
+        group: params.group,
       }
+      if (params.global_preview === 'true') {
+        return {
+          data: {
+            success: true,
+            data: {
+              ...base,
+              revision: options.globalPreviewRevision ?? base.revision,
+              global_revision: `global-${base.revision}`,
+            },
+          },
+        }
+      }
+      return { data: { success: true, data: base } }
     }
     // Metadata fallback uses the real table and its ordinary API contracts.
     if (url === '/api/models/') {
@@ -955,6 +975,31 @@ function renderModelsPage(
       }
       return { data: { success: true, data: serverOrder } }
     }
+    if (url === '/api/channel/model_key_route/apply_global') {
+      const request = body as {
+        model: string
+        group: string
+        revision: string
+        global_revision: string
+      }
+      appliedGlobals.push(request)
+      if (request.revision !== serverOrder.revision) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      serverOrder = {
+        ...serverOrder,
+        custom: true,
+        group: request.group,
+        custom_scope: 'all',
+        revision: `${request.revision}-global`,
+      }
+      return { data: { success: true, data: serverOrder } }
+    }
     if (url === '/api/channel/model_key_route/reset') {
       const request = body as ModelKeyRouteReset
       serverOrder = {
@@ -1021,6 +1066,7 @@ function renderModelsPage(
     router,
     client,
     capacityRead,
+    appliedGlobals,
     get capacityStatusSequence() {
       return capacityStatusSequence
     },
@@ -2761,6 +2807,98 @@ test.each([
     expect(count.textContent).toBe(expected)
   }
 )
+
+test('Apply to global confirms against the source group preview and writes once', async () => {
+  const user = userEvent.setup()
+  const { get, post, appliedGlobals } = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [secondKey, firstKey],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const apply = await screen.findByRole('button', { name: 'Apply to global' })
+  await user.click(apply)
+  expect(post).not.toHaveBeenCalled()
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await waitFor(() =>
+    expect(
+      dialog.getByRole('button', { name: 'Apply to global' })
+    ).toBeEnabled()
+  )
+  expect(get).toHaveBeenCalledWith(
+    '/api/channel/model_key_route/order',
+    expect.objectContaining({
+      params: {
+        model: 'model-alpha',
+        group: 'default',
+        global_preview: 'true',
+      },
+    })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Apply to global' }))
+  await waitFor(() => expect(appliedGlobals).toHaveLength(1))
+  expect(appliedGlobals[0]).toEqual({
+    model: 'model-alpha',
+    group: 'default',
+    revision: 'alpha-default-v1',
+    global_revision: 'global-alpha-default-v1',
+  })
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/model_key_route/apply_global',
+    {
+      model: 'model-alpha',
+      group: 'default',
+      revision: 'alpha-default-v1',
+      global_revision: 'global-alpha-default-v1',
+    },
+    expect.anything()
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
+  // A second confirmation is never sent for the same view.
+  expect(appliedGlobals).toHaveLength(1)
+})
+
+test('Apply to global stays closed and is disabled without channel write', async () => {
+  const user = userEvent.setup()
+  const { post, appliedGlobals } = renderModelsPage({ canWrite: false })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const apply = await screen.findByRole('button', { name: 'Apply to global' })
+  expect(apply).toBeDisabled()
+  await user.click(apply)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  expect(appliedGlobals).toHaveLength(0)
+})
+
+test('Apply to global refuses a preview carried by another revision', async () => {
+  const user = userEvent.setup()
+  const { appliedGlobals } = renderModelsPage({
+    globalPreviewRevision: 'alpha-default-other',
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Apply to global' })
+  )
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await waitFor(() =>
+    expect(
+      dialog.getByText('Key route changed. Refresh and try again.')
+    ).toBeVisible()
+  )
+  expect(dialog.getByRole('button', { name: 'Apply to global' })).toBeDisabled()
+  expect(appliedGlobals).toHaveLength(0)
+})
 
 test('confirmed reset replaces custom order without collapsing the card', async () => {
   const user = userEvent.setup()

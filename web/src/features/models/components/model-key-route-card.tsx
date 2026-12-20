@@ -49,6 +49,7 @@ import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import type { ModelConcurrencyReading } from '../hooks/use-model-concurrency'
+import { useModelKeyRouteGlobalApply } from '../hooks/use-model-key-route-global-apply'
 import { useModelKeyRouteOrder } from '../hooks/use-model-key-route-order'
 import type { ModelChannelPriorityQueryIdentity } from '../types'
 import { ModelConcurrencySummary } from './model-concurrency-summary'
@@ -135,6 +136,13 @@ export function ModelKeyRouteCard(props: {
   }, [props.model, polling, onPollingChange])
   const snapshot = order.snapshot
   const provider = resolveModelProvider(props.model)
+  const globalApply = useModelKeyRouteGlobalApply({
+    model: props.model,
+    group: props.group,
+    snapshot,
+    available: props.available && props.identity.canWrite,
+    applyGlobal: order.applyGlobal,
+  })
   const canEdit =
     props.available &&
     props.identity.canWrite &&
@@ -328,6 +336,19 @@ export function ModelKeyRouteCard(props: {
               {t('Reset')}
             </Button>
           )}
+          {expanded && snapshot && snapshot.items.length > 0 && (
+            <div className='flex justify-end pr-4 max-sm:basis-full max-sm:pb-3'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!canEdit || order.dragging || globalApply.open}
+                onClick={globalApply.requestPreview}
+              >
+                {t('Apply to global')}
+              </Button>
+            </div>
+          )}
         </div>
         <CollapsibleContent>
           {expanded && (
@@ -407,6 +428,36 @@ export function ModelKeyRouteCard(props: {
           void order.reset(resetRevision).then(() => setResetRevision(null))
         }}
       />
+      <ConfirmDialog
+        open={props.available && globalApply.open}
+        onOpenChange={(open) => {
+          if (!open && !order.saving) globalApply.close()
+        }}
+        title={t('Apply to global?')}
+        desc={t(
+          'Overwrites the Key order, priority and weight for every group of {{model}}. Each group keeps its own access permissions; Keys missing from this group keep their original global settings.',
+          { model: props.model }
+        )}
+        confirmText={t('Apply to global')}
+        disabled={
+          !props.available ||
+          !props.identity.canWrite ||
+          !globalApply.canConfirm
+        }
+        isLoading={order.saving}
+        handleConfirm={() => void globalApply.confirm()}
+      >
+        {globalApply.previewError && (
+          <p role='alert' className='text-destructive mt-3 text-sm font-normal'>
+            {globalApply.previewError}
+          </p>
+        )}
+        {globalApply.previewStale && (
+          <p role='alert' className='text-destructive mt-3 text-sm font-normal'>
+            {t('Key route changed. Refresh and try again.')}
+          </p>
+        )}
+      </ConfirmDialog>
     </>
   )
 }

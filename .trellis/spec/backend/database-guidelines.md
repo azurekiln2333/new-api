@@ -779,3 +779,25 @@ Regression tests: `model/migration_dialector_test.go`
 
 - Wrapping per-request channel admission in a `lockForUpdate` transaction or a
   SQL `boot_id` drain check (the 2026-12-16 P0 outage; PR #176).
+
+## Model Key Route Global Application
+
+- Shared order, priority and weight are model-wide. Group-specific overrides
+  remain independent until an administrator explicitly applies a group plan
+  globally.
+- Global application changes routing policy only. It never changes group
+  membership or grants a group access to a Key.
+- A group application replaces policy for its visible Key slots in the shared
+  plan. Keys unavailable to that group keep their existing global policy.
+- Groups without independent overrides return to shared inheritance after
+  application. Hidden-channel rows remain reserved and are not deleted.
+- Preview returns a source revision and a global revision covering all
+  same-model shared and group state that can affect the operation.
+- Apply rechecks both revisions transactionally and rejects stale previews
+  without publishing partial database or cache state.
+- Publish the complete model routing index and invalidate synchronized channel
+  state only after the transaction commits.
+
+Regression coverage: `model/model_key_route_test.go`
+`TestModelKeyRouteDatabaseMatrix`, including global application, stale
+previews, cross-group permissions, cache publication and hidden-channel slots.

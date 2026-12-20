@@ -483,6 +483,15 @@ export type ModelKeyRouteSettingsBatch = ModelKeyRouteReset & {
   weight: number | null
 }
 
+// The preview binds the displayed source to all affected group overrides.
+export type ModelKeyRouteGlobalPreview = ModelKeyRouteOrder & {
+  global_revision: string
+}
+
+export type ModelKeyRouteApplyGlobal = ModelKeyRouteReset & {
+  global_revision: string
+}
+
 // ============================================================================
 // Model Deployments Types
 // ============================================================================
