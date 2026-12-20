@@ -6263,6 +6263,174 @@ for (const [locale, translations] of Object.entries(
   Object.assign(newKeys[locale], translations)
 }
 
+const clusterProxyTranslations = {
+  en: {
+    'Cluster engine': 'Cluster engine',
+    'Deploy the managed engine to every instance.':
+      'Deploy the managed engine to every instance.',
+    'Run the managed engine on this instance':
+      'Run the managed engine on this instance',
+    'Engine is not deployed on the cluster':
+      'Engine is not deployed on the cluster',
+    'Disable cluster engine': 'Disable cluster engine',
+    'Enable cluster engine': 'Enable cluster engine',
+    'Failed to load cluster': 'Failed to load cluster',
+    'Failed to deploy the engine': 'Failed to deploy the engine',
+    'No instances reported yet.': 'No instances reported yet.',
+    Applied: 'Applied',
+    'Domain is required': 'Domain is required',
+    'Invalid domain': 'Invalid domain',
+    'Enter a domain without a protocol or path':
+      'Enter a domain without a protocol or path',
+    'Edit domain {{name}}': 'Edit domain {{name}}',
+    'Save domain': 'Save domain',
+    'Domain saved': 'Domain saved',
+    'Failed to save the domain': 'Failed to save the domain',
+    'Test failed: {{reason}}': 'Test failed: {{reason}}',
+  },
+  zh: {
+    'Cluster engine': '集群引擎',
+    'Deploy the managed engine to every instance.':
+      '将托管引擎部署到所有实例。',
+    'Run the managed engine on this instance': '在本实例运行托管引擎',
+    'Engine is not deployed on the cluster': '集群尚未部署托管引擎',
+    'Disable cluster engine': '停用集群引擎',
+    'Enable cluster engine': '启用集群引擎',
+    'Failed to load cluster': '集群加载失败',
+    'Failed to deploy the engine': '引擎部署失败',
+    'No instances reported yet.': '暂无实例上报。',
+    Applied: '已应用',
+    'Domain is required': '请填写域名',
+    'Invalid domain': '域名无效',
+    'Enter a domain without a protocol or path': '请输入域名，不要带协议或路径',
+    'Edit domain {{name}}': '编辑域名 {{name}}',
+    'Save domain': '保存域名',
+    'Domain saved': '域名已保存',
+    'Failed to save the domain': '保存域名失败',
+    'Test failed: {{reason}}': '测试失败：{{reason}}',
+  },
+  'zh-TW': {
+    'Cluster engine': '叢集引擎',
+    'Deploy the managed engine to every instance.':
+      '將託管引擎部署到所有執行個體。',
+    'Run the managed engine on this instance': '在本執行個體執行託管引擎',
+    'Engine is not deployed on the cluster': '叢集尚未部署託管引擎',
+    'Disable cluster engine': '停用叢集引擎',
+    'Enable cluster engine': '啟用叢集引擎',
+    'Failed to load cluster': '叢集載入失敗',
+    'Failed to deploy the engine': '引擎部署失敗',
+    'No instances reported yet.': '尚無執行個體回報。',
+    Applied: '已套用',
+    'Domain is required': '請填寫網域',
+    'Invalid domain': '網域無效',
+    'Enter a domain without a protocol or path': '請輸入網域，不要帶協定或路徑',
+    'Edit domain {{name}}': '編輯網域 {{name}}',
+    'Save domain': '儲存網域',
+    'Domain saved': '網域已儲存',
+    'Failed to save the domain': '儲存網域失敗',
+    'Test failed: {{reason}}': '測試失敗：{{reason}}',
+  },
+  fr: {
+    'Cluster engine': 'Moteur du cluster',
+    'Deploy the managed engine to every instance.':
+      'Déployez le moteur géré sur chaque instance.',
+    'Run the managed engine on this instance':
+      'Exécuter le moteur géré sur cette instance',
+    'Engine is not deployed on the cluster':
+      'Le moteur n’est pas déployé sur le cluster',
+    'Disable cluster engine': 'Désactiver le moteur du cluster',
+    'Enable cluster engine': 'Activer le moteur du cluster',
+    'Failed to load cluster': 'Échec du chargement du cluster',
+    'Failed to deploy the engine': 'Échec du déploiement du moteur',
+    'No instances reported yet.': 'Aucune instance ne s’est encore signalée.',
+    Applied: 'Appliqué',
+    'Domain is required': 'Le domaine est obligatoire',
+    'Invalid domain': 'Domaine invalide',
+    'Enter a domain without a protocol or path':
+      'Saisissez un domaine sans protocole ni chemin',
+    'Edit domain {{name}}': 'Modifier le domaine de {{name}}',
+    'Save domain': 'Enregistrer le domaine',
+    'Domain saved': 'Domaine enregistré',
+    'Failed to save the domain': 'Échec de l’enregistrement du domaine',
+    'Test failed: {{reason}}': 'Échec du test : {{reason}}',
+  },
+  ja: {
+    'Cluster engine': 'クラスターエンジン',
+    'Deploy the managed engine to every instance.':
+      '管理対象エンジンをすべてのインスタンスにデプロイします。',
+    'Run the managed engine on this instance':
+      'このインスタンスで管理対象エンジンを実行する',
+    'Engine is not deployed on the cluster':
+      'クラスターにエンジンがデプロイされていません',
+    'Disable cluster engine': 'クラスターエンジンを無効化',
+    'Enable cluster engine': 'クラスターエンジンを有効化',
+    'Failed to load cluster': 'クラスターの読み込みに失敗しました',
+    'Failed to deploy the engine': 'エンジンのデプロイに失敗しました',
+    'No instances reported yet.': '報告されたインスタンスはまだありません。',
+    Applied: '適用済み',
+    'Domain is required': 'ドメインは必須です',
+    'Invalid domain': 'ドメインが無効です',
+    'Enter a domain without a protocol or path':
+      'プロトコルやパスを除いたドメインを入力してください',
+    'Edit domain {{name}}': '{{name}} のドメインを編集',
+    'Save domain': 'ドメインを保存',
+    'Domain saved': 'ドメインを保存しました',
+    'Failed to save the domain': 'ドメインの保存に失敗しました',
+    'Test failed: {{reason}}': 'テスト失敗：{{reason}}',
+  },
+  ru: {
+    'Cluster engine': 'Движок кластера',
+    'Deploy the managed engine to every instance.':
+      'Развернуть управляемый движок на всех экземплярах.',
+    'Run the managed engine on this instance':
+      'Запустить управляемый движок на этом экземпляре',
+    'Engine is not deployed on the cluster': 'Движок не развёрнут в кластере',
+    'Disable cluster engine': 'Отключить движок кластера',
+    'Enable cluster engine': 'Включить движок кластера',
+    'Failed to load cluster': 'Не удалось загрузить кластер',
+    'Failed to deploy the engine': 'Не удалось развернуть движок',
+    'No instances reported yet.': 'Пока нет экземпляров с отчётом.',
+    Applied: 'Применено',
+    'Domain is required': 'Укажите домен',
+    'Invalid domain': 'Недопустимый домен',
+    'Enter a domain without a protocol or path':
+      'Введите домен без протокола и пути',
+    'Edit domain {{name}}': 'Изменить домен {{name}}',
+    'Save domain': 'Сохранить домен',
+    'Domain saved': 'Домен сохранён',
+    'Failed to save the domain': 'Не удалось сохранить домен',
+    'Test failed: {{reason}}': 'Проверка не пройдена: {{reason}}',
+  },
+  vi: {
+    'Cluster engine': 'Động cơ cụm',
+    'Deploy the managed engine to every instance.':
+      'Triển khai động cơ được quản lý tới mọi phiên bản.',
+    'Run the managed engine on this instance':
+      'Chạy động cơ được quản lý trên phiên bản này',
+    'Engine is not deployed on the cluster':
+      'Động cơ chưa được triển khai trên cụm',
+    'Disable cluster engine': 'Tắt động cơ cụm',
+    'Enable cluster engine': 'Bật động cơ cụm',
+    'Failed to load cluster': 'Không thể tải cụm',
+    'Failed to deploy the engine': 'Không thể triển khai động cơ',
+    'No instances reported yet.': 'Chưa có phiên bản nào báo cáo.',
+    Applied: 'Đã áp dụng',
+    'Domain is required': 'Bắt buộc nhập tên miền',
+    'Invalid domain': 'Tên miền không hợp lệ',
+    'Enter a domain without a protocol or path':
+      'Nhập tên miền không kèm giao thức hoặc đường dẫn',
+    'Edit domain {{name}}': 'Sửa tên miền {{name}}',
+    'Save domain': 'Lưu tên miền',
+    'Domain saved': 'Đã lưu tên miền',
+    'Failed to save the domain': 'Không thể lưu tên miền',
+    'Test failed: {{reason}}': 'Kiểm tra thất bại: {{reason}}',
+  },
+}
+
+for (const [locale, translations] of Object.entries(clusterProxyTranslations)) {
+  Object.assign(newKeys[locale], translations)
+}
+
 async function main() {
   let totalAdded = 0
   let translationsToApply = newKeys
@@ -6280,6 +6448,9 @@ async function main() {
   if (process.env.OVERVIEW_SUMMARY_ONLY === '1') {
     translationsToApply = overviewSummaryTranslations
   }
+  if (process.env.CLUSTER_PROXY_ONLY === '1') {
+    translationsToApply = clusterProxyTranslations
+  }
 
   for (const [locale, trans] of Object.entries(translationsToApply)) {
     const filePath = path.join(LOCALES_DIR, `${locale}.json`)
@@ -6290,6 +6461,7 @@ async function main() {
     process.env.CHANNEL_HIDDEN_ONLY === '1' ||
     process.env.CHANNEL_429_AVOID_ONLY === '1' ||
     process.env.OVERVIEW_SUMMARY_ONLY === '1' ||
+    process.env.CLUSTER_PROXY_ONLY === '1' ||
     process.env.MODEL_KEY_GLOBAL_ONLY === '1' ||
     keyManagerR35Only
       ? []
