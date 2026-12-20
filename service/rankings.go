@@ -178,13 +178,6 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0`
 
-// rankingRedisEnabled reports whether snapshots can be shared across nodes.
-// common.RDB is populated only when Redis is configured; a test that installs
-// its own client therefore does not have to toggle the global switch.
-func rankingRedisEnabled() bool {
-	return common.RDB != nil
-}
-
 // rankingRedisClient returns the shared client for one operation. Callers keep
 // the pointer locally so a concurrent shutdown that clears common.RDB cannot
 // turn a checked client into a nil dereference mid-command.
@@ -435,7 +428,10 @@ func prewarmRankingsSnapshot(period string) {
 		return
 	}
 
-	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, 0)
+	// Treat an entry within the prewarm lead as stale here: another node may have
+	// already refreshed the period into Redis, and consulting it keeps this node
+	// from rebuilding the same aggregation a second time.
+	item, cached := cachedRankingSnapshot(ctx, cacheKey, now, rankingPrewarmLead)
 	if cached && item.ExpiresAt-now.Unix() > int64(rankingPrewarmLead/time.Second) {
 		return
 	}

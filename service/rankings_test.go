@@ -1148,6 +1148,53 @@ func TestRankingsStaleRedisSnapshotServesAndRekeys(t *testing.T) {
 	assert.EqualValues(t, 1, builds.Load(), "only one background rebuild runs for the stale key")
 }
 
+// A local entry inside the prewarm lead is near expiry, so the prewarm must
+// consult the shared cache before rebuilding: when another node already
+// published a newer snapshot, adopting it is enough and no aggregation runs.
+func TestRankingsPrewarmAdoptsSharedSnapshotNearExpiry(t *testing.T) {
+	rankingRedisFixture(t)
+	oldBuilder := rankingSnapshotBuilder
+	t.Cleanup(func() { rankingSnapshotBuilder = oldBuilder })
+
+	now := time.Now()
+	config, err := rankingConfig("rolling_24h")
+	require.NoError(t, err)
+	cacheKey, err := rankingRefreshKey(context.Background(), config, now)
+	require.NoError(t, err)
+
+	// Local copy still valid but inside the 90s lead window.
+	rankingCacheMu.Lock()
+	rankingCache[cacheKey] = rankingCacheItem{
+		ExpiresAt: now.Add(40 * time.Second).Unix(),
+		Data:      &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 200}},
+	}
+	rankingCacheMu.Unlock()
+
+	// Another node has already published a fresh snapshot.
+	shared := rankingCacheItem{
+		ExpiresAt: now.Add(rankingCacheTTL).Unix(),
+		Data:      &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 640}},
+	}
+	payload, err := common.Marshal(shared)
+	require.NoError(t, err)
+	require.NoError(t, common.RDB.Set(context.Background(), rankingRedisCacheKey(cacheKey), payload, rankingRedisRetention).Err())
+
+	var builds atomic.Int32
+	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+		builds.Add(1)
+		return &RankingsResponse{Totals: RankingTokenTotals{TotalTokens: 1}}, nil
+	}
+
+	prewarmRankingsSnapshot("rolling_24h")
+	assert.Zero(t, builds.Load(), "a newer shared snapshot near expiry must skip the rebuild")
+
+	rankingCacheMu.Lock()
+	local := rankingCache[cacheKey]
+	rankingCacheMu.Unlock()
+	require.NotNil(t, local.Data)
+	assert.EqualValues(t, 640, local.Data.Totals.TotalTokens, "the shared snapshot replaced the near-expiry copy")
+}
+
 // A node whose local snapshot expired must adopt the newer shared snapshot
 // another node published, instead of serving the old copy and re-running the
 // whole aggregation itself.
@@ -1212,7 +1259,7 @@ func TestRankingsWithoutRedisFallsBackToLocalCache(t *testing.T) {
 		resetRankingCacheForTest()
 	})
 
-	assert.False(t, rankingRedisEnabled())
+	assert.Nil(t, rankingRedisClient())
 	var builds atomic.Int32
 	rankingSnapshotBuilder = func(ctx context.Context, config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
 		builds.Add(1)
