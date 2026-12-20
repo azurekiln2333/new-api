@@ -5422,6 +5422,309 @@ func TestMultiKeyModelSyncPreviewAndApply(t *testing.T) {
 	}
 }
 
+// TestMultiKeyModelSyncSelectionMode proves the optional selection mode:
+// replace overwrites only the selected allocations' own models, keeps the
+// channel catalog a union, leaves unselected and failed allocations untouched,
+// re-checks authorization revisions and invalidates routes, caches and pinned
+// connections exactly like an explicit Apply.
+func TestMultiKeyModelSyncPreviewAndApplySelectionMode(t *testing.T) {
+	type syncResponse struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    struct {
+			Results      []MultiKeyModelsResult `json:"results"`
+			AddedModels  []string               `json:"added_models"`
+			Applied      bool                   `json:"applied"`
+			Revision     int64                  `json:"revision"`
+			PreviewToken string                 `json:"preview_token"`
+			ChannelModel []string               `json:"channel_models"`
+		} `json:"data"`
+	}
+	post := func(t *testing.T, userID int, request MultiKeyManageRequest) (*httptest.ResponseRecorder, syncResponse) {
+		t.Helper()
+		recorder := postMultiKeyManage(t, userID, request)
+		var response syncResponse
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		return recorder, response
+	}
+	preview := func(t *testing.T, rootID, channelID int) syncResponse {
+		t.Helper()
+		// A rejected selection keeps its preview until expiry; release the
+		// channel's earlier previews so the owner limit never masks a case.
+		channelModelSyncPreviews.Lock()
+		for token, pending := range channelModelSyncPreviews.items {
+			if pending.source != nil && pending.source.Id == channelID {
+				delete(channelModelSyncPreviews.items, token)
+			}
+		}
+		channelModelSyncPreviews.Unlock()
+		recorder, response := post(t, rootID, MultiKeyManageRequest{ChannelId: channelID, Action: "sync_key_models"})
+		require.True(t, response.Success, recorder.Body.String())
+		return response
+	}
+	apply := func(t *testing.T, rootID, channelID int, sampled syncResponse, selections ...MultiKeyModelSelection) (*httptest.ResponseRecorder, syncResponse) {
+		t.Helper()
+		return post(t, rootID, MultiKeyManageRequest{ChannelId: channelID, Action: "sync_key_models", Apply: true,
+			ExpectedRevision: &sampled.Data.Revision, PreviewToken: sampled.Data.PreviewToken, ModelSelections: selections})
+	}
+
+	t.Run("replace overwrites only the selected Key and keeps the channel union", func(t *testing.T) {
+		rootID := setupChannelCreateTest(t)
+		server := newMultiKeyModelServer(t, map[string][]string{
+			"sk-alpha": {"model-a", "model-shared", "model-new"},
+			"sk-beta":  {"model-b", "model-shared"},
+		}, "sk-broken")
+		baseURL := server.URL
+		mapping := `{"request-alias":"model-a"}`
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-disabled\nsk-beta\nsk-broken",
+			Models: "model-a,model-shared,model-old,channel-only", Group: "default", BaseURL: &baseURL, ModelMapping: &mapping, Status: common.ChannelStatusEnabled,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4, MultiKeyMode: constant.MultiKeyModePolling, MultiKeyPollingIndex: 2,
+				MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled},
+				MultiKeyModels:     map[int][]string{0: {"model-a", "model-old"}, 1: {"model-a"}, 2: {"model-b"}, 3: {"model-shared"}}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		previousCache := common.MemoryCacheEnabled
+		common.MemoryCacheEnabled = true
+		t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
+		model.InitChannelCache()
+		before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), source.Id)
+		require.NoError(t, err)
+		assert.Len(t, before.ChannelInfo.MultiKeyModels, 4, "a migrated channel carries every Key's own scope")
+		assert.Equal(t, []string{"model-a", "model-old"}, before.ChannelInfo.MultiKeyModels[0])
+
+		sampled := preview(t, rootID, source.Id)
+		require.Len(t, sampled.Data.Results, 4)
+		selected := sampled.Data.Results[0]
+		assert.Equal(t, []string{"model-a", "model-shared", "model-new"}, selected.Models)
+
+		closed := false
+		unregister := wsmanager.Register(source.Id, "test", func(string) { closed = true })
+		defer unregister()
+		for _, invalid := range []string{"merge", "REPLACE", " replace", "overwrite"} {
+			_, rejected := apply(t, rootID, source.Id, sampled,
+				MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new"}, Mode: invalid})
+			assert.False(t, rejected.Success, "mode %q must be rejected", invalid)
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, before.Models, stored.Models)
+			assert.Equal(t, before.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyModels)
+			assert.Equal(t, before.ChannelInfo.KeyEntryRevision, stored.ChannelInfo.KeyEntryRevision)
+			assert.False(t, closed, "a rejected selection never invalidates connections")
+		}
+
+		recorder, applied := apply(t, rootID, source.Id, sampled,
+			MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new", "model-a"}, Mode: "replace"})
+		require.True(t, applied.Success, recorder.Body.String())
+		assert.True(t, applied.Data.Applied)
+		assert.Equal(t, []string{"model-new"}, applied.Data.AddedModels, "the union already carried model-a")
+		assert.Equal(t, []string{"model-a", "model-shared", "model-old", "channel-only", "model-new"}, applied.Data.ChannelModel)
+		assert.True(t, closed, "an applied replace closes pinned connections like any explicit Apply")
+		assert.Equal(t, before.ChannelInfo.KeyEntryRevision+1, applied.Data.Revision)
+
+		stored, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), source.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "model-a,model-shared,model-old,channel-only,model-new", stored.Models, "the catalog keeps every existing model and adds only new ones")
+		assert.Equal(t, map[int][]string{0: {"model-a", "model-new"}, 1: {"model-a"}, 2: {"model-b"}, 3: {"model-shared"}}, stored.ChannelInfo.MultiKeyModels)
+		assert.Equal(t, before.ChannelInfo.KeyEntryRevision+1, stored.ChannelInfo.KeyEntryRevision)
+		assert.Equal(t, before.ChannelInfo.AuthorizationEpoch+1, stored.ChannelInfo.AuthorizationEpoch,
+			"the widened catalog advances the authorization epoch so old pins and caches are refused")
+		assert.Equal(t, []int64{before.KeyEntryRevisions[0] + 1, before.KeyEntryRevisions[1], before.KeyEntryRevisions[2], before.KeyEntryRevisions[3]}, stored.KeyEntryRevisions,
+			"only the selected allocation advances; unselected skipped/failed/other Keys keep their revisions")
+		assert.True(t, stored.KeyServesModel(0, "model-new"))
+		assert.True(t, stored.KeyServesModel(0, "model-a"))
+		assert.False(t, stored.KeyServesModel(0, "model-old"), "replace overwrote the selected Key's previous allowlist")
+		assert.False(t, stored.KeyServesModel(0, "model-shared"), "an unselected discovered model is not granted")
+		assert.True(t, stored.KeyServesModel(0, "request-alias"), "the selected Key's mapping stays authoritative")
+		assert.Equal(t, mapping, stored.GetModelMapping())
+		assert.NotContains(t, stored.ChannelInfo.MultiKeyModelMappings, 0, "a model sync never rewrites a mapping")
+		assert.Equal(t, model.KeyModelMappingInherit, stored.ChannelInfo.MultiKeyModelMappingModes[0])
+		assert.Equal(t, constant.MultiKeyModePolling, stored.ChannelInfo.MultiKeyMode)
+		assert.Equal(t, 2, stored.ChannelInfo.MultiKeyPollingIndex)
+		assert.Equal(t, map[int]int{1: common.ChannelStatusManuallyDisabled}, stored.ChannelInfo.MultiKeyStatusList)
+		assert.True(t, stored.KeyServesModel(2, "model-b"), "an unselected fetched Key keeps its models")
+		assert.True(t, stored.KeyServesModel(3, "model-shared"), "the failed Key keeps its saved models")
+		entry, err := model.ChannelKeyEntryByID(source.Id, stored.KeyEntryIDs[0])
+		require.NoError(t, err)
+		assert.Equal(t, "allowlist", entry.ScopeMode)
+		assert.Equal(t, []string{"model-a", "model-new"}, entry.KeyModels())
+		assert.Equal(t, before.KeyEntryRevisions[0]+1, entry.ConfigRevision)
+
+		cached, err := model.CacheGetChannel(source.Id)
+		require.NoError(t, err)
+		assert.True(t, cached.KeyServesModel(0, "model-new"), "the published routing snapshot carries the replaced scope")
+		assert.False(t, cached.KeyServesModel(0, "model-old"))
+		assert.Equal(t, constant.MultiKeyModePolling, cached.ChannelInfo.MultiKeyMode)
+		var abilities []model.Ability
+		require.NoError(t, model.DB.Where("channel_id = ?", source.Id).Order("model").Find(&abilities).Error)
+		abilityModels := make([]string, 0, len(abilities))
+		for _, ability := range abilities {
+			assert.True(t, ability.Enabled)
+			abilityModels = append(abilityModels, ability.Model)
+		}
+		assert.Equal(t, []string{"model-a", "model-new", "model-shared"}, slices.Sorted(slices.Values(abilityModels)),
+			"abilities only include models in the channel catalog served by a public Key")
+		key, index, apiErr := stored.GetNextEnabledKeyFor("model-new", 0)
+		require.Nil(t, apiErr)
+		assert.Equal(t, stored.KeyEntryIDs[0], stored.ChannelKeyEntryID(index))
+		assert.Equal(t, "sk-alpha", key)
+		key, index, apiErr = stored.GetNextEnabledKeyFor("model-shared", 0)
+		require.Nil(t, apiErr)
+		assert.Equal(t, stored.KeyEntryIDs[3], stored.ChannelKeyEntryID(index), "an unselected Key keeps its own scope")
+		assert.Equal(t, "sk-broken", key)
+		_, _, apiErr = stored.GetNextEnabledKeyFor("model-old", 0)
+		require.NotNil(t, apiErr, "the replaced Key no longer serves its removed model and no sibling covers it")
+		assert.Equal(t, types.ErrorCodeChannelKeyScopeUnsatisfied, apiErr.GetErrorCode())
+		// The preview is consumed once.
+		replay, _ := apply(t, rootID, source.Id, sampled,
+			MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new"}, Mode: "replace"})
+		assert.Equal(t, http.StatusConflict, replay.Code)
+	})
+
+	t.Run("empty and explicit append modes keep previously saved models", func(t *testing.T) {
+		for _, mode := range []string{"", "append"} {
+			t.Run("mode="+mode, func(t *testing.T) {
+				rootID := setupChannelCreateTest(t)
+				server := newMultiKeyModelServer(t, map[string][]string{
+					"sk-alpha": {"model-a", "model-new"},
+					"sk-beta":  {"model-b"},
+				})
+				baseURL := server.URL
+				source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-beta",
+					Models: "model-old", Group: "default", BaseURL: &baseURL,
+					ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyModels: map[int][]string{0: {"model-old"}}}}
+				require.NoError(t, source.Insert())
+				t.Cleanup(func() { require.NoError(t, source.Delete()) })
+				before, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), source.Id)
+				require.NoError(t, err)
+				sampled := preview(t, rootID, source.Id)
+				selected := sampled.Data.Results[0]
+				recorder, result := apply(t, rootID, source.Id, sampled,
+					MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new"}, Mode: mode})
+				require.True(t, result.Success, recorder.Body.String())
+				assert.Equal(t, []string{"model-new"}, result.Data.AddedModels)
+				stored, err := model.ReadChannelKeyEntriesSnapshot(t.Context(), source.Id)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"model-new", "model-old"}, stored.ChannelInfo.MultiKeyModels[0], "append keeps the saved allowlist")
+				assert.NotContains(t, stored.ChannelInfo.MultiKeyModels, 1, "an unselected Key without its own scope stays unrestricted")
+				assert.Equal(t, "model-old,model-new", stored.Models)
+				assert.Equal(t, before.KeyEntryRevisions[1], stored.KeyEntryRevisions[1])
+			})
+		}
+	})
+
+	t.Run("stale or unauthorized selections still fail atomically", func(t *testing.T) {
+		rootID := setupChannelCreateTest(t)
+		server := newMultiKeyModelServer(t, map[string][]string{
+			"sk-alpha": {"model-a", "model-shared", "model-new"},
+			"sk-beta":  {"model-b"},
+		}, "sk-broken")
+		baseURL := server.URL
+		source := &model.Channel{Name: t.Name(), Type: constant.ChannelTypeOpenAI, Key: "sk-alpha\nsk-disabled\nsk-beta\nsk-broken",
+			Models: "model-a", Group: "default", BaseURL: &baseURL,
+			ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 4, MultiKeyStatusList: map[int]int{1: common.ChannelStatusManuallyDisabled},
+				MultiKeyModels: map[int][]string{0: {"model-a"}, 3: {"model-shared"}}}}
+		require.NoError(t, source.Insert())
+		t.Cleanup(func() { require.NoError(t, source.Delete()) })
+		before, err := model.GetChannelById(source.Id, true)
+		require.NoError(t, err)
+
+		cases := []struct {
+			name     string
+			selectOn func(results []MultiKeyModelsResult) MultiKeyModelSelection
+		}{
+			{name: "unfetched model", selectOn: func(results []MultiKeyModelsResult) MultiKeyModelSelection {
+				return MultiKeyModelSelection{KeyEntryID: results[0].KeyEntryID, Rev: results[0].Rev, Models: []string{"not-discovered"}, Mode: "replace"}
+			}},
+			{name: "another Key candidate", selectOn: func(results []MultiKeyModelsResult) MultiKeyModelSelection {
+				return MultiKeyModelSelection{KeyEntryID: results[0].KeyEntryID, Rev: results[0].Rev, Models: []string{"model-b"}, Mode: "replace"}
+			}},
+			{name: "failed allocation", selectOn: func(results []MultiKeyModelsResult) MultiKeyModelSelection {
+				return MultiKeyModelSelection{KeyEntryID: results[3].KeyEntryID, Rev: results[3].Rev, Models: []string{"model-shared"}, Mode: "replace"}
+			}},
+			{name: "skipped allocation", selectOn: func(results []MultiKeyModelsResult) MultiKeyModelSelection {
+				return MultiKeyModelSelection{KeyEntryID: results[1].KeyEntryID, Rev: results[1].Rev, Models: []string{"model-a"}, Mode: "replace"}
+			}},
+			{name: "empty selection", selectOn: func(results []MultiKeyModelsResult) MultiKeyModelSelection {
+				return MultiKeyModelSelection{KeyEntryID: results[0].KeyEntryID, Rev: results[0].Rev, Models: []string{}, Mode: "replace"}
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sampled := preview(t, rootID, source.Id)
+				recorder, rejected := apply(t, rootID, source.Id, sampled, tc.selectOn(sampled.Data.Results))
+				assert.False(t, rejected.Success, recorder.Body.String())
+				stored, err := model.GetChannelById(source.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, before.Models, stored.Models)
+				assert.Equal(t, before.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyModels)
+				assert.Equal(t, before.ChannelInfo.KeyEntryRevision, stored.ChannelInfo.KeyEntryRevision)
+			})
+		}
+
+		t.Run("stale allocation revision", func(t *testing.T) {
+			sampled := preview(t, rootID, source.Id)
+			selected := sampled.Data.Results[0]
+			_, err := model.UpdateChannelKeyAllocations(source.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+				entries[0].Name = "renamed"
+				entries[0].ConfigRevision++
+				return entries, nil, nil
+			})
+			require.NoError(t, err)
+			changed, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			require.NotEqual(t, selected.Rev, changed.KeyEntryRevisions[0], "the sibling edit must invalidate the sampled allocation revision")
+			recorder, rejected := apply(t, rootID, source.Id, sampled,
+				MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new"}, Mode: "replace"})
+			assert.Equal(t, http.StatusConflict, recorder.Code, recorder.Body.String())
+			assert.False(t, rejected.Success)
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, changed.Models, stored.Models)
+			assert.Equal(t, changed.ChannelInfo.MultiKeyModels, stored.ChannelInfo.MultiKeyModels)
+			assert.Equal(t, changed.ChannelInfo.KeyEntryRevision, stored.ChannelInfo.KeyEntryRevision)
+		})
+
+		t.Run("changed mapping after the preview", func(t *testing.T) {
+			sampled := preview(t, rootID, source.Id)
+			selected := sampled.Data.Results[0]
+			changedMapping := `{"model-a":"model-a-upstream"}`
+			_, err := model.UpdateChannelKeyAllocations(source.Id, 0, func(entries []model.ChannelKeyEntry) ([]model.ChannelKeyEntry, []model.ChannelKeyEntry, error) {
+				entries[0].ModelMapping = changedMapping
+				entries[0].ModelMappingMode = model.KeyModelMappingReplace
+				return entries, nil, nil
+			})
+			require.NoError(t, err)
+			changed, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			require.Equal(t, sampled.Data.Results[0].Rev, changed.KeyEntryRevisions[0], "the mapping edit keeps the allocation revision")
+			require.Equal(t, changedMapping, changed.ChannelInfo.MultiKeyModelMappings[0])
+			recorder, rejected := apply(t, rootID, source.Id, sampled,
+				MultiKeyModelSelection{KeyEntryID: selected.KeyEntryID, Rev: selected.Rev, Models: []string{"model-new"}, Mode: "replace"})
+			assert.Equal(t, http.StatusConflict, recorder.Code, recorder.Body.String())
+			assert.False(t, rejected.Success)
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, changed.ChannelInfo, stored.ChannelInfo)
+			assert.Equal(t, changed.Models, stored.Models)
+		})
+
+		t.Run("one invalid selection rejects the whole batch", func(t *testing.T) {
+			sampled := preview(t, rootID, source.Id)
+			first, second := sampled.Data.Results[0], sampled.Data.Results[2]
+			beforeBatch, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			recorder, rejected := apply(t, rootID, source.Id, sampled,
+				MultiKeyModelSelection{KeyEntryID: first.KeyEntryID, Rev: first.Rev, Models: []string{"model-new"}, Mode: "replace"},
+				MultiKeyModelSelection{KeyEntryID: second.KeyEntryID, Rev: second.Rev, Models: []string{"model-new"}, Mode: "replace"})
+			assert.False(t, rejected.Success, recorder.Body.String())
+			stored, err := model.GetChannelById(source.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, beforeBatch.ChannelInfo, stored.ChannelInfo)
+			assert.Equal(t, beforeBatch.Models, stored.Models)
+		})
+	})
+}
+
 // Status reads must not reconcile migrated allocations or enrich keys outside
 // the requested page while holding up other channel management operations.
 func TestMultiKeyStatusReadIsPageBounded(t *testing.T) {

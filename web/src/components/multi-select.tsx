@@ -78,6 +78,9 @@ interface MultiSelectProps {
   id?: string
   /** Disable the entire control. */
   disabled?: boolean
+  /** Optional accessible name for the search input; the visible placeholder is
+   * used when omitted. */
+  ariaLabel?: string
   /**
    * Limits rendered chips while keeping all values selected.
    * Hidden values remain searchable/removable from the dropdown.
@@ -95,6 +98,18 @@ interface MultiSelectProps {
   copyChipOnClick?: boolean
   /** Opens the mapping editor for a hinted value without changing selection. */
   onHintClick?: (value: string) => void
+  /**
+   * Maps an item value to the text used for display and search filtering.
+   * When provided, the combobox items are labelled with this text (so typing
+   * a display name finds the option) while selection still keeps the raw
+   * value. Defaults to the option label, then the raw value.
+   */
+  itemToLabel?: (value: string) => string
+  /**
+   * Maps an item value to its secondary hint for the dropdown row. Defaults
+   * to the option hint.
+   */
+  itemToHint?: (value: string) => string | undefined
 }
 
 const COMMA_REGEX = /[,，\n]/
@@ -133,19 +148,9 @@ function splitDraft(value: string): { completed: string[]; draft: string } {
 export function MultiSelect(props: MultiSelectProps) {
   const { t } = useTranslation()
   const placeholder = props.placeholder ?? t('Select items...')
-
-  // Anchor the popup to the chips container so its width tracks the entire
-  // input row, not just the leftover space at the end of wrapped chips.
-  const chipsAnchorRef = useComboboxAnchor()
-
   const [inputValue, setInputValue] = React.useState('')
   const [open, setOpen] = React.useState(false)
   const [expanded, setExpanded] = React.useState(false)
-
-  const selectedSet = React.useMemo(
-    () => new Set(props.selected),
-    [props.selected]
-  )
 
   // Lookup of value -> display label so chips and items can show friendly names
   // even when the underlying option list changes (e.g. custom-added values).
@@ -174,50 +179,97 @@ export function MultiSelect(props: MultiSelectProps) {
   }, [props.options])
 
   const trimmedInput = inputValue.trim()
-  const inputMatchesExisting =
-    trimmedInput.length > 0 &&
-    (selectedSet.has(trimmedInput) ||
-      props.options.some(
-        (option) =>
-          option.value === trimmedInput || option.label === trimmedInput
-      ))
-
+  const itemToLabel = props.itemToLabel
+  const itemToHint = props.itemToHint
+  const labelOf = (value: string) => itemToLabel?.(value) ?? value
+  // An option whose label differs from its value (e.g. plugin key -> plugin
+  // name) is matched by both its raw key and its displayed label; typing either
+  // must not offer to create a second option. Plain custom values are still
+  // created when nothing matches.
   const canCreate =
     props.allowCreate === true &&
     trimmedInput.length > 0 &&
-    !inputMatchesExisting
+    !props.selected.includes(trimmedInput) &&
+    !props.options.some(
+      (option) =>
+        option.value === trimmedInput || labelOf(option.value) === trimmedInput
+    )
 
-  // We expose all known option values + every currently selected value to Base
-  // UI's items list. This way Base UI filters them by the search query and the
-  // user can still see the chip labels mapped correctly.
-  const items = React.useMemo(() => {
-    const set = new Set<string>(props.options.map((option) => option.value))
-    for (const value of props.selected) {
-      set.add(value)
+  const displayLabel = React.useCallback(
+    (value: string): string => {
+      if (itemToLabel) return itemToLabel(value)
+      return labelMap.get(value) ?? value
+    },
+    [itemToLabel, labelMap]
+  )
+  const displayHint = React.useCallback(
+    (value: string): string | undefined => {
+      if (itemToHint) return itemToHint(value)
+      return hintMap.get(value)
+    },
+    [itemToHint, hintMap]
+  )
+
+  const itemStrings = React.useMemo(() => {
+    const seen = new Set<string>()
+    const entries: string[] = []
+    for (const option of props.options) {
+      if (seen.has(option.value)) continue
+      seen.add(option.value)
+      entries.push(option.value)
     }
-    const candidates = [...set]
+    for (const value of props.selected) {
+      if (seen.has(value)) continue
+      seen.add(value)
+      entries.push(value)
+    }
     const compareOptions = props.compareOptions
     if (compareOptions) {
-      candidates.sort((left, right) =>
+      entries.sort((left, right) =>
         compareOptions(
-          { label: labelMap.get(left) ?? left, value: left },
-          { label: labelMap.get(right) ?? right, value: right }
+          { label: displayLabel(left), value: left },
+          { label: displayLabel(right), value: right }
         )
       )
     }
-    if (canCreate) {
-      candidates.push(trimmedInput)
-    }
-    return candidates
-  }, [
-    props.options,
-    props.selected,
-    props.compareOptions,
-    labelMap,
-    canCreate,
-    trimmedInput,
-  ])
+    return entries
+  }, [props.options, props.selected, props.compareOptions, displayLabel])
 
+  // Base UI renders each row from the item written by `itemToStringLabel`.
+  // Items are raw values (unique per option), so a custom value that happens
+  // to match another option's display label can still be selected alongside
+  // it. Labels are computed from the raw value when rendering.
+  const createItem = canCreate ? `create:${trimmedInput}` : null
+  const comboboxItems =
+    createItem !== null ? [...itemStrings, createItem] : itemStrings
+  const comboboxValue =
+    createItem !== null && props.selected.includes(trimmedInput)
+      ? [
+          ...props.selected.filter((value) => value !== trimmedInput),
+          createItem,
+        ]
+      : props.selected
+  const comboboxItemLabel = React.useCallback(
+    (item: string) => (item === createItem ? trimmedInput : displayLabel(item)),
+    [createItem, trimmedInput, displayLabel]
+  )
+  // A query matches when the displayed label contains it, or when the raw
+  // key contains it; the custom-create row matches the typed text.
+  const filterItem = React.useCallback(
+    (item: string, query: string) => {
+      const needle = query.trim().toLocaleLowerCase()
+      if (!needle) return true
+      if (item === createItem) {
+        return trimmedInput.toLocaleLowerCase().includes(needle)
+      }
+      return (
+        item.toLocaleLowerCase().includes(needle) ||
+        displayLabel(item).toLocaleLowerCase().includes(needle)
+      )
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [createItem, trimmedInput, displayLabel]
+  )
   const addValues = React.useCallback(
     (values: string[]) => {
       const next: string[] = []
@@ -269,14 +321,33 @@ export function MultiSelect(props: MultiSelectProps) {
   }
 
   const handleValueChange = (next: string[]) => {
-    props.onChange(next)
+    // Base UI reports the raw item values in both modes. Keep them as-is and
+    // only drop empties/duplicates; never translate a label back to an ID.
+    const seen = new Set<string>()
+    const raw = next.filter((value) => {
+      if (!value || seen.has(value)) return false
+      seen.add(value)
+      return true
+    })
+    if (
+      raw.length === props.selected.length &&
+      raw.every((value) => props.selected.includes(value))
+    ) {
+      setInputValue('')
+      return
+    }
+    props.onChange(raw)
     // When an item is picked (multiple mode), Base UI keeps the input but most
     // UX patterns clear it. Clearing once a value is added makes batch picking
     // feel snappier and matches popular chip-style multiselects.
-    if (next.length > props.selected.length) {
+    if (raw.length > props.selected.length) {
       setInputValue('')
     }
   }
+
+  // Anchor the popup to the chips container so its width tracks the entire
+  // input row, not just the leftover space at the end of wrapped chips.
+  const chipsAnchorRef = useComboboxAnchor()
 
   const handleCopyChip = React.useCallback(
     async (
@@ -315,170 +386,187 @@ export function MultiSelect(props: MultiSelectProps) {
     }
   }
 
-  return (
-    <Combobox
-      multiple
-      items={items}
-      value={props.selected}
-      onValueChange={handleValueChange}
-      inputValue={inputValue}
-      onInputValueChange={handleInputValueChange}
-      open={open}
-      onOpenChange={setOpen}
-      disabled={props.disabled}
+  // Chips are shared by both item modes; the selected values are always raw
+  // IDs, and the visible text/hint are resolved from the value maps.
+  const chipsElement = (
+    <ComboboxChips
+      ref={chipsAnchorRef}
+      className={cn('w-full', props.className)}
     >
-      <ComboboxChips
-        ref={chipsAnchorRef}
-        className={cn('w-full', props.className)}
-      >
-        <ComboboxValue>
-          {(values: string[]) => {
-            if (props.renderSelectedSummary) {
-              return (
-                <span className='bg-muted text-muted-foreground flex h-[calc(--spacing(5.25))] w-fit items-center justify-center rounded-sm px-1.5 font-mono text-xs font-medium whitespace-nowrap'>
-                  {props.renderSelectedSummary(values)}
-                </span>
-              )
-            }
-
-            const shouldLimit =
-              typeof props.maxVisibleChips === 'number' && !expanded
-            const visibleValues = shouldLimit
-              ? values.slice(0, props.maxVisibleChips)
-              : values
-            const hiddenCount = values.length - visibleValues.length
-
+      <ComboboxValue>
+        {() => {
+          // Combobox items are raw values; chips always render the current
+          // selection in selection order.
+          const chipValues = props.selected
+          if (props.renderSelectedSummary) {
             return (
-              <>
-                {visibleValues.map((value) => {
-                  const label = labelMap.get(value) ?? value
-                  const hint = hintMap.get(value)
-                  const icon = iconMap.get(value)
-                  return (
-                    <ComboboxChip key={value}>
-                      {icon && (
-                        <span
-                          aria-hidden='true'
-                          className='inline-flex shrink-0'
-                        >
-                          {icon}
-                        </span>
-                      )}
-                      {props.copyChipOnClick ? (
+              <span className='bg-muted text-muted-foreground flex h-[calc(--spacing(5.25))] w-fit items-center justify-center rounded-sm px-1.5 font-mono text-xs font-medium whitespace-nowrap'>
+                {props.renderSelectedSummary(chipValues)}
+              </span>
+            )
+          }
+
+          const shouldLimit =
+            typeof props.maxVisibleChips === 'number' && !expanded
+          const visibleValues = shouldLimit
+            ? chipValues.slice(0, props.maxVisibleChips)
+            : chipValues
+          const hiddenCount = chipValues.length - visibleValues.length
+
+          return (
+            <>
+              {visibleValues.map((value) => {
+                const label = displayLabel(value)
+                const hint = displayHint(value)
+                const icon = iconMap.get(value)
+                return (
+                  <ComboboxChip key={value}>
+                    {icon && (
+                      <span aria-hidden='true' className='inline-flex shrink-0'>
+                        {icon}
+                      </span>
+                    )}
+                    {props.copyChipOnClick ? (
+                      <button
+                        type='button'
+                        onClick={(event) => handleCopyChip(event, value, label)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Escape') {
+                            event.stopPropagation()
+                          }
+                        }}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        title={t('Click to copy')}
+                        className='max-w-[16rem] cursor-pointer truncate rounded-sm hover:underline'
+                      >
+                        {label}
+                      </button>
+                    ) : (
+                      <span className='max-w-[16rem] truncate'>{label}</span>
+                    )}
+                    {hint &&
+                      (props.onHintClick ? (
                         <button
                           type='button'
-                          onClick={(event) =>
-                            handleCopyChip(event, value, label)
-                          }
+                          aria-label={t('Edit mapping')}
+                          title={t('Edit mapping')}
+                          disabled={props.disabled}
+                          onClick={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            if (props.disabled) return
+                            props.onHintClick?.(value)
+                          }}
                           onKeyDown={(event) => {
                             if (event.key !== 'Escape') {
                               event.stopPropagation()
                             }
                           }}
                           onPointerDown={(event) => event.stopPropagation()}
-                          title={t('Click to copy')}
-                          className='max-w-[16rem] cursor-pointer truncate rounded-sm hover:underline'
+                          className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:outline-none'
                         >
-                          {label}
+                          <ArrowRightLeft
+                            className='size-3'
+                            aria-hidden='true'
+                          />
                         </button>
                       ) : (
-                        <span className='max-w-[16rem] truncate'>{label}</span>
-                      )}
-                      {hint &&
-                        (props.onHintClick ? (
-                          <button
-                            type='button'
-                            aria-label={t('Edit mapping')}
-                            title={t('Edit mapping')}
-                            disabled={props.disabled}
-                            onClick={(event) => {
-                              event.preventDefault()
-                              event.stopPropagation()
-                              if (props.disabled) return
-                              props.onHintClick?.(value)
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key !== 'Escape') {
-                                event.stopPropagation()
-                              }
-                            }}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            className='text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex shrink-0 cursor-pointer items-center rounded-sm focus-visible:ring-2 focus-visible:outline-none'
-                          >
-                            <ArrowRightLeft
-                              className='size-3'
-                              aria-hidden='true'
-                            />
-                          </button>
-                        ) : (
-                          <span
-                            title={hint}
-                            aria-hidden='true'
-                            className='text-muted-foreground inline-flex shrink-0'
-                          >
-                            <ArrowRightLeft className='size-3' />
-                          </span>
-                        ))}
-                    </ComboboxChip>
-                  )
-                })}
-                {hiddenCount > 0 && (
+                        <span
+                          title={hint}
+                          aria-hidden='true'
+                          className='text-muted-foreground inline-flex shrink-0'
+                        >
+                          <ArrowRightLeft className='size-3' />
+                        </span>
+                      ))}
+                  </ComboboxChip>
+                )
+              })}
+              {hiddenCount > 0 && (
+                <button
+                  type='button'
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setExpanded(true)
+                  }}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  title={t('Show All')}
+                  className='bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground flex h-[calc(--spacing(5.25))] w-fit cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium whitespace-nowrap transition-colors'
+                >
+                  {t('+{{count}} more', { count: hiddenCount })}
+                </button>
+              )}
+              {expanded &&
+                typeof props.maxVisibleChips === 'number' &&
+                chipValues.length > props.maxVisibleChips && (
                   <button
                     type='button'
                     onClick={(event) => {
                       event.preventDefault()
                       event.stopPropagation()
-                      setExpanded(true)
+                      setExpanded(false)
                     }}
                     onPointerDown={(event) => event.stopPropagation()}
-                    title={t('Show All')}
+                    title={t('Collapse')}
                     className='bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground flex h-[calc(--spacing(5.25))] w-fit cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium whitespace-nowrap transition-colors'
                   >
-                    {t('+{{count}} more', { count: hiddenCount })}
+                    {t('Collapse')}
                   </button>
                 )}
-                {expanded &&
-                  typeof props.maxVisibleChips === 'number' &&
-                  values.length > props.maxVisibleChips && (
-                    <button
-                      type='button'
-                      onClick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        setExpanded(false)
-                      }}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      title={t('Collapse')}
-                      className='bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground flex h-[calc(--spacing(5.25))] w-fit cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium whitespace-nowrap transition-colors'
-                    >
-                      {t('Collapse')}
-                    </button>
-                  )}
-              </>
-            )
-          }}
-        </ComboboxValue>
-        <ComboboxChipsInput
-          id={props.id}
-          placeholder={
-            props.selected.length === 0 && !props.renderSelectedSummary
-              ? placeholder
-              : undefined
-          }
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          aria-label={placeholder}
-        />
-      </ComboboxChips>
+            </>
+          )
+        }}
+      </ComboboxValue>
+      <ComboboxChipsInput
+        id={props.id}
+        placeholder={
+          props.selected.length === 0 && !props.renderSelectedSummary
+            ? placeholder
+            : undefined
+        }
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+        aria-label={props.ariaLabel ?? placeholder}
+      />
+    </ComboboxChips>
+  )
 
+  return (
+    <Combobox
+      multiple
+      items={comboboxItems}
+      value={comboboxValue}
+      onValueChange={(next) => {
+        handleValueChange(
+          next.map((item) => (item === createItem ? trimmedInput : item))
+        )
+      }}
+      itemToStringLabel={comboboxItemLabel}
+      filter={filterItem}
+      inputValue={inputValue}
+      onInputValueChange={(value, details) => {
+        // Base UI also echoes its rendering of the selected value/tags back
+        // with non-typing reasons; only typed input (or a clear) is parsed.
+        if (details.reason === 'input-change' || value === '') {
+          handleInputValueChange(value)
+        }
+      }}
+      open={open}
+      onOpenChange={setOpen}
+      disabled={props.disabled}
+    >
+      {chipsElement}
       <ComboboxContent anchor={chipsAnchorRef}>
         <ComboboxList>
           <ComboboxCollection>
             {(item: string) => {
-              const isCreate = canCreate && item === trimmedInput
-              const label = labelMap.get(item) ?? item
-              const hint = hintMap.get(item)
-              const icon = iconMap.get(item)
+              // Each entry is a raw option value or the custom-create row.
+              const value = item
+              const isCreate = item === createItem
+              const label = isCreate ? trimmedInput : displayLabel(item)
+              const hint = isCreate ? undefined : displayHint(value)
+              const icon = isCreate ? undefined : iconMap.get(value)
               return (
                 <ComboboxItem
                   key={item}
@@ -496,8 +584,8 @@ export function MultiSelect(props: MultiSelectProps) {
                       />
                       <span className='truncate'>
                         {props.createLabel
-                          ? t(props.createLabel, { value: item })
-                          : t('Add "{{value}}"', { value: item })}
+                          ? t(props.createLabel, { value: label })
+                          : t('Add "{{value}}"', { value: label })}
                       </span>
                     </>
                   ) : (
@@ -510,7 +598,7 @@ export function MultiSelect(props: MultiSelectProps) {
                           {icon}
                         </span>
                       )}
-                      <span className='truncate'>{label}</span>
+                      {label}
                       {hint && (
                         <span
                           aria-hidden='true'

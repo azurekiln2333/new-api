@@ -92,8 +92,8 @@ func TestAccountQuotaBucketsPreserveExplicitZeroAndUnknownStates(t *testing.T) {
 	zero, credits, used, remaining, resetAt := 0.0, 12.5, 3.5, 9.0, int64(1900000000)
 	snapshot := AccountUsageSnapshot{
 		FetchedAt: 100,
-		QuotaBuckets: []AccountQuotaBucket{
-			{ID: "cnb.credits", Kind: "credits", Label: "CNB credits", Unit: "credits", State: "known", Total: &credits, Used: &zero, Remaining: &credits, Frozen: &zero, Utilization: &zero, ResetAt: &resetAt},
+		QuotaBuckets: []model.AccountQuotaBucket{
+			{ID: "cnb.credits", Kind: "credits", Label: "CNB credits", Unit: "credits", State: "known", Total: &credits, Used: &zero, Remaining: &credits, Frozen: &zero, Utilization: &zero, ResetAt: resetAt},
 			{ID: "cnb.dev-core-hours", Kind: "core_hours", Label: "Development core hours", Unit: "core_hours", State: "partial", Used: &used, Remaining: &remaining},
 			{ID: "cnb.ci-core-hours", Kind: "core_hours", Label: "CI core hours", Unit: "core_hours", State: "unknown"},
 			{ID: "codebuddy.enterprise-credits", Kind: "credits", Label: "Enterprise credit balance", Unit: "credits", State: "unlimited"},
@@ -114,7 +114,7 @@ func TestAccountQuotaBucketsPreserveExplicitZeroAndUnknownStates(t *testing.T) {
 	assert.Equal(t, 0.0, *decoded.QuotaBuckets[0].Frozen)
 	assert.Nil(t, decoded.QuotaBuckets[2].Total)
 	assert.Nil(t, decoded.QuotaBuckets[3].Remaining)
-	assert.Equal(t, resetAt, *decoded.QuotaBuckets[0].ResetAt)
+	assert.Equal(t, resetAt, decoded.QuotaBuckets[0].ResetAt)
 }
 
 func TestAccountUsageUnsupportedSnapshotOmitsQuotaBuckets(t *testing.T) {

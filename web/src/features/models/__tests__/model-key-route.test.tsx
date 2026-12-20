@@ -50,7 +50,10 @@ import { invalidateChannelRoutingQueries } from '@/features/channels/lib/channel
 import type { Channel } from '@/features/channels/types'
 import { Models } from '@/features/models'
 import { MODEL_KEY_ROUTE_REFRESH_MS } from '@/features/models/hooks/use-model-key-route-order'
-import { modelChannelPriorityQueryKeys } from '@/features/models/lib/query-keys'
+import {
+  modelChannelPriorityQueryKeys,
+  modelKeyRouteQueryKeys,
+} from '@/features/models/lib/query-keys'
 import type {
   ModelChannelPriorityItem,
   ModelChannelPriorityModel,
@@ -366,6 +369,8 @@ function renderModelsPage(
     /** Use the application Query client, including its retry and 500 policy. */
     appQueryClient?: boolean
     onInternalServerError?: () => void
+    /** Forces the All Groups preview to answer with an outdated source revision. */
+    globalPreviewRevision?: string
   } = {}
 ) {
   useAuthStore.getState().auth.setUser({
@@ -390,6 +395,12 @@ function renderModelsPage(
   })
   let serverOrder = options.order ?? initialOrder
   let serverModels = options.models ?? catalog
+  const appliedGlobals: Array<{
+    model: string
+    group: string
+    revision: string
+    global_revision: string
+  }> = []
   const priorityOrders = new Map<string, ModelChannelPriorityOrder>()
   if (options.priorityOrder) {
     priorityOrders.set(
@@ -572,21 +583,33 @@ function renderModelsPage(
       if (rejectRead) {
         return { data: { success: false, message: 'Route read failed' } }
       }
-      const params = config?.params as { model: string; group: string }
+      const params = config?.params as {
+        model: string
+        group: string
+        global_preview?: string
+      }
       const order =
         params.model === primaryModel
           ? serverOrder
           : { ...initialOrder, items: [firstKey] }
-      return {
-        data: {
-          success: true,
-          data: {
-            ...order,
-            model: options.routedModel ?? params.model,
-            group: params.group,
-          },
-        },
+      const base = {
+        ...order,
+        model: options.routedModel ?? params.model,
+        group: params.group,
       }
+      if (params.global_preview === 'true') {
+        return {
+          data: {
+            success: true,
+            data: {
+              ...base,
+              revision: options.globalPreviewRevision ?? base.revision,
+              global_revision: `global-${base.revision}`,
+            },
+          },
+        }
+      }
+      return { data: { success: true, data: base } }
     }
     // Metadata fallback uses the real table and its ordinary API contracts.
     if (url === '/api/models/') {
@@ -923,6 +946,14 @@ function renderModelsPage(
         }
       }
       const request = body as ModelKeyRouteSave
+      // Order and priorities arrive in one request, so the mock applies both
+      // before it answers: the saved snapshot already carries the new tiers.
+      const priorities = new Map(
+        (request.priority_changes ?? []).map((change) => [
+          change.entry_id,
+          change.priority,
+        ])
+      )
       serverOrder = {
         ...serverOrder,
         model: options.routedModel ?? request.model,
@@ -933,8 +964,39 @@ function renderModelsPage(
         items: request.entry_ids.map((id) => {
           const item = serverOrder.items.find((entry) => entry.entry_id === id)
           if (!item) throw new Error('Unexpected Key ID')
-          return item
+          if (!priorities.has(id)) return item
+          const priority = priorities.get(id) as number
+          return {
+            ...item,
+            priority_override: priority,
+            effective_priority: priority,
+          }
         }),
+      }
+      return { data: { success: true, data: serverOrder } }
+    }
+    if (url === '/api/channel/model_key_route/apply_global') {
+      const request = body as {
+        model: string
+        group: string
+        revision: string
+        global_revision: string
+      }
+      appliedGlobals.push(request)
+      if (request.revision !== serverOrder.revision) {
+        return {
+          data: {
+            success: false,
+            message: 'Key route changed. Refresh and try again.',
+          },
+        }
+      }
+      serverOrder = {
+        ...serverOrder,
+        custom: true,
+        group: request.group,
+        custom_scope: 'all',
+        revision: `${request.revision}-global`,
       }
       return { data: { success: true, data: serverOrder } }
     }
@@ -1004,6 +1066,7 @@ function renderModelsPage(
     router,
     client,
     capacityRead,
+    appliedGlobals,
     get capacityStatusSequence() {
       return capacityStatusSequence
     },
@@ -2058,6 +2121,11 @@ test.each(['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'])(
           group: 'default',
           revision: 'alpha-default-v1',
           entry_ids: ['9007199254740995', '9007199254740993'],
+          priority_changes: [
+            name === 'Backup'
+              ? { entry_id: '9007199254740995', priority: 10 }
+              : { entry_id: '9007199254740993', priority: -10 },
+          ],
         },
         expect.anything()
       )
@@ -2090,6 +2158,7 @@ test('fallback responses preserve the requested model scope', async () => {
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )
@@ -2739,6 +2808,98 @@ test.each([
   }
 )
 
+test('Apply to global confirms against the source group preview and writes once', async () => {
+  const user = userEvent.setup()
+  const { get, post, appliedGlobals } = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [secondKey, firstKey],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const apply = await screen.findByRole('button', { name: 'Apply to global' })
+  await user.click(apply)
+  expect(post).not.toHaveBeenCalled()
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await waitFor(() =>
+    expect(
+      dialog.getByRole('button', { name: 'Apply to global' })
+    ).toBeEnabled()
+  )
+  expect(get).toHaveBeenCalledWith(
+    '/api/channel/model_key_route/order',
+    expect.objectContaining({
+      params: {
+        model: 'model-alpha',
+        group: 'default',
+        global_preview: 'true',
+      },
+    })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Apply to global' }))
+  await waitFor(() => expect(appliedGlobals).toHaveLength(1))
+  expect(appliedGlobals[0]).toEqual({
+    model: 'model-alpha',
+    group: 'default',
+    revision: 'alpha-default-v1',
+    global_revision: 'global-alpha-default-v1',
+  })
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/model_key_route/apply_global',
+    {
+      model: 'model-alpha',
+      group: 'default',
+      revision: 'alpha-default-v1',
+      global_revision: 'global-alpha-default-v1',
+    },
+    expect.anything()
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
+  // A second confirmation is never sent for the same view.
+  expect(appliedGlobals).toHaveLength(1)
+})
+
+test('Apply to global stays closed and is disabled without channel write', async () => {
+  const user = userEvent.setup()
+  const { post, appliedGlobals } = renderModelsPage({ canWrite: false })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const apply = await screen.findByRole('button', { name: 'Apply to global' })
+  expect(apply).toBeDisabled()
+  await user.click(apply)
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  expect(appliedGlobals).toHaveLength(0)
+})
+
+test('Apply to global refuses a preview carried by another revision', async () => {
+  const user = userEvent.setup()
+  const { appliedGlobals } = renderModelsPage({
+    globalPreviewRevision: 'alpha-default-other',
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Apply to global' })
+  )
+  const dialog = within(await screen.findByRole('alertdialog'))
+  await waitFor(() =>
+    expect(
+      dialog.getByText('Key route changed. Refresh and try again.')
+    ).toBeVisible()
+  )
+  expect(dialog.getByRole('button', { name: 'Apply to global' })).toBeDisabled()
+  expect(appliedGlobals).toHaveLength(0)
+})
+
 test('confirmed reset replaces custom order without collapsing the card', async () => {
   const user = userEvent.setup()
   const { post } = renderModelsPage({
@@ -2847,7 +3008,7 @@ test('read-only cards preserve status and concurrency', async () => {
   expect(within(keys).getByText('Channel disabled')).toBeVisible()
   expect(within(keys).getByText('Key auto-disabled')).toBeVisible()
   expect(screen.getByText('New')).toBeVisible()
-  expect(screen.getByText('-/5')).toBeVisible()
+  expect(screen.getByText('Unknown/5')).toBeVisible()
   expect(screen.getByText('0/∞')).toBeVisible()
   const handle = screen.getByRole('button', { name: 'Reorder Key Key #1' })
   expect(handle).toBeDisabled()
@@ -2856,6 +3017,71 @@ test('read-only cards preserve status and concurrency', async () => {
   expect(post).not.toHaveBeenCalled()
 })
 
+test('routing cards mark an inherited Key shared and never show an unknown limit as unlimited', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    order: {
+      ...initialOrder,
+      items: [
+        {
+          ...firstKey,
+          concurrency_current: 2,
+          concurrency_limit: 10,
+          concurrency_limit_known: true,
+          concurrency_pool: 'shared',
+        },
+        {
+          ...secondKey,
+          concurrency_current: null,
+          concurrency_limit: 0,
+          concurrency_limit_known: false,
+          concurrency_pool: 'key',
+        },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const cards = within(keys).getAllByRole('listitem')
+  expect(within(cards[0]).getByText('2/10')).toBeVisible()
+  expect(within(cards[0]).getByText('Shared pool')).toBeVisible()
+  expect(within(cards[1]).getByText('Unknown/Unknown')).toBeVisible()
+  expect(within(cards[1]).queryByText('Shared pool')).toBeNull()
+})
+
+test('an uncapped Key card shows its count against an open cap, and Unknown when no count is available', async () => {
+  const user = userEvent.setup()
+  renderModelsPage({
+    order: {
+      ...initialOrder,
+      items: [
+        {
+          ...firstKey,
+          concurrency_current: 3,
+          concurrency_limit: 0,
+          concurrency_limit_known: true,
+          concurrency_pool: 'unlimited',
+        },
+        {
+          ...secondKey,
+          concurrency_current: null,
+          concurrency_limit: 0,
+          concurrency_limit_known: true,
+          concurrency_pool: 'unlimited',
+        },
+      ],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const keys = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  const cards = within(keys).getAllByRole('listitem')
+  expect(within(cards[0]).getByText('3/∞')).toBeVisible()
+  expect(within(cards[1]).getByText('Unknown/∞')).toBeVisible()
+})
 test('model Key routing overrides preserve explicit zero, blank inheritance, cancel and stable entry identity', async () => {
   const user = userEvent.setup()
   const order: ModelKeyRouteOrder = {
@@ -2946,12 +3172,13 @@ test('model Key routing overrides preserve explicit zero, blank inheritance, can
         group: 'default',
         revision: 'alpha-default-v1-settings',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: -10 }],
       },
       expect.anything()
     )
   )
   await waitFor(() =>
-    expect(within(row).getByText('Effective priority: 0')).toBeVisible()
+    expect(within(row).getByText('Effective priority: -10')).toBeVisible()
   )
   expect(within(row).getByText('Effective weight: 0')).toBeVisible()
 
@@ -3165,6 +3392,8 @@ test('dragging a Key into a lower tier saves the order and the matching priority
   // Drop after the lower tier: the dragged Key must outrank nothing and lose.
   fireEvent.pointerMove(list, { pointerId: 1, clientX: 340, clientY: 150 })
   fireEvent.pointerUp(list, { pointerId: 1, clientX: 340, clientY: 150 })
+  // The tier the drop implies travels with the permutation in one save, so the
+  // server never sees an order without its priority or the reverse.
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith(
       '/api/channel/model_key_route/order',
@@ -3173,24 +3402,192 @@ test('dragging a Key into a lower tier saves the order and the matching priority
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: 0 }],
+      },
+      expect.anything()
+    )
+  )
+  expect(
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/settings'
+    )
+  ).toHaveLength(0)
+})
+
+test('dragging a Key between siblings of one tier keeps the tier and sends no priority change', async () => {
+  const user = userEvent.setup()
+  const siblingA: ModelKeyRouteItem = {
+    ...firstKey,
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling A',
+  }
+  const siblingB: ModelKeyRouteItem = {
+    ...firstKey,
+    entry_id: '9007199254740994',
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling B',
+  }
+  const siblingC: ModelKeyRouteItem = {
+    ...secondKey,
+    priority_override: 30,
+    effective_priority: 30,
+    key_name: 'Sibling C',
+  }
+  const { post } = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [siblingA, siblingB, siblingC],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  expect(routeListIDs(list)).toEqual([
+    siblingA.entry_id,
+    siblingB.entry_id,
+    siblingC.entry_id,
+  ])
+  // Pointer drag: drop Sibling A after Sibling B, inside the same 30 tier.
+  class KeyRoutePointerEvent extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: PointerEventInit) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 1
+    }
+  }
+  vi.stubGlobal('PointerEvent', KeyRoutePointerEvent)
+  for (const method of [
+    'setPointerCapture',
+    'releasePointerCapture',
+    'hasPointerCapture',
+  ]) {
+    Object.defineProperty(list, method, {
+      configurable: true,
+      value: () => false,
+    })
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      const index = [...list.querySelectorAll('[data-route-entry-id]')].indexOf(
+        this
+      )
+      return index < 0
+        ? new DOMRect(0, 0, 1000, 500)
+        : new DOMRect(index * 240, 100, 200, 100)
+    }
+  )
+  const handle = within(list).getByRole('button', {
+    name: 'Reorder Key Sibling A',
+  })
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 100,
+    clientY: 150,
+  })
+  fireEvent.pointerMove(list, { pointerId: 1, clientX: 420, clientY: 150 })
+  fireEvent.pointerUp(list, { pointerId: 1, clientX: 420, clientY: 150 })
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: [siblingB.entry_id, siblingA.entry_id, siblingC.entry_id],
+      },
+      expect.anything()
+    )
+  )
+  // Same tier means a pure permutation: no priority field rides along at all.
+  expect(
+    post.mock.calls
+      .filter(([url]) => url === '/api/channel/model_key_route/order')
+      .every(([, body]) => !('priority_changes' in (body as object)))
+  ).toBe(true)
+  expect(routeListIDs(list)).toEqual([
+    siblingB.entry_id,
+    siblingA.entry_id,
+    siblingC.entry_id,
+  ])
+  expect(within(list).getByText('Sibling A')).toBeVisible()
+  expect(
+    post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/settings'
+    )
+  ).toHaveLength(0)
+})
+
+test('a saved cross-tier drag survives a refetch with its order and tiers intact', async () => {
+  const user = userEvent.setup()
+  const high: ModelKeyRouteItem = {
+    ...firstKey,
+    priority_override: 20,
+    effective_priority: 20,
+    key_name: 'High',
+  }
+  const low: ModelKeyRouteItem = {
+    ...secondKey,
+    priority_override: 10,
+    effective_priority: 10,
+    key_name: 'Low',
+  }
+  const fixture = renderModelsPage({
+    order: {
+      ...initialOrder,
+      custom: true,
+      custom_scope: 'group',
+      items: [high, low],
+    },
+  })
+  await user.click(
+    await screen.findByRole('button', { name: 'Expand Keys for model-alpha' })
+  )
+  const list = await screen.findByRole('list', { name: 'Keys for model-alpha' })
+  expect(routeListIDs(list)).toEqual([high.entry_id, low.entry_id])
+  fireEvent.keyDown(
+    within(list).getByRole('button', { name: 'Reorder Key Low' }),
+    { key: 'ArrowLeft' }
+  )
+  await waitFor(() =>
+    expect(fixture.post).toHaveBeenCalledWith(
+      '/api/channel/model_key_route/order',
+      {
+        model: 'model-alpha',
+        group: 'default',
+        revision: 'alpha-default-v1',
+        entry_ids: [low.entry_id, high.entry_id],
+        // A fresh tier above the previous top, not a fraction.
+        priority_changes: [{ entry_id: low.entry_id, priority: 30 }],
       },
       expect.anything()
     )
   )
   await waitFor(() =>
-    expect(post).toHaveBeenCalledWith(
-      '/api/channel/model_key_route/settings',
-      {
-        model: 'model-alpha',
-        group: 'default',
-        revision: 'alpha-default-v2',
-        entry_id: '9007199254740993',
-        priority: 0,
-        weight: null,
-      },
-      expect.anything()
-    )
+    expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
   )
+  // Read the saved route back the way a reload does, then show every Key so
+  // the stored tier each one ended in stays visible.
+  await act(async () => {
+    await fixture.client.invalidateQueries({
+      queryKey: modelKeyRouteQueryKeys.all,
+    })
+  })
+  await waitFor(() => expect(fixture.client.isFetching()).toBe(0))
+  expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
+  await user.click(screen.getByRole('switch', { name: 'Show disabled Keys' }))
+  expect(routeListIDs(list)).toEqual([low.entry_id, high.entry_id])
+  // Exactly one write carried both halves of the drop.
+  expect(
+    fixture.post.mock.calls.filter(
+      ([url]) => url === '/api/channel/model_key_route/order'
+    )
+  ).toHaveLength(1)
 })
 
 test('a channel edit refreshes the expanded routing cards without a reload', async () => {
@@ -3715,6 +4112,7 @@ test('All Groups saves and resets strictly serial Key routing without dropping g
         group: '',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )
@@ -4157,6 +4555,7 @@ test('saved channel tiers refresh inherited Keys and the revision used for the n
         group: 'default',
         revision: 'keys-after-priority',
         entry_ids: ['9007199254740993', '9007199254740995'],
+        priority_changes: [{ entry_id: '9007199254740993', priority: 10 }],
       },
       expect.anything()
     )
@@ -6115,6 +6514,7 @@ test('header polling updates occupancy without replacing a pending full route sa
         group: 'default',
         revision: 'alpha-default-v1',
         entry_ids: ['9007199254740995', '9007199254740993'],
+        priority_changes: [{ entry_id: '9007199254740995', priority: 10 }],
       },
       expect.anything()
     )
@@ -6149,4 +6549,142 @@ test('header polling updates occupancy without replacing a pending full route sa
   expect(
     within(within(keys).getAllByRole('listitem')[0]).getByText('Backup')
   ).toBeVisible()
+})
+
+test('a failed capacity read shows the Failed to load model concurrency banner and Retry reloads the header', async () => {
+  const user = userEvent.setup()
+  const fixture = renderModelsPage({
+    models: [catalog[0]],
+    failCapacity: true,
+  })
+  const title = await screen.findByText('Failed to load model concurrency')
+  const banner = title.closest('[data-slot="empty"]') as HTMLElement
+  expect(title).toBeVisible()
+  expect(banner).toBeVisible()
+  expect(within(banner).getByText('Capacity refresh failed')).toBeVisible()
+  const summary = screen.getByRole('group', {
+    name: 'Model concurrency for model-alpha',
+  })
+  expect(within(summary).getByText('Unavailable')).toBeVisible()
+  expect(within(summary).queryByText('3/3')).not.toBeInTheDocument()
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(1)
+  fixture.allowCapacity()
+  await user.click(within(banner).getByRole('button', { name: 'Retry' }))
+  expect(await within(summary).findByText('3/3')).toBeVisible()
+  await waitFor(() =>
+    expect(
+      screen.queryByText('Failed to load model concurrency')
+    ).not.toBeInTheDocument()
+  )
+  expect(fixture.capacityRead).toHaveBeenCalledTimes(2)
+  expect(fixture.post).not.toHaveBeenCalled()
+})
+
+test.each([
+  {
+    errorClass: 'graph_too_large',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'count_out_of_range',
+    state: 'partial',
+    label: 'Unavailable/3',
+  },
+  {
+    errorClass: 'scope_unavailable',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'coordinator_missing',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+  {
+    errorClass: 'config_changed',
+    state: 'unavailable',
+    label: 'Unavailable/Unavailable',
+  },
+] as const)(
+  'model concurrency treats $errorClass ($state) as an unavailable sample instead of a fabricated zero',
+  async ({ errorClass, state, label }) => {
+    const unknownBound = errorClass !== 'count_out_of_range'
+    const data = modelConcurrencyBatch([
+      modelConcurrencyFixture('model-alpha', 'default', {
+        current: null,
+        state,
+        error_class: errorClass,
+        configured_limit: unknownBound
+          ? { kind: 'unavailable' }
+          : { kind: 'finite', value: 3 },
+        configured_remaining: { kind: 'unavailable' },
+        effective_limit: unknownBound
+          ? { kind: 'unavailable' }
+          : { kind: 'finite', value: 3 },
+        effective_remaining: { kind: 'unavailable' },
+      }),
+    ])
+    data.resources = data.resources.map((resource) => ({
+      ...resource,
+      current: null,
+      state,
+      error_class: errorClass,
+      configured_limit: unknownBound
+        ? { kind: 'unavailable' }
+        : { kind: 'finite', value: 3 },
+    }))
+    const fixture = renderModelsPage({
+      models: [catalog[0]],
+      capacityData: data,
+    })
+    const summary = await screen.findByRole('group', {
+      name: 'Model concurrency for model-alpha',
+    })
+    expect(await within(summary).findByText(label)).toBeVisible()
+    expect(within(summary).queryByText('0/3')).not.toBeInTheDocument()
+    expect(
+      within(summary).queryByText('Refresh failed')
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Failed to load model concurrency')
+    ).not.toBeInTheDocument()
+    expect(fixture.post).not.toHaveBeenCalled()
+  }
+)
+
+test('capacity tooltip shows the server sample time and membership arrows', async () => {
+  const user = userEvent.setup()
+  const data = modelConcurrencyBatch([modelConcurrencyFixture('model-alpha')])
+  data.sample_time = new Date(2024, 0, 1, 12).getTime()
+  data.memberships.push({
+    id: 'pool-only-edge',
+    channel_pool_id: 'channel:1:pool:0',
+    account_resource_id: null,
+  })
+  data.items[0].membership_ids.push('pool-only-edge')
+  renderModelsPage({ models: [catalog[0]], capacityData: data })
+  const reading = await screen.findByLabelText('Concurrency: 3/3')
+  act(() =>
+    screen.getByRole('button', { name: 'Expand Keys for model-alpha' }).focus()
+  )
+  await user.tab()
+  expect(reading).toHaveFocus()
+  const tooltip = (
+    await screen.findByText(
+      'Shared serving-pool occupancy, including other models'
+    )
+  ).closest('[data-slot="tooltip-content"]') as HTMLElement
+  expect(tooltip).toBeVisible()
+  expect(tooltip).toHaveTextContent('Last updated: 2024-01-01 12:00:00')
+  // A membership without an Account renders the pool alone, one with an
+  // Account renders the arrow. Both are server facts, not a local join.
+  const membershipLines = Array.from(
+    tooltip.querySelectorAll('p'),
+    (node) => node.textContent?.trim() ?? ''
+  ).filter((line) => line === 'channel:1:pool:0' || line.includes(' \u2192 '))
+  expect(membershipLines).toEqual([
+    'channel:1:pool:0 \u2192 account:42',
+    'channel:1:pool:0',
+  ])
 })

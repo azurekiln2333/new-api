@@ -498,7 +498,23 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		}
 	}
 	if call := common.SiteReviewFrom(c); call != nil {
-		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": "failed"})
+		// Never retain the provider body, raw error or selected text.
+		outcome := call.Failure()
+		_, upstream := err.GetUpstreamStatusCode()
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || IsUpstreamFirstByteTimeout(err) || err.GetErrorCode() == types.ErrorCodeUpstreamFirstByteTimeout:
+			outcome = "timeout"
+		case outcome != "":
+		case upstream:
+			outcome = "upstream_http"
+		case err.GetErrorCode() == types.ErrorCodeDoRequestFailed:
+			outcome = "dispatch_failed"
+		case err.GetErrorCode() == types.ErrorCodeBadResponseBody || err.GetErrorCode() == types.ErrorCodeReadResponseBodyFailed:
+			outcome = "invalid_response"
+		default:
+			outcome = "failed"
+		}
+		other.SetAdmin("review_call", map[string]string{"review_model": call.Model, "source_request_id": call.SourceRequestID, "outcome": outcome})
 	}
 	// Keep the bounded retry evidence without archiving arbitrary provider
 	// codes. The internal policy still holds the original decision inputs.

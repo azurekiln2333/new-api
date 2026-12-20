@@ -500,6 +500,57 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
 			})
 
+			t.Run("drag saves order and priorities together", func(t *testing.T) {
+				const name = "drag-priority-model"
+				a := newModelKeyRouteTestChannel(t, "drag-a", name, "default", 10, 1, 3)
+				hidden := newModelKeyRouteTestChannel(t, "drag-hidden", name, "default", 10, 7, 1)
+				common.MemoryCacheEnabled = true
+				defer func() { common.MemoryCacheEnabled = false }()
+				require.NoError(t, ReloadChannelCache(t.Context()))
+				initial, err := GetModelKeyRouteOrder(name, "default")
+				require.NoError(t, err)
+				first, second, third := a.KeyEntryIDs[0], a.KeyEntryIDs[1], a.KeyEntryIDs[2]
+				weight := uint(3)
+				seeded, err := SaveModelKeyRouteSettings(name, "default", initial.Revision, second, nil, &weight)
+				require.NoError(t, err)
+				require.Len(t, seeded.Items, 4)
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+				visible, err := GetModelKeyRouteOrder(name, "default")
+				require.NoError(t, err)
+				order := []int64{third, second, first}
+				priorities := map[int64]int64{third: 10, second: 0}
+				moved, err := SaveModelKeyRouteOrderWithPriorities(name, "default", visible.Revision, order, priorities)
+				require.NoError(t, err)
+				require.Equal(t, order, modelKeyRouteTestEntryIDs(moved))
+				assert.Equal(t, int64(10), moved.Items[0].EffectivePriority)
+				assert.Equal(t, common.GetPointer(int64(0)), moved.Items[1].PriorityOverride)
+				assert.Equal(t, &weight, moved.Items[1].WeightOverride)
+				assert.Nil(t, moved.Items[2].PriorityOverride)
+				saved, err := GetModelKeyRouteOrder(name, "default")
+				require.NoError(t, err)
+				assert.Equal(t, moved, saved)
+				refs := ModelKeyRouteFor("default", name)
+				require.Len(t, refs, 4)
+				assert.Equal(t, hidden.KeyEntryIDs[0], refs[0].EntryID)
+				assert.Equal(t, third, refs[1].EntryID)
+				assert.Equal(t, common.GetPointer(int64(10)), refs[1].Priority)
+				assert.Equal(t, &weight, refs[2].Weight)
+				legacy, err := SaveModelKeyRouteOrder(name, "default", moved.Revision, []int64{third, first, second})
+				require.NoError(t, err)
+				require.Equal(t, []int64{third, first, second}, modelKeyRouteTestEntryIDs(legacy))
+				assert.Equal(t, &weight, legacy.Items[2].WeightOverride)
+				assert.Equal(t, int64(10), legacy.Items[0].EffectivePriority)
+				for _, invalid := range []map[int64]int64{{hidden.KeyEntryIDs[0]: 50}, {999999: 50}, {first: MaxKeyRoutingPriority + 1}, {second: -MaxKeyRoutingPriority - 1}} {
+					_, err := SaveModelKeyRouteOrderWithPriorities(name, "default", legacy.Revision, order, invalid)
+					assert.ErrorIs(t, err, ErrModelKeyRouteInvalid)
+				}
+				_, err = SaveModelKeyRouteOrderWithPriorities(name, "default", moved.Revision, order, priorities)
+				assert.ErrorIs(t, err, ErrModelKeyRouteConflict)
+				after, err := GetModelKeyRouteOrder(name, "default")
+				require.NoError(t, err)
+				assert.Equal(t, legacy, after)
+			})
+
 			t.Run("new Keys retain replacement mapping in console and routing", func(t *testing.T) {
 				savedChannel := newModelKeyRouteTestChannel(t, "mapping-saved", "mapping-route-model", "default", 100, 1, 1)
 				initial, err := GetModelKeyRouteOrder("mapping-route-model", "default")
@@ -544,6 +595,103 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				var count int64
 				require.NoError(t, db.Model(&ModelKeyRoute{}).Where("model = ?", "mapping-route-model").Count(&count).Error)
 				assert.Equal(t, int64(1), count, "New Keys remain unstored")
+			})
+
+			t.Run("global application shares policy without granting access", func(t *testing.T) {
+				const name = "global-route"
+				a := newModelKeyRouteTestChannel(t, "global-shared", name+",global-control", "wide,narrow", 100, 1, 2)
+				b := newModelKeyRouteTestChannel(t, "global-extra", name, "wide", 50, 1, 1)
+				first, second, extra := a.KeyEntryIDs[0], a.KeyEntryIDs[1], b.KeyEntryIDs[0]
+				read := func(group string) ModelKeyRouteOrder {
+					t.Helper()
+					order, err := GetModelKeyRouteOrder(name, group)
+					require.NoError(t, err)
+					return order
+				}
+				preview := func(group string) ModelKeyRouteOrder {
+					t.Helper()
+					order, err := PreviewGlobalModelKeyRoute(name, group)
+					require.NoError(t, err)
+					require.NotEmpty(t, order.GlobalRevision)
+					assert.Equal(t, read(group).Revision, order.Revision)
+					return order
+				}
+				control, err := GetModelKeyRouteOrder("global-control", "wide")
+				require.NoError(t, err)
+				control, err = SaveModelKeyRouteOrder("global-control", "wide", control.Revision, []int64{second, first})
+				require.NoError(t, err)
+				shared, err := SaveModelKeyRouteOrder(name, "", read("").Revision, []int64{first, extra, second})
+				require.NoError(t, err)
+				shared, err = SaveModelKeyRouteSettings(name, "", shared.Revision, extra, nil, common.GetPointer(uint(7)))
+				require.NoError(t, err)
+				narrow, err := SaveModelKeyRouteSettings(name, "narrow", read("narrow").Revision, second, common.GetPointer(int64(0)), common.GetPointer(uint(0)))
+				require.NoError(t, err)
+				assert.Equal(t, shared, read(""), "a local edit after inheritance must not overwrite shared rows")
+				_, err = SaveModelKeyRouteOrder(name, "narrow", narrow.Revision, []int64{second, first})
+				require.NoError(t, err)
+				stale := preview("narrow")
+				wide, err := SaveModelKeyRouteSettings(name, "wide", read("wide").Revision, first, common.GetPointer(int64(20)), nil)
+				require.NoError(t, err)
+				_, err = ApplyGlobalModelKeyRoute(name, "narrow", stale.Revision, stale.GlobalRevision)
+				require.ErrorIs(t, err, ErrModelKeyRouteConflict)
+				assert.Equal(t, wide, read("wide"))
+				assert.Equal(t, shared, read(""))
+				fresh := preview("narrow")
+				result, err := ApplyGlobalModelKeyRoute(name, "narrow", fresh.Revision, fresh.GlobalRevision)
+				require.NoError(t, err)
+				assert.Equal(t, read("narrow"), result)
+				assert.Equal(t, "all", result.CustomScope)
+				require.Equal(t, []int64{second, first}, modelKeyRouteTestEntryIDs(result))
+				assert.Equal(t, common.GetPointer(uint(0)), result.Items[0].WeightOverride)
+				assert.Equal(t, common.GetPointer(int64(0)), result.Items[0].PriorityOverride)
+				wide = read("wide")
+				require.Equal(t, []int64{second, extra, first}, modelKeyRouteTestEntryIDs(wide))
+				assert.Equal(t, uint(7), wide.Items[1].EffectiveWeight)
+				assert.Equal(t, "all", wide.CustomScope)
+				defer func() { common.MemoryCacheEnabled = false }()
+				for _, memory := range []bool{true, false} {
+					common.MemoryCacheEnabled = memory
+					assert.Equal(t, ModelKeyRouteFor("wide", name), ModelKeyRouteFor("narrow", name))
+					require.Len(t, ModelKeyRouteFor("wide", name), 3)
+				}
+				_, err = SaveModelKeyRouteSettings(name, "wide", wide.Revision, first, common.GetPointer(int64(12)), nil)
+				require.NoError(t, err)
+				all := preview("")
+				_, err = ApplyGlobalModelKeyRoute(name, "", all.Revision, all.GlobalRevision)
+				require.NoError(t, err)
+				updated, err := SaveModelKeyRouteSettings(name, "", read("").Revision, first, common.GetPointer(int64(10)), nil)
+				require.NoError(t, err)
+				assert.Equal(t, updated.Items, read("wide").Items)
+				assert.Equal(t, int64(10), read("narrow").Items[0].EffectivePriority)
+				after, err := GetModelKeyRouteOrder("global-control", "wide")
+				require.NoError(t, err)
+				assert.Equal(t, control, after)
+			})
+
+			t.Run("global application distinguishes stale overrides from hidden slots", func(t *testing.T) {
+				const name = "global-hidden-model"
+				live := newModelKeyRouteTestChannel(t, "global-live", name, "wide,narrow", 50, 1, 2)
+				old := newModelKeyRouteTestChannel(t, "global-old", "different-model", "wide", 40, 1, 1)
+				hidden := newModelKeyRouteTestChannel(t, "global-hidden", name, "narrow", 30, 1, 1)
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+				rows := []ModelKeyRoute{
+					{ScopeKey: modelChannelPriorityScopeKey(name, "wide"), Model: name, GroupName: "wide", ChannelId: old.Id, KeyEntryId: old.KeyEntryIDs[0]},
+					{ScopeKey: modelChannelPriorityScopeKey(name, "narrow"), Model: name, GroupName: "narrow", ChannelId: hidden.Id, KeyEntryId: hidden.KeyEntryIDs[0], Position: 1, Weight: common.GetPointer(uint(0))},
+				}
+				require.NoError(t, db.Create(&rows).Error)
+				preview, err := PreviewGlobalModelKeyRoute(name, "")
+				require.NoError(t, err)
+				_, err = ApplyGlobalModelKeyRoute(name, "", preview.Revision, preview.GlobalRevision)
+				require.NoError(t, err)
+				wide, err := GetModelKeyRouteOrder(name, "wide")
+				require.NoError(t, err)
+				assert.Equal(t, "all", wide.CustomScope)
+				var kept ModelKeyRoute
+				require.NoError(t, db.Where("scope_key = ? AND key_entry_id = ?", rows[1].ScopeKey, rows[1].KeyEntryId).First(&kept).Error)
+				assert.Equal(t, rows[1], kept)
+				refs := ModelKeyRouteFor("narrow", name)
+				require.Len(t, refs, 3)
+				assert.Equal(t, []int64{live.KeyEntryIDs[0], hidden.KeyEntryIDs[0], live.KeyEntryIDs[1]}, []int64{refs[0].EntryID, refs[1].EntryID, refs[2].EntryID})
 			})
 
 			t.Run("group scope wins and reset restores all groups in both routing modes", func(t *testing.T) {

@@ -273,12 +273,71 @@ func sanitizePublicRequestPluginFindings(raw json.RawMessage) (json.RawMessage, 
 	return common.Marshal(entries)
 }
 
+// legacyRejectReasonKey is the historical top-level reject reason. Only a row
+// that mentions it can need the legacy normalization, so every other row skips
+// it.
+const legacyRejectReasonKey = `"reject_reason"`
+
+// containsLegacySensitiveLogOtherKey reports whether a stored payload mentions
+// one of the historical private top-level keys. A regular user's projection
+// strips them, so a row carrying one is still parsed and cleaned; every other
+// row keeps its stored text untouched.
+func containsLegacySensitiveLogOtherKey(value string) bool {
+	for _, key := range legacySensitiveLogOtherKeys {
+		if strings.Contains(value, `"`+key+`"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// isPlainJSONObject reports whether a stored payload is plausibly a complete
+// JSON object that needs no projection: it must open with { and close with }
+// after trimming, and it must not contain a \u escape, because a JSON key
+// spelled with \u0061dmin_info would otherwise slip past the plain-text
+// membership checks. Anything else (a malformed row, a non-object, an escaped
+// key) takes the slow path and gets the historical unmatched answer.
+func isPlainJSONObject(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return false
+	}
+	return !strings.Contains(value, `\u`)
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
+//
+// A row is parsed only when the projection could actually change it: an empty
+// payload, a regular user's payload without a privileged scope and without
+// the historical private keys, and any row that already lost what the
+// projection would remove are returned as stored. A list page therefore does
+// not decode and re-encode every row's metadata.
 func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 	if value == "" {
 		return ""
+	}
+
+	switch visibility {
+	case logOtherVisibilityUser:
+		if !strings.Contains(value, logOtherAdminInfoKey) &&
+			!strings.Contains(value, logOtherRootInfoKey) &&
+			!strings.Contains(value, logOtherAuditInfoKey) &&
+			!strings.Contains(value, "request_plugins") &&
+			!containsLegacySensitiveLogOtherKey(value) &&
+			isPlainJSONObject(value) {
+			return value
+		}
+	default:
+		if isPlainJSONObject(value) && !strings.Contains(value, legacyRejectReasonKey) {
+			if visibility == logOtherVisibilityAdmin && !strings.Contains(value, logOtherRootInfoKey) {
+				return value
+			}
+			if visibility == logOtherVisibilityRoot {
+				return value
+			}
+		}
 	}
 
 	var values map[string]json.RawMessage

@@ -627,7 +627,7 @@ test('non-root does not fetch inventory and demotion discards a credential draft
   expect(document.body).not.toHaveTextContent('synthetic-unsaved-secret')
 })
 
-test('Clash inventory remains available without mihomo', async () => {
+test('subscription inventory remains available without a proxy engine', async () => {
   const user = setup()
   await screen.findByText('Synthetic proxy')
   await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
@@ -637,7 +637,26 @@ test('Clash inventory remains available without mihomo', async () => {
     })
   )
   await screen.findByText('SS synthetic')
-  expect(screen.getByText('mihomo is not enabled')).toBeVisible()
+  expect(screen.queryByText('mihomo is not enabled')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Proxy engine settings' })
+  ).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Proxy engine settings' })
+  )
+  const settings = await screen.findByRole('dialog', {
+    name: 'Proxy engine settings',
+  })
+  expect(within(settings).getByLabelText('Listener host')).toHaveValue(
+    '127.0.0.1'
+  )
+  expect(settings).not.toHaveTextContent(/mihomo|clash/i)
+  await user.click(within(settings).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Proxy engine settings' })
+    ).not.toBeInTheDocument()
+  )
   expect(
     screen.getByRole('button', { name: 'Enable SS synthetic' })
   ).toBeDisabled()
@@ -835,4 +854,158 @@ test('enabled mihomo node can be disabled after controller settings are empty', 
     { enabled: false },
     expect.objectContaining({ singleUseAuthorization: true })
   )
+})
+
+test('node enable failure uses the neutral engine-disabled message instead of a global toast', async () => {
+  const user = setup()
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  if (!originalGet) {
+    throw new Error('Proxy API fixture is not initialized')
+  }
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/nodes')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 11,
+                name: 'SS synthetic',
+                type: 'ss',
+                server: 'node.invalid',
+                port: 443,
+                supported: true,
+                enabled: false,
+                sync_status: 'disabled',
+                listener_port: null,
+              },
+            ],
+            total: 1,
+          },
+        },
+      }
+    }
+    if (String(url).includes('/api/proxy/mihomo')) {
+      return {
+        data: {
+          success: true,
+          data: { ...mihomoSettings, controller_url: 'http://127.0.0.1:9090' },
+        },
+      }
+    }
+    return originalGet(url, options)
+  })
+  const originalPost = vi.mocked(api.post).getMockImplementation()
+  vi.spyOn(api, 'post').mockImplementation(async (url, data, options) => {
+    if (String(url) === '/api/proxy/nodes/11/enable') {
+      throw {
+        isAxiosError: true,
+        response: {
+          status: 409,
+          data: {
+            success: false,
+            message: 'mihomo is not enabled',
+            message_key: 'mihomo is not enabled',
+          },
+        },
+      }
+    }
+    if (originalPost) return originalPost(url, data, options)
+    throw new Error(`Unexpected POST ${String(url)}`)
+  })
+  await screen.findByText('Synthetic proxy')
+  await user.click(screen.getByRole('tab', { name: 'Subscriptions' }))
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'View nodes Synthetic subscription',
+    })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Enable SS synthetic' })
+  )
+  await verifyProxyAction(user)
+  const error = await screen.findByRole('alert')
+  expect(error).toHaveTextContent('Proxy engine is not enabled')
+  expect(error).not.toHaveTextContent(/mihomo/i)
+})
+
+test('a managed engine listener is listed, detailed and tested without exposing the engine default name or host', async () => {
+  const originalGet = vi.mocked(api.get).getMockImplementation()
+  if (!originalGet) {
+    throw new Error('Proxy API fixture is not initialized')
+  }
+  const managed = {
+    ...proxy,
+    id: 8,
+    name: 'mihomo-node-11',
+    host: 'mihomo',
+    port: 17890,
+    node_id: 11,
+    username_configured: false,
+    password_configured: false,
+    credentials_masked: { username: '', password: '' },
+  }
+  vi.mocked(api.get).mockImplementation(async (url, options) => {
+    const path = String(url)
+    if (path.includes('/subscriptions')) {
+      return originalGet(url, options)
+    }
+    if (path.includes('/api/proxy/mihomo') || path.includes('/nodes')) {
+      return originalGet(url, options)
+    }
+    if (path === '/api/proxy/' || path.startsWith('/api/proxy/?')) {
+      return {
+        data: {
+          success: true,
+          data: { items: [proxy, managed], total: 2, page: 1, page_size: 100 },
+        },
+      }
+    }
+    return originalGet(url, options)
+  })
+  const user = setup()
+  await screen.findByText('Engine listener #11')
+  expect(document.body).not.toHaveTextContent(/mihomo-node-11/)
+  expect(
+    screen.getByRole('button', { name: 'Details Engine listener #11' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Test Engine listener #11' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Check quality Engine listener #11' })
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Delete Engine listener #11' })
+  ).toBeDisabled()
+  expect(
+    screen.getByRole('checkbox', { name: 'Select proxy Engine listener #11' })
+  ).toBeVisible()
+  expect(document.body).toHaveTextContent('127.0.0.1:17890')
+  await user.click(
+    screen.getByRole('button', { name: 'Details Engine listener #11' })
+  )
+  const details = await screen.findByRole('dialog', { name: 'Proxy details' })
+  expect(details).toHaveTextContent('Engine listener #11')
+  expect(details).toHaveTextContent('127.0.0.1:17890')
+  expect(details).not.toHaveTextContent(/mihomo/i)
+  await user.click(
+    within(details).getByRole('button', { name: 'Copy proxy address' })
+  )
+  await user.keyboard('{Escape}')
+  await user.click(
+    screen.getByRole('button', { name: 'Test Engine listener #11' })
+  )
+  const check = await screen.findByRole('dialog')
+  await waitFor(() =>
+    expect(within(check).getByText(/Engine listener #11/)).toBeVisible()
+  )
+  expect(check).not.toHaveTextContent(/mihomo/i)
+  await user.click(within(check).getByRole('button', { name: 'Run check' }))
+  await verifyProxyAction(user)
+  await waitFor(() =>
+    expect(within(check).getByText(/127\.0\.0\.1:17890/)).toBeVisible()
+  )
+  expect(check).not.toHaveTextContent(/mihomo/i)
 })

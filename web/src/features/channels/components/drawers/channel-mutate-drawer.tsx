@@ -213,6 +213,12 @@ import {
 import { invalidateChannelRoutingQueries } from '../../lib/channel-route-invalidation'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
+  type EgressNodeMode,
+  egressPolicyIssue,
+  egressPolicyIssueText,
+  parseChannelSettingPolicy,
+} from '../../lib/egress-node-policy'
+import {
   buildHeaderOverrideJson,
   CLIENT_HEADER_TEMPLATES,
   getClientHeaderTemplate,
@@ -250,6 +256,7 @@ import {
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
+import { EgressNodePolicyFields } from '../egress-node-policy-fields'
 import { ModelListEditor } from '../model-list-editor'
 import {
   ModelMappingBatchDialog,
@@ -2154,6 +2161,26 @@ export function ChannelMutateDrawer({
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
       if (modelListInvalidRef.current) return
+      // An egress policy that cannot be serialized is blocked before any
+      // request is sent; it is never coerced into direct. An untouched legacy
+      // record is checked against its raw stored policy so null modes or
+      // mixed-type refs are rejected instead of silently becoming direct.
+      let egressIssue: ReturnType<typeof egressPolicyIssue> = null
+      if (data.egress_policy_touched === true) {
+        egressIssue = egressPolicyIssue({
+          mode: data.egress_node_mode as EgressNodeMode,
+          refs: data.egress_node_refs ?? [],
+        })
+      } else if (data.egress_policy_raw) {
+        egressIssue = parseChannelSettingPolicy(data.egress_policy_raw).issue
+      }
+      if (egressIssue) {
+        const message = egressPolicyIssueText(egressIssue, t)
+        form.setError('egress_node_refs', { type: 'manual', message })
+        setConfigurationSection('other')
+        toast.error(message)
+        return
+      }
       if (isEditing && !isChannelDetailReady) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       // Validate key is required when creating
@@ -6053,6 +6080,33 @@ export function ChannelMutateDrawer({
                 {taskPollingFields}
                 <ChannelRequestLimits disabled={sensitiveLocked} />
                 {proxyFields}
+                <FormField
+                  control={form.control}
+                  name='egress_node_mode'
+                  render={({ field }) => (
+                    <EgressNodePolicyFields
+                      idPrefix={`channel-${currentRow?.id ?? 'new'}`}
+                      modeValue={field.value}
+                      refsValue={form.getValues('egress_node_refs') ?? []}
+                      touchedValue={
+                        form.getValues('egress_policy_touched') === true
+                      }
+                      storedSetting={form.getValues('egress_policy_raw')}
+                      disabled={sensitiveLocked}
+                      onModeChange={(mode) => field.onChange(mode)}
+                      onRefsChange={(refs) =>
+                        form.setValue('egress_node_refs', refs, {
+                          shouldDirty: true,
+                        })
+                      }
+                      onTouched={() =>
+                        form.setValue('egress_policy_touched', true, {
+                          shouldDirty: true,
+                        })
+                      }
+                    />
+                  )}
+                />
                 {httpProtocolFields}
                 {httpShardsFields}
                 {tlsInsecureSkipVerifyFields}

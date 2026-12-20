@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { handleServerError } from '@/lib/handle-server-error'
+import { markServerErrorHandled } from '@/lib/handle-server-error'
 
 import { importClash } from '../api'
 import { useProxySession } from '../hooks/use-proxy-session'
@@ -36,7 +36,7 @@ export function ClashImportDialog(props: {
     },
     []
   )
-  const title = t('Import Clash subscription')
+  const title = t('Import node subscription')
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -64,15 +64,15 @@ export function ClashImportDialog(props: {
           authorized.request.signal
         )
         if (!session.isCurrent()) return
-        toast.success(t('Clash subscription imported'))
+        toast.success(t('Node subscription imported'))
         props.onImported()
       } finally {
         authorized.request.finish()
       }
     } catch (failure) {
       if (!session.isCurrent()) return
-      setError(t('Failed to import Clash subscription'))
-      handleServerError(failure, t('Failed to import Clash subscription'))
+      markServerErrorHandled(failure)
+      setError(t('Failed to import node subscription'))
     } finally {
       if (session.isCurrent()) setSubmitting(false)
     }
@@ -86,7 +86,7 @@ export function ClashImportDialog(props: {
       }}
       title={title}
       description={t(
-        'Import Clash nodes and groups. Node credentials remain encrypted and are never shown here.'
+        'Import nodes and groups. Node credentials remain encrypted and are never shown here.'
       )}
       contentClassName='sm:max-w-xl'
     >
@@ -112,7 +112,7 @@ export function ClashImportDialog(props: {
             </TabsList>
             <TabsContent value='file' className='space-y-3 pt-3'>
               <div className='space-y-2'>
-                <Label htmlFor='clash-file'>{t('Clash file')}</Label>
+                <Label htmlFor='clash-file'>{t('Subscription file')}</Label>
                 <Input
                   id='clash-file'
                   type='file'
@@ -149,10 +149,12 @@ export function ClashImportDialog(props: {
               </div>
               <p className='text-muted-foreground text-xs'>
                 {fileName ||
-                  t('Select a Clash YAML file or paste its contents.')}
+                  t('Select a YAML subscription file or paste its contents.')}
               </p>
               <div className='space-y-2'>
-                <Label htmlFor='clash-yaml'>{t('Paste Clash YAML')}</Label>
+                <Label htmlFor='clash-yaml'>
+                  {t('Paste subscription YAML')}
+                </Label>
                 <Textarea
                   id='clash-yaml'
                   value={fileName ? '' : yaml}
