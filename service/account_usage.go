@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -36,34 +37,142 @@ type AccountCodexRateLimit struct {
 }
 
 type AccountUsageSnapshot struct {
-	QuotaBuckets []AccountQuotaBucket   `json:"quota_buckets,omitempty"`
-	FiveHour     *AccountUsageWindow    `json:"five_hour,omitempty"`
-	SevenDay     *AccountUsageWindow    `json:"seven_day,omitempty"`
-	SevenDayOpus *AccountUsageWindow    `json:"seven_day_opus,omitempty"`
-	RateLimit    *AccountCodexRateLimit `json:"rate_limit,omitempty"`
-	ErrorClass   string                 `json:"error_class,omitempty"`
-	Message      string                 `json:"message,omitempty"`
-	FetchedAt    int64                  `json:"fetched_at"`
+	QuotaBuckets []model.AccountQuotaBucket `json:"quota_buckets,omitempty"`
+	FiveHour     *AccountUsageWindow        `json:"five_hour,omitempty"`
+	SevenDay     *AccountUsageWindow        `json:"seven_day,omitempty"`
+	SevenDayOpus *AccountUsageWindow        `json:"seven_day_opus,omitempty"`
+	RateLimit    *AccountCodexRateLimit     `json:"rate_limit,omitempty"`
+	ErrorClass   string                     `json:"error_class,omitempty"`
+	Message      string                     `json:"message,omitempty"`
+	FetchedAt    int64                      `json:"fetched_at"`
 }
 
-// AccountQuotaBucket is display-only native quota, never gateway billing. A
-// missing quantity is unknown; pointer zero is a measured zero. Units never mix.
-type AccountQuotaBucket struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"`
-	Label       string   `json:"label"`
-	Unit        string   `json:"unit"`
-	State       string   `json:"state"`
-	Total       *float64 `json:"total,omitempty"`
-	Used        *float64 `json:"used,omitempty"`
-	Remaining   *float64 `json:"remaining,omitempty"`
-	Frozen      *float64 `json:"frozen,omitempty"`
-	Utilization *float64 `json:"utilization,omitempty"`
-	ResetAt     *int64   `json:"reset_at,omitempty"`
-	ExpiresAt   *int64   `json:"expires_at,omitempty"`
+// QuotaSample adapts the existing provider presentation into scheduler facts.
+// Legacy Claude/Codex output stays byte-compatible; the scheduler does not add
+// duplicate rolling buckets to the UI response. Native generic buckets retain
+// the quantities actually collected by their provider adapter.
+func (snapshot *AccountUsageSnapshot) QuotaSample(account *model.Account) model.AccountQuotaSample {
+	if snapshot == nil {
+		return model.AccountQuotaSample{}
+	}
+	sample := model.AccountQuotaSample{
+		FetchedAt: snapshot.FetchedAt, PolicyFingerprint: model.AccountQuotaPolicyFingerprint(account),
+		ErrorClass: snapshot.ErrorClass, Buckets: slices.Clone(snapshot.QuotaBuckets),
+	}
+	if snapshot.ErrorClass != "" {
+		return sample
+	}
+	for _, item := range []struct {
+		id     string
+		window *AccountUsageWindow
+	}{{"five-hour", snapshot.FiveHour}, {"seven-day", snapshot.SevenDay}, {"seven-day-opus", snapshot.SevenDayOpus}} {
+		if item.window == nil || item.window.Utilization == nil {
+			continue
+		}
+		bucket := model.AccountQuotaBucket{ID: item.id, Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: item.window.Utilization}
+		if reset, err := time.Parse(time.RFC3339, item.window.ResetsAt); err == nil {
+			bucket.ResetAt = reset.Unix()
+		}
+		sample.Buckets = append(sample.Buckets, bucket)
+	}
+	if snapshot.RateLimit != nil {
+		for _, item := range []struct {
+			id     string
+			window *AccountCodexWindow
+		}{{"primary", snapshot.RateLimit.PrimaryWindow}, {"secondary", snapshot.RateLimit.SecondaryWindow}} {
+			if item.window == nil || item.window.UsedPercent == nil {
+				continue
+			}
+			sample.Buckets = append(sample.Buckets, model.AccountQuotaBucket{
+				ID: item.id, Kind: "rolling_percent", Unit: "percent", State: "known", Utilization: item.window.UsedPercent, ResetAt: item.window.ResetAt,
+			})
+		}
+	}
+	return sample
 }
 
 var ErrAccountUsageResponse = errors.New("Invalid account usage response")
+
+const (
+	accountQuotaRefreshTaskType  = "account_quota_refresh"
+	accountQuotaRefreshBatchSize = 20
+)
+
+type accountQuotaRefreshPayload struct {
+	AfterID int `json:"after_id,omitempty"`
+}
+
+type accountQuotaRefreshResult struct {
+	AfterID   int `json:"after_id"`
+	Refreshed int `json:"refreshed"`
+	Failed    int `json:"failed"`
+}
+
+type accountQuotaRefreshHandler struct {
+	fetcher AccountUsageFetcher
+}
+
+func (accountQuotaRefreshHandler) Type() string            { return accountQuotaRefreshTaskType }
+func (accountQuotaRefreshHandler) Enabled() bool           { return true }
+func (accountQuotaRefreshHandler) Interval() time.Duration { return time.Minute }
+
+func (accountQuotaRefreshHandler) NewPayload() any {
+	payload := accountQuotaRefreshPayload{}
+	latest, err := model.GetLatestSystemTask(accountQuotaRefreshTaskType)
+	if err != nil || latest == nil || latest.Result == "" {
+		return payload
+	}
+	var result accountQuotaRefreshResult
+	if common.UnmarshalJsonStr(latest.Result, &result) == nil && result.AfterID > 0 {
+		payload.AfterID = result.AfterID
+	}
+	return payload
+}
+
+func (handler accountQuotaRefreshHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	payload := accountQuotaRefreshPayload{}
+	if task.DecodePayload(&payload) != nil || payload.AfterID < 0 {
+		finishAccountQuotaRefreshTask(task, runnerID, model.SystemTaskStatusFailed, nil, "invalid account quota refresh payload")
+		return
+	}
+	ids, err := model.ListQuotaPausedAccountIDs(ctx, payload.AfterID, accountQuotaRefreshBatchSize+1)
+	if err != nil {
+		finishAccountQuotaRefreshTask(task, runnerID, model.SystemTaskStatusFailed, nil, "account quota refresh query failed")
+		return
+	}
+	result := accountQuotaRefreshResult{AfterID: payload.AfterID}
+	if len(ids) > accountQuotaRefreshBatchSize {
+		ids = ids[:accountQuotaRefreshBatchSize]
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			finishAccountQuotaRefreshTask(task, runnerID, model.SystemTaskStatusFailed, result, "account quota refresh canceled")
+			return
+		}
+		snapshot, err := handler.fetcher.Refresh(ctx, id)
+		if err != nil || snapshot == nil || snapshot.ErrorClass != "" {
+			result.Failed++
+			continue
+		}
+		result.Refreshed++
+	}
+	if len(ids) == accountQuotaRefreshBatchSize {
+		result.AfterID = ids[len(ids)-1]
+	} else {
+		result.AfterID = 0
+	}
+	finishAccountQuotaRefreshTask(task, runnerID, model.SystemTaskStatusSucceeded, result, "")
+}
+
+func finishAccountQuotaRefreshTask(task *model.SystemTask, runnerID string, status model.SystemTaskStatus, result any, message string) {
+	if err := model.FinishSystemTask(task.TaskID, runnerID, status, result, message); err != nil {
+		common.SysError(common.LogText("account quota refresh task result could not be saved"))
+	}
+}
+
+func init() {
+	RegisterSystemTaskHandler(accountQuotaRefreshHandler{})
+}
 
 // ParseClaudeAccountUsage projects untrusted quota JSON without reading the
 // clock, network, configuration or account store. Absent/invalid windows are
@@ -195,6 +304,7 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if err != nil {
 		return nil, err
 	}
+	defer clearAccountCredentialValues(credentials)
 	snapshot := &AccountUsageSnapshot{FetchedAt: time.Now().Unix()}
 	var accessToken, accountID string
 	_ = common.Unmarshal(credentials["access_token"], &accessToken)
@@ -256,10 +366,24 @@ func (fetcher AccountUsageFetcher) Refresh(ctx context.Context, id int) (*Accoun
 	if err != nil {
 		return nil, model.ErrAccountStorage
 	}
-	if err := model.StoreAccountUsage(ctx, account, string(encoded), snapshot.FetchedAt); err != nil {
+	quotaSample := snapshot.QuotaSample(account)
+	quotaSample.PreviousFetchedAt = account.UsageFetchedAt
+	quotaSample.PreviousBuckets = accountQuotaBucketsFromSnapshot(account, account.UsageSnapshot)
+	if err := model.StoreAccountUsage(ctx, account, string(encoded), snapshot.FetchedAt, quotaSample); err != nil {
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+func accountQuotaBucketsFromSnapshot(account *model.Account, encoded string) []model.AccountQuotaBucket {
+	if encoded == "" || account == nil || account.UsageFetchedAt <= 0 {
+		return nil
+	}
+	var snapshot AccountUsageSnapshot
+	if common.UnmarshalJsonStr(encoded, &snapshot) != nil || snapshot.ErrorClass != "" || snapshot.FetchedAt != account.UsageFetchedAt {
+		return nil
+	}
+	return snapshot.QuotaSample(account).Buckets
 }
 
 func keepPreviousUsageWindows(class string) bool {

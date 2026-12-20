@@ -674,6 +674,19 @@ func (l RequestReviewLease) Fence() RequestReviewFence {
 		UserID: l.UserID, TokenID: l.TokenID, MessageIndex: l.MessageIndex, MessageHash: l.MessageHash}
 }
 
+type requestContentBindingError struct {
+	deadlineExceeded bool
+	contextCanceled  bool
+}
+
+func (requestContentBindingError) Error() string { return errRequestContentBinding.Error() }
+
+func (err requestContentBindingError) Is(target error) bool {
+	return target == errRequestContentBinding ||
+		(err.deadlineExceeded && target == context.DeadlineExceeded) ||
+		(err.contextCanceled && target == context.Canceled)
+}
+
 func requestContentDBTimeTx(tx *gorm.DB) (int64, error) {
 	if tx == nil {
 		return 0, errRequestContentBinding
@@ -686,7 +699,16 @@ func requestContentDBTimeTx(tx *gorm.DB) (int64, error) {
 		query = "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()))::BIGINT"
 	}
 	var now int64
-	if err := tx.Raw(query).Scan(&now).Error; err != nil || now <= 0 {
+	if err := tx.Raw(query).Scan(&now).Error; err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, requestContentBindingError{deadlineExceeded: true}
+		}
+		if errors.Is(err, context.Canceled) {
+			return 0, requestContentBindingError{contextCanceled: true}
+		}
+		return 0, errRequestContentBinding
+	}
+	if now <= 0 {
 		return 0, errRequestContentBinding
 	}
 	return now, nil

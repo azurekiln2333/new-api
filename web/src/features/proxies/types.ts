@@ -22,6 +22,10 @@ export type ProxyAction =
   | 'mihomo_sync'
   | 'test'
   | 'quality'
+  | 'egress_group_create'
+  | 'egress_group_update'
+  | 'egress_group_delete'
+  | 'egress_endpoint_test'
 
 export interface ProxyView {
   id: number

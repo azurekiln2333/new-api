@@ -825,6 +825,107 @@ func TestChannelSettingsValidateHTTPTransport(t *testing.T) {
 	assert.Contains(t, err.Error(), "http2_connection_shards")
 }
 
+func TestChannelSettingsAccountPoolBindingCodecContract(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		body               string
+		wantError          bool
+		wantEffectiveIDs   []int
+		wantUnsetOverrides bool
+	}{
+		{name: "legacy account ids", body: `{"account_pool":{"platform":"openai","account_ids":[4,7]}}`, wantEffectiveIDs: []int{4, 7}},
+		{name: "null account pool remains absent", body: `{"account_pool":null}`},
+		{name: "nil account pool remains absent", body: `{"proxy":""}`},
+		{name: "explicit bindings empty supersedes legacy ids", body: `{"account_pool":{"platform":"openai","account_ids":[4],"bindings":[]}}`, wantEffectiveIDs: []int{}},
+		{name: "null bindings inherit legacy ids", body: `{"account_pool":{"platform":"openai","account_ids":[9],"bindings":null}}`, wantEffectiveIDs: []int{9}},
+		{name: "explicit empty model scope is preserved", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"models":[]}]}}`, wantEffectiveIDs: []int{4}},
+		{name: "nil overrides remain inherited", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4}]}}`, wantEffectiveIDs: []int{4}, wantUnsetOverrides: true},
+		{name: "null models remain inherited", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"models":null}]}}`, wantEffectiveIDs: []int{4}, wantUnsetOverrides: true},
+		{name: "explicit zero false and model scope", body: `{"account_pool":{"platform":"anthropic","bindings":[{"account_id":4,"priority":0,"weight":0,"enabled":false,"models":["claude-sonnet"]}]}}`, wantEffectiveIDs: []int{4}},
+		{name: "invalid platform", body: `{"account_pool":{"platform":"gemini"}}`, wantError: true},
+		{name: "duplicate account ids", body: `{"account_pool":{"platform":"openai","account_ids":[4,4]}}`, wantError: true},
+		{name: "invalid account id", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":0}]}}`, wantError: true},
+		{name: "priority out of bounds", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"priority":1000001}]}}`, wantError: true},
+		{name: "weight out of bounds", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"weight":1000001}]}}`, wantError: true},
+		{name: "duplicate model scope", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"models":["gpt-5","gpt-5"]}]}}`, wantError: true},
+		{name: "sticky duration out of bounds", body: `{"account_pool":{"platform":"openai","sticky_seconds":86401}}`, wantError: true},
+		{name: "wrong optional scalar types", body: `{"account_pool":{"platform":"openai","bindings":[{"account_id":4,"enabled":0}]}}`, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var settings ChannelSettings
+			err := kitutil.Unmarshal([]byte(tc.body), &settings)
+			if err == nil {
+				err = settings.ValidateRequestLimits()
+			}
+			if tc.wantError {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := kitutil.Marshal(settings)
+			require.NoError(t, err)
+			var restored ChannelSettings
+			require.NoError(t, kitutil.Unmarshal(encoded, &restored))
+			if settings.AccountPool == nil {
+				assert.Nil(t, restored.AccountPool)
+				assert.NotContains(t, string(encoded), `"account_pool"`)
+				return
+			}
+			require.NotNil(t, restored.AccountPool)
+			assert.Equal(t, settings.AccountPool.Platform, restored.AccountPool.Platform)
+			assert.Equal(t, settings.AccountPool.AccountIDs, restored.AccountPool.AccountIDs)
+			if settings.AccountPool.Bindings == nil {
+				assert.Nil(t, restored.AccountPool.Bindings, "absent bindings remain inherited legacy IDs")
+			} else {
+				require.NotNil(t, restored.AccountPool.Bindings)
+				assert.Equal(t, *settings.AccountPool.Bindings, *restored.AccountPool.Bindings)
+				if len(*restored.AccountPool.Bindings) == 0 {
+					assert.Contains(t, string(encoded), `"bindings":[]`)
+				}
+			}
+			effective := restored.AccountPool.EffectiveBindings()
+			effectiveIDs := make([]int, 0, len(effective))
+			for _, binding := range effective {
+				effectiveIDs = append(effectiveIDs, binding.AccountID)
+			}
+			assert.Equal(t, tc.wantEffectiveIDs, effectiveIDs, "effective bindings preserve legacy IDs unless an explicit list replaces them")
+			if len(effective) == 1 {
+				binding := effective[0]
+				if tc.name == "explicit empty model scope is preserved" {
+					require.NotNil(t, binding.Models)
+					assert.Empty(t, *binding.Models)
+					assert.Contains(t, string(encoded), `"models":[]`)
+					return
+				}
+				if tc.wantUnsetOverrides || settings.AccountPool.Bindings == nil {
+					// A legacy account_ids binding has no stored overrides; only an
+					// explicit bindings entry can carry zero/false values.
+					assert.Nil(t, binding.Priority)
+					assert.Nil(t, binding.Weight)
+					assert.Nil(t, binding.Enabled)
+					assert.Nil(t, binding.Models)
+					assert.NotContains(t, string(encoded), `"priority"`)
+					assert.NotContains(t, string(encoded), `"weight"`)
+					assert.NotContains(t, string(encoded), `"enabled"`)
+					assert.NotContains(t, string(encoded), `"models"`)
+					return
+				}
+				require.NotNil(t, binding.Priority)
+				require.NotNil(t, binding.Weight)
+				require.NotNil(t, binding.Enabled)
+				assert.Zero(t, *binding.Priority)
+				assert.Zero(t, *binding.Weight)
+				assert.False(t, *binding.Enabled)
+				require.NotNil(t, binding.Models)
+				assert.Equal(t, []string{"claude-sonnet"}, *binding.Models)
+				assert.Contains(t, string(encoded), `"priority":0`)
+				assert.Contains(t, string(encoded), `"weight":0`)
+				assert.Contains(t, string(encoded), `"enabled":false`)
+			}
+		})
+	}
+}
+
 func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	require.NoError(t, (*ChannelOtherSettings)(nil).ValidateToolLossPolicy())
 	require.NoError(t, (&ChannelOtherSettings{}).ValidateToolLossPolicy())

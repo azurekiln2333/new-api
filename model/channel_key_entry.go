@@ -380,10 +380,36 @@ func entryRevisionsOf(entries []ChannelKeyEntry) []int64 {
 	}
 	return ids
 }
+
+// loadActiveChannelKeyEntries reads every active allocation of one channel.
 func loadActiveChannelKeyEntries(tx *gorm.DB, channelID int) ([]ChannelKeyEntry, error) {
 	var entries []ChannelKeyEntry
 	err := tx.Where("channel_id = ? AND retired_at = 0", channelID).Order("position, id").Find(&entries).Error
 	return entries, err
+}
+
+// GetChannelKeyAllocationsForConcurrency reads only stable IDs and the
+// independent concurrency override of each active allocation for the bounded
+// dashboard batch. It never selects credentials or key text.
+func GetChannelKeyAllocationsForConcurrency(channelIDs []int) (map[int][]ChannelKeyEntry, error) {
+	result := make(map[int][]ChannelKeyEntry, len(channelIDs))
+	if len(channelIDs) == 0 {
+		return result, nil
+	}
+	for chunk := range slices.Chunk(channelIDs, channelKeyEntryProjectionChunk) {
+		var entries []ChannelKeyEntry
+		err := DB.Session(&gorm.Session{NewDB: true, Context: context.Background()}).
+			Select("id", "channel_id", "position", "max_concurrent_requests", "status").
+			Where("channel_id IN ? AND retired_at = 0", chunk).
+			Order("channel_id, position, id").Find(&entries).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			result[entry.ChannelId] = append(result[entry.ChannelId], entry)
+		}
+	}
+	return result, nil
 }
 
 // projectChannelKeyEntriesKey marks a query context whose bulk reader owns the

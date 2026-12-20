@@ -60,6 +60,7 @@ import { ChannelCheckinPanel } from './channel-checkin-panel'
 import { ChannelConcurrencySummary } from './channel-concurrency-summary'
 import { ChannelFingerprintSection } from './channel-fingerprint-section'
 import { ChannelGroupModels } from './channel-group-models'
+import { ChannelKeyConcurrencyList } from './channel-key-concurrency-list'
 import { ChannelModelAvailability } from './channel-model-availability'
 import { ChannelUsageSummary } from './channel-usage-summary'
 
@@ -202,6 +203,9 @@ export function ChannelDetailsDrawer(props: ChannelDetailsDrawerProps) {
                 <ChannelConcurrencyRefreshButton />
               </div>
               <ChannelConcurrencySummary channelId={props.channel.id} />
+              {props.open ? (
+                <ChannelKeyConcurrencyList channelId={props.channel.id} />
+              ) : null}
               <div className='space-y-3'>
                 <ChannelGroupWarning
                   group={props.channel.group}
