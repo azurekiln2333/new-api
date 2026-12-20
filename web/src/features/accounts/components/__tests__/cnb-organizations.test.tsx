@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -10,6 +16,9 @@ import { registerCNBWorkspace } from '../../cnb-api'
 import { cnbStatusPresentation } from '../../cnb-presentation'
 import type { CNBOrganization } from '../../cnb-types'
 import { AccountsContext, type AccountContext } from '../../hooks/use-accounts'
+import { accountFormDefaults, accountFormPayload } from '../../lib/account-form'
+import type { Account } from '../../types'
+import { AccountsMutateDrawer } from '../accounts-mutate-drawer'
 import { CNBOrganizationDetails } from '../cnb-organization-details'
 
 const secret = 'one-time-cnb-registration-secret'
@@ -56,6 +65,30 @@ const org: CNBOrganization = {
   },
 }
 
+const orgAccount: Account = {
+  id: 42,
+  name: 'Synthetic organization',
+  notes: '',
+  platform: 'cnb',
+  type: 'apikey',
+  credentials_masked: { apiKey: 'set' },
+  extra: { org: 'synthetic-org' },
+  proxy_id: null,
+  proxy_pending: false,
+  concurrency: 3,
+  priority: 50,
+  rate_multiplier: 1,
+  status: 'active',
+  error_message: '',
+  schedulable: true,
+  expires_at: 0,
+  auto_pause_on_expired: true,
+  usage_snapshot: null,
+  usage_fetched_at: 0,
+  created_time: 1,
+  updated_time: 1,
+}
+
 const authorizeOperation = vi.fn<AccountContext['authorizeOperation']>()
 const context: AccountContext = {
   authorize: vi.fn(async () => 'proof'),
@@ -86,6 +119,28 @@ function renderDetails(organization: CNBOrganization = org) {
     </QueryClientProvider>
   )
   return { ...view, client }
+}
+
+function renderDrawer(account?: Account) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <AccountsContext.Provider value={context}>
+        <AccountsMutateDrawer account={account} onClose={vi.fn()} />
+      </AccountsContext.Provider>
+    </QueryClientProvider>
+  )
+  return { ...view, client }
+}
+
+async function selectPlatform(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string
+) {
+  await user.click(screen.getByRole('combobox', { name: 'Platform' }))
+  await user.click(await screen.findByRole('option', { name: label }))
 }
 
 beforeEach(() => {
@@ -253,4 +308,113 @@ test('canonical CNB callback keeps its raw acknowledgement and X-Reg-Token reque
       skipErrorHandler: true,
     })
   )
+})
+
+test('creating a CNB organization sends the organization, mode and secrets the backend stores', async () => {
+  const user = userEvent.setup()
+  const proxyKey = 'synthetic-cnb-proxy-key'
+  const registrationToken = 'synthetic-registration-token-0123456789abcdef'
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: org } })
+  renderDrawer()
+  await selectPlatform(user, 'CNB')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(
+    screen.getByRole('combobox', { name: 'Connection method' })
+  ).toBeDisabled()
+  expect(screen.getByLabelText('CNB API key')).toBeVisible()
+  await user.type(screen.getByLabelText('CNB API key'), proxyKey)
+  await user.type(screen.getByLabelText('CNB token'), 'synthetic-pat')
+  await user.click(
+    screen.getByRole('button', { name: 'Generate registration token' })
+  )
+  const generated = screen.getByLabelText('Registration token')
+  expect((generated as HTMLInputElement).value).toMatch(/^[A-Za-z0-9]{48}$/)
+  expect((generated as HTMLInputElement).value).not.toBe(registrationToken)
+  await user.clear(generated)
+  await user.type(generated, registrationToken)
+  await user.type(screen.getByLabelText('Organization'), 'synthetic-org')
+  await user.type(screen.getByLabelText('Repository'), 'synthetic-org/repo')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  await user.type(screen.getByLabelText('Name', { exact: true }), 'CNB org')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  const [url, payload] = post.mock.calls[0]
+  expect(url).toBe('/api/account/')
+  expect(payload).toMatchObject({
+    name: 'CNB org',
+    platform: 'cnb',
+    type: 'apikey',
+    credentials: {
+      apiKey: proxyKey,
+      cnbToken: 'synthetic-pat',
+      registrationToken,
+    },
+  })
+  const sent = payload as {
+    extra_json: string
+    credentials: Record<string, string>
+  }
+  expect(JSON.parse(sent.extra_json)).toMatchObject({
+    org: 'synthetic-org',
+    repo: 'synthetic-org/repo',
+    upstreamMode: 'inherit',
+  })
+})
+
+test('a CNB organization without an organization name or API key never submits', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post')
+  renderDrawer()
+  await selectPlatform(user, 'CNB')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(
+    await screen.findByText('Account credentials are required')
+  ).toBeVisible()
+  expect(
+    screen.queryByLabelText('Name', { exact: true })
+  ).not.toBeInTheDocument()
+  await user.type(screen.getByLabelText('CNB API key'), 'synthetic-cnb-key')
+  await user.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(await screen.findByText('Organization name is required')).toBeVisible()
+  expect(
+    screen.queryByLabelText('Name', { exact: true })
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('editing a CNB organization keeps other metadata keys and never repeats a registration token', () => {
+  const defaults = accountFormDefaults({
+    ...orgAccount,
+    extra: {
+      org: 'synthetic-org',
+      repo: 'synthetic-org/repo',
+      upstreamMode: 'auto',
+      pinned: true,
+    },
+  })
+  expect(defaults.cnb_org).toBe('synthetic-org')
+  expect(defaults.cnb_upstream_mode).toBe('auto')
+  const payload = accountFormPayload(
+    {
+      ...defaults,
+      credentials: {
+        ...defaults.credentials,
+        cnb_token: 'synthetic-pat',
+        registration_token: 'synthetic-registration-token-should-not-send',
+      },
+      cnb_repo: 'synthetic-org/other',
+    },
+    true,
+    true
+  )
+  expect(payload.credentials).toEqual({ cnbToken: 'synthetic-pat' })
+  expect(JSON.parse(String(payload.extra_json))).toEqual({
+    org: 'synthetic-org',
+    repo: 'synthetic-org/other',
+    upstreamMode: 'auto',
+    pinned: true,
+  })
 })

@@ -35,6 +35,14 @@ const PLATFORM_LABELS: Record<string, string> = {
   cnb: 'CNB',
 }
 
+/** Platforms a new credential can be created for in the console drawer. */
+export const CREATABLE_PLATFORMS: readonly { value: string; label: string }[] =
+  [
+    { value: 'anthropic', label: 'Claude' },
+    { value: 'openai', label: 'Codex' },
+    { value: 'cnb', label: 'CNB' },
+  ]
+
 export function canonicalPlatform(raw: string): string {
   const lower = (raw || '').toLowerCase()
   if (lower === 'claude' || lower === 'anthropic') return 'anthropic'
