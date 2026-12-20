@@ -318,3 +318,139 @@ test('a failed save keeps the sync dialog open with its error and selection', as
     )
   }
 })
+
+test('a real batch model fetch overwrites by default and appends after switching the mode', async ({ page }) => {
+  const { provider, port } = await startProvider()
+  let channelId: number | undefined
+  const channelName = `e2e-multikey-mode-${Date.now()}`
+  try {
+    await loginAsRoot(page)
+    channelId = await createChannel(page, channelName, port)
+    const keys = await readKeys(page, channelId)
+    expect(keys).toHaveLength(2)
+    const [firstKey, secondKey] = keys
+
+    // Saved scopes that the upstream no longer serves make replace and append
+    // observably different: replace must drop them, append must keep them.
+    for (const [key, saved] of [
+      [firstKey, ['legacy-alpha']],
+      [secondKey, ['legacy-beta']],
+    ] as const) {
+      await apiRequest(page, '/api/channel/multi_key/manage', {
+        method: 'POST',
+        data: {
+          channel_id: channelId,
+          action: 'set_key_models',
+          key_entry_id: key.id,
+          expected_rev: key.rev,
+          models: saved,
+          scope_mode: 'allowlist',
+        },
+      })
+    }
+
+    const manager = await openManager(page, channelName)
+    await manager
+      .getByRole('button', { name: 'Sync models from upstream', exact: true })
+      .click()
+    const sync = page.getByRole('dialog', {
+      name: 'Sync models from upstream',
+      exact: true,
+    })
+    await expect(sync).toBeVisible()
+
+    const mode = sync.getByRole('group', {
+      name: 'Apply fetched models',
+      exact: true,
+    })
+    // The default is replace, so an untouched sync never silently merges.
+    await expect(
+      mode.getByRole('button', { name: 'Replace all', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true')
+    await expect(
+      mode.getByRole('button', { name: 'Append to list', exact: true })
+    ).toHaveAttribute('aria-pressed', 'false')
+
+    const first = sync.getByRole('group', {
+      name: `Models for Key ${firstKey.id}`,
+      exact: true,
+    })
+    const second = sync.getByRole('group', {
+      name: `Models for Key ${secondKey.id}`,
+      exact: true,
+    })
+    await first.getByRole('checkbox', { name: 'alpha-one', exact: true }).check()
+    await second.getByRole('checkbox', { name: 'beta-one', exact: true }).check()
+    await sync.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(sync).toHaveCount(0)
+
+    // Replace drops every saved model the user did not select.
+    const replaced = await readKeys(page, channelId)
+    expect(replaced.find((entry) => entry.id === firstKey.id)?.models).toEqual([
+      'alpha-one',
+    ])
+    expect(replaced.find((entry) => entry.id === secondKey.id)?.models).toEqual([
+      'beta-one',
+    ])
+
+    // Reopening starts from replace again and the previous selection is gone.
+    const reopenedManager = await openManager(page, channelName)
+    await reopenedManager
+      .getByRole('button', { name: 'Sync models from upstream', exact: true })
+      .click()
+    const secondSync = page.getByRole('dialog', {
+      name: 'Sync models from upstream',
+      exact: true,
+    })
+    await expect(secondSync).toBeVisible()
+    const secondMode = secondSync.getByRole('group', {
+      name: 'Apply fetched models',
+      exact: true,
+    })
+    await expect(
+      secondMode.getByRole('button', { name: 'Replace all', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await secondMode
+      .getByRole('button', { name: 'Append to list', exact: true })
+      .click()
+    await expect(
+      secondMode.getByRole('button', { name: 'Append to list', exact: true })
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    const firstAgain = secondSync.getByRole('group', {
+      name: `Models for Key ${firstKey.id}`,
+      exact: true,
+    })
+    const secondAgain = secondSync.getByRole('group', {
+      name: `Models for Key ${secondKey.id}`,
+      exact: true,
+    })
+    await firstAgain
+      .getByRole('checkbox', { name: 'alpha-two', exact: true })
+      .check()
+    await secondAgain
+      .getByRole('checkbox', { name: 'beta-two', exact: true })
+      .check()
+    await secondSync.getByRole('button', { name: 'Apply', exact: true }).click()
+    await expect(secondSync).toHaveCount(0)
+
+    // Append keeps the previously committed scopes and adds the new models.
+    const appended = await readKeys(page, channelId)
+    expect(appended.find((entry) => entry.id === firstKey.id)?.models).toEqual([
+      'alpha-one',
+      'alpha-two',
+    ])
+    expect(appended.find((entry) => entry.id === secondKey.id)?.models).toEqual([
+      'beta-one',
+      'beta-two',
+    ])
+  } finally {
+    if (channelId) {
+      await apiRequest(page, `/api/channel/${channelId}`, { method: 'DELETE' })
+    }
+    await new Promise<void>((resolve, reject) =>
+      provider.close((error) => (error ? reject(error) : resolve()))
+    )
+  }
+})

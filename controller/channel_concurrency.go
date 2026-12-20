@@ -15,16 +15,43 @@ import (
 // turn the cards' single request into an unbounded database or coordinator read.
 const maxChannelConcurrencyIds = 200
 
+// ChannelConcurrencyKeyEntry is one stable Key allocation's live reading.
+// Current is the Key's live attempt count, nil when unavailable, never a
+// fabricated zero. Limit is the cap of the pool that admits this Key: nil for
+// an unlimited pool (an explicit-zero Key, or an inherited Key of a channel
+// with no positive shared limit). A configured limit stays known even when
+// Current is unknown (nil). Pool is "key" when the Key
+// owns an independent pool (positive max_concurrent_requests), otherwise
+// "unlimited" for an explicit-zero Key or "shared" for an inherited Key that
+// consumes the channel's shared pool.
+type ChannelConcurrencyKeyEntry struct {
+	Id      int64  `json:"id,string"`
+	Current *int   `json:"current"`
+	Limit   *int   `json:"limit"`
+	Pool    string `json:"pool"`
+}
+
 // ChannelConcurrencyEntry is one channel's live attempt sample. Current is nil
 // when the coordinator could not be read, never as a stand-in for zero. Limit
 // is nil for an unlimited channel; no fabricated number is reported there.
+// Shared is the channel's shared-pool live count (inherited Keys on a limited
+// channel or unattributed owners), nil when the coordinator is unavailable.
+// Keys lists every active allocation. On an unavailable sample each Current
+// stays nil (unknown) while the configured Pool and Limit remain known.
 type ChannelConcurrencyEntry struct {
-	Id         int    `json:"id"`
-	Current    *int   `json:"current"`
-	Limit      *int   `json:"limit"`
-	Scope      string `json:"scope"`
-	SampleTime int64  `json:"sample_time"`
+	Id         int                          `json:"id"`
+	Current    *int                         `json:"current"`
+	Limit      *int                         `json:"limit"`
+	Scope      string                       `json:"scope"`
+	SampleTime int64                        `json:"sample_time"`
+	Shared     *int                         `json:"shared"`
+	Keys       []ChannelConcurrencyKeyEntry `json:"keys,omitempty"`
 }
+
+// channelConcurrencyObservedAllocationsHook lets a test act between reading
+// the allocations and reading the live counts of one request. Production
+// leaves it nil.
+var channelConcurrencyObservedAllocationsHook func(channelIds []int)
 
 // GetChannelConcurrency returns live concurrency for the channels listed in the
 // ids query. Cards and an open detail share this one bounded response: one
@@ -78,21 +105,76 @@ func GetChannelConcurrency(c *gin.Context) {
 		}
 		limits[channel.Id] = limit
 	}
-	samples := service.ReadChannelConcurrency(c.Request.Context(), channelIds)
+	// One allocation read and one observation per request: the channel total,
+	// the shared pool and every Key come from the same instant and the same
+	// allocation list, so a Key added or admitted mid-request cannot be zero-
+	// filled into an older sample.
+	entriesByChannel, err := model.GetChannelKeyAllocationsForConcurrency(channelIds)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	allocations := make(map[int][]service.ChannelConcurrencyKeyAllocation, len(entriesByChannel))
+	for channelId, entries := range entriesByChannel {
+		list := make([]service.ChannelConcurrencyKeyAllocation, 0, len(entries))
+		for _, entry := range entries {
+			list = append(list, service.ChannelConcurrencyKeyAllocation{EntryID: entry.Id, MaxConcurrentRequests: entry.MaxConcurrentRequests})
+		}
+		allocations[channelId] = list
+	}
+	if channelConcurrencyObservedAllocationsHook != nil {
+		channelConcurrencyObservedAllocationsHook(channelIds)
+	}
+	snapshots := service.ReadChannelConcurrencySnapshot(c.Request.Context(), channelIds, allocations)
 	items := make([]ChannelConcurrencyEntry, 0, len(channels))
 	for _, channelId := range channelIds {
 		limit, known := limits[channelId]
 		if !known {
 			continue
 		}
-		sample := samples[channelId]
-		items = append(items, ChannelConcurrencyEntry{
+		snapshot := snapshots[channelId]
+		entry := ChannelConcurrencyEntry{
 			Id:         channelId,
-			Current:    sample.Current,
+			Current:    snapshot.Total,
 			Limit:      limit,
-			Scope:      sample.Scope,
-			SampleTime: sample.SampleTime.UnixMilli(),
-		})
+			Scope:      snapshot.Scope,
+			SampleTime: snapshot.SampleTime.UnixMilli(),
+			Shared:     snapshot.Shared,
+		}
+		// The rows always come from the allocation list read for this request,
+		// so a failed or incomplete live sample still lists every configured Key
+		// with its Pool and Limit known and Current nil (unknown), never a
+		// fabricated zero and never a missing row.
+		live := make(map[int64]service.ChannelConcurrencyKey, len(snapshot.Keys))
+		for _, key := range snapshot.Keys {
+			live[key.EntryID] = key
+		}
+		for _, allocation := range allocations[channelId] {
+			key := live[allocation.EntryID]
+			keyEntry := ChannelConcurrencyKeyEntry{Id: allocation.EntryID, Pool: "shared", Limit: limit}
+			var override *int
+			if key.MaxConcurrentRequests != nil {
+				override = key.MaxConcurrentRequests
+			} else {
+				override = allocation.MaxConcurrentRequests
+			}
+			if override != nil {
+				if *override > 0 {
+					value := *override
+					keyEntry.Pool = "key"
+					keyEntry.Limit = &value
+				} else {
+					keyEntry.Pool = "unlimited"
+					keyEntry.Limit = nil
+				}
+			}
+			// Current is set only from an available snapshot for a listed
+			// allocation; otherwise it stays nil (Unknown) while the row and
+			// its configured limit remain visible.
+			keyEntry.Current = key.Current
+			entry.Keys = append(entry.Keys, keyEntry)
+		}
+		items = append(items, entry)
 	}
 	common.ApiSuccess(c, gin.H{"items": items})
 }

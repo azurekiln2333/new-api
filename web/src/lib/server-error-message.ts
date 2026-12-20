@@ -270,6 +270,8 @@ function translateFixedChannelManagementError(
     case 'Invalid channel proxy':
     case 'failed to get Codex client version: Invalid channel proxy':
       return t('Invalid channel proxy', { skipInterpolation: true })
+    case 'mihomo is not enabled':
+      return t('Proxy engine is not enabled', { skipInterpolation: true })
     default:
       return undefined
   }
@@ -318,6 +320,11 @@ export function getServerMessage(value: unknown): string | undefined {
         error: translateChannelManagementError(i18next.t, params.error),
         interpolation: { escapeValue: false },
         nest: false,
+      })
+    }
+    if (value.message_key === 'mihomo is not enabled') {
+      return i18next.t('Proxy engine is not enabled', {
+        skipInterpolation: true,
       })
     }
     return i18next.t(value.message_key, params)

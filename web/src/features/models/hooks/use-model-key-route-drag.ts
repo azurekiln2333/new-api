@@ -25,8 +25,8 @@ import {
   type PointerEvent,
 } from 'react'
 
-import { planKeyRoutePriority } from '../lib/key-route-priority'
-import type { ModelKeyRouteItem } from '../types'
+import { planKeyRoutePriorityChanges } from '../lib/key-route-priority'
+import type { ModelKeyRouteItem, ModelKeyRoutePriorityChange } from '../types'
 
 type KeyRouteDrop = {
   id: string
@@ -50,9 +50,11 @@ export function useModelKeyRouteDrag(options: {
   visibleItems: ModelKeyRouteItem[]
   revision: string
   enabled: boolean
-  save: (entryIds: string[], revision: string) => Promise<boolean>
-  /** Applies the priority a drop implies to the dragged Key. */
-  applyPriority?: (entryId: string, priority: number) => Promise<boolean>
+  save: (
+    entryIds: string[],
+    revision: string,
+    priorityChanges?: ModelKeyRoutePriorityChange[]
+  ) => Promise<boolean>
   onDraggingChange: (dragging: boolean) => void
 }) {
   const root = useRef<HTMLOListElement>(null)
@@ -91,46 +93,32 @@ export function useModelKeyRouteDrag(options: {
     if (!ids.includes(next.id) || targetIndex < 0) return
     const index = targetIndex + (next.position === 'after' ? 1 : 0)
     remaining.splice(index, 0, next.id)
-    // The dropped position also decides the priority tier, so the saved order
-    // and the dispatched priority describe the same layout.
-    const priority = planKeyRoutePriority(
+    // The permutation and the tiers the drop implies are one atomic save, so a
+    // failure cannot publish an order whose priorities describe the old layout.
+    const priorityChanges = planKeyRoutePriorityChanges(
       latest.current.items,
       next.id,
       next.targetId,
       next.position
-    )
-    const applyPriority = latest.current.applyPriority
+    ).map(({ entryId, priority }) => ({ entry_id: entryId, priority }))
     const changedOrder = !remaining.every((id, i) => id === ids[i])
-    if (!changedOrder && (priority === null || !applyPriority)) return
+    if (!changedOrder && priorityChanges.length === 0) return
     const handle = root.current?.querySelector<HTMLButtonElement>(
       `[data-route-entry-id="${next.id}"] [data-key-route-drag-handle]`
     )
     const restoreFocus = handle === document.activeElement
-    const save = changedOrder
-      ? latest.current.save(remaining, revision)
-      : Promise.resolve(true)
-    void save
-      .then((saved) => {
-        // Read the callback at resolution time: a committed order publishes a
-        // new revision that the priority write must carry.
-        const apply = latest.current.applyPriority
-        if (saved && priority !== null && apply) {
-          return apply(next.id, priority)
+    void latest.current.save(remaining, revision, priorityChanges).then(() => {
+      if (!restoreFocus) return
+      requestAnimationFrame(() => {
+        if (!handle?.isConnected) return
+        if (
+          document.activeElement === document.body ||
+          document.activeElement === handle
+        ) {
+          handle.focus({ preventScroll: true })
         }
-        return false
       })
-      .then(() => {
-        if (!restoreFocus) return
-        requestAnimationFrame(() => {
-          if (!handle?.isConnected) return
-          if (
-            document.activeElement === document.body ||
-            document.activeElement === handle
-          ) {
-            handle.focus({ preventScroll: true })
-          }
-        })
-      })
+    })
   }
 
   function start(event: PointerEvent<HTMLButtonElement>, id: string): void {

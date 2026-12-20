@@ -37,7 +37,15 @@ type MultiKeyModelSelection struct {
 	KeyEntryID string   `json:"key_entry_id"`
 	Rev        int64    `json:"rev"`
 	Models     []string `json:"models"`
+	// Mode defaults to append when omitted (replace overwrites the selected
+	// Key's own models); it never changes another allocation.
+	Mode string `json:"mode,omitempty"`
 }
+
+const (
+	multiKeyModelSelectionAppend  = "append"
+	multiKeyModelSelectionReplace = "replace"
+)
 
 func handleChannelModelSync(c *gin.Context, channel *model.Channel, request MultiKeyManageRequest) {
 	if c.GetInt("id") <= 0 {
@@ -150,6 +158,13 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 			return
 		}
 		result := preview.results[resultIndex]
+		if selection.Mode == "" {
+			selection.Mode = multiKeyModelSelectionAppend
+		}
+		if selection.Mode != multiKeyModelSelectionAppend && selection.Mode != multiKeyModelSelectionReplace {
+			common.ApiError(c, errors.New("Invalid model selection mode"))
+			return
+		}
 		selection.Models = normalizeModelNames(selection.Models)
 		if result.Error != "" || result.Skipped || selection.Rev != result.Rev || len(selection.Models) == 0 ||
 			len(subtractModelNames(selection.Models, result.Models)) > 0 {
@@ -205,13 +220,20 @@ func applyChannelModelSync(c *gin.Context, channel *model.Channel, request Multi
 				return nil, nil, model.ErrChannelKeyEntryRevisionStale
 			}
 			matched++
-			// Explicit Apply scopes this allocation to its own selections while
-			// retaining its saved models, never the shared channel catalog.
-			if err := entries[i].SetKeyModels(mergeModelNames(entries[i].KeyModels(), selection.Models)); err != nil {
+			// Explicit Apply scopes this allocation to its own selections, never
+			// the shared channel catalog. Append keeps its saved models; replace
+			// overwrites only this allocation's own list.
+			keyModels := mergeModelNames(entries[i].KeyModels(), selection.Models)
+			if selection.Mode == multiKeyModelSelectionReplace {
+				keyModels = normalizeModelNames(selection.Models)
+			}
+			if err := entries[i].SetKeyModels(keyModels); err != nil {
 				return nil, nil, err
 			}
 			entries[i].ConfigRevision++
 			added = mergeModelNames(added, subtractModelNames(selection.Models, current.GetModels()))
+			// The channel catalog stays a union: every currently served model is
+			// kept, including models of unselected or failed allocations.
 			current.Models = strings.Join(mergeModelNames(current.GetModels(), selection.Models), ",")
 		}
 		if matched != len(selected) {

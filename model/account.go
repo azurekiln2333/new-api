@@ -29,6 +29,8 @@ var (
 	ErrAccountConflict = errors.New("Account changed; reload and try again")
 )
 
+const MaxAccountWeight uint = 1_000_000
+
 // Account is an upstream credential store. It is independent of Channel and
 // relay scheduling. Secret columns are never serialized into management JSON.
 type Account struct {
@@ -59,6 +61,9 @@ type Account struct {
 	TempUnschedulableUntil  int64          `json:"temp_unschedulable_until"`
 	TempUnschedulableReason string         `gorm:"type:varchar(255)" json:"temp_unschedulable_reason"`
 	AutoPauseOnExpired      bool           `json:"auto_pause_on_expired"`
+	QuotaPaused             bool           `gorm:"index" json:"quota_paused"`
+	QuotaPolicyRevision     int64          `json:"-"`
+	Weight                  uint           `json:"weight"`
 	UsageSnapshot           string         `gorm:"type:text" json:"-"`
 	UsageFetchedAt          int64          `json:"usage_fetched_at"`
 	CreatedTime             int64          `json:"created_time"`
@@ -167,6 +172,7 @@ type AccountInput struct {
 	ProxyId            *int                         `json:"proxy_id"`
 	Concurrency        *int                         `json:"concurrency"`
 	Priority           *int                         `json:"priority"`
+	Weight             *uint                        `json:"weight"`
 	RateMultiplier     *float64                     `json:"rate_multiplier"`
 	Status             *string                      `json:"status"`
 	Schedulable        *bool                        `json:"schedulable"`
@@ -224,6 +230,9 @@ func (account *Account) applyInput(input AccountInput) error {
 	if input.Priority != nil {
 		account.Priority = *input.Priority
 	}
+	if input.Weight != nil {
+		account.Weight = *input.Weight
+	}
 	if input.RateMultiplier != nil {
 		account.RateMultiplier = *input.RateMultiplier
 	}
@@ -267,11 +276,14 @@ func (account *Account) applyInput(input AccountInput) error {
 		}
 		account.Extra = string(raw)
 	}
+	if _, err := AccountQuotaProtectionsFor(account); err != nil {
+		return err
+	}
 	if strings.TrimSpace(account.Name) == "" || utf8.RuneCountInString(account.Name) > 100 ||
 		strings.TrimSpace(account.Platform) == "" || len(account.Platform) > 50 ||
 		!slices.Contains([]string{"oauth", "setup-token", "apikey", "upstream"}, account.Type) ||
 		!slices.Contains([]string{"active", "disabled", "error"}, account.Status) ||
-		account.Concurrency < 0 || account.Priority < 0 || account.RateMultiplier < 0 ||
+		account.Concurrency < 0 || account.Priority < 0 || account.Weight > MaxAccountWeight || account.RateMultiplier < 0 ||
 		math.IsNaN(account.RateMultiplier) || math.IsInf(account.RateMultiplier, 0) ||
 		account.ExpiresAt < 0 || len(account.Notes) > 24000 {
 		return ErrAccountInvalid
@@ -466,8 +478,19 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			return err
 		}
 		previousPlatform, previousType := account.Platform, account.Type
+		previousQuotaPolicy := AccountQuotaPolicyFingerprint(&account)
 		if err := account.applyInput(input); err != nil {
 			return err
+		}
+		if AccountQuotaPolicyFingerprint(&account) != previousQuotaPolicy {
+			if account.QuotaPolicyRevision == math.MaxInt64 {
+				return ErrAccountStorage
+			}
+			account.QuotaPolicyRevision++
+			if AccountQuotaPolicyFingerprint(&account) == "" {
+				account.QuotaPaused = false
+			}
+			account.UsageSnapshot, account.UsageFetchedAt = "", 0
 		}
 		if account.Platform == "cnb" != (previousPlatform == "cnb") {
 			return ErrAccountInvalid
@@ -535,6 +558,7 @@ func UpdateAccount(ctx context.Context, id int, input AccountInput) (*Account, e
 			"temp_unschedulable_reason": account.TempUnschedulableReason, "extra": account.Extra,
 			"platform": account.Platform, "type": account.Type,
 			"credentials": account.Credentials, "concurrency": account.Concurrency, "priority": account.Priority,
+			"weight": account.Weight, "quota_paused": account.QuotaPaused, "quota_policy_revision": account.QuotaPolicyRevision,
 			"rate_multiplier": account.RateMultiplier, "status": account.Status, "schedulable": account.Schedulable, "expires_at": account.ExpiresAt,
 			"auto_pause_on_expired": account.AutoPauseOnExpired, "usage_snapshot": account.UsageSnapshot, "usage_fetched_at": account.UsageFetchedAt,
 			"updated_time": account.UpdatedTime,
@@ -817,9 +841,16 @@ func CompareAndSwapAccountCredentials(ctx context.Context, expected *Account, cr
 // StoreAccountUsage requires the exact source credential, proxy and cache
 // snapshot. A delayed response cannot replace a newer same-credential result,
 // including two requests which started during the same Unix second.
-func StoreAccountUsage(ctx context.Context, account *Account, snapshot string, fetchedAt int64) error {
-	if account == nil || account.Id <= 0 || account.Credentials == "" || snapshot == "" || fetchedAt < 0 || len(snapshot) > 24000 {
+func StoreAccountUsage(ctx context.Context, account *Account, snapshot string, fetchedAt int64, samples ...AccountQuotaSample) error {
+	if account == nil || account.Id <= 0 || account.Credentials == "" || snapshot == "" || fetchedAt < 0 || len(snapshot) > 24000 || len(samples) > 1 {
 		return ErrAccountInvalid
+	}
+	var quotaSample *AccountQuotaSample
+	if len(samples) == 1 {
+		quotaSample = &samples[0]
+		if quotaSample.FetchedAt != fetchedAt || quotaSample.PolicyFingerprint != AccountQuotaPolicyFingerprint(account) {
+			return ErrAccountInvalid
+		}
 	}
 	return DB.WithContext(ctx).Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
@@ -835,14 +866,35 @@ func StoreAccountUsage(ctx context.Context, account *Account, snapshot string, f
 			return ErrAccountStorage
 		}
 		if current.Credentials != account.Credentials || current.Platform != account.Platform || current.Type != account.Type ||
+			current.QuotaPolicyRevision != account.QuotaPolicyRevision ||
+			AccountQuotaPolicyFingerprint(&current) != AccountQuotaPolicyFingerprint(account) ||
 			current.ImportData != account.ImportData || (current.ProxyId == nil) != (account.ProxyId == nil) ||
 			current.ProxyId != nil && *current.ProxyId != *account.ProxyId ||
 			current.UsageSnapshot != account.UsageSnapshot || current.UsageFetchedAt != account.UsageFetchedAt || fetchedAt < current.UsageFetchedAt {
 			return ErrAccountConflict
 		}
+		updates := map[string]any{"usage_snapshot": snapshot, "usage_fetched_at": fetchedAt}
+		if quotaSample != nil {
+			sample := *quotaSample
+			if current.Status == "active" && current.Schedulable {
+				action, evaluateErr := EvaluateAccountQuotaProtection(&current, sample, time.Now())
+				if evaluateErr != nil {
+					return evaluateErr
+				}
+				if action == AccountQuotaPause {
+					updates["quota_paused"] = true
+					current.QuotaPaused = true
+				} else if action == AccountQuotaResume {
+					updates["quota_paused"] = false
+					current.QuotaPaused = false
+				}
+			}
+		}
 		// MySQL reports zero affected rows for the same snapshot fetched in the
 		// same second. The locked matching row still makes that a valid refresh.
-		if tx.Model(&current).Updates(map[string]any{"usage_snapshot": snapshot, "usage_fetched_at": fetchedAt}).Error != nil {
+		// Usage and its scheduler transition commit together, not in a second
+		// transaction that a newer policy or process shutdown can interrupt.
+		if tx.Model(&current).Updates(updates).Error != nil {
 			return ErrAccountStorage
 		}
 		return nil

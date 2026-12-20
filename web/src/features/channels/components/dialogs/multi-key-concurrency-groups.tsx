@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -31,6 +31,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { getMultiKeyStatusConfig } from '../../lib/multi-key-utils'
 import type {
   BatchCreateConcurrencyGroupItem,
   KeyConcurrencyGroup,
@@ -125,6 +126,171 @@ function batchOwnerConflict(rows: GroupDraft[]): boolean {
   return false
 }
 
+function dedupe(values: string[]): string[] {
+  return [...new Set(values)]
+}
+
+/**
+ * Members of one group while editing it. The list shows only this group's Keys,
+ * each removable in place; adding existing Keys is an explicit, cancellable
+ * step that reuses the shared picker over the channel's other Keys, so saving
+ * an edit can never move a Key the operator did not choose. A failed Key load
+ * leaves the saved membership untouched and the removal actions usable until a
+ * retry succeeds.
+ */
+function MultiKeyConcurrencyGroupMembers(props: {
+  editor: GroupDraft
+  groups: KeyConcurrencyGroup[]
+  keys: KeyStatus[]
+  keysLoading: boolean
+  keysError: string | null
+  disabled: boolean
+  adding: boolean
+  pending: string[]
+  onPendingChange: (pending: string[]) => void
+  onStartAdding: () => void
+  onCancelAdding: () => void
+  onConfirmAdding: () => void
+  onRemove: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const memberSet = useMemo(
+    () => new Set(props.editor.members),
+    [props.editor.members]
+  )
+  const keysByID = useMemo(() => {
+    const byID = new Map<string, KeyStatus>()
+    for (const key of props.keys) {
+      if (typeof key.id === 'string' && key.id !== '') byID.set(key.id, key)
+    }
+    return byID
+  }, [props.keys])
+  // Keys that may still join this group: every live allocation of the channel
+  // that is not already a member. Another group's member is selectable and
+  // keeps its ownership hint, so moving it stays an explicit decision.
+  const available = useMemo(
+    () =>
+      props.keys.filter(
+        (key) =>
+          typeof key.id === 'string' && key.id !== '' && !memberSet.has(key.id)
+      ),
+    [props.keys, memberSet]
+  )
+
+  return (
+    <div className='min-w-0 space-y-2' data-testid='concurrency-group-members'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <span className='text-sm font-medium'>{t('Keys in this group')}</span>
+        <span className='text-muted-foreground text-xs tabular-nums'>
+          {props.editor.members.length}
+        </span>
+      </div>
+      {props.keysError !== null && (
+        <p className='text-destructive text-xs' role='alert'>
+          {props.keysError}
+        </p>
+      )}
+      {props.editor.members.length === 0 ? (
+        <p className='text-muted-foreground rounded-md border px-3 py-2 text-sm'>
+          {t('No Keys in this group')}
+        </p>
+      ) : (
+        <ul
+          className='max-h-56 min-w-0 space-y-1 overflow-x-hidden overflow-y-auto rounded-md border p-1'
+          data-testid='concurrency-group-member-list'
+        >
+          {props.editor.members.map((id) => {
+            const key = keysByID.get(id)
+            // A Key deleted elsewhere stays listed by its stable id so the
+            // operator can still retire it deliberately.
+            const label = key?.name || key?.remark || key?.key_preview || id
+            const status = key ? getMultiKeyStatusConfig(key.status).label : ''
+            return (
+              <li
+                key={id}
+                className='flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-sm'
+              >
+                <span className='min-w-0 flex-1 truncate'>
+                  <span className='font-medium'>{label}</span>
+                  {status !== '' && (
+                    <>
+                      {' · '}
+                      <span className='text-muted-foreground'>{t(status)}</span>
+                    </>
+                  )}
+                </span>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='ghost'
+                  disabled={props.disabled}
+                  aria-label={t('Remove {{name}} from this group', {
+                    name: label,
+                  })}
+                  onClick={() => props.onRemove(id)}
+                >
+                  <Trash2 className='size-3.5' aria-hidden />
+                  {t('Remove')}
+                </Button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {props.adding ? (
+        <div className='min-w-0 space-y-2 rounded-md border p-2'>
+          <MultiKeyConcurrencyGroupPicker
+            keys={available}
+            groups={props.groups}
+            selected={props.pending}
+            loading={props.keysLoading}
+            error={props.keysError}
+            disabled={props.disabled}
+            onChange={props.onPendingChange}
+          />
+          <div className='flex flex-wrap justify-end gap-2'>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={props.disabled}
+              onClick={props.onCancelAdding}
+            >
+              {t('Cancel')}
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              disabled={
+                props.disabled ||
+                props.keysLoading ||
+                props.keysError !== null ||
+                props.pending.length === 0
+              }
+              onClick={props.onConfirmAdding}
+            >
+              {t('Add {{count}} Keys', { count: props.pending.length })}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          disabled={
+            props.disabled || props.keysLoading || available.length === 0
+          }
+          onClick={props.onStartAdding}
+        >
+          <Plus className='size-3.5' aria-hidden />
+          {t('Add existing Keys')}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export function MultiKeyConcurrencyGroups(props: {
   open: boolean
   groups: KeyConcurrencyGroup[]
@@ -143,6 +309,11 @@ export function MultiKeyConcurrencyGroups(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [editor, setEditor] = useState<GroupDraft | null>(null)
+  // Editing an existing group lists its members first; adding existing Keys is a
+  // separate, cancellable step so a save can never silently swap the membership
+  // of a live pool.
+  const [addingMembers, setAddingMembers] = useState(false)
+  const [pendingAdd, setPendingAdd] = useState<string[]>([])
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchRows, setBatchRows] = useState<GroupDraft[]>([])
   const [deleting, setDeleting] = useState<KeyConcurrencyGroup | null>(null)
@@ -151,11 +322,24 @@ export function MultiKeyConcurrencyGroups(props: {
   const membersOfGroup = (group: KeyConcurrencyGroup): string[] =>
     group.member_key_ids ?? []
 
+  const closeEditor = () => {
+    setAddingMembers(false)
+    setPendingAdd([])
+    setEditor(null)
+  }
+
   const openCreate = () => {
+    setAddingMembers(false)
+    setPendingAdd([])
     setEditor(emptyDraft('editor'))
   }
 
+  // member_key_ids is the authoritative echo of a group's members, so an edit
+  // starts from exactly the saved set. The draft is local: a failed Key reload
+  // in the add step cannot rewrite or clear it.
   const openEdit = (group: KeyConcurrencyGroup) => {
+    setAddingMembers(false)
+    setPendingAdd([])
     setEditor({
       key: 'editor',
       id: group.id,
@@ -181,6 +365,7 @@ export function MultiKeyConcurrencyGroups(props: {
   const editorValid =
     editor !== null &&
     validGroupName(editor.name, props.groups, editor.id) &&
+    !addingMembers &&
     validLimit(editor.limit)
   const editorAppendKeys = editor ? parseAppendKeys(editor.append) : []
 
@@ -199,7 +384,7 @@ export function MultiKeyConcurrencyGroups(props: {
         ? { append_keys: appendKeys.map((key) => ({ key })) }
         : {}),
     })
-    if (saved) setEditor(null)
+    if (saved) closeEditor()
   }
 
   const batchNames = batchRows.map((row) => row.name.trim())
@@ -405,7 +590,8 @@ export function MultiKeyConcurrencyGroups(props: {
       <Dialog
         open={editor !== null}
         onOpenChange={(next) => {
-          if (!next && !props.busy) setEditor(null)
+          if (next || props.busy) return
+          closeEditor()
         }}
         title={
           editor?.id
@@ -419,7 +605,7 @@ export function MultiKeyConcurrencyGroups(props: {
             <Button
               variant='outline'
               disabled={props.busy}
-              onClick={() => setEditor(null)}
+              onClick={closeEditor}
             >
               {t('Cancel')}
             </Button>
@@ -475,15 +661,53 @@ export function MultiKeyConcurrencyGroups(props: {
                 />
               </div>
             </div>
-            <MultiKeyConcurrencyGroupPicker
-              keys={props.keys}
-              groups={props.groups}
-              selected={editor.members}
-              loading={props.keysLoading}
-              error={props.keysError}
-              disabled={props.busy || !props.canEdit}
-              onChange={(members) => setEditor({ ...editor, members })}
-            />
+            {!editor.id ? (
+              <MultiKeyConcurrencyGroupPicker
+                keys={props.keys}
+                groups={props.groups}
+                selected={editor.members}
+                loading={props.keysLoading}
+                error={props.keysError}
+                disabled={props.busy || !props.canEdit}
+                onChange={(members) => setEditor({ ...editor, members })}
+              />
+            ) : (
+              <MultiKeyConcurrencyGroupMembers
+                editor={editor}
+                groups={props.groups}
+                keys={props.keys}
+                keysLoading={props.keysLoading}
+                keysError={props.keysError}
+                disabled={props.busy || !props.canEdit}
+                adding={addingMembers}
+                pending={pendingAdd}
+                onPendingChange={setPendingAdd}
+                onStartAdding={() => {
+                  setPendingAdd([])
+                  setAddingMembers(true)
+                }}
+                onCancelAdding={() => {
+                  setPendingAdd([])
+                  setAddingMembers(false)
+                }}
+                onConfirmAdding={() => {
+                  if (pendingAdd.length > 0) {
+                    setEditor({
+                      ...editor,
+                      members: dedupe([...editor.members, ...pendingAdd]),
+                    })
+                  }
+                  setPendingAdd([])
+                  setAddingMembers(false)
+                }}
+                onRemove={(id) =>
+                  setEditor({
+                    ...editor,
+                    members: editor.members.filter((value) => value !== id),
+                  })
+                }
+              />
+            )}
             {props.canAppend && (
               <div className='min-w-0 space-y-2'>
                 <div className='flex flex-wrap items-center justify-between gap-2'>

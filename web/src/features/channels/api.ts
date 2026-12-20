@@ -1086,14 +1086,18 @@ export async function deduplicateMultiKeys(
 
 /**
  * Get key status for multi-key channel. `signal` lets the channel test dialog
- * drop a page the administrator navigated away from.
+ * drop a page the administrator navigated away from. `groupFilter` narrows the
+ * list to one concurrency group: empty reads every Key, 'none' reads ungrouped
+ * Keys, and a group id reads that group. It is appended last so existing
+ * callers keep passing positionally.
  */
 export async function getMultiKeyStatus(
   channelId: number,
   page = 1,
   pageSize = 50,
   status?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  groupFilter?: string
 ): Promise<MultiKeyStatusResponse> {
   return manageMultiKeys(
     {
@@ -1102,6 +1106,7 @@ export async function getMultiKeyStatus(
       page,
       page_size: pageSize,
       status,
+      concurrency_group_filter: groupFilter,
     },
     signal
   ) as Promise<MultiKeyStatusResponse>
