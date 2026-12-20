@@ -200,6 +200,17 @@ for (const width of [1440, 375]) {
       expect(reloaded.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
       expect(reloaded.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
       expect(routeWrites).toBe(3)
+      await card.getByRole('button', { name: 'Apply to global', exact: true }).click()
+      const dialog = page.getByRole('alertdialog', { name: 'Apply to global?' })
+      const applied = page.waitForResponse((candidate) =>
+        new URL(candidate.url()).pathname === '/api/channel/model_key_route/apply_global' && candidate.request().method() === 'POST')
+      await dialog.getByRole('button', { name: 'Apply to global', exact: true }).click()
+      expect(await (await applied).json()).toMatchObject({ success: true, data: { custom_scope: 'all' } })
+      await expect(dialog).toBeHidden()
+      const shared = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: '' } })
+      expect(shared.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
+      expect(shared.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      await expect(card.getByText('Custom order', { exact: true })).toBeVisible()
     } finally {
       for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
     }
