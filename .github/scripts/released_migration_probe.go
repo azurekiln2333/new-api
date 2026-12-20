@@ -277,6 +277,7 @@ func main() {
 	verifyAccountStoreMigration(phase, shared, logTables)
 	verifyCPASettingsMigration(phase, shared, logTables)
 	verifyAccountProxyEscrowMigration(phase, shared, logTables)
+	verifyChannelModelFingerprintMigration(phase, shared, logTables)
 	verifyInstanceDNSMigration(phase)
 	verifySessionSigningKeyMigration(phase)
 	verifyNoticeInteractionMigration(phase, shared, logTables)
@@ -4588,6 +4589,112 @@ func verifyAccountProxyEscrowMigration(phase string, shared bool, logTables []st
 		}
 	}
 	fmt.Printf("verified account proxy escrow phase=%s primary_only=true ciphertext_identity_preserved=true\n", phase)
+}
+
+// The probe also runs in the actual previous release, so this verifier names
+// only the physical table and columns and reuses the generic snapshot helpers.
+// `channel_model_fingerprints` is a primary-only table with a digest primary key,
+// no foreign key and no credential, prompt or reply text.
+func verifyChannelModelFingerprintMigration(phase string, shared bool, logTables []string) {
+	const table = "channel_model_fingerprints"
+	path := os.Getenv("REDEMPTION_INDEX_MANIFEST") + ".channel-model-fingerprints.json"
+	if !shared && slices.Contains(logTables, table) {
+		fail("channel model fingerprints must exist only in the primary database")
+	}
+	exists := model.DB.Migrator().HasTable(table)
+	if phase == "seed" {
+		// A released binary predates the table: record its absence so the first
+		// current startup is checked as a real upgrade rather than a fresh create.
+		var snapshot *migrationTableSnapshot
+		if exists {
+			current := readMigrationTable(table, "pair_key")
+			snapshot = &current
+		}
+		encoded, err := common.Marshal(snapshot)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write released channel model fingerprint manifest")
+		}
+		return
+	}
+	if !exists {
+		fail("current startup did not create channel_model_fingerprints")
+	}
+	first := strings.HasSuffix(phase, "-first")
+	before := readMigrationTable(table, "pair_key")
+	var previous *migrationTableSnapshot
+	if phase != "fresh-first" {
+		encoded, err := os.ReadFile(path)
+		if err != nil || common.Unmarshal(encoded, &previous) != nil {
+			fail("read prior channel model fingerprint manifest")
+		}
+	}
+	if previous != nil {
+		// An upgraded database must keep every sample the released binary stored.
+		assertMigrationTable(*previous, before, 0)
+		if !first && !reflect.DeepEqual(*previous, before) {
+			fail("second startup changed channel model fingerprint rows, schema or indexes")
+		}
+	}
+	for _, column := range []string{
+		"pair_key", "channel_id", "model_name", "run_id", "job_id", "configuration_digest",
+		"key_entry_id", "key_revision", "source", "effective_upstream_model",
+		"requested_probability", "requested_match_percent", "top_matched_model",
+		"top_probability", "top_match_percent", "is_routed_mismatch",
+		"sampled_at", "status", "error_code", "created_at", "updated_at",
+	} {
+		if !slices.Contains(before.Columns, column) {
+			fail("channel model fingerprints is missing %s", column)
+		}
+	}
+	for _, index := range []struct {
+		name    string
+		columns []string
+	}{
+		{name: "ix_channel_fingerprint_channel_model", columns: []string{"channel_id"}},
+		{name: "ix_channel_fingerprint_fresh", columns: []string{"sampled_at", "status"}},
+	} {
+		if !slices.ContainsFunc(before.Indexes, func(candidate migrationIndexSnapshot) bool {
+			return candidate.Name == index.name && slices.Equal(candidate.Columns, index.columns)
+		}) {
+			fail("channel model fingerprints lost index %s", index.name)
+		}
+	}
+	for _, column := range readRequestErrorMonitorMigrationColumns(table) {
+		if column.Name == "pair_key" && column.AutoIncrementKnown && column.AutoIncrement {
+			// The digest identity is supplied by the writer, never generated.
+			fail("channel model fingerprints pair_key must not auto-increment")
+		}
+	}
+	if first {
+		// One bounded synthetic row proves the declared bounds insert on every
+		// dialect and that the digest primary key rejects a duplicate. The row is
+		// secret-free: no channel credential, prompt, reply or upstream URL.
+		pairKey := strings.Repeat("0", 64)
+		var existing []map[string]any
+		if err := model.DB.Table(table).Where("pair_key = ?", pairKey).Find(&existing).Error; err != nil || len(existing) != 0 {
+			fail("synthetic channel model fingerprint identity is not free")
+		}
+		row := map[string]any{
+			"pair_key": pairKey, "channel_id": 2000000001, "model_name": "migration-synthetic-model",
+			"run_id": strings.Repeat("a", 64), "job_id": "migration-synthetic-job",
+			"configuration_digest": strings.Repeat("b", 64), "key_entry_id": int64(1), "key_revision": int64(1),
+			"source": "upstream", "effective_upstream_model": "migration-synthetic-model",
+			"requested_probability": 0.5, "requested_match_percent": 50,
+			"top_matched_model": "migration-synthetic-model", "top_probability": 0.5, "top_match_percent": 50,
+			"is_routed_mismatch": false, "sampled_at": int64(1900000000), "status": "completed",
+			"error_code": "", "created_at": int64(1700000000), "updated_at": int64(1700000001),
+		}
+		if err := model.DB.Table(table).Create(&row).Error; err != nil {
+			fail("seed synthetic channel model fingerprint migration row: %v", err)
+		}
+		current := readMigrationTable(table, "pair_key")
+		assertMigrationConstraints(current)
+		encoded, err := common.Marshal(current)
+		if err != nil || os.WriteFile(path, encoded, 0o600) != nil {
+			fail("write first channel model fingerprint manifest")
+		}
+	}
+	fmt.Printf("verified channel model fingerprint phase=%s primary_only=true digest_primary_key_preserved=true\n", phase)
 }
 
 func fail(format string, args ...any) {

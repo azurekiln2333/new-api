@@ -148,6 +148,56 @@ for (const width of [1440, 375]) {
         failed: 0,
       }
 
+      const cpaRow = (credential: typeof credPrimary) => ({
+        kind: 'cpa',
+        row_id: `cpa:${credential.source_id}:${credential.auth_index}`,
+        source_key: `cpa:${credential.source_id}`,
+        source_id: credential.source_id,
+        source_name: credential.source_name,
+        source_label: `CPA · ${credential.source_name}`,
+        name: credential.name,
+        platform: credential.provider === 'codex' ? 'openai' : 'anthropic',
+        type: credential.account_type,
+        status: credential.status,
+        pinned: false,
+        hidden: false,
+        group_name: '',
+        tags: [],
+        credential,
+      })
+
+      // The unified Accounts table lists from /api/account/credentials; the
+      // server merges local accounts with every source's credentials there.
+      await page.route(/\/api\/account\/credentials(?:\?.*)?$/, async (route) => {
+        const url = new URL(route.request().url())
+        const source = url.searchParams.get('source') ?? 'all'
+        const rows = [
+          ...(sources.some((s) => s.id === 1 && s.enabled) ? [cpaRow(credPrimary)] : []),
+          ...(sources.some((s) => s.id === 2 && s.enabled) ? [cpaRow(credSecond)] : []),
+        ].filter((row) =>
+          source === 'all' || source === 'cpa' || source === row.source_key
+        )
+        const size = Number(url.searchParams.get('page_size') ?? 20)
+        const page = Number(url.searchParams.get('p') ?? 1)
+        const start = (page - 1) * size
+        await route.fulfill({
+          json: {
+            success: true,
+            data: {
+              items: rows.slice(start, start + size),
+              total: rows.length,
+              page,
+              page_size: size,
+              groups: [],
+              errors: [],
+            },
+          },
+        })
+      })
+      await page.route('**/api/account/groups**', (route) =>
+        route.fulfill({ json: { success: true, data: { items: [] } } })
+      )
+
       await page.route('**/api/cpa/sources**', async (route) => {
         const request = route.request()
         const url = new URL(request.url())
@@ -304,14 +354,81 @@ test('mixed account pages fill the last local page before continuing with CPA ro
   const credentials = Array.from({ length: 20 }, (_, i) => ({
     source_id: 1, auth_index: `index-${i}`, name: `CPA row ${i + 1}`,
     provider: 'claude', account_type: 'oauth', status: 'active',
+    disabled: false, unavailable: false,
   }))
-  await page.route(/\/api\/account\/(?:\?.*)?$/, async (route) => {
-    const params = new URL(route.request().url()).searchParams
-    const size = Number(params.get('page_size'))
-    const start = (Number(params.get('p')) - 1) * size
-    const items = locals.slice(start, start + size)
-    await route.fulfill({ json: { success: true, data: { items, total: locals.length } } })
+  const cpaCredentialRow = (credential: (typeof credentials)[number]) => ({
+    kind: 'cpa',
+    row_id: `cpa:${credential.source_id}:${credential.auth_index}`,
+    source_key: `cpa:${credential.source_id}`,
+    source_id: credential.source_id,
+    source_name: 'Primary CPA',
+    source_label: 'CPA · Primary CPA',
+    name: credential.name,
+    platform: credential.provider === 'codex' ? 'openai' : 'anthropic',
+    type: credential.account_type,
+    status: credential.status,
+    pinned: false,
+    hidden: false,
+    group_name: '',
+    tags: [],
+    credential: { ...credential, quota: { signals: {} }, success: 0, failed: 0 },
   })
+  const localRow = (account: (typeof locals)[number]) => ({
+    kind: 'local',
+    row_id: `local:${account.id}`,
+    source_key: 'local',
+    source_label: 'Local',
+    name: account.name,
+    platform: account.platform,
+    type: account.type,
+    status: account.status,
+    pinned: false,
+    hidden: false,
+    group_name: '',
+    tags: [],
+    account: {
+      ...account,
+      notes: '',
+      credentials_masked: {},
+      extra: {},
+      extra_json: '{}',
+      proxy_id: null,
+      proxy_pending: false,
+      error_message: '',
+      schedulable: true,
+      expires_at: 0,
+      auto_pause_on_expired: false,
+      usage_snapshot: null,
+      usage_fetched_at: 1,
+      created_time: 1,
+      updated_time: 1,
+    },
+  })
+  await page.route(/\/api\/account\/credentials(?:\?.*)?$/, async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const size = Number(params.get('page_size') ?? 20)
+    const start = (Number(params.get('p') ?? 1) - 1) * size
+    const rows = [
+      ...locals.map(localRow),
+      ...credentials.map(cpaCredentialRow),
+    ]
+    await route.fulfill({
+      json: {
+        success: true,
+        data: {
+          items: rows.slice(start, start + size),
+          total: rows.length,
+          page: Number(params.get('p') ?? 1),
+          page_size: size,
+          groups: [],
+          errors: [],
+        },
+      },
+    })
+  })
+  await page.route('**/api/account/groups**', (route) =>
+    route.fulfill({ json: { success: true, data: { items: [] } } })
+  )
   await page.route('**/api/cpa/sources', (route) => route.fulfill({
     json: { success: true, data: [{
       id: 1, name: 'Primary CPA', base_url: 'https://cpa-primary.invalid',

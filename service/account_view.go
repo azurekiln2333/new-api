@@ -75,21 +75,19 @@ func AccountManagementView(account *model.Account) (*AccountView, error) {
 				_ = common.Unmarshal(body, &failure)
 			}
 			snapshot = &AccountUsageSnapshot{ErrorClass: failure.ErrorClass, FetchedAt: fetchedAt}
-			switch failure.ErrorClass {
-			case "auth":
-				snapshot.Message = "Access token expired"
-			case "proxy":
-				snapshot.Message = "Account proxy is unavailable"
-			case "timeout":
-				snapshot.Message = "Account usage request timed out"
-			case "network", "upstream":
-				snapshot.Message = "Failed to fetch account usage"
-			case "rate_limit":
-				snapshot.Message = "Account usage is rate limited"
-			case "unsupported":
-				snapshot.Message = "Plan usage is not supported for this account"
-			default:
+			if message := accountUsageErrorMessage(failure.ErrorClass); message != "" {
+				snapshot.Message = message
+			} else {
 				snapshot.ErrorClass, snapshot.Message = "response", ErrAccountUsageResponse.Error()
+			}
+		} else {
+			// A failed refresh keeps the last valid windows but records its
+			// class in the stored snapshot; the view surfaces it as a warning.
+			var stored struct {
+				ErrorClass string `json:"error_class"`
+			}
+			if len(body) <= 1<<20 && common.Unmarshal(body, &stored) == nil {
+				applyAccountUsageWarning(snapshot, stored.ErrorClass)
 			}
 		}
 		clear(body)
