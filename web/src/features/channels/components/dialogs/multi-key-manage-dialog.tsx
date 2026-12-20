@@ -127,7 +127,6 @@ import type {
   MultiKeyModelSyncResult,
 } from '../../types'
 import { ChannelBalanceDetails } from '../channel-balance-details'
-import { ChannelConcurrencyRefreshButton } from '../channel-concurrency-refresh-button'
 import { useChannels } from '../channels-provider'
 import type { ModelMappingDraftRequest } from '../model-mapping-editor'
 import { KeyRoutingPolicyEditor } from './key-routing-policy-editor'
@@ -172,7 +171,12 @@ export function MultiKeyManageDialog({
   const {
     currentRow,
     setCurrentRow,
-    refreshChannelConcurrency: { registerProjection },
+    refreshChannelConcurrency: {
+      refresh: refreshConcurrency,
+      isRefreshing: isRefreshingConcurrency,
+      canOperate: canRefreshConcurrency,
+      registerProjection,
+    },
   } = useChannels()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // A plugin channel queries the balance of each key.
@@ -596,6 +600,26 @@ export function MultiKeyManageDialog({
     },
     [t]
   )
+
+  // A single toolbar control serves both audiences. A viewer who may run the
+  // site-wide concurrency reconciliation gets it on click, and its registered
+  // projections re-read this dialog's Key status list. Everyone else, including
+  // a channel operator whose role the concurrency action does not accept, keeps
+  // the same control and reloads the Key list they can already read.
+  const refreshToolbar = () => {
+    if (canRefreshConcurrency) {
+      void refreshConcurrency()
+      return
+    }
+    void loadKeyStatus(currentPage, pageSize, singleKey ? null : statusFilter)
+  }
+  const isRefreshingToolbar = canRefreshConcurrency
+    ? isRefreshingConcurrency
+    : isLoading
+  const toolbarRefreshDisabled =
+    isLoading ||
+    (canRefreshConcurrency && isRefreshingConcurrency) ||
+    mutationInProgress
 
   const openConcurrencyGroups = useCallback(
     (channelId: number, tableRevision: number | undefined) => {
@@ -2128,7 +2152,21 @@ export function MultiKeyManageDialog({
     const singleKeyContent = (
       <div ref={bodyRef} tabIndex={-1} className='grid gap-4 outline-none'>
         <div className='flex flex-wrap justify-end'>
-          <ChannelConcurrencyRefreshButton />
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={refreshToolbar}
+            disabled={toolbarRefreshDisabled}
+            aria-label={t('Refresh')}
+            aria-busy={isRefreshingToolbar}
+          >
+            <RefreshCw
+              className={isRefreshingToolbar ? 'animate-spin' : undefined}
+              aria-hidden
+            />
+            {t('Refresh')}
+          </Button>
         </div>
         <div className='grid gap-1'>
           <Label>{t('Key ID')}</Label>
@@ -2439,7 +2477,21 @@ export function MultiKeyManageDialog({
             </Select>
 
             <div className='flex flex-wrap items-center gap-2'>
-              <ChannelConcurrencyRefreshButton />
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={refreshToolbar}
+                disabled={toolbarRefreshDisabled}
+                aria-label={t('Refresh')}
+                aria-busy={isRefreshingToolbar}
+              >
+                <RefreshCw
+                  className={isRefreshingToolbar ? 'animate-spin' : undefined}
+                  aria-hidden
+                />
+                {t('Refresh')}
+              </Button>
               {canAppend && (
                 <Button
                   variant='outline'
@@ -2498,16 +2550,6 @@ export function MultiKeyManageDialog({
               >
                 <Layers className='mr-2 h-4 w-4' />
                 {t('Concurrency groups')}
-              </Button>
-
-              <Button
-                variant='outline'
-                size='sm'
-                onClick={() => loadKeyStatus()}
-                disabled={isLoading || mutationInProgress}
-                aria-label={t('Refresh')}
-              >
-                <RefreshCw className='h-4 w-4' />
               </Button>
 
               <Button
