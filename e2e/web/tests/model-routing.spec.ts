@@ -35,7 +35,7 @@ for (const width of [1440, 375]) {
       group: string
       custom: boolean
       revision: string
-      items: Array<{ entry_id: string; key_name: string; key_status: number; channel_status: number }>
+      items: Array<{ entry_id: string; key_name: string; key_status: number; channel_status: number; effective_priority: number }>
     }
     try {
       const primary = await apiRequest<{ ids: number[] }>(page, '/api/channel/', {
@@ -190,6 +190,16 @@ for (const width of [1440, 375]) {
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
       await page.screenshot({ path: testInfo.outputPath(`disabled-keys-route-${width}.png`), fullPage: true })
       expect(routeWrites).toBe(2)
+      // With every Key visible, the second Key can move above the entire zero tier.
+      expect(retained.data?.items.map((item) => item.effective_priority)).toEqual([0, 0, 0, 0, 0, 0])
+      const promoted = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/api/channel/model_key_route/order' && candidate.request().method() === 'POST')
+      await card.getByRole('button', { name: 'Reorder Key H1', exact: true }).press('ArrowUp')
+      const promotion = await promoted
+      expect(promotion.request().postDataJSON()).toMatchObject({ priority_changes: [{ entry_id: h1, priority: 10 }] })
+      const reloaded = await apiRequest<RouteOrder>(page, '/api/channel/model_key_route/order', { params: { model, group: 'default' } })
+      expect(reloaded.data?.items.map((item) => item.entry_id)).toEqual([h1, h0, c, b, a, h2])
+      expect(reloaded.data?.items.map((item) => item.effective_priority)).toEqual([10, 0, 0, 0, 0, 0])
+      expect(routeWrites).toBe(3)
     } finally {
       for (const id of channels) await apiRequest(page, `/api/channel/${id}`, { method: 'DELETE' })
     }

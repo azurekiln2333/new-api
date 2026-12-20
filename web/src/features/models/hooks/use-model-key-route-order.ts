@@ -151,7 +151,6 @@ export function useModelKeyRouteOrder(props: {
     props.available && !query.isError && query.data?.group === props.group
       ? (optimisticOrder ?? query.data)
       : undefined
-  const lastSavedRevision = useRef<string | null>(null)
   const mutation = useMutation({
     mutationFn: (operation: RouteWrite & { signal: AbortSignal }) => {
       if (operation.kind === 'reset') {
@@ -190,13 +189,6 @@ export function useModelKeyRouteOrder(props: {
   async function persist(operation: RouteWrite): Promise<boolean> {
     if (!snapshot || busy.current || !props.identity.canWrite) return false
     if (!isCurrent()) return false
-    // Chained writes in one gesture must carry the revision the previous write
-    // published, not the stale snapshot the component still renders.
-    const revision = lastSavedRevision.current ?? operation.request.revision
-    operation = {
-      ...operation,
-      request: { ...operation.request, revision },
-    } as RouteWrite
     busy.current = true
     setSaving(true)
     const previous = snapshot
@@ -286,7 +278,6 @@ export function useModelKeyRouteOrder(props: {
       await client.cancelQueries({ queryKey, exact: true })
       if (!isCurrent() || writeController.signal.aborted) return false
       client.setQueryData(queryKey, result)
-      lastSavedRevision.current = result.revision
       return true
     } catch (error: unknown) {
       if (isCurrent() && !isServerErrorCancelled(error)) {
@@ -416,11 +407,6 @@ export function useModelKeyRouteOrder(props: {
       },
     })
   }
-
-  useEffect(() => {
-    // A committed write owns the newest revision; a fresh read replaces it.
-    lastSavedRevision.current = query.data?.revision ?? null
-  }, [query.data?.revision])
 
   useEffect(() => {
     if (!props.available) controller.current?.abort()
