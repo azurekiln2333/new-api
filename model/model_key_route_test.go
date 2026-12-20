@@ -668,6 +668,32 @@ func TestModelKeyRouteDatabaseMatrix(t *testing.T) {
 				assert.Equal(t, control, after)
 			})
 
+			t.Run("global application distinguishes stale overrides from hidden slots", func(t *testing.T) {
+				const name = "global-hidden-model"
+				live := newModelKeyRouteTestChannel(t, "global-live", name, "wide,narrow", 50, 1, 2)
+				old := newModelKeyRouteTestChannel(t, "global-old", "different-model", "wide", 40, 1, 1)
+				hidden := newModelKeyRouteTestChannel(t, "global-hidden", name, "narrow", 30, 1, 1)
+				require.NoError(t, db.Model(&Channel{}).Where("id = ?", hidden.Id).UpdateColumn("hidden", true).Error)
+				rows := []ModelKeyRoute{
+					{ScopeKey: modelChannelPriorityScopeKey(name, "wide"), Model: name, GroupName: "wide", ChannelId: old.Id, KeyEntryId: old.KeyEntryIDs[0]},
+					{ScopeKey: modelChannelPriorityScopeKey(name, "narrow"), Model: name, GroupName: "narrow", ChannelId: hidden.Id, KeyEntryId: hidden.KeyEntryIDs[0], Position: 1, Weight: common.GetPointer(uint(0))},
+				}
+				require.NoError(t, db.Create(&rows).Error)
+				preview, err := PreviewGlobalModelKeyRoute(name, "")
+				require.NoError(t, err)
+				_, err = ApplyGlobalModelKeyRoute(name, "", preview.Revision, preview.GlobalRevision)
+				require.NoError(t, err)
+				wide, err := GetModelKeyRouteOrder(name, "wide")
+				require.NoError(t, err)
+				assert.Equal(t, "all", wide.CustomScope)
+				var kept ModelKeyRoute
+				require.NoError(t, db.Where("scope_key = ? AND key_entry_id = ?", rows[1].ScopeKey, rows[1].KeyEntryId).First(&kept).Error)
+				assert.Equal(t, rows[1], kept)
+				refs := ModelKeyRouteFor("narrow", name)
+				require.Len(t, refs, 3)
+				assert.Equal(t, []int64{live.KeyEntryIDs[0], hidden.KeyEntryIDs[0], live.KeyEntryIDs[1]}, []int64{refs[0].EntryID, refs[1].EntryID, refs[2].EntryID})
+			})
+
 			t.Run("group scope wins and reset restores all groups in both routing modes", func(t *testing.T) {
 				a := newModelKeyRouteTestChannel(t, "scope-a", "scope-model", "default,second", 100, 1, 1)
 				b := newModelKeyRouteTestChannel(t, "scope-b", "scope-model", "default,second", 90, 1, 1)

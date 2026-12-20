@@ -856,10 +856,46 @@ func readGlobalKeyRoutePlan(tx *gorm.DB, modelName, group string, locking bool) 
 	overrides = slices.DeleteFunc(overrides, func(row ModelKeyRoute) bool {
 		return row.Model != shared.Model || row.GroupName == "" || row.ScopeKey != modelChannelPriorityScopeKey(shared.Model, row.GroupName)
 	})
+	// An override can outlive a channel's last ability for this model.
+	// Resolve visibility for these owners too. Only hidden rows are reserved.
+	known := make(map[int]bool, len(snapshot.Visibility))
+	for _, v := range snapshot.Visibility {
+		known[v.ID] = true
+	}
+	var missing []int
+	for _, row := range overrides {
+		if !known[row.ChannelId] {
+			missing = append(missing, row.ChannelId)
+			known[row.ChannelId] = true
+		}
+	}
+	slices.Sort(missing)
+	for chunk := range slices.Chunk(missing, channelKeyEntryProjectionChunk) {
+		var owners []struct {
+			ID        int
+			Hidden    bool
+			OtherInfo string
+		}
+		q := tx.Model(&Channel{}).Select("id", "hidden", "other_info").Where("id IN ?", chunk).Order("id")
+		if locking {
+			q = lockForUpdate(q)
+		}
+		if err := q.Find(&owners).Error; err != nil {
+			return globalKeyRoutePlan{}, err
+		}
+		for _, owner := range owners {
+			v, err := modelChannelVisibilityFor(&Channel{Id: owner.ID, Hidden: owner.Hidden, OtherInfo: owner.OtherInfo})
+			if err != nil {
+				return globalKeyRoutePlan{}, err
+			}
+			snapshot.Visibility = append(snapshot.Visibility, v)
+		}
+	}
 	encoded, err := common.Marshal(struct {
 		Source, Shared string
 		Overrides      []ModelKeyRoute
-	}{source.Revision, shared.Revision, overrides})
+		Visibility     []modelChannelVisibility
+	}{source.Revision, shared.Revision, overrides, snapshot.Visibility})
 	if err != nil {
 		return globalKeyRoutePlan{}, err
 	}
@@ -934,7 +970,7 @@ func ApplyGlobalModelKeyRoute(modelName, group, revision, globalRevision string)
 			var visibleIDs []int64
 			var kept []ModelKeyRoute
 			for _, row := range rows {
-				if isHidden, known := hidden[row.ChannelId]; !known || isHidden {
+				if hidden[row.ChannelId] {
 					kept = append(kept, row)
 				} else {
 					visibleIDs = append(visibleIDs, row.KeyEntryId)
