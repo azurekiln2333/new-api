@@ -313,6 +313,9 @@ function AccountsTableContent() {
             (raw.row_id as string) ||
             `cpa:${sourceId}:${cpa.credential?.auth_index ?? cpa.name}`,
           name:
+            cpa.credential?.email?.trim() ||
+            cpa.credential?.account?.trim() ||
+            cpa.credential?.label?.trim() ||
             cpa.name ||
             cpa.credential?.name ||
             cpa.credential?.auth_index ||

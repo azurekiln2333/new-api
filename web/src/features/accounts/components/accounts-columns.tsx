@@ -2,6 +2,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { EyeOff, Pin, PinOff, Tags } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { TruncatedCell } from '@/components/data-table'
 import { ProviderBadge } from '@/components/provider-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -102,25 +103,31 @@ export function useAccountsColumns(props: {
               {row.original.name}
             </span>
           ) : (
-            <div className='max-w-64 space-y-0.5'>
-              <span className='block font-medium break-words'>
+            <div className='max-w-64 min-w-0 space-y-0.5'>
+              <TruncatedCell className='font-medium'>
                 {row.original.name}
-              </span>
+              </TruncatedCell>
+              {row.original.credential.name &&
+                row.original.credential.name !== row.original.name && (
+                  <TruncatedCell className='text-muted-foreground text-xs'>
+                    {row.original.credential.name}
+                  </TruncatedCell>
+                )}
               {(() => {
                 const credential = row.original.credential
-                const metaText = [
-                  credential.email || credential.account,
-                  credential.plan_type,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-                if (!metaText) return null
+                const identity = credential.email || credential.account
+                if (!identity || identity === row.original.name) return null
                 return (
                   <span className='text-muted-foreground block truncate text-xs'>
-                    {metaText}
+                    {identity}
                   </span>
                 )
               })()}
+              {row.original.credential.plan_type && (
+                <span className='text-muted-foreground block truncate text-xs'>
+                  {row.original.credential.plan_type}
+                </span>
+              )}
             </div>
           )
         const groupName = row.original.group_name?.trim()
@@ -253,6 +260,7 @@ export function useAccountsColumns(props: {
         const sourceId = row.original.sourceId
         return (
           <CpaRowUsageCell
+            displayName={row.original.name}
             credential={row.original.credential}
             sourceId={sourceId}
             sourceRevision={props.sourceRevisionMap.get(sourceId) ?? ''}

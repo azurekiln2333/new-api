@@ -15,6 +15,7 @@ import { AccountUsageDisplay } from './account-usage-display'
 
 export function CpaRowUsageCell(props: {
   credential: CpaCredential
+  displayName: string
   sourceId: number
   sourceRevision: string
   stopped: boolean
@@ -116,7 +117,7 @@ export function CpaRowUsageCell(props: {
           className='size-7 shrink-0'
           disabled={props.stopped || usage.isFetching}
           aria-label={t('Refresh usage for {{name}}', {
-            name: props.credential.name || props.credential.auth_index,
+            name: props.displayName,
           })}
           title={t('Refresh usage')}
           onClick={() => {
