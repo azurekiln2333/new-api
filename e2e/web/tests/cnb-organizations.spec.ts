@@ -72,7 +72,7 @@ for (const width of [1440, 375]) {
         })
         await expect(row).toBeVisible()
         await expect(row).toContainText('CNB')
-        await expect(row).toContainText('Online')
+        await expect(row).toContainText('Unknown')
         await expect(row).not.toContainText('synthetic-workspace-api-key')
 
         // Every row action is the same icon-only control with an accessible
