@@ -63,6 +63,10 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
+import {
+  isFreshModelFingerprint,
+  useModelFingerprints,
+} from '../hooks/use-model-fingerprints'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier, ParsedTier } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
@@ -101,6 +105,7 @@ import {
 } from '../lib/task-price-display'
 import type {
   ModelCapability,
+  ModelFingerprintItem,
   PriceType,
   PricingModel,
   TokenUnit,
@@ -109,6 +114,7 @@ import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { ModelFingerprintIndicator } from './model-fingerprint-indicator'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -1495,6 +1501,8 @@ const TAB_META: Record<
 
 export interface ModelDetailsContentProps {
   model: PricingModel
+  selectedGroup?: string
+  fingerprint?: ModelFingerprintItem
   groupRatio: Record<string, number>
   usableGroup: Record<string, { desc: string; ratio: number }>
   endpointMap: Record<string, { path?: string; method?: string }>
@@ -1525,6 +1533,15 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
     simpleTaskPricing ||
     taskTiers.length === 0
 
+  const showFingerprint =
+    props.selectedGroup &&
+    props.selectedGroup !== 'all' &&
+    props.selectedGroup !== 'auto' &&
+    Object.hasOwn(props.usableGroup, props.selectedGroup) &&
+    props.model.enable_groups.includes(props.selectedGroup) &&
+    props.fingerprint?.model_name === props.model.model_name &&
+    isFreshModelFingerprint(props.fingerprint)
+
   return (
     <div className='@container/details space-y-4'>
       <ModelHeader model={props.model} />
@@ -1548,6 +1565,26 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
 
         <TabsContent value='overview' className='space-y-6 outline-none'>
           <OverviewSummaryGrid model={props.model} />
+          {showFingerprint && props.fingerprint && (
+            <section
+              aria-label={t('Reference consistency')}
+              className='bg-card/60 rounded-xl border p-4 shadow-sm'
+            >
+              <h2 className='text-muted-foreground mb-3 text-xs font-semibold tracking-wider uppercase'>
+                {t('Group fingerprint match')}
+              </h2>
+              <p className='text-muted-foreground mb-3 text-xs'>
+                {t(
+                  'Reference consistency compares measured responses with the reference library for the selected group.'
+                )}
+              </p>
+              <ModelFingerprintIndicator
+                item={props.fingerprint}
+                modelName={props.model.model_name}
+                showDetails
+              />
+            </section>
+          )}
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-none'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
@@ -1660,6 +1697,15 @@ export function ModelDetails() {
     return models.find((m) => m.model_name === modelId) || null
   }, [models, modelId])
 
+  const detailFingerprint = useModelFingerprints({
+    group: search.group ?? '',
+    usableGroup,
+    groupRatio,
+    models,
+    requestedModel: model?.model_name,
+    enabled: !isLoading && Boolean(model),
+  })
+
   const handleBack = () => {
     navigate({ to: '/pricing', search })
   }
@@ -1722,6 +1768,8 @@ export function ModelDetails() {
 
         <ModelDetailsContent
           model={model}
+          selectedGroup={search.group}
+          fingerprint={detailFingerprint.fingerprints.get(model.model_name)}
           groupRatio={groupRatio || {}}
           usableGroup={usableGroup || {}}
           autoGroups={autoGroups || []}
