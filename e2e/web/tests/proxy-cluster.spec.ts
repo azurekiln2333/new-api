@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Page, Request } from '@playwright/test'
 
 import { apiRequest } from './helpers/api'
 import { loginAsRoot } from './helpers/auth'
@@ -52,16 +52,20 @@ async function securityProof(
   return response.data.proof_token
 }
 
-async function verifyProxyAction(
-  page: Page,
-  action: string,
-  expectInteractive: boolean
-): Promise<void> {
-  const proofPromise = page.waitForRequest(
+function watchVerifyRequest(page: Page): Promise<Request> {
+  return page.waitForRequest(
     (request) =>
       new URL(request.url()).pathname === '/api/verify' &&
       request.method() === 'POST'
   )
+}
+
+async function verifyProxyAction(
+  page: Page,
+  proofPromise: Promise<Request>,
+  action: string,
+  expectInteractive: boolean
+): Promise<void> {
   const dialog = page.getByRole('dialog', {
     name: 'Security verification',
     exact: true,
@@ -135,6 +139,7 @@ for (const width of [1440, 375]) {
       await expect(row).toBeVisible()
       expect(node.status).toMatch(/^(disabled|pending|ready|failed|unavailable)$/)
 
+      const enableProof = watchVerifyRequest(page)
       const enableResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
@@ -143,7 +148,12 @@ for (const width of [1440, 375]) {
       await dialog
         .getByRole('button', { name: 'Enable cluster engine', exact: true })
         .click()
-      await verifyProxyAction(page, 'mihomo_deploy', !initialCluster.local_enabled)
+      await verifyProxyAction(
+        page,
+        enableProof,
+        'mihomo_deploy',
+        !initialCluster.local_enabled
+      )
       expect((await enableResponse).ok()).toBe(true)
       await expect(
         dialog.getByRole('button', { name: 'Disable cluster engine', exact: true })
@@ -156,6 +166,7 @@ for (const width of [1440, 375]) {
       expect(enabled.data?.local_enabled).toBe(true)
       await expect(dialog).toContainText(node.name)
 
+      const disableProof = watchVerifyRequest(page)
       const disableResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === '/api/proxy/cluster/mihomo' &&
@@ -164,7 +175,7 @@ for (const width of [1440, 375]) {
       await dialog
         .getByRole('button', { name: 'Disable cluster engine', exact: true })
         .click()
-      await verifyProxyAction(page, 'mihomo_deploy', false)
+      await verifyProxyAction(page, disableProof, 'mihomo_deploy', false)
       expect((await disableResponse).ok()).toBe(true)
       await expect(
         dialog.getByRole('button', { name: 'Enable cluster engine', exact: true })
@@ -226,6 +237,7 @@ for (const width of [1440, 375]) {
       )
       const domain = `node-${randomUUID().slice(0, 8)}.example.invalid`
       await input.fill(domain)
+      const saveProof = watchVerifyRequest(page)
       const saveResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===
@@ -233,7 +245,7 @@ for (const width of [1440, 375]) {
           response.request().method() === 'PUT'
       )
       await dialog.getByRole('button', { name: 'Save domain', exact: true }).click()
-      await verifyProxyAction(page, 'egress_endpoint_domain', true)
+      await verifyProxyAction(page, saveProof, 'egress_endpoint_domain', true)
       expect((await saveResponse).ok()).toBe(true)
       await expect(dialog).toHaveCount(0)
       const updated = await apiRequest<{ items: EgressEndpointView[] }>(

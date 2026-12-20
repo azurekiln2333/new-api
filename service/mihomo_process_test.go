@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -59,6 +60,15 @@ func stubControllerAddress(t *testing.T, server *httptest.Server) string {
 	parsed, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	return "127.0.0.1:" + parsed.Port()
+}
+
+func unusedLocalControllerAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return address
 }
 
 func restrictedWorkDir(t *testing.T) string {
@@ -183,7 +193,7 @@ func TestManagedMihomoProcessCleansUpWhenTheParentContextEnds(t *testing.T) {
 
 func TestManagedMihomoProcessReportsAnExitedChild(t *testing.T) {
 	exiting := fakeMihomoBinary(t, "#!/bin/sh\nexit 3\n")
-	process := &ManagedMihomoProcess{BinaryPath: exiting, WorkDir: restrictedWorkDir(t), Controller: "127.0.0.1:1", Startup: 2 * time.Second}
+	process := &ManagedMihomoProcess{BinaryPath: exiting, WorkDir: restrictedWorkDir(t), Controller: unusedLocalControllerAddress(t), Startup: 2 * time.Second}
 	t.Cleanup(process.Stop)
 
 	_, _, err := process.Ensure(context.Background())
@@ -193,7 +203,7 @@ func TestManagedMihomoProcessReportsAnExitedChild(t *testing.T) {
 
 func TestManagedMihomoProcessTimesOutAndKillsAnUnreadyChild(t *testing.T) {
 	sleeper := fakeMihomoBinary(t, "#!/bin/sh\nsleep 60\n")
-	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: "127.0.0.1:1", Startup: 300 * time.Millisecond}
+	process := &ManagedMihomoProcess{BinaryPath: sleeper, WorkDir: restrictedWorkDir(t), Controller: unusedLocalControllerAddress(t), Startup: 300 * time.Millisecond}
 	t.Cleanup(process.Stop)
 
 	_, _, err := process.Ensure(context.Background())
